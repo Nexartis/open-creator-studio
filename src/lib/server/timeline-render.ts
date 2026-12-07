@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Trimmed, OOM-safe Multitrack Timeline Assembly & EBU R128 Mastering Renderer.
-// Concatenates V1 video/image clips into BT.709 H.264 MP4, mixes A1/A2 audio buses
-// with EBU R128 loudness normalization, and exports companion .m4a proxy + peaks.json.
+// Full NLE Multitrack Video + Audio Assembly & EBU R128 Mastering Renderer.
+// Supports V1 clip trims, playback speed, FX presets (beat-zoom, neon-grade, glitch-rgb),
+// transitions (cut, fade, flash), burned-in kinetic captions (impact, hud, lyric),
+// multi-bus A1/A2/A3 audio mixing (trims, fades, gain, beat-timed offsets),
+// EBU R128 loudnorm (-14 / -23 / -11 LUFS), companion .m4a proxy, and peaks.json.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -17,9 +19,9 @@ import {
 	streamSha256File
 } from '$lib/server/process-guard';
 import { buildWaveformPeaks } from '$lib/server/visual-engines';
-import type { RenderReceipt, StudioTimeline } from '$lib/studio/types';
+import type { RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 
-function runFfmpeg(args: string[], timeoutMs = 180_000): Promise<void> {
+function runFfmpeg(args: string[], timeoutMs = 240_000): Promise<void> {
 	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 	const guarded = buildMemoryCappedSpawn(
 		ffmpegPath,
@@ -49,7 +51,7 @@ function runFfmpeg(args: string[], timeoutMs = 180_000): Promise<void> {
 			clearTimeout(timer);
 			if (settled) return;
 			settled = true;
-			if (code !== 0) rejectPromise(new Error(`timeline_ffmpeg_exit_${code}: ${stderr.slice(-400)}`));
+			if (code !== 0) rejectPromise(new Error(`timeline_ffmpeg_exit_${code}: ${stderr.slice(-500)}`));
 			else resolvePromise();
 		});
 	});
@@ -62,6 +64,72 @@ function assertSafeMediaPath(rawPath: string): string {
 		throw new Error(`media_path_not_allowed:${rawPath}`);
 	}
 	return abs;
+}
+
+function findFontFile(): string | null {
+	const candidates = [
+		join(process.cwd(), 'static', 'fonts', 'inter-700-normal.ttf'),
+		join(process.cwd(), 'static', 'fonts', 'poppins-700-normal.ttf'),
+		'/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+		'/System/Library/Fonts/Supplemental/Arial Bold.ttf'
+	];
+	for (const p of candidates) {
+		if (existsSync(p)) return p;
+	}
+	return null;
+}
+
+function escapeDrawtext(text: string): string {
+	return text
+		.replace(/\\/g, '\\\\')
+		.replace(/:/g, '\\:')
+		.replace(/'/g, "\\'")
+		.replace(/%/g, '\\%')
+		.replace(/\r?\n/g, ' ');
+}
+
+function buildClipFxChain(clip: TimelineVideoClip, width: number, height: number, dur: number): string[] {
+	const chain: string[] = [];
+
+	// Visual FX preset
+	if (clip.fx === 'neon-grade') {
+		chain.push('eq=contrast=1.14:saturation=1.32:brightness=0.02');
+	} else if (clip.fx === 'glitch-rgb') {
+		chain.push('rgbashift=rh=4:bh=-4,eq=contrast=1.12');
+	} else if (clip.fx === 'beat-zoom' && clip.kind === 'video') {
+		chain.push(`scale=iw*1.04:ih*1.04,crop=${width}:${height}`);
+	}
+
+	// Transition In
+	if (clip.transitionIn === 'fade') {
+		chain.push(`fade=t=in:st=0:d=${Math.min(0.45, dur * 0.25).toFixed(2)}`);
+	} else if (clip.transitionIn === 'flash') {
+		chain.push(`fade=t=in:st=0:d=${Math.min(0.18, dur * 0.15).toFixed(2)}:color=white`);
+	}
+
+	// Burned-in Kinetic Caption
+	const capText = clip.caption?.trim();
+	const style = clip.captionStyle && clip.captionStyle !== 'none' ? clip.captionStyle : capText ? 'lyric' : 'none';
+	if (capText && style !== 'none') {
+		const font = findFontFile();
+		const fontArg = font ? `fontfile='${escapeDrawtext(font)}':` : '';
+		const safeText = escapeDrawtext(style === 'impact' ? capText.toUpperCase() : capText);
+		if (style === 'impact') {
+			chain.push(
+				`drawtext=${fontArg}text='${safeText}':fontsize=${Math.round(height * 0.068)}:fontcolor=white:borderw=3:bordercolor=black@0.8:x=(w-text_w)/2:y=(h-text_h)/2`
+			);
+		} else if (style === 'hud') {
+			chain.push(
+				`drawtext=${fontArg}text='${safeText}':fontsize=${Math.round(height * 0.03)}:fontcolor=#9EC5FF:box=1:boxcolor=black@0.55:boxborderw=10:x=48:y=42`
+			);
+		} else {
+			chain.push(
+				`drawtext=${fontArg}text='${safeText}':fontsize=${Math.round(height * 0.042)}:fontcolor=white:borderw=2:bordercolor=black@0.85:x=(w-text_w)/2:y=h-${Math.round(height * 0.12)}`
+			);
+		}
+	}
+
+	return chain;
 }
 
 export async function renderProjectTimeline(projectId: string): Promise<{
@@ -97,31 +165,45 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 	const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
 	const codecArgs =
 		encoder === 'h264_videotoolbox'
-			? ['-c:v', 'h264_videotoolbox', '-b:v', '10M']
+			? ['-c:v', 'h264_videotoolbox', '-b:v', '12M']
 			: ['-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '0'];
 
 	try {
-		// 1. Normalize each V1 clip into a uniform BT.709 segment
+		// 1. Render each V1 clip with trim, speed, FX, transition, and kinetic caption
 		const segPaths: string[] = [];
 		for (let i = 0; i < timeline.videoClips.length; i++) {
 			const clip = timeline.videoClips[i];
 			const src = assertSafeMediaPath(clip.sourcePath);
-			const dur = Math.max(0.5, Math.min(30, clip.durationSeconds));
+			const dur = Math.max(0.5, Math.min(180, clip.durationSeconds));
+			const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
+			const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
 			const segPath = join(scratch, `seg-${String(i).padStart(3, '0')}.mp4`);
+			const fxExtra = buildClipFxChain(clip, width, height, dur);
 
-			const baseScale = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709`;
-			const fadeFilter =
-				clip.transitionIn === 'fade' ? `,fade=t=in:st=0:d=${Math.min(0.35, dur * 0.25).toFixed(2)}` : '';
+			const colorTail = [
+				'scale=in_range=auto:out_range=tv:out_color_matrix=bt709',
+				'format=yuv420p',
+				'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'
+			];
 
 			if (clip.kind === 'image') {
 				const frames = Math.round(dur * fps);
+				const zoomRate = clip.fx === 'beat-zoom' ? '0.14' : '0.07';
+				const vf = [
+					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
+					`crop=${width}:${height}`,
+					`scale=${width * 2}:${height * 2}`,
+					`zoompan=z='1+${zoomRate}*on/${Math.max(1, frames - 1)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`,
+					...fxExtra,
+					...colorTail
+				].join(',');
 				await runFfmpeg([
 					'-loop',
 					'1',
 					'-i',
 					src,
 					'-vf',
-					`scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},scale=${width * 2}:${height * 2},zoompan=z='1+0.08*on/${Math.max(1, frames - 1)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps},scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709${fadeFilter}`,
+					vf,
 					'-t',
 					String(dur),
 					...codecArgs,
@@ -129,15 +211,25 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 					segPath
 				]);
 			} else {
+				const pts = speed !== 1 ? [`setpts=${(1 / speed).toFixed(4)}*PTS`] : [];
+				const vf = [
+					...pts,
+					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
+					`crop=${width}:${height}`,
+					`fps=${fps}`,
+					...fxExtra,
+					...colorTail
+				].join(',');
 				await runFfmpeg([
 					'-stream_loop',
 					'-1',
+					...(trimStart > 0 ? ['-ss', String(trimStart)] : []),
 					'-i',
 					src,
 					'-t',
 					String(dur),
 					'-vf',
-					`${baseScale}${fadeFilter}`,
+					vf,
 					...codecArgs,
 					'-an',
 					segPath
@@ -156,7 +248,7 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 		const concatVideo = join(scratch, 'video-only.mp4');
 		await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', concatVideo]);
 
-		// 3. Mix & EBU R128 master audio track (from active A1/A2 clips or clean beat bed)
+		// 3. Mix & EBU R128 master A1/A2/A3 audio buses
 		const activeAudio = timeline.audioClips.filter((c) => !c.muted);
 		const masterWav = join(scratch, 'master-audio.wav');
 		if (activeAudio.length > 0) {
@@ -167,9 +259,16 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 				const src = assertSafeMediaPath(clip.sourcePath);
 				inputArgs.push('-i', src);
 				const delayMs = Math.max(0, Math.round(clip.startSeconds * 1000));
+				const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
+				const dur = Math.max(0.5, clip.durationSeconds);
 				const gain = Number.isFinite(clip.gainDb) ? clip.gainDb : 0;
+				const fadeIn = Math.max(0, Math.min(3, clip.fadeInSeconds ?? 0.03));
+				const fadeOut = Math.max(0, Math.min(3, clip.fadeOutSeconds ?? 0.1));
+				const fadeOutStart = Math.max(0, dur - fadeOut);
+				const voiceHp = clip.bus === 'voice' ? ',highpass=f=85' : '';
+
 				filters.push(
-					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:${Math.max(0.5, clip.durationSeconds)},asetpts=PTS-STARTPTS,volume=${gain}dB,adelay=${delayMs}|${delayMs}[a${idx}]`
+					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceHp},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs}[a${idx}]`
 				);
 				mixLabels.push(`[a${idx}]`);
 			});

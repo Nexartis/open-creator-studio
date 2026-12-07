@@ -665,6 +665,88 @@ export async function generateOpenAudioLoop(options: {
 	return asset;
 }
 
+export async function generateAceStepSong(options: {
+	projectId: string;
+	sceneId: string;
+	caption: string;
+	lyrics?: string;
+	bpm?: number;
+	durationSeconds?: number;
+}): Promise<LocalAssetRecord> {
+	const store = getStudioStore();
+	const project = store.getProject(options.projectId);
+	if (!project) throw new Error(`project_not_found:${options.projectId}`);
+
+	const toolboxRoot = resolveToolboxRoot();
+	const modelsRoot = resolveModelsRoot();
+	const aceDir = join(toolboxRoot, 'acestep');
+	const aceLmBin = join(aceDir, 'ace-lm');
+	const aceSynthBin = join(aceDir, 'ace-synth');
+	const aceModelsDir = join(modelsRoot, 'acestep');
+	const aceDit = join(aceModelsDir, 'acestep-v15-turbo-Q8_0.gguf');
+	const aceVae = join(aceModelsDir, 'vae-BF16.gguf');
+	const aceEmb = join(aceModelsDir, 'Qwen3-Embedding-0.6B-Q8_0.gguf');
+	const aceLm =
+		['acestep-5Hz-lm-4B-Q8_0.gguf', 'acestep-5Hz-lm-1.7B-Q8_0.gguf', 'acestep-5Hz-lm-0.6B-Q8_0.gguf']
+			.map((f) => join(aceModelsDir, f))
+			.find((p) => hasFile(p, 50_000_000)) ?? '';
+
+	if (!existsSync(aceLmBin) || !existsSync(aceSynthBin) || !hasFile(aceDit, 100_000_000) || !aceLm) {
+		throw new Error('acestep_not_installed: install acestep.cpp binaries & GGUF weights, or use AethrMusik / built-in synth.');
+	}
+
+	const duration = Math.max(15, Math.min(180, options.durationSeconds ?? 45));
+	const outDir = ensureAssetDir(project.slug, 'audio');
+	const outWav = join(outDir, `${options.sceneId}-acestep-${Date.now()}.wav`);
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH ? `${aceDir}:${process.env.LD_LIBRARY_PATH}` : aceDir
+	};
+
+	const { elapsedSeconds } = await withGpuLock(() =>
+		runCommand(
+			aceSynthBin,
+			[
+				'--dit',
+				aceDit,
+				'--vae',
+				aceVae,
+				'--embedding',
+				aceEmb,
+				'--lm',
+				aceLm,
+				'--caption',
+				options.caption,
+				...(options.lyrics?.trim() ? ['--lyrics', options.lyrics.trim()] : []),
+				...(options.bpm ? ['--bpm', String(options.bpm)] : []),
+				'--duration',
+				String(duration),
+				'--out',
+				outWav
+			],
+			{ env, timeoutMs: 420_000, memoryCap: defaultGpuWorkerMemoryCap() }
+		)
+	);
+
+	const asset: LocalAssetRecord = {
+		id: randomUUID(),
+		projectId: project.id,
+		sceneId: options.sceneId,
+		engine: 'acestep-1.5',
+		kind: 'audio',
+		prompt: options.caption,
+		outputPath: outWav,
+		sha256: await streamSha256File(outWav),
+		durationSeconds: probeDurationSeconds(outWav) || duration,
+		elapsedSeconds,
+		hearted: false,
+		meta: { bpm: options.bpm ?? 120, hasLyrics: Boolean(options.lyrics?.trim()) },
+		createdAt: new Date().toISOString()
+	};
+	store.saveLocalAsset(asset);
+	return asset;
+}
+
 /**
  * Optional Ollama local open-LLM prompt refiner (zero API keys, 100% local loopback).
  */

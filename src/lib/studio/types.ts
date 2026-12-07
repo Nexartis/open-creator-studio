@@ -173,6 +173,10 @@ export interface LocalAssetRecord {
 	createdAt: string;
 }
 
+export type VideoFxPreset = 'clean' | 'beat-zoom' | 'neon-grade' | 'glitch-rgb';
+export type VideoTransition = 'cut' | 'fade' | 'flash';
+export type CaptionStyle = 'none' | 'impact' | 'hud' | 'lyric';
+
 export interface TimelineVideoClip {
 	id: string;
 	label: string;
@@ -180,8 +184,13 @@ export interface TimelineVideoClip {
 	kind: 'video' | 'image';
 	startSeconds: number;
 	durationSeconds: number;
-	transitionIn: 'cut' | 'fade';
+	trimStartSeconds?: number;
+	speed?: number;
+	fx?: VideoFxPreset;
+	transitionIn: VideoTransition;
 	caption: string;
+	subcaption?: string;
+	captionStyle?: CaptionStyle;
 }
 
 export interface TimelineAudioClip {
@@ -191,7 +200,10 @@ export interface TimelineAudioClip {
 	sourcePath: string;
 	startSeconds: number;
 	durationSeconds: number;
+	trimStartSeconds?: number;
 	gainDb: number;
+	fadeInSeconds?: number;
+	fadeOutSeconds?: number;
 	muted: boolean;
 }
 

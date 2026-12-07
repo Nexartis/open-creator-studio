@@ -10,6 +10,7 @@ import { buildWaveformPeaks, compileSceneAss } from '../../src/lib/server/visual
 import { normalizeCubiOrigin } from '../../src/lib/server/creator-cubi-client';
 import { probeOpenToolbox } from '../../src/lib/server/open-toolbox';
 import { appendBoundedTail, defaultFfmpegMemoryCap } from '../../src/lib/server/process-guard';
+import { AETHR_CONNECT_URL, AETHR_MCP_ENDPOINT, resolveAethrToken } from '../../src/lib/server/aethr-client';
 
 describe('Open Creator Studio core', () => {
 	it('seeds Creator v2 Launch Session (4 scenes) and enforces 409 optimistic revision fencing', () => {
@@ -100,6 +101,36 @@ describe('Open Creator Studio core', () => {
 			'https://dev.creatorcubi.link'
 		);
 		expect(() => normalizeCubiOrigin('file:///etc/passwd')).toThrow();
+	});
+
+	it('creates custom music video and audio projects with seeded timelines', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'open-creator-multi-'));
+		try {
+			const store = createIsolatedStudioStore(join(dir, 'studio.db'));
+			const created = store.createProject({
+				title: 'Midnight Signal EP',
+				category: 'music-video',
+				genre: 'Organic House',
+				bpm: 128
+			});
+			expect(created.title).toBe('Midnight Signal EP');
+			expect(created.scenes.length).toBeGreaterThanOrEqual(2);
+			expect(created.scenes[0].bpm).toBe(128);
+			expect(store.listProjects().length).toBe(2);
+			const tl = store.getTimeline(created.id);
+			expect(tl.bpm).toBe(128);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('exposes official AethrMusik MCP endpoints and keyring resolver', () => {
+		expect(AETHR_MCP_ENDPOINT).toBe('https://aethrmusik.com/mcp');
+		expect(AETHR_CONNECT_URL).toBe('https://aethrmusik.com/create/connect');
+		const resolved = resolveAethrToken();
+		expect(['env:AETHR_API_KEY', 'macos-keychain', 'linux-secret-tool', 'keyring-legacy', 'none']).toContain(
+			resolved.store
+		);
 	});
 
 	it('exposes the media generation catalog from @open-creator-studio/media-generation', () => {

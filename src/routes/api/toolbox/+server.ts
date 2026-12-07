@@ -3,6 +3,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	animateStillToMotion,
+	generateAceStepSong,
 	generateOpenAudioLoop,
 	generateOpenImage,
 	probeOpenToolbox,
@@ -41,6 +42,18 @@ export const POST: RequestHandler = async ({ request }) => {
 				imagePath: String(body.imagePath ?? ''),
 				durationSeconds: Number(body.durationSeconds ?? 4),
 				zoomEnd: Number(body.zoomEnd ?? 1.14)
+			});
+			return json({ ok: true, asset });
+		}
+
+		if (action === 'acestep') {
+			const asset = await generateAceStepSong({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: String(body.sceneId ?? 'sc-01-music-video'),
+				caption: String(body.caption ?? body.prompt ?? 'Minimalist organic house anthem'),
+				lyrics: typeof body.lyrics === 'string' ? body.lyrics : undefined,
+				bpm: Number(body.bpm ?? 120),
+				durationSeconds: Number(body.durationSeconds ?? 45)
 			});
 			return json({ ok: true, asset });
 		}

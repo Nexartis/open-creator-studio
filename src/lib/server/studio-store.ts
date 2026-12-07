@@ -221,6 +221,93 @@ class OpenCreatorStore {
 		return row ? (JSON.parse(row.payload_json) as CreatorProject) : null;
 	}
 
+	createProject(input: {
+		title: string;
+		category?: 'music-video' | 'action-sports' | 'audio-release' | 'channel-promo';
+		bpm?: number;
+		genre?: string;
+		cubiSiteUrl?: string;
+	}): CreatorProject {
+		const title = input.title.trim().slice(0, 120) || 'Untitled Music Video Project';
+		const bpm = Math.max(60, Math.min(200, Math.round(input.bpm ?? 120)));
+		const category = input.category ?? 'music-video';
+		const genre = input.genre?.trim() || 'Electronic';
+		const slugBase = title
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-+|-+$/g, '')
+			.slice(0, 40) || 'project';
+		const suffix = Date.now().toString(36).slice(-5);
+		const id = `proj-${slugBase}-${suffix}`;
+		const slug = `${slugBase}-${suffix}`;
+		const now = new Date().toISOString();
+
+		const palette =
+			category === 'action-sports'
+				? { id: 'action-cobalt', anchors: ['#071324', '#102A43', '#38BDF8', '#0EA5E9'] }
+				: category === 'audio-release'
+					? { id: 'emerald-signal', anchors: ['#061A17', '#0F2E28', '#10B981', '#34D399'] }
+					: { id: 'obsidian-gold', anchors: ['#09090B', '#1C1917', '#C9973B', '#F59E0B'] };
+
+		const project: CreatorProject = {
+			id,
+			slug,
+			title,
+			subtitle: `${genre} · ${bpm} BPM · Created in Open Creator Studio`,
+			revision: 1,
+			bpmRange: `${bpm} BPM`,
+			targetLufs: -14,
+			cubiSiteUrl: input.cubiSiteUrl?.trim() || 'https://dev.creatorcubi.link',
+			splits: [{ id: 'creator-lead', label: 'Lead Creator', role: 'Primary Creator', ocmeRole: 'primary', weight: 100 }],
+			updatedAt: now,
+			scenes: [
+				{
+					id: `sc-01-${suffix}`,
+					index: 0,
+					title: 'Act 1 · Intro & Hook',
+					category,
+					genre,
+					bpm,
+					musicalKey: 'Am',
+					durationSeconds: 60,
+					paletteId: palette.id,
+					paletteAnchors: [...palette.anchors],
+					captionCue: title,
+					productionNotes: 'Opening visual statement & primary groove.',
+					audioPrompt: `${genre}, ${bpm} BPM, A minor. Spacious warm bassline, crisp groove, mastering clarity.`,
+					audioPath: null,
+					audioProxyPath: null,
+					peaksPath: null,
+					renderedVisualPath: null
+				},
+				{
+					id: `sc-02-${suffix}`,
+					index: 1,
+					title: 'Act 2 · Main Drop / Climax',
+					category,
+					genre,
+					bpm,
+					musicalKey: 'Am',
+					durationSeconds: 90,
+					paletteId: palette.id,
+					paletteAnchors: [...palette.anchors],
+					captionCue: 'Full energy · Beat-locked sequence.',
+					productionNotes: 'Peak visual edits, motion clips, and full stereo instrumentation.',
+					audioPrompt: `${genre}, ${bpm} BPM, peak section with driving sub-bass, energetic drums, wide harmonic pads.`,
+					audioPath: null,
+					audioProxyPath: null,
+					peaksPath: null,
+					renderedVisualPath: null
+				}
+			]
+		};
+
+		this.db
+			.prepare('INSERT INTO projects (id, slug, revision, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+			.run(project.id, project.slug, project.revision, JSON.stringify(project), project.updatedAt);
+		return project;
+	}
+
 	updateScene(
 		projectId: string,
 		sceneId: string,

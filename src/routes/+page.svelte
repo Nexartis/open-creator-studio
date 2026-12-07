@@ -5,6 +5,7 @@
 	import CommandPalette from '$lib/components/CommandPalette.svelte';
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
 	import AssetTakeBin from '$lib/components/AssetTakeBin.svelte';
+	import AethrMusicDeck from '$lib/components/AethrMusicDeck.svelte';
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
@@ -33,7 +34,13 @@
 	let receipts = $state<RenderReceipt[]>([]);
 	let assets = $state<LocalAssetRecord[]>([]);
 	let timeline = $state<StudioTimeline | null>(null);
+	let selectedProjectId = $state<string>('proj-creator-launch');
 	let selectedSceneId = $state<string>('sc-01-music-video');
+	let newProjectOpen = $state(false);
+	let newProjectTitle = $state('');
+	let newProjectCategory = $state<'music-video' | 'action-sports' | 'audio-release' | 'channel-promo'>('music-video');
+	let newProjectBpm = $state(122);
+	let creatingProject = $state(false);
 
 	// Scene & Open Model Lab state
 	let editCaption = $state('');
@@ -59,9 +66,17 @@
 	>([]);
 	let splitError = $state<string | null>(null);
 
-	let activeProject = $derived(projects[0] ?? null);
+	let activeProject = $derived(
+		projects.find((p) => p.id === selectedProjectId) ?? projects[0] ?? null
+	);
 	let activeScene = $derived(
 		activeProject?.scenes.find((s) => s.id === selectedSceneId) ?? activeProject?.scenes[0] ?? null
+	);
+	let projectAssets = $derived(
+		activeProject ? assets.filter((a) => a.projectId === activeProject.id) : assets
+	);
+	let projectReceipts = $derived(
+		activeProject ? receipts.filter((r) => r.projectId === activeProject.id) : receipts
 	);
 	let latestVideoPath = $derived(timeline?.lastMasterPath ?? activeScene?.renderedVisualPath ?? null);
 
@@ -129,11 +144,49 @@
 		toolbox = tRes;
 		assets = aRes.assets ?? [];
 
-		const pid = projects[0]?.id ?? 'proj-creator-launch';
+		const pid = projects.find((p) => p.id === selectedProjectId)?.id ?? projects[0]?.id ?? 'proj-creator-launch';
+		selectedProjectId = pid;
 		const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(pid)}`).then((r) => r.json());
 		if (tlRes.ok) timeline = tlRes.timeline;
 
 		syncInputsFromSelection();
+	}
+
+	async function switchProject(projectId: string) {
+		selectedProjectId = projectId;
+		const proj = projects.find((p) => p.id === projectId);
+		if (proj?.scenes[0]) selectedSceneId = proj.scenes[0].id;
+		const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(projectId)}`).then((r) => r.json());
+		if (tlRes.ok) timeline = tlRes.timeline;
+		syncInputsFromSelection();
+	}
+
+	async function createNewProject() {
+		if (!newProjectTitle.trim()) return;
+		creatingProject = true;
+		try {
+			const res = await fetch('/api/projects', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					title: newProjectTitle.trim(),
+					category: newProjectCategory,
+					bpm: Number(newProjectBpm) || 120,
+					cubiSiteUrl: activeProject?.cubiSiteUrl || 'https://dev.creatorcubi.link'
+				})
+			}).then((r) => r.json());
+			if (res.ok && res.project) {
+				projects = [res.project, ...projects];
+				newProjectTitle = '';
+				newProjectOpen = false;
+				await switchProject(res.project.id);
+				showToast(`Created project "${res.project.title}"`);
+			} else {
+				showToast(`Create project failed: ${res.error}`);
+			}
+		} finally {
+			creatingProject = false;
+		}
 	}
 
 	async function generateImageTake() {
@@ -572,13 +625,61 @@
 			<aside
 				class="hidden w-56 shrink-0 flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] md:flex lg:w-64"
 			>
-				<div class="border-b border-[var(--border-subtle)] px-3 py-2.5">
-					<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase">
-						Session Scenes
+				<div class="border-b border-[var(--border-subtle)] px-3 py-2.5 space-y-2">
+					<div class="flex items-center justify-between gap-1.5">
+						<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase">
+							Projects ({projects.length})
+						</div>
+						<button
+							type="button"
+							data-testid="new-project-toggle"
+							onclick={() => (newProjectOpen = !newProjectOpen)}
+							class="studio-btn studio-btn-sm studio-btn-accent !h-5 !px-1.5"
+						>
+							{newProjectOpen ? 'Cancel' : '+ New'}
+						</button>
 					</div>
-					<div class="mt-0.5 truncate text-[11px] text-[var(--ink-bright)]">
-						{activeProject?.title ?? 'Loading…'}
-					</div>
+
+					{#if newProjectOpen}
+						<div class="space-y-1.5 rounded-[5px] border border-[var(--border-panel)] bg-[var(--bg-inspector)] p-2">
+							<input
+								type="text"
+								bind:value={newProjectTitle}
+								data-testid="new-project-title"
+								placeholder="Project title…"
+								class="studio-input"
+							/>
+							<div class="flex gap-1">
+								<select bind:value={newProjectCategory} class="studio-select flex-1">
+									<option value="music-video">Music Video</option>
+									<option value="audio-release">Audio Single</option>
+									<option value="action-sports">Action Sports</option>
+									<option value="channel-promo">Channel Promo</option>
+								</select>
+								<input type="number" bind:value={newProjectBpm} min="60" max="200" class="studio-input !w-14 font-mono" />
+							</div>
+							<button
+								type="button"
+								disabled={creatingProject || !newProjectTitle.trim()}
+								onclick={createNewProject}
+								data-testid="create-project-btn"
+								class="studio-btn studio-btn-sm studio-btn-primary w-full"
+							>
+								{creatingProject ? 'Creating…' : 'Create Project'}
+							</button>
+						</div>
+					{:else}
+						<select
+							aria-label="Active project"
+							value={selectedProjectId}
+							onchange={(e) => void switchProject((e.currentTarget as HTMLSelectElement).value)}
+							class="studio-select w-full"
+						>
+							{#each projects as p (p.id)}
+								<option value={p.id}>{p.title}</option>
+							{/each}
+						</select>
+					{/if}
 				</div>
 				<div class="flex-1 space-y-1.5 overflow-y-auto p-2.5">
 					{#if activeProject}
@@ -649,7 +750,20 @@
 						</label>
 					</div>
 
-					<!-- Generator Bar -->
+					<!-- Full-Song Music Deck (AethrMusik MCP + Local ACE-Step 1.5) -->
+					{#if activeProject}
+						<AethrMusicDeck
+							{activeProject}
+							{activeScene}
+							{toolbox}
+							onAssetCreated={(asset) => {
+								assets = [asset, ...assets];
+							}}
+							onToast={showToast}
+						/>
+					{/if}
+
+					<!-- Visual & Beat Loop Generator Bar -->
 					<div class="studio-panel">
 						<div class="studio-panel-head">
 							<div>
@@ -701,7 +815,7 @@
 
 					<!-- Asset Take Bin -->
 					<AssetTakeBin
-						{assets}
+						assets={projectAssets}
 						{animatingAssetId}
 						onToggleHeart={toggleAssetHeart}
 						onAddToTimeline={addAssetToTimeline}
@@ -818,6 +932,17 @@
 						</div>
 					{/if}
 
+					<!-- Multitrack NLE Video & Audio Editor (Primary Above-the-Fold Surface) -->
+					<TimelineWorkbench
+						{timeline}
+						assets={projectAssets}
+						fallbackVideoPath={latestVideoPath}
+						rendering={renderingTimeline}
+						onSaveTimeline={saveTimeline}
+						onRenderTimeline={renderTimelineMaster}
+					/>
+
+					<!-- Live Beat Stage & Active Scene Deck -->
 					<div class="grid gap-4 lg:grid-cols-12">
 						<div class="lg:col-span-7">
 							<BeatCanvasPreview scene={activeScene} projectTitle={activeProject.title} />
@@ -834,37 +959,8 @@
 									<p class="text-[var(--ink-muted)]">{activeScene.productionNotes}</p>
 								</div>
 							</div>
-
-							{#if latestVideoPath}
-								<div class="studio-panel">
-									<div class="studio-panel-head">
-										<div class="studio-panel-title text-[var(--accent-ready-ink)]">Verified BT.709 Output</div>
-										<span class="studio-pill studio-pill-ready">48 kHz AAC + Peaks</span>
-									</div>
-									<div class="p-2.5">
-										<video
-											controls
-											loop
-											preload="metadata"
-											src={`/api/media?path=${encodeURIComponent(latestVideoPath)}`}
-											class="aspect-video w-full rounded-[5px] border border-[var(--border-subtle)] bg-black"
-										>
-											<track kind="captions" />
-										</video>
-									</div>
-								</div>
-							{/if}
 						</div>
 					</div>
-
-					<!-- Multitrack NLE Timeline Workbench -->
-					<TimelineWorkbench
-						{timeline}
-						{assets}
-						rendering={renderingTimeline}
-						onSaveTimeline={saveTimeline}
-						onRenderTimeline={renderTimelineMaster}
-					/>
 				</div>
 
 			{:else if activeStation === 'audio' && activeProject && activeScene}
@@ -940,8 +1036,8 @@
 			{:else if activeStation === 'publish'}
 				<StationOcmeCloud
 					{activeProject}
-					{receipts}
-					{assets}
+					receipts={projectReceipts}
+					assets={projectAssets}
 					{splitDrafts}
 					{splitAllocations}
 					authStatus={health?.cubiAuth ?? null}

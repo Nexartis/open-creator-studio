@@ -16,6 +16,30 @@ export const GET: RequestHandler = async () => {
 	});
 };
 
+export const POST: RequestHandler = async ({ request }) => {
+	let body: Record<string, unknown>;
+	try {
+		body = (await request.json()) as Record<string, unknown>;
+	} catch {
+		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
+	}
+	const title = String(body.title ?? '').trim();
+	if (!title) return json({ ok: false, error: 'title_required' }, { status: 400 });
+	const category = (['music-video', 'action-sports', 'audio-release', 'channel-promo'].includes(
+		String(body.category)
+	)
+		? String(body.category)
+		: 'music-video') as 'music-video' | 'action-sports' | 'audio-release' | 'channel-promo';
+	const project = getStudioStore().createProject({
+		title,
+		category,
+		bpm: Number(body.bpm ?? 120),
+		genre: typeof body.genre === 'string' ? body.genre : 'Electronic',
+		cubiSiteUrl: typeof body.cubiSiteUrl === 'string' ? body.cubiSiteUrl : undefined
+	});
+	return json({ ok: true, project }, { status: 201 });
+};
+
 export const PATCH: RequestHandler = async ({ request }) => {
 	let body: Record<string, unknown>;
 	try {

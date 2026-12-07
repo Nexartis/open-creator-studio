@@ -40,6 +40,8 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 
 		await page.getByTestId('station-tab-lab').click();
 		await expect(page.getByText('Station 1 · Open Model Lab & Media Ingest')).toBeVisible();
+		await expect(page.getByTestId('aethr-music-deck')).toBeVisible();
+		await expect(page.getByText(/Full-Song Music Production · AethrMusik/i)).toBeVisible();
 		await expect(page.getByText(/Open-Source Local Model & Tool Readiness/i)).toBeVisible();
 
 		await page.getByTestId('station-tab-audio').click();
@@ -81,6 +83,12 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByRole('button', { name: 'Exit Focus Stage (F)' })).toBeVisible();
 		await page.getByRole('button', { name: 'Exit Focus Stage (F)' }).click();
 		await expect(page.getByTestId('studio-header')).toBeVisible();
+
+		// Create a new Music Video project from the sidebar switcher
+		await page.getByTestId('new-project-toggle').click();
+		await page.getByTestId('new-project-title').fill('Midnight Pulse Video');
+		await page.getByTestId('create-project-btn').click();
+		await expect(page.getByText(/Created project "Midnight Pulse Video"/i)).toBeVisible();
 	});
 
 	test('generates local keyframe + audio takes, animates still-to-motion, adds to timeline, and masters BT.709 timeline', async ({
@@ -103,8 +111,16 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByText(/Generated .* audio take/i)).toBeVisible({ timeout: 15_000 });
 		await page.getByRole('button', { name: '+ Timeline' }).first().click();
 
-		// 4. Switch to Timeline & Master the multitrack timeline into BT.709 MP4 + .m4a + peaks.json
+		// 4. Switch to Timeline, edit V1 Clip Inspector FX + kinetic caption, and Master into BT.709 MP4 + .m4a + peaks.json
 		await page.getByTestId('station-tab-editor').click();
+		await expect(page.getByTestId('nle-timeline-editor')).toBeVisible();
+		await expect(page.getByTestId('video-clip-inspector')).toBeVisible();
+		await page
+			.getByTestId('video-clip-inspector')
+			.getByPlaceholder(/Optional title or lyric/i)
+			.fill('OPEN CREATOR STUDIO');
+		await page.getByTestId('video-clip-inspector').getByLabel('Caption Style').selectOption('impact');
+		await page.getByTestId('video-clip-inspector').getByLabel('Visual FX').selectOption('neon-grade');
 		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
 		await expect(page.getByText(/Mastered .* BT\.709 timeline/i)).toBeVisible({ timeout: 30_000 });
 

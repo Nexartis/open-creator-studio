@@ -19,10 +19,12 @@ import {
 } from '../src/lib/server/creator-cubi-client.ts';
 import {
 	animateStillToMotion,
+	generateAceStepSong,
 	generateOpenAudioLoop,
 	generateOpenImage,
 	probeOpenToolbox
 } from '../src/lib/server/open-toolbox.ts';
+import { getAethrStatus, quoteAethrCreation } from '../src/lib/server/aethr-client.ts';
 import { renderProjectTimeline } from '../src/lib/server/timeline-render.ts';
 
 const server = new McpServer({
@@ -294,6 +296,63 @@ server.tool(
 		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
 		const res = await resendOcmeCollabInvites({ siteUrl: target, contentDid, emails });
 		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_create_project',
+	'Create a new music video, audio release, action sports edit, or channel promo project with seeded scenes & timeline',
+	{
+		title: z.string().min(2),
+		category: z.enum(['music-video', 'action-sports', 'audio-release', 'channel-promo']).default('music-video'),
+		bpm: z.number().int().min(60).max(200).default(120),
+		genre: z.string().optional()
+	},
+	async (input) => {
+		const project = getStudioStore().createProject(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, project }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_aethr_status',
+	'Check AethrMusik MCP connection status, keyring state, and live credit balance (https://aethrmusik.com/mcp)',
+	{},
+	async () => {
+		const status = await getAethrStatus();
+		return { content: [{ type: 'text', text: JSON.stringify(status, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_aethr_quote',
+	'Request a zero-cost credit quote from AethrMusik MCP before generating a full song, vocal track, or cover art',
+	{
+		model: z.string().default('MusicGen v6'),
+		prompt: z.string().min(2),
+		lyrics: z.string().optional(),
+		instrumental: z.boolean().default(false)
+	},
+	async (input) => {
+		const res = await quoteAethrCreation(input);
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_generate_song_acestep',
+	'Synthesize a local 48 kHz full song with lyrics and BPM via open-source ACE-Step 1.5 (acestep.cpp)',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		caption: z.string().min(2),
+		lyrics: z.string().optional(),
+		bpm: z.number().int().min(60).max(200).default(120),
+		durationSeconds: z.number().min(10).max(240).default(45)
+	},
+	async (input) => {
+		const asset = await generateAceStepSong(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, asset }, null, 2) }] };
 	}
 );
 

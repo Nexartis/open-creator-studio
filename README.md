@@ -46,6 +46,13 @@ pnpm run desktop:runtime  # Builds & verifies self-contained StudioRuntime
 pnpm run test:e2e         # Playwright Chromium full UI + open-model + timeline E2E
 ```
 
+## Companion Open-Source Core Cubis (MIT)
+
+Open Creator Studio pairs directly with our MIT-licensed CubiCube® web templates:
+
+- [**`Nexartis/core-cubi-creator-v2`**](https://github.com/Nexartis/core-cubi-creator-v2) — Next-generation Creator Core Cubi (composable archetypes, Stripe Connect v2 commerce, field-ready R2 multipart ingest, GPX/GoPro Telemetry HUD, Frame.io-style Crew Review Rooms, Remote MCP, WebMCP & x402).
+- [**`Nexartis/core-cubi-creator-v1`**](https://github.com/Nexartis/core-cubi-creator-v1) — Minimal Core Cubi v1 base model documenting all CubiCube / Pegasus conventions for building and commercializing your own Core Cubis.
+
 ## Credits & License
 
 **Open Creator Studio** is licensed under the [MIT License](./LICENSE).

@@ -50,7 +50,8 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByText('7000 bps (70.00%)')).toBeVisible();
 
 		await page.getByTestId('station-tab-publish').click();
-		await expect(page.getByText('Station 5 · Publish to Creator Cubi v2')).toBeVisible();
+		await expect(page.getByText('Station 5 · OCME Upload & CubiCube Cloud Collection')).toBeVisible();
+		await expect(page.getByText(/The AI Music Studios, LLC & Nexartis, LLC/i)).toBeVisible();
 
 		// Command palette via button
 		await page.getByTestId('command-palette-btn').click();
@@ -115,8 +116,8 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByText('AAC .m4a + peaks.json Ready')).toBeVisible();
 		await expect(page.getByText(/peaks\.json · 160 bins/i)).toBeVisible();
 
-		// 7. Verify Station 5 Publish shows verified BT.709 timeline-master receipt
+		// 7. Verify Station 5 OCME Cloud shows verified BT.709 timeline-master receipt
 		await page.getByTestId('station-tab-publish').click();
-		await expect(page.getByText(/timeline-master/i).first()).toBeVisible();
+		await expect(page.locator('span', { hasText: /timeline-master/i }).first()).toBeVisible();
 	});
 });

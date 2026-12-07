@@ -117,12 +117,20 @@ exec node "$OPEN_CREATOR_RUNTIME_ROOT/build/index.js" "$@"
 `;
 	writeFileSync(launcherBin, launcherScript, { mode: 0o755 });
 
+	const iconDir = join(homedir(), '.local/share/icons/hicolor/scalable/apps');
+	const iconSrc = join(REPO, 'static/brand/open-creator-mark.svg');
+	const iconDest = join(iconDir, 'open-creator-studio.svg');
+	if (existsSync(iconSrc)) {
+		mkdirSync(iconDir, { recursive: true });
+		run('cp', [iconSrc, iconDest]);
+	}
+
 	const desktopContent = `[Desktop Entry]
 Name=Open Creator Studio
 GenericName=Open-Source Media Studio
-Comment=Beat-locked video/audio creation, 10,000-bps split sheets, and direct Creator Cubi v2 publishing
+Comment=Open-model media creation, multitrack BT.709 timeline, 10,000-bps splits, and native OCME / CubiCube publishing
 Exec=${launcherBin} %u
-Icon=audio-x-generic
+Icon=${existsSync(iconDest) ? iconDest : 'audio-x-generic'}
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Video;Music;

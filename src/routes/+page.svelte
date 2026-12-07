@@ -6,6 +6,7 @@
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
 	import AssetTakeBin from '$lib/components/AssetTakeBin.svelte';
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
+	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
 	import {
 		STATIONS,
 		type CreatorProject,
@@ -57,15 +58,6 @@
 	>([]);
 	let splitError = $state<string | null>(null);
 
-	// Creator Cubi v2 Publish Station state
-	let cubiSiteUrl = $state('https://dev.creatorcubi.link');
-	let cubiTokenInput = $state('');
-	let cubiProbing = $state(false);
-	let cubiProbeResult = $state<Record<string, any> | null>(null);
-	let cubiContentDid = $state('');
-	let cubiUploading = $state(false);
-	let cubiUploadResult = $state<Record<string, any> | null>(null);
-
 	let activeProject = $derived(projects[0] ?? null);
 	let activeScene = $derived(
 		activeProject?.scenes.find((s) => s.id === selectedSceneId) ?? activeProject?.scenes[0] ?? null
@@ -105,7 +97,6 @@
 			}
 		}
 		if (activeProject) {
-			cubiSiteUrl = activeProject.cubiSiteUrl || 'https://dev.creatorcubi.link';
 			splitDrafts = activeProject.splits.map((s) => ({ ...s }));
 			void recalculateSplits(splitDrafts);
 		}
@@ -465,80 +456,19 @@
 		}
 	}
 
-	async function probeCubi() {
-		cubiProbing = true;
-		cubiProbeResult = null;
-		try {
-			if (activeProject && activeProject.cubiSiteUrl !== cubiSiteUrl.trim()) {
-				const saved = await fetch('/api/projects', {
-					method: 'PATCH',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						projectId: activeProject.id,
-						expectedRevision: activeProject.revision,
-						patch: { cubiSiteUrl: cubiSiteUrl.trim() }
-					})
-				}).then((r) => r.json());
-				if (saved.ok && saved.project) {
-					projects = projects.map((p) => (p.id === saved.project.id ? saved.project : p));
-				}
-			}
-			const res = await fetch('/api/publish/cubi', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'probe', siteUrl: cubiSiteUrl.trim() })
-			}).then((r) => r.json());
-			cubiProbeResult = res;
-			showToast(
-				res.ok
-					? `Connected to ${res.origin} (${res.mcpTools?.length ?? 0} MCP tools)`
-					: `Probe failed: ${res.error ?? 'unreachable'}`
-			);
-		} finally {
-			cubiProbing = false;
-		}
-	}
-
-	async function saveCubiToken() {
-		if (!cubiTokenInput.trim()) return;
-		const res = await fetch('/api/publish/cubi', {
-			method: 'POST',
+	async function saveCubiSiteUrl(nextUrl: string) {
+		if (!activeProject || !nextUrl || activeProject.cubiSiteUrl === nextUrl) return;
+		const saved = await fetch('/api/projects', {
+			method: 'PATCH',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'save_token', token: cubiTokenInput })
+			body: JSON.stringify({
+				projectId: activeProject.id,
+				expectedRevision: activeProject.revision,
+				patch: { cubiSiteUrl: nextUrl }
+			})
 		}).then((r) => r.json());
-		cubiTokenInput = '';
-		showToast(res.ok ? `Sentinel token stored in ${res.backend}` : `Keyring save failed: ${res.error}`);
-		await loadAll();
-	}
-
-	async function uploadRendition(
-		localFilePath: string,
-		hint: 'video_proxy' | 'audio_proxy' | 'peaks_json',
-		fileHash?: string
-	) {
-		if (!cubiContentDid.trim()) {
-			showToast('Enter a Content DID from your Creator Cubi v2 release first.');
-			return;
-		}
-		cubiUploading = true;
-		cubiUploadResult = null;
-		try {
-			const res = await fetch('/api/publish/cubi', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'upload_rendition',
-					siteUrl: cubiSiteUrl.trim(),
-					localFilePath,
-					hint,
-					contentDid: cubiContentDid.trim(),
-					fileHash
-				})
-			}).then((r) => r.json());
-			cubiUploadResult = res;
-			showToast(res.ok ? `Uploaded ${hint} to Creator Cubi v2!` : `Upload returned HTTP ${res.status ?? 400}`);
-		} finally {
-			cubiUploading = false;
+		if (saved.ok && saved.project) {
+			projects = projects.map((p) => (p.id === saved.project.id ? saved.project : p));
 		}
 	}
 
@@ -1054,116 +984,30 @@
 									</tr>
 								{/each}
 							</tbody>
+							<tfoot class="border-t border-[var(--border-panel)] bg-[var(--bg-toolbar)] font-mono text-[11px]">
+								<tr>
+									<td colspan="4" class="px-3.5 py-2 text-[var(--ink-label)]">
+										EXACT HAMILTON BASIS-POINT TOTAL (ZERO ROUNDING DRIFT)
+									</td>
+									<td class="px-3.5 py-2 text-right font-bold text-[var(--accent-ready-ink)]">
+										{splitAllocations.reduce((s, a) => s + a.basisPoints, 0)} bps (100.00%)
+									</td>
+								</tr>
+							</tfoot>
 						</table>
 					</div>
 				</div>
 
 			{:else if activeStation === 'publish'}
-				<div class="mx-auto max-w-5xl space-y-4">
-					<div>
-						<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 5 · Publish to Creator Cubi v2</h1>
-						<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
-							Connect to your Creator Cubi v2 instance via <code>/.well-known/mcp.json</code> + Sentinel Bearer JWT (OS keyring or <code>cubi-bridge</code> session) and upload renditions straight to <code>PUT /api/workspace/renditions</code>.
-						</p>
-					</div>
-
-					<div class="studio-panel p-4 space-y-3">
-						<div class="flex flex-wrap items-end gap-2.5">
-							<label class="min-w-[260px] flex-1">
-								<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Creator Cubi v2 Origin URL</span>
-								<input type="url" bind:value={cubiSiteUrl} placeholder="https://dev.creatorcubi.link" class="studio-input mt-1 font-mono" />
-							</label>
-							<button type="button" disabled={cubiProbing} onclick={probeCubi} class="studio-btn studio-btn-primary">
-								{cubiProbing ? 'Probing…' : 'Probe Creator Cubi v2'}
-							</button>
-						</div>
-
-						{#if !health?.cubiAuth?.configured}
-							<div class="rounded-[6px] border border-[var(--accent-warn-border)] bg-[var(--bg-inspector)] p-3 space-y-2">
-								<div class="text-[11px] font-medium text-[var(--accent-warn-ink)]">
-									Optional: Store Sentinel Bearer Token in OS Keyring (or run <code>cubi-bridge login</code>)
-								</div>
-								<div class="flex gap-2">
-									<input type="password" bind:value={cubiTokenInput} placeholder="Paste Sentinel JWT…" class="studio-input flex-1 font-mono" />
-									<button type="button" onclick={saveCubiToken} class="studio-btn studio-btn-accent">
-										Save to Keyring
-									</button>
-								</div>
-							</div>
-						{/if}
-
-						{#if cubiProbeResult}
-							<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3 text-[11px]">
-								<div class="flex items-center justify-between">
-									<span class="font-semibold {cubiProbeResult.ok ? 'text-[var(--accent-ready-ink)]' : 'text-[var(--accent-danger-ink)]'}">
-										{cubiProbeResult.ok ? `Connected · ${cubiProbeResult.origin}` : `Connection Failed · ${cubiProbeResult.error ?? 'error'}`}
-									</span>
-									<span class="font-mono text-[10px] text-[var(--ink-label)]">
-										Auth: {cubiProbeResult.auth?.source ?? 'none'} · MCP Tools: {cubiProbeResult.mcpTools?.length ?? 0}
-									</span>
-								</div>
-								{#if cubiProbeResult.mcpTools?.length > 0}
-									<div class="mt-2 flex flex-wrap gap-1.5">
-										{#each cubiProbeResult.mcpTools.slice(0, 14) as tool}
-											<span class="studio-pill studio-pill-accent">{tool.name}</span>
-										{/each}
-									</div>
-								{/if}
-							</div>
-						{/if}
-					</div>
-
-					<div class="studio-panel p-4 space-y-3">
-						<div class="flex flex-wrap items-end justify-between gap-3">
-							<div>
-								<div class="studio-panel-title">Verified Local Render Receipts ({receipts.length})</div>
-								<div class="studio-panel-sub">Enter your release Content DID to push <code>.mp4</code>, <code>.m4a</code>, or <code>peaks.json</code> straight to Creator Cubi v2.</div>
-							</div>
-							<input type="text" bind:value={cubiContentDid} placeholder="did:webvh:...:content:..." class="studio-input w-72 font-mono" />
-						</div>
-
-						{#if receipts.length === 0}
-							<div class="rounded-[6px] border border-dashed border-[var(--border-panel)] bg-[var(--bg-inspector)] p-5 text-center text-[11px] text-[var(--ink-label)]">
-								No renders recorded yet. Open <strong>Station 2 (Timeline &amp; Visuals)</strong> and render a proof or timeline master.
-							</div>
-						{:else}
-							<div class="space-y-2.5">
-								{#each receipts as r (r.id)}
-									<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3 text-[11px]">
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<span class="font-mono font-semibold text-[var(--accent-ready-ink)]">{r.kind} · {r.encoder}</span>
-											<span class="font-mono text-[10px] text-[var(--ink-label)]">{r.elapsedSeconds}s render · {r.durationSeconds}s clip</span>
-										</div>
-										<div class="mt-1 truncate font-mono text-[10px] text-[var(--ink-muted)]">{r.outputPath}</div>
-										<div class="mt-1 flex flex-wrap gap-3 font-mono text-[10px] text-[var(--ink-label)]">
-											<span>Color: {r.colorMeta}</span>
-											<span>SHA-256: {r.sha256.slice(0, 16)}…</span>
-										</div>
-										<div class="mt-2.5 flex flex-wrap gap-1.5">
-											<button type="button" disabled={cubiUploading} onclick={() => uploadRendition(r.outputPath, 'video_proxy', r.sha256)} class="studio-btn studio-btn-sm studio-btn-accent">
-												Upload MP4 Proxy
-											</button>
-											{#if r.audioProxyPath}
-												<button type="button" disabled={cubiUploading} onclick={() => uploadRendition(r.audioProxyPath!, 'audio_proxy', r.sha256)} class="studio-btn studio-btn-sm">
-													Upload M4A Audio
-												</button>
-											{/if}
-											{#if r.peaksPath}
-												<button type="button" disabled={cubiUploading} onclick={() => uploadRendition(r.peaksPath!, 'peaks_json', r.sha256)} class="studio-btn studio-btn-sm">
-													Upload peaks.json
-												</button>
-											{/if}
-										</div>
-									</div>
-								{/each}
-							</div>
-						{/if}
-
-						{#if cubiUploadResult}
-							<pre class="overflow-x-auto rounded-[6px] border border-[var(--border-subtle)] bg-black/60 p-3 font-mono text-[10px] text-[var(--ink-muted)]">{JSON.stringify(cubiUploadResult, null, 2)}</pre>
-						{/if}
-					</div>
-				</div>
+				<StationOcmeCloud
+					{activeProject}
+					{receipts}
+					{assets}
+					authStatus={health?.cubiAuth ?? null}
+					onSaveSiteUrl={saveCubiSiteUrl}
+					onToast={showToast}
+					onRefreshAuth={loadAll}
+				/>
 			{/if}
 		</main>
 	</div>

@@ -61,10 +61,10 @@ export const STATIONS: StationMeta[] = [
 	},
 	{
 		id: 'publish',
-		label: 'Publish to Cubi v2',
-		shortLabel: 'Publish',
+		label: 'OCME & Cubi Cloud',
+		shortLabel: 'OCME Cloud',
 		key: 'Alt+5',
-		hint: 'Creator Cubi v2 MCP discovery & rendition upload'
+		hint: 'Native OCME upload, CubiCube MCP & cloud collection manager'
 	}
 ];
 

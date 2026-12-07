@@ -2,9 +2,12 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
+	callCubiMcpTool,
+	fetchCubiCloudSnapshot,
 	probeCreatorCubiSite,
 	resolveCubiBearerToken,
 	saveCubiBearerToken,
+	uploadAndPublishToOcme,
 	uploadRenditionToCreatorCubi
 } from '$lib/server/creator-cubi-client';
 
@@ -40,6 +43,91 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 	}
 
+	if (action === 'cloud_snapshot') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const gatewayUrl = typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined;
+		if (!siteUrl) return json({ ok: false, error: 'site_url_required' }, { status: 400 });
+		try {
+			const result = await fetchCubiCloudSnapshot(siteUrl, gatewayUrl);
+			return json(result);
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
+	if (action === 'upsert_collection') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const slug = String(body.slug ?? '').trim();
+		const title = String(body.title ?? '').trim();
+		const kind = String(body.kind ?? 'video_series');
+		const visibility = String(body.visibility ?? 'draft');
+		const description = typeof body.description === 'string' ? body.description : undefined;
+		if (!siteUrl || !slug || !title) {
+			return json({ ok: false, error: 'siteUrl, slug, and title are required' }, { status: 400 });
+		}
+		const res = await callCubiMcpTool(siteUrl, 'cubi_upsert_collection', {
+			slug,
+			title,
+			kind,
+			visibility,
+			...(description ? { description } : {})
+		});
+		return json(res, { status: res.ok ? 200 : res.status });
+	}
+
+	if (action === 'set_visibility') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const contentDid = String(body.contentDid ?? '').trim();
+		const visibility = String(body.visibility ?? 'public');
+		if (!siteUrl || !contentDid) {
+			return json({ ok: false, error: 'siteUrl and contentDid are required' }, { status: 400 });
+		}
+		const res = await callCubiMcpTool(siteUrl, 'cubi_set_content_visibility', {
+			contentDid,
+			visibility
+		});
+		return json(res, { status: res.ok ? 200 : res.status });
+	}
+
+	if (action === 'ocme_upload_publish') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const localFilePath = String(body.localFilePath ?? '').trim();
+		const title = String(body.title ?? '').trim();
+		if (!siteUrl || !localFilePath || !title) {
+			return json({ ok: false, error: 'siteUrl, localFilePath, and title are required' }, { status: 400 });
+		}
+		const allocations = Array.isArray(body.allocations)
+			? (body.allocations as Array<{
+					creatorEmail: string;
+					creatorName?: string;
+					creatorDid?: string;
+					percentage: number;
+					role: 'primary' | 'collaborator' | 'featured';
+				}>)
+			: [];
+		if (allocations.length === 0) {
+			return json({ ok: false, error: 'at_least_one_split_allocation_required' }, { status: 400 });
+		}
+		try {
+			const res = await uploadAndPublishToOcme({
+				siteUrl,
+				gatewayUrl: typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined,
+				localFilePath,
+				audioProxyPath: typeof body.audioProxyPath === 'string' ? body.audioProxyPath : null,
+				peaksPath: typeof body.peaksPath === 'string' ? body.peaksPath : null,
+				title,
+				description: typeof body.description === 'string' ? body.description : undefined,
+				genre: typeof body.genre === 'string' ? body.genre : 'music_video',
+				keywords: Array.isArray(body.keywords) ? (body.keywords as string[]) : [],
+				allocations,
+				attachRenditions: body.attachRenditions !== false
+			});
+			return json(res, { status: res.ok ? 200 : 400 });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
 	if (action === 'upload_rendition') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const localFilePath = String(body.localFilePath ?? '').trim();
@@ -53,7 +141,6 @@ export const POST: RequestHandler = async ({ request }) => {
 				{ status: 400 }
 			);
 		}
-
 		try {
 			const result = await uploadRenditionToCreatorCubi({
 				siteUrl,

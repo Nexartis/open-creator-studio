@@ -31,7 +31,7 @@ const linuxShellSrc = join(REPO, 'scripts', 'studio-linux-shell.mjs');
 if (existsSync(linuxShellSrc)) {
 	cpSync(linuxShellSrc, join(OUT, 'studio-linux-shell.mjs'));
 }
-for (const dir of ['static/fonts', 'static/assets']) {
+for (const dir of ['static/fonts', 'static/assets', 'static/brand']) {
 	const src = join(REPO, dir);
 	if (existsSync(src)) cpSync(src, join(OUT, dir), { recursive: true });
 }

@@ -8,7 +8,13 @@ import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { checkMediaRootStatus, getStudioStore } from '../src/lib/server/studio-store.ts';
 import { renderSceneProof } from '../src/lib/server/visual-engines.ts';
-import { probeCreatorCubiSite, resolveCubiBearerToken } from '../src/lib/server/creator-cubi-client.ts';
+import {
+	callCubiMcpTool,
+	fetchCubiCloudSnapshot,
+	probeCreatorCubiSite,
+	resolveCubiBearerToken,
+	uploadAndPublishToOcme
+} from '../src/lib/server/creator-cubi-client.ts';
 import {
 	animateStillToMotion,
 	generateOpenAudioLoop,
@@ -198,6 +204,64 @@ server.tool(
 	async ({ siteUrl }) => {
 		const result = await probeCreatorCubiSite(siteUrl);
 		return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_cloud_snapshot',
+	'Fetch connected CubiCube cloud collections, OCME releases, and active Showrunners (uses saved project cubiSiteUrl by default)',
+	{ siteUrl: z.string().url().optional() },
+	async ({ siteUrl }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const snapshot = await fetchCubiCloudSnapshot(target);
+		return { content: [{ type: 'text', text: JSON.stringify(snapshot, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_cloud_upsert_collection',
+	'Create or update a cloud collection (album, video_series, single, mix, playlist) on your connected Creator CubiCube via MCP',
+	{
+		siteUrl: z.string().url().optional(),
+		slug: z.string().min(1),
+		title: z.string().min(1),
+		kind: z.enum(['video_series', 'album', 'single', 'mix', 'playlist']).default('video_series'),
+		visibility: z.enum(['draft', 'public', 'unlisted', 'fans_only']).default('public')
+	},
+	async ({ siteUrl, slug, title, kind, visibility }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const res = await callCubiMcpTool(target, 'cubi_upsert_collection', { slug, title, kind, visibility });
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_ocme_upload_publish',
+	'Upload a local rendered master natively to OCME (direct-to-R2 multipart), mint Content & Split Sheet DIDs, and attach .m4a + peaks.json to your CubiCube',
+	{
+		siteUrl: z.string().url().optional(),
+		localFilePath: z.string().min(1),
+		title: z.string().min(1),
+		creatorEmail: z.string().email(),
+		genre: z.string().default('music_video'),
+		description: z.string().optional(),
+		audioProxyPath: z.string().optional(),
+		peaksPath: z.string().optional()
+	},
+	async ({ siteUrl, localFilePath, title, creatorEmail, genre, description, audioProxyPath, peaksPath }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const res = await uploadAndPublishToOcme({
+			siteUrl: target,
+			localFilePath,
+			title,
+			genre,
+			description,
+			audioProxyPath,
+			peaksPath,
+			allocations: [{ creatorEmail, percentage: 100, role: 'primary' }],
+			attachRenditions: true
+		});
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
 	}
 );
 

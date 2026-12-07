@@ -46,6 +46,12 @@ pnpm run desktop:runtime  # Builds & verifies self-contained StudioRuntime
 pnpm run test:e2e         # Playwright Chromium full UI + open-model + timeline E2E
 ```
 
-## License
+## Credits & License
 
-Licensed under the [MIT License](./LICENSE). Bundled fonts in `static/fonts/` are licensed under the SIL Open Font License (OFL).
+**Open Creator Studio** is licensed under the [MIT License](./LICENSE).
+
+- **Initial Codebase Production:** DJ Squircle & Tony Rose
+- **Organizations:** The AI Music Studios, LLC & Nexartis, LLC
+- **Typography:** Bundled fonts in `static/fonts/` are licensed under the SIL Open Font License (OFL).
+
+See [NOTICE](./NOTICE) for full attribution details.

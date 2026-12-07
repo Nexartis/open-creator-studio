@@ -42,11 +42,11 @@
 >
 	<!-- Left: Brand mark + project metadata -->
 	<div class="flex min-w-0 shrink-0 items-center gap-2">
-		<div
-			class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] font-mono text-[10px] font-bold text-[var(--accent-primary-ink)]"
-		>
-			OC
-		</div>
+		<img
+			src="/brand/open-creator-mark.svg"
+			alt="Open Creator Studio"
+			class="h-6 w-6 shrink-0 rounded-[5px]"
+		/>
 		<div class="flex min-w-0 items-baseline gap-2 whitespace-nowrap">
 			<span class="text-[12px] font-bold tracking-[-0.02em] text-[var(--ink-bright)]">
 				Open Creator Studio

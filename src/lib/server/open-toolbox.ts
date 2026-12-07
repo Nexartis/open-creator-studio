@@ -417,7 +417,7 @@ export async function generateOpenImage(options: {
 	} else {
 		// Deterministic studio keyframe artwork (1280x720 PNG) matching scene palette
 		const pal = scene?.paletteAnchors ?? ['#09090B', '#1C1917', '#468BE8', '#22C55E'];
-		const safeTitle = options.prompt.replace(/[<>&"']/g, '').slice(0, 68) || scene?.title || 'Open Creator Studio';
+		const safeTitle = options.prompt.replace(/[<>&"']/g, '').slice(0, 42) || scene?.title || 'Open Creator Studio';
 		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
   <defs>
     <radialGradient id="g1" cx="38%" cy="42%" r="72%">

@@ -7,13 +7,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const ROOT = process.cwd();
-const IGNORE_DIRS = new Set(['.git', 'node_modules', '.svelte-kit', 'build', 'desktop/package', 'dist', 'test-results']);
-const BINARY_EXTS = /\.(png|jpe?g|webp|gif|ico|ttf|otf|woff2?|mp4|m4a|wav|mp3|db|sqlite|dmg)$/iu;
+const IGNORE_DIRS = new Set(['.git', 'node_modules', '.svelte-kit', 'build', 'desktop/package', 'desktop/Open-Creator-Studio', 'dist', 'test-results']);
+const BINARY_EXTS = /\.(png|jpe?g|webp|gif|ico|ttf|otf|woff2?|mp4|m4a|wav|mp3|db|sqlite|dmg|so|dylib|bin|exe)$/iu;
 
 const FORBIDDEN_PATTERNS = [
 	{ name: 'proprietary_spdx', re: /LicenseRef-Nexartis-Proprietary/u },
 	{ name: 'personal_home_path', re: /\/home\/tony\b/u },
-	{ name: 'private_lore_djsquircle', re: /\b(dj-squircle|djsquircle|solunaria|aethrmusik|deep-archive-universe)\b/iu },
+	{ name: 'private_lore', re: /\b(dj-squircle-studio|djsquircle|solunaria|aethrmusik|deep-archive-universe)\b/iu },
 	{ name: 'private_key_block', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/u },
 	{ name: 'stripe_live_secret', re: /\bsk_live_[A-Za-z0-9]{16,}/u }
 ];

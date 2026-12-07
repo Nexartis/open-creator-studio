@@ -1,9 +1,10 @@
 {
 	"name": "@open-creator-studio/media-generation",
 	"version": "0.1.0",
+	"license": "MIT",
 	"private": true,
 	"type": "module",
-	"description": "Provider-neutral AI video and audio generation layer (absorbed ClipSmith catalog, router, cast locks, first/last-frame pairs, spend ceiling, idempotency, adapters, and App 2 audio/DSP ports).",
+	"description": "Provider-neutral AI video and audio generation layer (model catalog, router, cast locks, first/last-frame pairs, spend ceiling, idempotency, adapters, and audio/DSP ports).",
 	"exports": {
 		".": "./src/index.ts"
 	}

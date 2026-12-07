@@ -1,9 +1,10 @@
 {
 	"name": "@open-creator-studio/media-timeline",
 	"version": "0.1.0",
+	"license": "MIT",
 	"private": true,
 	"type": "module",
-	"description": "Dual-clock media timeline engine supporting Sequential Cue-Clock (App 1) and Master-Audio Beat-Grid (App 2).",
+	"description": "Dual-clock media timeline engine supporting Sequential Cue-Clock and Master-Audio Beat-Grid modes.",
 	"exports": {
 		".": "./src/index.ts"
 	}

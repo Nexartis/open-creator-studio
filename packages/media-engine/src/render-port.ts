@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Shared render-core and broadcast QC contracts uniting App 1 (AIMVS Media Studio)
-// and App 2 (DJ Set & Video Production Studio) behind one deterministic engine seam.
+// Shared render-core and broadcast QC contracts uniting video and audio
+// mastering workflows behind one deterministic engine seam.
 
 import type { LoudnessComplianceResult, LoudnessProfile } from './loudness.ts';
 

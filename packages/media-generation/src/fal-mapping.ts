@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Per-model fal input key mapper (absorbed from ClipSmith).
+// Per-model fal input key mapper.
 
 import { getClipModel } from './catalog.ts';
 

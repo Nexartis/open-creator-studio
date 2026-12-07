@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Injectable provider adapters (fal, Comfy Cloud X-API-Key, Seedance) and
-// spend-ceiling submission chokepoint (absorbed from ClipSmith).
+// spend-ceiling submission chokepoint.
 
 import { getClipModel } from './catalog.ts';
 import { buildProviderInput, type FalJobFields } from './fal-mapping.ts';

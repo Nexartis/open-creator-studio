@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Typed audio & DSP worker ports bridging App 2 (DJ Set & Video Production Studio)
+// Typed audio & DSP worker ports bridging Open Creator Studio
 // to local MIR analysis, mastering chains, and audio synthesis plugins.
 
 export interface AudioMirResult {

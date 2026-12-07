@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Typed MCP tool result and refusal envelope builders shared by aimvs-media-studio
-// and dj-video-studio MCP servers.
+// Typed MCP tool result and refusal envelope builders for Open Creator Studio
+// desktop and studio MCP servers.
 
 export type McpEnvelope<T = unknown> =
 	| { ok: true; data: T; meta?: Record<string, unknown> }

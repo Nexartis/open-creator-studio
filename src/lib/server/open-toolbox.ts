@@ -462,7 +462,7 @@ export async function generateOpenImage(options: {
 }
 
 /**
- * Editorial Still-to-Motion (Ken Burns camera move) inspired by AIMVS Media Studio:
+ * Editorial Still-to-Motion (Ken Burns camera move):
  * turns any local PNG/JPG/WebP into a smooth BT.709 1280x720 MP4 clip using local FFmpeg.
  */
 export async function animateStillToMotion(options: {

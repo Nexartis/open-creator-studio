@@ -1,21 +1,27 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import type { CreatorProject, LocalAssetRecord, RenderReceipt } from '$lib/studio/types';
+	import type { CreatorProject, LocalAssetRecord, RenderReceipt, SplitCollaborator } from '$lib/studio/types';
 
 	let {
 		activeProject,
 		receipts,
 		assets,
+		splitDrafts = [],
+		splitAllocations = [],
 		authStatus,
 		onSaveSiteUrl,
+		onGoToSplits,
 		onToast,
 		onRefreshAuth
 	}: {
 		activeProject: CreatorProject | null;
 		receipts: RenderReceipt[];
 		assets: LocalAssetRecord[];
+		splitDrafts?: SplitCollaborator[];
+		splitAllocations?: Array<{ id: string; basisPoints: number; percentage: number }>;
 		authStatus: { configured?: boolean; source?: string; email?: string; sessionHint?: string } | null;
 		onSaveSiteUrl: (url: string) => Promise<void>;
+		onGoToSplits?: () => void;
 		onToast: (msg: string) => void;
 		onRefreshAuth: () => Promise<void>;
 	} = $props();
@@ -43,7 +49,21 @@
 	let creatorEmail = $state('');
 	let attachRenditions = $state(true);
 	let uploadingOcme = $state(false);
+	let resendingInvites = $state(false);
 	let ocmeUploadResult = $state<Record<string, any> | null>(null);
+
+	let activeSplitSummary = $derived.by(() => {
+		const validEmailRows = splitDrafts.filter((r) => r.email && r.email.includes('@'));
+		const inviteRows = validEmailRows.filter(
+			(r) => !r.registered && r.email?.toLowerCase() !== (creatorEmail || authStatus?.email || '').toLowerCase()
+		);
+		return {
+			totalRows: splitDrafts.length,
+			validEmailRows: validEmailRows.length,
+			inviteCount: inviteRows.length,
+			inviteEmails: inviteRows.map((r) => r.email!)
+		};
+	});
 
 	// Cloud Collection Creator
 	let newColTitle = $state('');
@@ -120,8 +140,38 @@
 			onToast('Render a BT.709 proof or timeline master first.');
 			return;
 		}
-		if (!creatorEmail.trim() || !creatorEmail.includes('@')) {
-			onToast('Enter your OCME creator email for the 100% split sheet.');
+		const fallbackEmail = creatorEmail.trim().toLowerCase();
+		const splitRowsWithEmail = splitDrafts
+			.map((row, idx) => {
+				const alloc = splitAllocations.find((a) => a.id === row.id);
+				const email = (row.email || (idx === 0 ? fallbackEmail : '')).trim().toLowerCase();
+				return {
+					creatorEmail: email,
+					creatorName: row.label?.trim() || email.split('@')[0],
+					...(row.did?.trim() ? { creatorDid: row.did.trim() } : {}),
+					percentage: alloc?.percentage ?? 0,
+					role: (row.ocmeRole ?? (idx === 0 ? 'primary' : 'collaborator')) as 'primary' | 'collaborator' | 'featured'
+				};
+			})
+			.filter((r) => r.creatorEmail.includes('@') && r.percentage > 0);
+
+		const allocations =
+			splitRowsWithEmail.length > 0 &&
+			Math.abs(splitRowsWithEmail.reduce((acc, r) => acc + r.percentage, 0) - 100) < 0.05
+				? splitRowsWithEmail
+				: fallbackEmail.includes('@')
+					? [
+							{
+								creatorEmail: fallbackEmail,
+								creatorName: activeProject?.splits[0]?.label || fallbackEmail.split('@')[0],
+								percentage: 100,
+								role: 'primary' as const
+							}
+						]
+					: [];
+
+		if (allocations.length === 0) {
+			onToast('Enter collaborator email(s) in Station 4 (Splits) or your OCME creator email below.');
 			return;
 		}
 		uploadingOcme = true;
@@ -144,26 +194,45 @@
 						.map((k) => k.trim())
 						.filter(Boolean),
 					attachRenditions,
-					allocations: [
-						{
-							creatorEmail: creatorEmail.trim().toLowerCase(),
-							creatorName: activeProject?.splits[0]?.label || creatorEmail.split('@')[0],
-							percentage: 100,
-							role: 'primary'
-						}
-					]
+					allocations
 				})
 			}).then((r) => r.json());
 			ocmeUploadResult = res;
 			if (res.ok) {
 				manualContentDid = res.contentDid ?? '';
-				onToast(`Uploaded & minted OCME Content DID: ${res.contentDid}`);
+				const inviteMsg =
+					res.invitationsSent > 0
+						? ` · ${res.invitationsSent} new creator invite email(s) sent!`
+						: '';
+				onToast(`Uploaded & minted OCME Content DID: ${res.contentDid}${inviteMsg}`);
 				await connectAndSyncCloud();
 			} else {
 				onToast(`OCME upload failed: ${res.error ?? 'unknown error'}`);
 			}
 		} finally {
 			uploadingOcme = false;
+		}
+	}
+
+	async function resendPendingInvites(contentDid: string) {
+		resendingInvites = true;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'resend_collab_invites',
+					siteUrl: cubiSiteUrl.trim(),
+					contentDid
+				})
+			}).then((r) => r.json());
+			onToast(
+				res.ok
+					? `Resent ${res.invitationsSent ?? 0} collaborator onboarding email(s)!`
+					: `Resend failed: ${res.error ?? 'unknown error'}`
+			);
+		} finally {
+			resendingInvites = false;
 		}
 	}
 
@@ -415,6 +484,24 @@
 					<textarea bind:value={uploadDescription} rows="2" placeholder="Optional liner notes or broadcast summary…" class="studio-input mt-1 resize-none"></textarea>
 				</label>
 
+				<!-- Active Split Sheet & New Creator Onboarding Summary -->
+				<div class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-3 py-2 text-[11px]">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span class="font-semibold text-[var(--ink-bright)]">Split Sheet:</span>
+						<span class="studio-pill studio-pill-ready">{activeSplitSummary.totalRows} Creator{activeSplitSummary.totalRows === 1 ? '' : 's'} (10,000 bps)</span>
+						{#if activeSplitSummary.inviteCount > 0}
+							<span class="studio-pill studio-pill-warn">
+								{activeSplitSummary.inviteCount} Onboarding Invite Email{activeSplitSummary.inviteCount === 1 ? '' : 's'}
+							</span>
+						{/if}
+					</div>
+					{#if onGoToSplits}
+						<button type="button" onclick={onGoToSplits} class="studio-btn studio-btn-sm">
+							Edit Splits &amp; Invites
+						</button>
+					{/if}
+				</div>
+
 				<label class="flex items-center gap-2 text-[11px] text-[var(--ink-main)] cursor-pointer">
 					<input type="checkbox" bind:checked={attachRenditions} />
 					<span>Auto-upload companion <code>.m4a</code> audio proxy &amp; <code>peaks.json</code> to my CubiCube</span>
@@ -426,11 +513,27 @@
 					onclick={runNativeOcmeUpload}
 					class="studio-btn studio-btn-primary w-full"
 				>
-					{uploadingOcme ? 'Uploading to OCME & Minting DID…' : 'Upload Directly to OCME & Publish'}
+					{uploadingOcme
+						? 'Uploading to OCME & Minting DID…'
+						: activeSplitSummary.inviteCount > 0
+							? `Upload to OCME & Send ${activeSplitSummary.inviteCount} Collaborator Invite(s)`
+							: 'Upload Directly to OCME & Publish'}
 				</button>
 
 				{#if ocmeUploadResult}
-					<pre class="overflow-x-auto rounded-[5px] border border-[var(--border-subtle)] bg-black/60 p-2.5 font-mono text-[10px] text-[var(--accent-ready-ink)]">{JSON.stringify(ocmeUploadResult, null, 2)}</pre>
+					<div class="space-y-2">
+						<pre class="overflow-x-auto rounded-[5px] border border-[var(--border-subtle)] bg-black/60 p-2.5 font-mono text-[10px] text-[var(--accent-ready-ink)]">{JSON.stringify(ocmeUploadResult, null, 2)}</pre>
+						{#if ocmeUploadResult.contentDid && ocmeUploadResult.pendingInvites > 0}
+							<button
+								type="button"
+								disabled={resendingInvites}
+								onclick={() => resendPendingInvites(ocmeUploadResult!.contentDid)}
+								class="studio-btn studio-btn-sm studio-btn-accent w-full"
+							>
+								{resendingInvites ? 'Resending Onboarding Emails…' : `Resend ${ocmeUploadResult.pendingInvites} Pending Collaborator Invite(s)`}
+							</button>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		</div>

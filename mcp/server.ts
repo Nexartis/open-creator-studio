@@ -12,7 +12,9 @@ import {
 	callCubiMcpTool,
 	fetchCubiCloudSnapshot,
 	probeCreatorCubiSite,
+	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
+	searchOcmeCreators,
 	uploadAndPublishToOcme
 } from '../src/lib/server/creator-cubi-client.ts';
 import {
@@ -261,6 +263,36 @@ server.tool(
 			allocations: [{ creatorEmail, percentage: 100, role: 'primary' }],
 			attachRenditions: true
 		});
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_search_creators',
+	'Search registered OCME creators by name or email for verified split-sheet collaborators',
+	{
+		query: z.string().min(2),
+		siteUrl: z.string().url().optional(),
+		limit: z.number().int().min(1).max(20).default(8)
+	},
+	async ({ query, siteUrl, limit }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const res = await searchOcmeCreators(target, query, limit);
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_resend_collab_invites',
+	'Resend OCME collaborator onboarding invitation emails for any split-sheet members still awaiting claim',
+	{
+		contentDid: z.string().min(1),
+		siteUrl: z.string().url().optional(),
+		emails: z.array(z.string().email()).optional()
+	},
+	async ({ contentDid, siteUrl, emails }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const res = await resendOcmeCollabInvites({ siteUrl: target, contentDid, emails });
 		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
 	}
 );

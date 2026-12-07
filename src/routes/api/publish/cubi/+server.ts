@@ -5,8 +5,10 @@ import {
 	callCubiMcpTool,
 	fetchCubiCloudSnapshot,
 	probeCreatorCubiSite,
+	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
 	saveCubiBearerToken,
+	searchOcmeCreators,
 	uploadAndPublishToOcme,
 	uploadRenditionToCreatorCubi
 } from '$lib/server/creator-cubi-client';
@@ -29,6 +31,23 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	if (action === 'save_token') {
 		const res = saveCubiBearerToken(String(body.token ?? ''));
+		return json(res, { status: res.ok ? 200 : 400 });
+	}
+
+	if (action === 'search_creators') {
+		const siteUrl = String(body.siteUrl ?? 'https://dev.creatorcubi.link').trim();
+		const query = String(body.query ?? '').trim();
+		const limit = Number(body.limit ?? 8);
+		const res = await searchOcmeCreators(siteUrl, query, limit);
+		return json(res, { status: res.ok ? 200 : 400 });
+	}
+
+	if (action === 'resend_collab_invites') {
+		const siteUrl = String(body.siteUrl ?? 'https://dev.creatorcubi.link').trim();
+		const contentDid = String(body.contentDid ?? '').trim();
+		const emails = Array.isArray(body.emails) ? (body.emails as string[]) : undefined;
+		if (!contentDid) return json({ ok: false, error: 'contentDid_required' }, { status: 400 });
+		const res = await resendOcmeCollabInvites({ siteUrl, contentDid, emails });
 		return json(res, { status: res.ok ? 200 : 400 });
 	}
 

@@ -6,6 +6,7 @@
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
 	import AssetTakeBin from '$lib/components/AssetTakeBin.svelte';
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
+	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
 	import {
 		STATIONS,
@@ -426,13 +427,9 @@
 		}
 	}
 
-	function addCollaborator() {
-		const idx = splitDrafts.length + 1;
-		splitDrafts = [
-			...splitDrafts,
-			{ id: `collab-${idx}`, label: `Collaborator ${idx}`, role: 'Contributor', weight: 10 }
-		];
-		void recalculateSplits(splitDrafts);
+	function handleUpdateSplitDrafts(next: SplitCollaborator[]) {
+		splitDrafts = next;
+		void recalculateSplits(next);
 	}
 
 	async function saveSplitsToProject() {
@@ -927,84 +924,29 @@
 				</div>
 
 			{:else if activeStation === 'splits' && activeProject}
-				<div class="mx-auto max-w-5xl space-y-4">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<div>
-							<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 4 · Exact 10,000-bps Split Sheet</h1>
-							<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
-								Hamilton largest-remainder integer allocator (<code>@open-creator-studio/platform-ports</code>) guaranteeing exact <code>10,000 bps</code> for Stripe payouts &amp; Showrunner settlement.
-							</p>
-						</div>
-						<div class="flex gap-2">
-							<button type="button" onclick={addCollaborator} class="studio-btn">
-								+ Add Collaborator
-							</button>
-							<button type="button" onclick={saveSplitsToProject} class="studio-btn studio-btn-primary">
-								Save Split Sheet
-							</button>
-						</div>
-					</div>
-
-					{#if splitError}
-						<div class="rounded-[6px] border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] p-3 text-[11px] text-[var(--accent-danger-ink)]">
-							{splitError}
-						</div>
-					{/if}
-
-					<div class="studio-panel overflow-x-auto">
-						<table class="w-full text-left text-[11px]">
-							<thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-toolbar)] text-[10px] text-[var(--ink-label)] uppercase">
-								<tr>
-									<th class="px-3.5 py-2">Collaborator</th>
-									<th class="px-3.5 py-2">Role</th>
-									<th class="px-3.5 py-2">WebVH / OCME DID (optional)</th>
-									<th class="px-3.5 py-2">Weight</th>
-									<th class="px-3.5 py-2 text-right">Exact Allocation</th>
-								</tr>
-							</thead>
-							<tbody class="divide-y divide-[var(--border-subtle)]">
-								{#each splitDrafts as row (row.id)}
-									{@const alloc = splitAllocations.find((a) => a.id === row.id)}
-									<tr>
-										<td class="px-3.5 py-2">
-											<input type="text" bind:value={row.label} oninput={() => recalculateSplits(splitDrafts)} class="studio-input" />
-										</td>
-										<td class="px-3.5 py-2">
-											<input type="text" bind:value={row.role} class="studio-input" />
-										</td>
-										<td class="px-3.5 py-2">
-											<input type="text" bind:value={row.did} placeholder="did:webvh:..." class="studio-input font-mono" />
-										</td>
-										<td class="w-24 px-3.5 py-2">
-											<input type="number" min="1" bind:value={row.weight} oninput={() => recalculateSplits(splitDrafts)} class="studio-input font-mono" />
-										</td>
-										<td class="px-3.5 py-2 text-right font-mono text-[var(--accent-ready-ink)]">
-											{alloc ? `${alloc.basisPoints} bps (${alloc.percentage.toFixed(2)}%)` : '—'}
-										</td>
-									</tr>
-								{/each}
-							</tbody>
-							<tfoot class="border-t border-[var(--border-panel)] bg-[var(--bg-toolbar)] font-mono text-[11px]">
-								<tr>
-									<td colspan="4" class="px-3.5 py-2 text-[var(--ink-label)]">
-										EXACT HAMILTON BASIS-POINT TOTAL (ZERO ROUNDING DRIFT)
-									</td>
-									<td class="px-3.5 py-2 text-right font-bold text-[var(--accent-ready-ink)]">
-										{splitAllocations.reduce((s, a) => s + a.basisPoints, 0)} bps (100.00%)
-									</td>
-								</tr>
-							</tfoot>
-						</table>
-					</div>
-				</div>
+				<StationSplitSheet
+					{activeProject}
+					{splitDrafts}
+					{splitAllocations}
+					{splitError}
+					ownerEmail={health?.cubiAuth?.email ?? ''}
+					cubiSiteUrl={activeProject.cubiSiteUrl || 'https://dev.creatorcubi.link'}
+					onUpdateDrafts={handleUpdateSplitDrafts}
+					onSaveSplits={saveSplitsToProject}
+					onGoToPublish={() => (activeStation = 'publish')}
+					onToast={showToast}
+				/>
 
 			{:else if activeStation === 'publish'}
 				<StationOcmeCloud
 					{activeProject}
 					{receipts}
 					{assets}
+					{splitDrafts}
+					{splitAllocations}
 					authStatus={health?.cubiAuth ?? null}
 					onSaveSiteUrl={saveCubiSiteUrl}
+					onGoToSplits={() => (activeStation = 'splits')}
 					onToast={showToast}
 					onRefreshAuth={loadAll}
 				/>

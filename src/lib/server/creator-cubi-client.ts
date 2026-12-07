@@ -296,6 +296,110 @@ export async function probeCreatorCubiSite(rawUrl: string): Promise<{
 	}
 }
 
+export interface OcmeCreatorSearchHit {
+	name: string;
+	email: string;
+	did: string;
+}
+
+export async function searchOcmeCreators(
+	siteUrl: string,
+	query: string,
+	limit = 8,
+	explicitGateway?: string
+): Promise<{ ok: boolean; gatewayUrl: string; creators: OcmeCreatorSearchHit[]; error?: string }> {
+	const gatewayUrl = resolveOcmeGatewayUrl(siteUrl, explicitGateway);
+	const { token } = resolveCubiBearerToken(siteUrl);
+	if (!token) return { ok: false, gatewayUrl, creators: [], error: 'missing_cubi_bearer_token' };
+	const q = query.trim();
+	if (!q) return { ok: true, gatewayUrl, creators: [] };
+
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), 8000);
+	try {
+		const url = `${gatewayUrl}/api/creators/search?q=${encodeURIComponent(q)}&limit=${Math.min(20, Math.max(1, limit))}`;
+		const res = await fetch(url, {
+			headers: { authorization: `Bearer ${token}` },
+			signal: ctrl.signal
+		});
+		const body = (await res.json().catch(() => ({}))) as {
+			success?: boolean;
+			data?: OcmeCreatorSearchHit[];
+			error?: string;
+		};
+		if (!res.ok || !body.success) {
+			return { ok: false, gatewayUrl, creators: [], error: body.error || `gateway_http_${res.status}` };
+		}
+		return { ok: true, gatewayUrl, creators: Array.isArray(body.data) ? body.data : [] };
+	} catch (err) {
+		return {
+			ok: false,
+			gatewayUrl,
+			creators: [],
+			error: err instanceof Error ? err.message : String(err)
+		};
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+export async function resendOcmeCollabInvites(options: {
+	siteUrl: string;
+	contentDid: string;
+	emails?: string[];
+	gatewayUrl?: string;
+}): Promise<{
+	ok: boolean;
+	invitationsSent?: number;
+	pendingInvites?: number;
+	pendingCollaboratorEmails?: string[];
+	invitationWarning?: string;
+	error?: string;
+}> {
+	const gatewayUrl = resolveOcmeGatewayUrl(options.siteUrl, options.gatewayUrl);
+	const { token } = resolveCubiBearerToken(options.siteUrl);
+	if (!token) return { ok: false, error: 'missing_cubi_bearer_token' };
+
+	const res = await fetch(
+		`${gatewayUrl}/api/content/${encodeURIComponent(options.contentDid.trim())}/resend-collab-invites`,
+		{
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify(options.emails?.length ? { emails: options.emails } : {})
+		}
+	);
+	const body = (await res.json().catch(() => ({}))) as {
+		success?: boolean;
+		data?: {
+			invitationsSent?: number;
+			pendingInvites?: number;
+			pendingCollaboratorEmails?: string[];
+			invitationWarning?: string;
+		};
+		error?: string;
+	};
+	if (!res.ok || !body.success) {
+		return {
+			ok: false,
+			invitationsSent: body.data?.invitationsSent,
+			pendingInvites: body.data?.pendingInvites,
+			pendingCollaboratorEmails: body.data?.pendingCollaboratorEmails,
+			invitationWarning: body.data?.invitationWarning,
+			error: body.error || `resend_http_${res.status}`
+		};
+	}
+	return {
+		ok: true,
+		invitationsSent: body.data?.invitationsSent ?? 0,
+		pendingInvites: body.data?.pendingInvites ?? 0,
+		pendingCollaboratorEmails: body.data?.pendingCollaboratorEmails ?? [],
+		invitationWarning: body.data?.invitationWarning
+	};
+}
+
 export async function fetchOcmeShowrunners(
 	siteUrl: string,
 	explicitGateway?: string
@@ -520,6 +624,10 @@ export async function uploadAndPublishToOcme(options: {
 	mediaDid?: string;
 	splitSheetDid?: string;
 	fileHash?: string;
+	pendingInvites?: number;
+	invitationsSent?: number;
+	pendingCollaboratorEmails?: string[];
+	invitationWarning?: string;
 	renditionsAttached?: string[];
 	error?: string;
 }> {
@@ -674,7 +782,15 @@ export async function uploadAndPublishToOcme(options: {
 		})
 	});
 	const pubBody = (await pubRes.json().catch(() => ({}))) as {
-		data?: { contentDid?: string; mediaDid?: string; splitSheetDid?: string };
+		data?: {
+			contentDid?: string;
+			mediaDid?: string;
+			splitSheetDid?: string;
+			pendingInvites?: number;
+			invitationsSent?: number;
+			pendingCollaboratorEmails?: string[];
+			invitationWarning?: string;
+		};
 		error?: string;
 	};
 	if (!pubRes.ok || !pubBody.data?.contentDid) {
@@ -714,6 +830,10 @@ export async function uploadAndPublishToOcme(options: {
 		mediaDid: pubBody.data.mediaDid,
 		splitSheetDid: pubBody.data.splitSheetDid,
 		fileHash,
+		pendingInvites: pubBody.data.pendingInvites ?? 0,
+		invitationsSent: pubBody.data.invitationsSent ?? 0,
+		pendingCollaboratorEmails: pubBody.data.pendingCollaboratorEmails ?? [],
+		invitationWarning: pubBody.data.invitationWarning,
 		renditionsAttached
 	};
 }

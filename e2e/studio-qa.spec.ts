@@ -46,8 +46,19 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByText('Station 3 · Audio, Loudness & Waveform Peaks')).toBeVisible();
 
 		await page.getByTestId('station-tab-splits').click();
-		await expect(page.getByText('Station 4 · Exact 10,000-bps Split Sheet')).toBeVisible();
-		await expect(page.getByText('7000 bps (70.00%)')).toBeVisible();
+		await expect(page.getByText('Station 4 · Split Sheet & Collaborator Onboarding')).toBeVisible();
+		await expect(page.getByText('7,000 bps (70.00%)')).toBeVisible();
+
+		// Invite a new collaborator by email & verify exact 10,000 bps + onboarding email preview
+		await page.getByTestId('collab-search-input').fill('newartist@openstudio.io');
+		await page.getByTestId('collab-invite-name').fill('New Artist');
+		await expect(page.getByTestId('invite-new-creator-btn')).toBeVisible();
+		await page.getByTestId('invite-new-creator-btn').click();
+		await expect(page.getByText('Invite Email on Publish').first()).toBeVisible();
+		await expect(page.getByText('10,000 bps (100.00%)')).toBeVisible();
+		await page.getByRole('button', { name: /Preview Invite Email/i }).click();
+		await expect(page.getByTestId('invite-email-preview')).toBeVisible();
+		await expect(page.getByText(/Claim Your Share & Join OCME/i)).toBeVisible();
 
 		await page.getByTestId('station-tab-publish').click();
 		await expect(page.getByText('Station 5 · OCME Upload & CubiCube Cloud Collection')).toBeVisible();

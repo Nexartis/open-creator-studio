@@ -108,11 +108,16 @@ export const PALETTE_PRESETS: PalettePreset[] = [
 	}
 ];
 
+export type OcmeSplitRole = 'primary' | 'collaborator' | 'featured';
+
 export interface SplitCollaborator {
 	id: string;
 	label: string;
+	email?: string;
 	role: string;
+	ocmeRole?: OcmeSplitRole;
 	did?: string;
+	registered?: boolean;
 	weight: number;
 }
 

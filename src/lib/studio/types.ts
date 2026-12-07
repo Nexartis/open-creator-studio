@@ -1,4 +1,73 @@
 // SPDX-License-Identifier: MIT
+export type StudioSkinId = 'studio-obsidian' | 'warm-analog';
+
+export interface StudioSkinOption {
+	id: StudioSkinId;
+	name: string;
+	tagline: string;
+}
+
+export const STUDIO_SKINS: StudioSkinOption[] = [
+	{
+		id: 'studio-obsidian',
+		name: 'Studio Obsidian',
+		tagline: 'Monolithic NLE obsidian surface ladder with cobalt signal accents'
+	},
+	{
+		id: 'warm-analog',
+		name: 'Warm Analog',
+		tagline: 'Warm basalt tonal studio palette with muted gold accents'
+	}
+];
+
+export type StationId = 'lab' | 'editor' | 'audio' | 'splits' | 'publish';
+
+export interface StationMeta {
+	id: StationId;
+	label: string;
+	shortLabel: string;
+	key: string;
+	hint: string;
+}
+
+export const STATIONS: StationMeta[] = [
+	{
+		id: 'lab',
+		label: 'Open Model Lab',
+		shortLabel: 'Model Lab',
+		key: 'Alt+1',
+		hint: 'Local open-source AI models, still-to-motion, & take bin'
+	},
+	{
+		id: 'editor',
+		label: 'Timeline & Visuals',
+		shortLabel: 'Timeline',
+		key: 'Alt+2',
+		hint: 'Beat-grid visualizer, multitrack timeline & BT.709 render'
+	},
+	{
+		id: 'audio',
+		label: 'Audio & Loudness',
+		shortLabel: 'Audio',
+		key: 'Alt+3',
+		hint: 'EBU R128 loudness, AAC proxy & peaks.json waveform'
+	},
+	{
+		id: 'splits',
+		label: 'Splits & Rights',
+		shortLabel: 'Splits',
+		key: 'Alt+4',
+		hint: 'Exact 10,000-bps Hamilton split-sheet allocator'
+	},
+	{
+		id: 'publish',
+		label: 'Publish to Cubi v2',
+		shortLabel: 'Publish',
+		key: 'Alt+5',
+		hint: 'Creator Cubi v2 MCP discovery & rendition upload'
+	}
+];
+
 export interface PalettePreset {
 	id: string;
 	name: string;
@@ -81,11 +150,65 @@ export interface CreatorProject {
 	updatedAt: string;
 }
 
+export type LocalAssetKind = 'video' | 'image' | 'audio' | 'voice';
+
+export interface LocalAssetRecord {
+	id: string;
+	projectId: string;
+	sceneId: string | null;
+	engine: string;
+	kind: LocalAssetKind;
+	prompt: string;
+	outputPath: string;
+	sha256: string;
+	durationSeconds: number;
+	elapsedSeconds: number;
+	hearted: boolean;
+	meta: Record<string, unknown>;
+	createdAt: string;
+}
+
+export interface TimelineVideoClip {
+	id: string;
+	label: string;
+	sourcePath: string;
+	kind: 'video' | 'image';
+	startSeconds: number;
+	durationSeconds: number;
+	transitionIn: 'cut' | 'fade';
+	caption: string;
+}
+
+export interface TimelineAudioClip {
+	id: string;
+	bus: 'music' | 'voice' | 'sfx';
+	label: string;
+	sourcePath: string;
+	startSeconds: number;
+	durationSeconds: number;
+	gainDb: number;
+	muted: boolean;
+}
+
+export interface StudioTimeline {
+	id: string;
+	projectId: string;
+	bpm: number;
+	fps: number;
+	width: number;
+	height: number;
+	targetLufs: number;
+	videoClips: TimelineVideoClip[];
+	audioClips: TimelineAudioClip[];
+	lastMasterPath: string | null;
+	updatedAt: string;
+}
+
 export interface RenderReceipt {
 	id: string;
 	projectId: string;
 	sceneId: string | null;
-	kind: 'video-proof' | 'audio-proxy' | 'peaks-json';
+	kind: 'video-proof' | 'timeline-master' | 'audio-proxy' | 'peaks-json';
 	status: 'completed' | 'failed';
 	outputPath: string;
 	audioProxyPath: string | null;
@@ -96,4 +219,26 @@ export interface RenderReceipt {
 	colorMeta: string;
 	elapsedSeconds: number;
 	createdAt: string;
+}
+
+export interface OpenToolCapability {
+	id: string;
+	name: string;
+	category: 'video' | 'image' | 'audio' | 'voice' | 'llm' | 'enhance';
+	license: string;
+	ready: boolean;
+	binaryReady: boolean;
+	modelsReady: boolean;
+	backend: string;
+	notes: string;
+	installHint: string;
+}
+
+export interface OpenToolboxStatus {
+	toolboxRoot: string;
+	modelsRoot: string;
+	readyCount: number;
+	totalCount: number;
+	capabilities: OpenToolCapability[];
+	checkedAt: string;
 }

@@ -8,6 +8,8 @@ import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-s
 import { createIsolatedStudioStore } from '../../src/lib/server/studio-store';
 import { buildWaveformPeaks, compileSceneAss } from '../../src/lib/server/visual-engines';
 import { normalizeCubiOrigin } from '../../src/lib/server/creator-cubi-client';
+import { probeOpenToolbox } from '../../src/lib/server/open-toolbox';
+import { appendBoundedTail, defaultFfmpegMemoryCap } from '../../src/lib/server/process-guard';
 
 describe('Open Creator Studio core', () => {
 	it('seeds Creator v2 Launch Session (4 scenes) and enforces 409 optimistic revision fencing', () => {
@@ -30,9 +32,31 @@ describe('Open Creator Studio core', () => {
 			});
 			expect(conflict.ok).toBe(false);
 			if (!conflict.ok) expect(conflict.status).toBe(409);
+
+			// Timeline persistence
+			const tl = store.getTimeline(project.id);
+			expect(tl.projectId).toBe(project.id);
+			expect(tl.videoClips).toEqual([]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	it('probes local open-source media & AI tools cleanly', async () => {
+		const status = await probeOpenToolbox();
+		expect(status.totalCount).toBeGreaterThanOrEqual(8);
+		expect(status.readyCount).toBeGreaterThanOrEqual(2);
+		expect(status.capabilities.some((c) => c.id === 'builtin-still-motion' && c.ready)).toBe(true);
+		expect(status.capabilities.some((c) => c.id === 'sd-zimage')).toBe(true);
+		expect(status.capabilities.some((c) => c.id === 'acestep')).toBe(true);
+		expect(status.capabilities.some((c) => c.id === 'ollama')).toBe(true);
+	});
+
+	it('enforces OOM-safe bounded stderr tail and memory cap defaults', () => {
+		const cap = defaultFfmpegMemoryCap();
+		expect(cap.memoryMaxMb).toBeGreaterThanOrEqual(1024);
+		expect(cap.swapMaxMb).toBe(0);
+		expect(appendBoundedTail('abcdef', '1234', 6)).toBe('ef1234');
 	});
 
 	it('compiles scene ASS subtitle overlays cleanly', () => {

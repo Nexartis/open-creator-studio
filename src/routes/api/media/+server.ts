@@ -7,10 +7,15 @@ import { resolveMediaRoot } from '$lib/server/studio-store';
 
 const MIME: Record<string, string> = {
 	'.mp4': 'video/mp4',
+	'.webm': 'video/webm',
 	'.m4a': 'audio/mp4',
 	'.opus': 'audio/opus',
 	'.wav': 'audio/wav',
 	'.mp3': 'audio/mpeg',
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.webp': 'image/webp',
 	'.ass': 'text/plain; charset=utf-8',
 	'.json': 'application/json; charset=utf-8'
 };

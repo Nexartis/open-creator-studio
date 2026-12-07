@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT
+import { json } from '@sveltejs/kit';
+import type { RequestHandler } from './$types';
+import {
+	animateStillToMotion,
+	generateOpenAudioLoop,
+	generateOpenImage,
+	probeOpenToolbox,
+	refinePromptWithOllama
+} from '$lib/server/open-toolbox';
+
+export const GET: RequestHandler = async () => {
+	const status = await probeOpenToolbox();
+	return json({ ok: true, ...status });
+};
+
+export const POST: RequestHandler = async ({ request }) => {
+	let body: Record<string, unknown>;
+	try {
+		body = (await request.json()) as Record<string, unknown>;
+	} catch {
+		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
+	}
+
+	const action = String(body.action ?? '');
+	try {
+		if (action === 'generate_image') {
+			const asset = await generateOpenImage({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: String(body.sceneId ?? 'sc-01-music-video'),
+				prompt: String(body.prompt ?? 'Obsidian broadcast studio keyframe'),
+				preferOpenModel: Boolean(body.preferOpenModel)
+			});
+			return json({ ok: true, asset });
+		}
+
+		if (action === 'animate_still') {
+			const asset = await animateStillToMotion({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: String(body.sceneId ?? 'sc-01-music-video'),
+				imagePath: String(body.imagePath ?? ''),
+				durationSeconds: Number(body.durationSeconds ?? 4),
+				zoomEnd: Number(body.zoomEnd ?? 1.14)
+			});
+			return json({ ok: true, asset });
+		}
+
+		if (action === 'generate_audio') {
+			const asset = await generateOpenAudioLoop({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: String(body.sceneId ?? 'sc-01-music-video'),
+				prompt: String(body.prompt ?? 'Minimalist organic house beat loop'),
+				bpm: Number(body.bpm ?? 120),
+				durationSeconds: Number(body.durationSeconds ?? 6),
+				preferOpenModel: Boolean(body.preferOpenModel)
+			});
+			return json({ ok: true, asset });
+		}
+
+		if (action === 'refine_prompt') {
+			const goal = (['video', 'music', 'caption'].includes(String(body.goal))
+				? String(body.goal)
+				: 'video') as 'video' | 'music' | 'caption';
+			const res = await refinePromptWithOllama({
+				prompt: String(body.prompt ?? ''),
+				goal
+			});
+			return json(res, { status: res.ok ? 200 : 503 });
+		}
+
+		return json({ ok: false, error: `unsupported_action:${action}` }, { status: 400 });
+	} catch (err) {
+		return json(
+			{ ok: false, error: err instanceof Error ? err.message : String(err) },
+			{ status: 500 }
+		);
+	}
+};

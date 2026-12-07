@@ -9,6 +9,13 @@ import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-s
 import { checkMediaRootStatus, getStudioStore } from '../src/lib/server/studio-store.ts';
 import { renderSceneProof } from '../src/lib/server/visual-engines.ts';
 import { probeCreatorCubiSite, resolveCubiBearerToken } from '../src/lib/server/creator-cubi-client.ts';
+import {
+	animateStillToMotion,
+	generateOpenAudioLoop,
+	generateOpenImage,
+	probeOpenToolbox
+} from '../src/lib/server/open-toolbox.ts';
+import { renderProjectTimeline } from '../src/lib/server/timeline-render.ts';
 
 const server = new McpServer({
 	name: 'open-creator-studio',
@@ -38,14 +45,24 @@ server.tool('studio_health', 'Inspect Open Creator Studio runtime, media root, a
 	};
 });
 
-server.tool('studio_list_projects', 'List local Creator Studio projects, scenes, splits, and recent render receipts', {}, async () => {
+server.tool('studio_toolbox_status', 'Probe local open-source AI & media tools (sd.cpp, Wan2.2, ACE-Step, SA3, Kokoro, ComfyUI, Ollama, FFmpeg)', {}, async () => {
+	const status = await probeOpenToolbox();
+	return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...status }, null, 2) }] };
+});
+
+server.tool('studio_list_projects', 'List local Creator Studio projects, scenes, splits, assets, and recent render receipts', {}, async () => {
 	const store = getStudioStore();
 	return {
 		content: [
 			{
 				type: 'text',
 				text: JSON.stringify(
-					{ ok: true, projects: store.listProjects(), receipts: store.listRenderReceipts() },
+					{
+						ok: true,
+						projects: store.listProjects(),
+						assets: store.listLocalAssets(),
+						receipts: store.listRenderReceipts()
+					},
 					null,
 					2
 				)
@@ -53,6 +70,53 @@ server.tool('studio_list_projects', 'List local Creator Studio projects, scenes,
 		]
 	};
 });
+
+server.tool(
+	'studio_generate_image',
+	'Generate a 16:9 keyframe locally ($0 studio keyframe or Z-Image-Turbo via sd.cpp when weights are present)',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		prompt: z.string().min(2),
+		preferOpenModel: z.boolean().default(false)
+	},
+	async (input) => {
+		const asset = await generateOpenImage(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, asset }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_animate_still',
+	'Animate any local studio keyframe PNG into a smooth BT.709 Ken Burns MP4 clip ($0 local FFmpeg)',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		imagePath: z.string().min(1),
+		durationSeconds: z.number().min(2).max(12).default(4)
+	},
+	async (input) => {
+		const asset = await animateStillToMotion(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, asset }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_generate_audio',
+	'Generate a local beat-locked stereo WAV loop ($0 FFmpeg synth or Stable Audio 3 when installed)',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		prompt: z.string().min(2),
+		bpm: z.number().min(60).max(200).default(120),
+		durationSeconds: z.number().min(2).max(20).default(6),
+		preferOpenModel: z.boolean().default(false)
+	},
+	async (input) => {
+		const asset = await generateOpenAudioLoop(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, asset }, null, 2) }] };
+	}
+);
 
 server.tool(
 	'studio_update_scene',
@@ -114,6 +178,16 @@ server.tool(
 	async ({ projectId, sceneId, durationSeconds }) => {
 		const receipt = await renderSceneProof({ projectId, sceneId, durationSeconds });
 		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, receipt }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_render_timeline',
+	'Assemble & EBU R128 master the project multitrack timeline into BT.709 MP4 + .m4a + peaks.json',
+	{ projectId: z.string().default('proj-creator-launch') },
+	async ({ projectId }) => {
+		const res = await renderProjectTimeline(projectId);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...res }, null, 2) }] };
 	}
 );
 

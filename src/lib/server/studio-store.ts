@@ -3,7 +3,14 @@ import Database from 'better-sqlite3';
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import type { CreatorProject, RenderReceipt, SplitCollaborator, StudioScene } from '$lib/studio/types';
+import type {
+	CreatorProject,
+	LocalAssetRecord,
+	RenderReceipt,
+	SplitCollaborator,
+	StudioScene,
+	StudioTimeline
+} from '$lib/studio/types';
 
 export function resolveStudioDataDir(): string {
 	const explicit = process.env.OPEN_CREATOR_DATA_DIR?.trim();
@@ -50,7 +57,8 @@ const DEFAULT_STARTER_PROJECT: CreatorProject = {
 			paletteId: 'obsidian-gold',
 			paletteAnchors: ['#09090B', '#1C1917', '#C9973B', '#F59E0B'],
 			captionCue: 'Own your catalog. Broadcast everywhere.',
-			productionNotes: 'Warm analog sub pulse, generous negative space, crisp 4/4 kick locked to frame cuts.',
+			productionNotes:
+				'Warm analog sub pulse, generous negative space, crisp 4/4 kick locked to frame cuts.',
 			audioPrompt:
 				'Minimalist organic house opener, 118 BPM, D minor. Warm analog bassline, tactile percussion, atmospheric pads, wide stereo mastering clarity.',
 			audioPath: null,
@@ -90,7 +98,8 @@ const DEFAULT_STARTER_PROJECT: CreatorProject = {
 			paletteId: 'emerald-signal',
 			paletteAnchors: ['#061A17', '#0F2E28', '#10B981', '#34D399'],
 			captionCue: 'Mastered at -14 LUFS web & -23 LUFS broadcast.',
-			productionNotes: 'Generates stream.m4a proxy + normalized peaks.json waveform ready for Creator Cubi v2 audio player.',
+			productionNotes:
+				'Generates stream.m4a proxy + normalized peaks.json waveform ready for Creator Cubi v2 audio player.',
 			audioPrompt:
 				'Spacious deep house single, 122 BPM, A minor. Rolling sub bass, warm electric piano chords, subtle dub delay texture.',
 			audioPath: null,
@@ -110,7 +119,8 @@ const DEFAULT_STARTER_PROJECT: CreatorProject = {
 			paletteId: 'ember-pulse',
 			paletteAnchors: ['#12090B', '#2A1215', '#FB7185', '#F97316'],
 			captionCue: 'Creator + Showrunner + Broadcaster v2.',
-			productionNotes: '30-to-90s channel bumper with exact 10,000-bps split attribution and Stripe commerce link.',
+			productionNotes:
+				'30-to-90s channel bumper with exact 10,000-bps split attribution and Stripe commerce link.',
 			audioPrompt:
 				'Driving melodic techno bumper, 124 BPM, C minor. Clean sub punch, uplifting harmonic swell, crisp broadcast outro tail.',
 			audioPath: null,
@@ -158,6 +168,26 @@ class OpenCreatorStore {
 				color_meta TEXT NOT NULL,
 				elapsed_seconds REAL NOT NULL,
 				created_at TEXT NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS local_assets (
+				id TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL,
+				scene_id TEXT,
+				engine TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				prompt TEXT NOT NULL,
+				output_path TEXT NOT NULL,
+				sha256 TEXT NOT NULL,
+				duration_seconds REAL NOT NULL DEFAULT 0,
+				elapsed_seconds REAL NOT NULL DEFAULT 0,
+				hearted INTEGER NOT NULL DEFAULT 0,
+				meta_json TEXT NOT NULL DEFAULT '{}',
+				created_at TEXT NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS timelines (
+				project_id TEXT PRIMARY KEY,
+				payload_json TEXT NOT NULL,
+				updated_at TEXT NOT NULL
 			);
 		`);
 	}
@@ -267,6 +297,111 @@ class OpenCreatorStore {
 			.prepare('UPDATE projects SET revision = ?, payload_json = ?, updated_at = ? WHERE id = ?')
 			.run(nextProject.revision, JSON.stringify(nextProject), nextProject.updatedAt, nextProject.id);
 		return { ok: true, project: nextProject };
+	}
+
+	saveLocalAsset(asset: LocalAssetRecord): void {
+		this.db
+			.prepare(
+				`INSERT OR REPLACE INTO local_assets
+				 (id, project_id, scene_id, engine, kind, prompt, output_path, sha256, duration_seconds, elapsed_seconds, hearted, meta_json, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			)
+			.run(
+				asset.id,
+				asset.projectId,
+				asset.sceneId,
+				asset.engine,
+				asset.kind,
+				asset.prompt,
+				asset.outputPath,
+				asset.sha256,
+				asset.durationSeconds,
+				asset.elapsedSeconds,
+				asset.hearted ? 1 : 0,
+				JSON.stringify(asset.meta ?? {}),
+				asset.createdAt
+			);
+	}
+
+	listLocalAssets(projectId?: string, sceneId?: string): LocalAssetRecord[] {
+		let rows: Array<Record<string, unknown>>;
+		if (projectId && sceneId) {
+			rows = this.db
+				.prepare(
+					'SELECT * FROM local_assets WHERE project_id = ? AND scene_id = ? ORDER BY created_at DESC LIMIT 100'
+				)
+				.all(projectId, sceneId) as Array<Record<string, unknown>>;
+		} else if (projectId) {
+			rows = this.db
+				.prepare('SELECT * FROM local_assets WHERE project_id = ? ORDER BY created_at DESC LIMIT 100')
+				.all(projectId) as Array<Record<string, unknown>>;
+		} else {
+			rows = this.db
+				.prepare('SELECT * FROM local_assets ORDER BY created_at DESC LIMIT 100')
+				.all() as Array<Record<string, unknown>>;
+		}
+		return rows.map((r) => ({
+			id: String(r.id),
+			projectId: String(r.project_id),
+			sceneId: r.scene_id ? String(r.scene_id) : null,
+			engine: String(r.engine),
+			kind: r.kind as LocalAssetRecord['kind'],
+			prompt: String(r.prompt),
+			outputPath: String(r.output_path),
+			sha256: String(r.sha256),
+			durationSeconds: Number(r.duration_seconds),
+			elapsedSeconds: Number(r.elapsed_seconds),
+			hearted: Boolean(r.hearted),
+			meta: (() => {
+				try {
+					return JSON.parse(String(r.meta_json || '{}')) as Record<string, unknown>;
+				} catch {
+					return {};
+				}
+			})(),
+			createdAt: String(r.created_at)
+		}));
+	}
+
+	setAssetHearted(assetId: string, hearted: boolean): boolean {
+		const res = this.db
+			.prepare('UPDATE local_assets SET hearted = ? WHERE id = ?')
+			.run(hearted ? 1 : 0, assetId);
+		return res.changes > 0;
+	}
+
+	getTimeline(projectId: string): StudioTimeline {
+		const row = this.db
+			.prepare('SELECT payload_json FROM timelines WHERE project_id = ?')
+			.get(projectId) as { payload_json: string } | undefined;
+		if (row) return JSON.parse(row.payload_json) as StudioTimeline;
+		const project = this.getProject(projectId);
+		const fresh: StudioTimeline = {
+			id: `tl-${projectId}`,
+			projectId,
+			bpm: project?.scenes[0]?.bpm ?? 120,
+			fps: 30,
+			width: 1280,
+			height: 720,
+			targetLufs: project?.targetLufs ?? -14,
+			videoClips: [],
+			audioClips: [],
+			lastMasterPath: null,
+			updatedAt: new Date().toISOString()
+		};
+		this.saveTimeline(fresh);
+		return fresh;
+	}
+
+	saveTimeline(timeline: StudioTimeline): StudioTimeline {
+		const next: StudioTimeline = {
+			...timeline,
+			updatedAt: new Date().toISOString()
+		};
+		this.db
+			.prepare('INSERT OR REPLACE INTO timelines (project_id, payload_json, updated_at) VALUES (?, ?, ?)')
+			.run(next.projectId, JSON.stringify(next), next.updatedAt);
+		return next;
 	}
 
 	saveRenderReceipt(receipt: RenderReceipt): void {

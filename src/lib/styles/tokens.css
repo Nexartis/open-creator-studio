@@ -1,37 +1,128 @@
 /* SPDX-License-Identifier: MIT */
-/* Open Creator Studio semantic token system (obsidian studio theme). */
-:root {
+/* Monolithic Pro-Studio Design Token System for Open Creator Studio. */
+
+:root,
+:root[data-skin='studio-obsidian'] {
 	--font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-	--font-display: 'Poppins', 'Inter', sans-serif;
-	--font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+	--font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--font-mono: 'JetBrainsMono Nerd Font', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-	/* Zinc obsidian canvas & elevation hierarchy */
-	--studio-canvas: #09090b;
-	--studio-surface: #111114;
-	--studio-card: #16161b;
-	--studio-raised: #1d1d24;
-	--studio-inset: #0c0c0f;
+	/* Core Studio Surface Ladder */
+	--bg-page: #0e0e0e;
+	--bg-body: #050505;
+	--bg-titlebar: #181818;
+	--bg-toolbar: #141414;
+	--bg-sidebar: #131313;
+	--bg-inspector: #0b0b0b;
+	--bg-card: #101010;
+	--bg-switcher: #111111;
+	--bg-preview: #030303;
+	--bg-timeline: #171717;
 
-	/* Borders */
-	--studio-border: rgba(255, 255, 255, 0.08);
-	--studio-border-strong: rgba(255, 255, 255, 0.16);
+	/* Ink Hierarchy */
+	--ink-bright: #eeeeee;
+	--ink-active: #dddddd;
+	--ink-main: #bbbbbb;
+	--ink-muted: #999999;
+	--ink-label: #848484;
+	--ink-dim: #666666;
 
-	/* Typography */
-	--studio-ink: #f4f4f5;
-	--studio-ink-soft: #c4c4cc;
-	--studio-ink-muted: #8b8b96;
+	/* 1px Hairline Borders */
+	--border-window: #2b2b2b;
+	--border-panel: #333333;
+	--border-subtle: #222222;
+	--border-track: #444444;
 
-	/* Semantic studio accents */
-	--studio-sky: #38bdf8;
-	--studio-sky-soft: rgba(56, 189, 248, 0.14);
-	--studio-amber: #f59e0b;
-	--studio-amber-soft: rgba(245, 158, 11, 0.14);
-	--studio-emerald: #10b981;
-	--studio-emerald-soft: rgba(16, 185, 129, 0.14);
-	--studio-violet: #a78bfa;
-	--studio-violet-soft: rgba(167, 139, 250, 0.14);
-	--studio-coral: #fb7185;
-	--studio-coral-soft: rgba(251, 113, 133, 0.14);
-	--studio-gold: #c9973b;
-	--studio-gold-soft: rgba(201, 151, 59, 0.16);
+	/* Interactive States */
+	--state-active: #262626;
+	--state-hover: #1c1c1c;
+
+	/* Disciplined Signal Accents */
+	--accent-primary: #468be8;
+	--accent-primary-soft: rgba(70, 139, 232, 0.14);
+	--accent-primary-border: rgba(70, 139, 232, 0.48);
+	--accent-primary-ink: #9ec5ff;
+
+	--accent-ready: #22c55e;
+	--accent-ready-soft: rgba(34, 197, 94, 0.12);
+	--accent-ready-border: rgba(34, 197, 94, 0.35);
+	--accent-ready-ink: #86efac;
+
+	--accent-danger: #ef4444;
+	--accent-danger-soft: rgba(239, 68, 68, 0.14);
+	--accent-danger-border: rgba(239, 68, 68, 0.45);
+	--accent-danger-ink: #fecaca;
+
+	--accent-warn: #eab308;
+	--accent-warn-soft: rgba(234, 179, 8, 0.12);
+	--accent-warn-border: rgba(234, 179, 8, 0.35);
+	--accent-warn-ink: #fde047;
+
+	/* Hardware NLE Track & Clip Colors */
+	--track-v1: #86305e;
+	--track-a1: #2d533b;
+	--track-a2: #304357;
+	--clip-v1-bg: #245a80;
+	--clip-v1-bd: #3d7ba3;
+	--clip-a1-bg: #4c784a;
+	--clip-a1-bd: #6e9e6c;
+	--clip-a2-bg: #56677c;
+	--clip-a2-bd: #75869b;
+
+	/* Compatibility aliases */
+	--studio-canvas: var(--bg-body);
+	--studio-surface: var(--bg-toolbar);
+	--studio-card: var(--bg-card);
+	--studio-raised: var(--state-active);
+	--studio-inset: var(--bg-inspector);
+	--studio-border: var(--border-subtle);
+	--studio-border-strong: var(--border-panel);
+	--studio-ink: var(--ink-bright);
+	--studio-ink-soft: var(--ink-main);
+	--studio-ink-muted: var(--ink-label);
+	--studio-gold: var(--accent-primary);
+	--studio-gold-soft: var(--accent-primary-soft);
+	--studio-sky: var(--accent-primary-ink);
+	--studio-sky-soft: var(--accent-primary-soft);
+	--studio-emerald: var(--accent-ready-ink);
+	--studio-emerald-soft: var(--accent-ready-soft);
+	--studio-amber: var(--accent-warn-ink);
+	--studio-amber-soft: var(--accent-warn-soft);
+	--studio-coral: var(--accent-danger-ink);
+	--studio-coral-soft: var(--accent-danger-soft);
+
+	--ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-skin='warm-analog'] {
+	--bg-page: #100e0d;
+	--bg-body: #070606;
+	--bg-titlebar: #1a1817;
+	--bg-toolbar: #161414;
+	--bg-sidebar: #151312;
+	--bg-inspector: #0d0c0b;
+	--bg-card: #12100f;
+	--bg-switcher: #131110;
+	--bg-preview: #050404;
+	--bg-timeline: #191716;
+
+	--ink-bright: #f2ede4;
+	--ink-active: #e2dcd1;
+	--ink-main: #bfb8ab;
+	--ink-muted: #9a9285;
+	--ink-label: #847c70;
+	--ink-dim: #665f55;
+
+	--border-window: #302c28;
+	--border-panel: #38332e;
+	--border-subtle: #25221e;
+	--border-track: #47413b;
+
+	--state-active: #292521;
+	--state-hover: #1f1c19;
+
+	--accent-primary: #c9973b;
+	--accent-primary-soft: rgba(201, 151, 59, 0.15);
+	--accent-primary-border: rgba(201, 151, 59, 0.48);
+	--accent-primary-ink: #e8c47a;
 }

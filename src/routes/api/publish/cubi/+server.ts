@@ -5,6 +5,7 @@ import {
 	callCubiMcpTool,
 	fetchCubiCloudSnapshot,
 	probeCreatorCubiSite,
+	publishContentToOcmeShowrunnerTarget,
 	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
 	saveCubiBearerToken,
@@ -121,6 +122,8 @@ export const POST: RequestHandler = async ({ request }) => {
 					creatorName?: string;
 					creatorDid?: string;
 					percentage: number;
+					shares?: number;
+					basisPoints?: number;
 					role: 'primary' | 'collaborator' | 'featured';
 				}>)
 			: [];
@@ -169,6 +172,38 @@ export const POST: RequestHandler = async ({ request }) => {
 				fileHash
 			});
 			return json(result, { status: result.ok ? 200 : result.status });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
+	if (action === 'publish_target') {
+		const siteUrl = String(body.siteUrl ?? 'https://dev.creatorcubi.link').trim();
+		const contentDid = String(body.contentDid ?? '').trim();
+		const siteDid = String(body.siteDid ?? '').trim();
+		const targetAction = body.targetAction === 'unpublish' ? 'unpublish' : 'publish';
+		if (!contentDid || !siteDid) {
+			return json(
+				{ ok: false, error: 'contentDid and concrete siteDid are required' },
+				{ status: 400 }
+			);
+		}
+		try {
+			const res = await publishContentToOcmeShowrunnerTarget({
+				siteUrl,
+				gatewayUrl: typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined,
+				contentDid,
+				siteDid,
+				action: targetAction,
+				showrunnerDid: typeof body.showrunnerDid === 'string' ? body.showrunnerDid : undefined,
+				showrunnerSlug: typeof body.showrunnerSlug === 'string' ? body.showrunnerSlug : undefined,
+				publishedSites: Array.isArray(body.publishedSites)
+					? (body.publishedSites as string[])
+					: undefined,
+				reason: typeof body.reason === 'string' ? body.reason : undefined,
+				requesterEmail: typeof body.requesterEmail === 'string' ? body.requesterEmail : undefined
+			});
+			return json(res, { status: res.ok ? res.status : res.status });
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
 		}

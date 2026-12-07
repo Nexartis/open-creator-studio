@@ -50,10 +50,16 @@ package() {
   install -dm755 "${install_root}"
   install -dm755 "${pkgdir}/usr/bin"
   install -dm755 "${pkgdir}/usr/share/applications"
+  install -dm755 "${pkgdir}/usr/share/icons/hicolor/scalable/apps"
   install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
 
   cp -a desktop/package/runtime "${install_root}/StudioRuntime"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  if [[ -f static/brand/open-creator-mark.svg ]]; then
+    install -Dm644 static/brand/open-creator-mark.svg \
+      "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${pkgname}.svg"
+  fi
 
   cat > "${pkgdir}/usr/bin/${pkgname}" <<'LAUNCHER'
 #!/usr/bin/env bash
@@ -67,12 +73,18 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
 
-if [[ -f "${RUNTIME_ROOT}/studio-linux-shell.mjs" ]]; then
-  NODE_BIN="${RUNTIME_ROOT}/node"
-  [[ -x "${NODE_BIN}" ]] || NODE_BIN="$(command -v node)"
-  exec "${NODE_BIN}" "${RUNTIME_ROOT}/studio-linux-shell.mjs" "$@"
+SHELL_MODE="${OPEN_CREATOR_SHELL:-auto}"
+if [[ "${SHELL_MODE}" != "webkit" ]] && [[ -f "${RUNTIME_ROOT}/studio-linux-shell.mjs" ]]; then
+  if command -v chromium >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1 || command -v brave >/dev/null 2>&1; then
+    NODE_BIN="${RUNTIME_ROOT}/node"
+    [[ -x "${NODE_BIN}" ]] || NODE_BIN="$(command -v node)"
+    exec "${NODE_BIN}" "${RUNTIME_ROOT}/studio-linux-shell.mjs" "$@"
+  fi
 fi
 
+export HOST="${HOST:-127.0.0.1}"
+export PORT="${PORT:-5195}"
+export ORIGIN="${ORIGIN:-http://${HOST}:${PORT}}"
 export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
 export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
 exec node "${RUNTIME_ROOT}/build/index.js" "$@"
@@ -86,7 +98,7 @@ Name=Open Creator Studio
 GenericName=Open-Source Media Studio
 Comment=Beat-locked video/audio creation, 10,000-bps split sheets, and Creator Cubi v2 publishing
 Exec=/usr/bin/open-creator-studio %u
-Icon=audio-x-generic
+Icon=open-creator-studio
 Terminal=false
 Categories=AudioVideo;Audio;Video;Music;
 StartupWMClass=Open-Creator-Studio

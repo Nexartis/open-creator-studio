@@ -15,9 +15,9 @@ Generate your own media locally with **open-source AI models and built-in `$0` e
 - **Multitrack NLE Timeline & OOM-Safe Mastering (`Alt+2` & `Alt+3`):**
   - V1 Video/Stills + A1/A2 Audio buses with reorder, cut/fade transitions, systemd cgroup memory caps on Linux (`process-guard.ts`), BT.709 H.264 MP4 output, `-14 LUFS` web / `-23 LUFS` broadcast EBU R128 loudnorm, companion `.m4a` AAC proxy, and 160-bin `peaks.json` waveform.
 - **Splits & Creator Cubi v2 Publishing (`Alt+4` & `Alt+5`):**
-  - Exact **10,000-bps Hamilton integer split-sheet allocator** (zero rounding drift for Stripe payouts & Showrunner settlement).
-  - Direct Creator Cubi v2 discovery (`/.well-known/mcp.json`, remote MCP `tools/list`) and out-of-band rendition upload (`PUT /api/workspace/renditions`).
-- **Built-in Stdio MCP Server (`pnpm run mcp`):** Exposes 12 tools so any MCP agent (Claude Code, Antigravity, Codex) can drive Open Creator Studio directly.
+  - Exact **10,000-bps Hamilton integer split-sheet allocator** (zero rounding drift for Stripe payouts & Showrunner settlement), live OCME creator search, and automated collaborator onboarding invite emails.
+  - Direct Creator Cubi v2 discovery (`/.well-known/mcp.json`, remote MCP `tools/list` / `tools/call`), native **RIC Gateway v4.2** direct-to-R2 multipart upload (`check-duplicate` → `init` with resume → `finalize` sync/async poll → `publish` → Showrunner `publish-target`), and out-of-band rendition upload (`PUT /api/workspace/renditions`).
+- **Built-in Stdio MCP Server (`pnpm run mcp`):** Exposes 21 tools (local open models, AethrMusik MCP, ACE-Step 1.5, timeline mastering, 10,000-bps splits, Creator Cubi v2 cloud collections, and OCME publishing) so any MCP agent (Claude Code, Antigravity, Codex) can drive Open Creator Studio directly.
 
 ## Quick Start
 
@@ -51,7 +51,7 @@ pnpm run test:e2e         # Playwright Chromium full UI + open-model + timeline 
 Open Creator Studio pairs directly with our MIT-licensed CubiCube® web templates:
 
 - [**`Nexartis/core-cubi-creator-v2`**](https://github.com/Nexartis/core-cubi-creator-v2) — Next-generation Creator Core Cubi (composable archetypes, Stripe Connect v2 commerce, field-ready R2 multipart ingest, GPX/GoPro Telemetry HUD, Frame.io-style Crew Review Rooms, Remote MCP, WebMCP & x402).
-- [**`Nexartis/core-cubi-creator-v1`**](https://github.com/Nexartis/core-cubi-creator-v1) — Minimal Core Cubi v1 base model documenting all CubiCube / Pegasus conventions for building and commercializing your own Core Cubis.
+- [**`Nexartis/core-cubi-creator-v1`**](https://github.com/Nexartis/core-cubi-creator-v1) — Minimal Core Cubi v1 base model documenting all CubiCube® / OCME conventions for building and commercializing your own Core Cubis.
 
 ## Credits & License
 

@@ -2,9 +2,9 @@
 // Direct Creator Cubi v2 + Native OCME (RIC Gateway) Client for Open Creator Studio.
 // - Discovers /.well-known/mcp.json & /api/health
 // - Resolves Sentinel Bearer JWT from OS keyring (`secret-tool` / macOS Keychain)
-//   or an existing local `cubi-bridge` session (~/.config/nexartis-cubi-bridge/session*.json)
+//   or an existing local `cubi-bridge` session (`$XDG_CONFIG_HOME/nexartis-cubi-bridge/session*.json`)
 // - Calls POST /api/mcp (`tools/list`, `tools/call`) to manage CubiCube Cloud Collections & Releases
-// - Executes native direct-to-R2 multipart OCME uploads (matching aimvc-omarchy) + rendition attach
+// - Executes native direct-to-R2 multipart OCME uploads (RIC Gateway v4.2 contract) + rendition attach
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,7 +33,9 @@ export interface OcmeShowrunnerSite {
 }
 
 function readCubiBridgeToken(siteUrl?: string): { token: string; hint: string; email?: string } | null {
-	const dir = join(homedir(), '.config', 'nexartis-cubi-bridge');
+	const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
+	const configBase = xdgConfig && xdgConfig.length > 0 ? xdgConfig : join(homedir(), '.config');
+	const dir = join(configBase, 'nexartis-cubi-bridge');
 	const isDev = Boolean(siteUrl && /dev\./i.test(siteUrl));
 	const candidates = isDev
 		? ['session-dev.json', 'session.json', 'session-prod.json']
@@ -181,17 +183,19 @@ function parseMcpToolResult(body: Record<string, unknown>): unknown {
 export async function callCubiMcpTool(
 	siteUrl: string,
 	toolName: string,
-	args: Record<string, unknown> = {}
+	args: Record<string, unknown> = {},
+	options?: { token?: string; fetchImpl?: typeof fetch }
 ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
 	const origin = normalizeCubiOrigin(siteUrl);
-	const { token } = resolveCubiBearerToken(origin);
+	const token = options?.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) {
 		return { ok: false, status: 401, error: 'missing_cubi_bearer_token' };
 	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), 12_000);
 	try {
-		const res = await fetch(`${origin}/api/mcp`, {
+		const res = await fetchImpl(`${origin}/api/mcp`, {
 			method: 'POST',
 			headers: {
 				'content-type': 'application/json',
@@ -213,7 +217,23 @@ export async function callCubiMcpTool(
 				error: JSON.stringify(body.error ?? body)
 			};
 		}
-		return { ok: true, status: res.status, data: parseMcpToolResult(body) };
+		const rpcResult = body.result as
+			| { content?: Array<{ type?: string; text?: string }>; isError?: boolean }
+			| undefined;
+		const parsed = parseMcpToolResult(body);
+		if (rpcResult?.isError) {
+			const msg =
+				typeof parsed === 'string'
+					? parsed
+					: JSON.stringify(parsed ?? rpcResult);
+			return {
+				ok: false,
+				status: res.status === 200 ? 400 : res.status,
+				data: parsed,
+				error: msg || 'mcp_tool_error'
+			};
+		}
+		return { ok: true, status: res.status, data: parsed };
 	} catch (err) {
 		return { ok: false, status: 502, error: err instanceof Error ? err.message : String(err) };
 	} finally {
@@ -556,15 +576,195 @@ export async function uploadRenditionToCreatorCubi(options: {
 	return { ok: res.ok, status: res.status, response: parsed };
 }
 
-function detectOcmeMimeType(filePath: string): string {
+export function detectOcmeMimeType(filePath: string): string {
 	const ext = extname(filePath).toLowerCase();
 	if (ext === '.mp4' || ext === '.m4v') return 'video/mp4';
 	if (ext === '.mov') return 'video/quicktime';
 	if (ext === '.webm') return 'video/webm';
 	if (ext === '.wav') return 'audio/wav';
 	if (ext === '.flac') return 'audio/flac';
+	if (ext === '.aif' || ext === '.aiff') return 'audio/aiff';
+	if (ext === '.mp3') return 'audio/mpeg';
+	if (ext === '.ogg') return 'audio/ogg';
+	if (ext === '.opus') return 'audio/opus';
 	if (ext === '.m4a') return 'audio/mp4';
 	return 'application/octet-stream';
+}
+
+export function detectOcmeMediaType(mimeType: string): 'audio' | 'video' {
+	return mimeType.toLowerCase().startsWith('audio/') ? 'audio' : 'video';
+}
+
+function isCanonicalWebVhDid(did: string | null | undefined): did is string {
+	return typeof did === 'string' && did.startsWith('did:webvh:');
+}
+
+function unwrapGatewayData(payload: unknown): Record<string, unknown> {
+	if (payload && typeof payload === 'object') {
+		const rec = payload as Record<string, unknown>;
+		if (rec.data && typeof rec.data === 'object' && !Array.isArray(rec.data)) {
+			return rec.data as Record<string, unknown>;
+		}
+		return rec;
+	}
+	return {};
+}
+
+export function normalizePresignedUploadParts(
+	presignedUrls: unknown,
+	totalChunks: number
+): Array<{ partNumber: number; url: string | null }> {
+	if (!Array.isArray(presignedUrls) || presignedUrls.length === 0) {
+		return Array.from({ length: Math.max(0, totalChunks) }, (_, idx) => ({
+			partNumber: idx + 1,
+			url: null
+		}));
+	}
+	return presignedUrls.map((entry, idx) => {
+		if (typeof entry === 'string') {
+			return { partNumber: idx + 1, url: entry.trim() || null };
+		}
+		if (entry && typeof entry === 'object') {
+			const rec = entry as { partNumber?: unknown; url?: unknown };
+			return {
+				partNumber: Number.isInteger(rec.partNumber) ? Number(rec.partNumber) : idx + 1,
+				url: typeof rec.url === 'string' && rec.url.trim() ? rec.url.trim() : null
+			};
+		}
+		return { partNumber: idx + 1, url: null };
+	});
+}
+
+function extractShowrunnerFromSiteDid(siteDid: string): {
+	showrunnerDid: string | null;
+	showrunnerSlug: string | null;
+} {
+	const m = /:showrunner:([^:]+):site:/.exec(siteDid);
+	if (!m || !m[1]) return { showrunnerDid: null, showrunnerSlug: null };
+	const marker = ':site:';
+	const idx = siteDid.indexOf(marker);
+	return {
+		showrunnerSlug: m[1],
+		showrunnerDid: idx > 0 ? siteDid.slice(0, idx) : null
+	};
+}
+
+/**
+ * Publish or unpublish an OCME Content DID to/from a concrete Showrunner site DID
+ * via RIC Gateway v4.2 `POST /api/content/{encodedDid}/publish-target`.
+ */
+export async function publishContentToOcmeShowrunnerTarget(options: {
+	siteUrl: string;
+	gatewayUrl?: string;
+	contentDid: string;
+	siteDid: string;
+	action: 'publish' | 'unpublish';
+	showrunnerDid?: string;
+	showrunnerSlug?: string;
+	publishedSites?: string[];
+	reason?: string;
+	requesterEmail?: string;
+	token?: string;
+	fetchImpl?: typeof fetch;
+}): Promise<{
+	ok: boolean;
+	status: number;
+	publishedSites: string[];
+	reviewPending?: boolean;
+	data?: Record<string, unknown>;
+	error?: string;
+}> {
+	const siteDid = options.siteDid.trim();
+	if (!siteDid.startsWith('did:')) {
+		return {
+			ok: false,
+			status: 400,
+			publishedSites: [],
+			error: 'Concrete Showrunner siteDid (starting with "did:") is required.'
+		};
+	}
+
+	const origin = normalizeCubiOrigin(options.siteUrl);
+	const gateway = resolveOcmeGatewayUrl(origin, options.gatewayUrl);
+	const resolvedAuth = resolveCubiBearerToken(origin);
+	const token = options.token?.trim() || resolvedAuth.token;
+	if (!token) {
+		return { ok: false, status: 401, publishedSites: [], error: 'missing_cubi_bearer_token' };
+	}
+
+	const derived = extractShowrunnerFromSiteDid(siteDid);
+	const showrunnerDid =
+		options.showrunnerDid?.trim() ||
+		derived.showrunnerDid ||
+		siteDid.replace(/:site:[^:]+$/, '');
+	const showrunnerSlug =
+		options.showrunnerSlug?.trim() ||
+		derived.showrunnerSlug ||
+		siteDid.split(':').filter(Boolean).pop() ||
+		siteDid;
+
+	const currentSites = Array.isArray(options.publishedSites)
+		? options.publishedSites.filter((s) => typeof s === 'string' && s.trim().length > 0)
+		: [];
+	const nextSites =
+		options.action === 'publish'
+			? currentSites.includes(siteDid)
+				? [...currentSites]
+				: [...currentSites, siteDid]
+			: currentSites.filter((s) => s !== siteDid);
+
+	const payload: Record<string, unknown> = {
+		siteDid,
+		showrunnerDid,
+		showrunnerSlug,
+		action: options.action,
+		publishedSites: nextSites
+	};
+	if (options.reason?.trim()) payload.reason = options.reason.trim();
+	const requesterEmail = options.requesterEmail?.trim() || resolvedAuth.status.email;
+	if (requesterEmail) payload.requesterEmail = requesterEmail;
+
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const res = await fetchImpl(
+		`${gateway}/api/content/${encodeURIComponent(options.contentDid.trim())}/publish-target`,
+		{
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify(payload)
+		}
+	);
+	const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || body.success === false) {
+		return {
+			ok: false,
+			status: !res.ok ? res.status : 502,
+			publishedSites: currentSites,
+			error:
+				(typeof body.error === 'string' && body.error.trim()) ||
+				`publish_target_http_${res.status}`
+		};
+	}
+
+	const data = unwrapGatewayData(body);
+	if (res.status === 202) {
+		return {
+			ok: true,
+			status: 202,
+			publishedSites: currentSites,
+			reviewPending: true,
+			data
+		};
+	}
+
+	return {
+		ok: true,
+		status: res.status,
+		publishedSites: nextSites,
+		data
+	};
 }
 
 function probeMediaMetadata(filePath: string): { durationSeconds: number; width: number; height: number } {
@@ -593,12 +793,13 @@ function probeMediaMetadata(filePath: string): { durationSeconds: number; width:
 }
 
 /**
- * Native Direct-to-R2 OCME Upload & Publish (matching aimvc-omarchy CreatorUploadManager):
- * 1. POST /api/upload/init -> presigned R2 URLs (or duplicate fast-path `uploadId === 'existing'`)
- * 2. PUT chunks directly to R2 presigned URLs (NO Authorization header!)
- * 3. POST /api/upload/finalize (+ async poll if HTTP 202)
- * 4. POST /api/content/{draftDid}/publish -> mints OCME Content DID + Split Sheet DID
- * 5. Optional: attaches companion audioProxy (.m4a) & peaks.json to your Creator Cubi v2 site!
+ * Native Direct-to-R2 OCME Upload & Publish (RIC Gateway v4.2 contract):
+ * 1. POST /api/upload/check-duplicate -> canonical duplicate short-circuit or reusable storageKey
+ * 2. POST /api/upload/init -> presigned R2 URLs + server-authoritative `completedParts` for resume
+ * 3. PUT chunks directly to R2 presigned URLs (NO Authorization header!), or fallback POST /api/upload/chunk
+ * 4. POST /api/upload/finalize (+ async poll via `pollPath` / `finalizeJobId` if HTTP 202 / `processing`)
+ * 5. POST /api/content/{draftDid}/publish -> mints OCME Content DID + 10,000-bps Split Sheet DID
+ * 6. Optional: attaches companion audioProxy (.m4a) & peaks.json to your Creator Cubi v2 site!
  */
 export async function uploadAndPublishToOcme(options: {
 	siteUrl: string;
@@ -615,15 +816,22 @@ export async function uploadAndPublishToOcme(options: {
 		creatorName?: string;
 		creatorDid?: string;
 		percentage: number;
+		shares?: number;
+		basisPoints?: number;
 		role: 'primary' | 'collaborator' | 'featured';
 	}>;
 	attachRenditions?: boolean;
+	token?: string;
+	fetchImpl?: typeof fetch;
+	pollDelayMs?: number;
+	maxPollAttempts?: number;
 }): Promise<{
 	ok: boolean;
 	contentDid?: string;
 	mediaDid?: string;
 	splitSheetDid?: string;
 	fileHash?: string;
+	isDuplicate?: boolean;
 	pendingInvites?: number;
 	invitationsSent?: number;
 	pendingCollaboratorEmails?: string[];
@@ -633,8 +841,12 @@ export async function uploadAndPublishToOcme(options: {
 }> {
 	const origin = normalizeCubiOrigin(options.siteUrl);
 	const gateway = resolveOcmeGatewayUrl(origin, options.gatewayUrl);
-	const { token } = resolveCubiBearerToken(origin);
+	const token = options.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) return { ok: false, error: 'missing_cubi_bearer_token' };
+
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const pollDelayMs = options.pollDelayMs ?? 1500;
+	const maxPollAttempts = options.maxPollAttempts ?? 60;
 
 	const allowedRoot = realpathSync(resolveMediaRoot());
 	const filePath = realpathSync(resolve(options.localFilePath));
@@ -645,162 +857,334 @@ export async function uploadAndPublishToOcme(options: {
 	const fileSize = statSync(filePath).size;
 	const filename = basename(filePath);
 	const mimeType = detectOcmeMimeType(filePath);
+	const mediaType = detectOcmeMediaType(mimeType);
 	const fileHash = await streamSha256File(filePath);
 	const meta = probeMediaMetadata(filePath);
 
-	// 1. Init multipart upload
-	const initRes = await fetch(`${gateway}/api/upload/init`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			filename,
-			mimeType,
-			fileSize,
-			fileHash,
-			clientProfile: 'desktop'
-		})
-	});
-	const initBody = (await initRes.json().catch(() => ({}))) as {
-		data?: {
-			uploadId?: string;
-			storageKey?: string;
-			chunkSize?: number;
-			totalChunks?: number;
-			presignedUrls?: string[];
-		};
-		error?: string;
-	};
-	if (!initRes.ok || !initBody.data?.uploadId) {
-		return { ok: false, error: initBody.error || `upload_init_http_${initRes.status}` };
-	}
+	// 1. Check duplicate on RIC Gateway v4.2
+	let reuseStorageKey = '';
+	let draftDid = '';
+	let isDuplicate = false;
+	try {
+		const dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify({ fileHash, fileName: filename, fileSize })
+		});
+		const dupBody = (await dupRes.json().catch(() => ({}))) as Record<string, unknown>;
+		if (dupRes.ok && dupBody.success !== false) {
+			const dupData = unwrapGatewayData(dupBody);
+			const existingDid = String(dupData.existingContentDid ?? dupData.contentDid ?? '').trim();
+			const isPartial = Boolean(dupData.isPartialUpload);
+			const existingFiles = Array.isArray(dupData.existingFiles) ? dupData.existingFiles : [];
+			const existingStorageKey = String(
+				dupData.existingStorageKey ?? existingFiles[0] ?? ''
+			).trim();
 
-	const { uploadId, storageKey = '', chunkSize = 8 * 1024 * 1024, presignedUrls = [] } = initBody.data;
-	const uploadedParts: Array<{ partNumber: number; etag: string }> = [];
-
-	// 2. Direct-to-R2 presigned PUT chunks (NO Authorization header!)
-	if (uploadId !== 'existing') {
-		const fd = openSync(filePath, 'r');
-		try {
-			for (let idx = 0; idx < presignedUrls.length; idx++) {
-				const partNumber = idx + 1;
-				const offset = idx * chunkSize;
-				const len = Math.min(chunkSize, fileSize - offset);
-				if (len <= 0) break;
-				const buf = Buffer.alloc(len);
-				readSync(fd, buf, 0, len, offset);
-
-				const putRes = await fetch(presignedUrls[idx], {
-					method: 'PUT',
-					headers: { 'content-type': 'application/octet-stream' },
-					body: buf
-				});
-				if (!putRes.ok) {
-					return { ok: false, error: `r2_chunk_${partNumber}_http_${putRes.status}` };
-				}
-				const etag = (putRes.headers.get('etag') || '').replace(/"/g, '').trim();
-				if (!etag) return { ok: false, error: `r2_chunk_${partNumber}_missing_etag` };
-				uploadedParts.push({ partNumber, etag });
+			if (isCanonicalWebVhDid(existingDid) && !isPartial) {
+				draftDid = existingDid;
+				isDuplicate = true;
+			} else if (dupData.isDuplicate && existingStorageKey) {
+				reuseStorageKey = existingStorageKey;
+			} else if (existingDid && !isPartial) {
+				draftDid = existingDid;
 			}
-		} finally {
-			closeSync(fd);
 		}
+	} catch {
+		// Non-fatal: proceed to /api/upload/init if duplicate preflight is unavailable
 	}
 
-	// 3. Finalize multipart upload
-	const finRes = await fetch(`${gateway}/api/upload/finalize`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			uploadId,
-			storageKey,
-			parts: uploadId === 'existing' ? [] : uploadedParts,
-			metadata: {
+	let mediaDidFromFinalize: string | undefined;
+
+	// 2. Upload bytes & finalize (unless duplicate canonical DID or existing draft can be reused directly)
+	if (!draftDid) {
+		let uploadId = 'existing';
+		let storageKey = reuseStorageKey;
+		const uploadedParts: Array<{ partNumber: number; etag: string }> = [];
+
+		if (!reuseStorageKey) {
+			const initRes = await fetchImpl(`${gateway}/api/upload/init`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					authorization: `Bearer ${token}`
+				},
+				body: JSON.stringify({
+					filename,
+					mimeType,
+					fileSize,
+					fileHash,
+					clientProfile: 'desktop'
+				})
+			});
+			const initBody = (await initRes.json().catch(() => ({}))) as Record<string, unknown>;
+			const initData = unwrapGatewayData(initBody);
+			if (!initRes.ok || initBody.success === false || !initData.uploadId) {
+				return {
+					ok: false,
+					error:
+						(typeof initBody.error === 'string' && initBody.error) ||
+						`upload_init_http_${initRes.status}`
+				};
+			}
+
+			uploadId = String(initData.uploadId);
+			storageKey = String(initData.storageKey ?? initData.key ?? '');
+
+			if (uploadId !== 'existing') {
+				const chunkSize = Number(initData.chunkSize ?? initData.partSize ?? 8 * 1024 * 1024);
+				const totalChunks = Number(
+					initData.totalChunks ?? Math.max(1, Math.ceil(fileSize / chunkSize))
+				);
+				const normalizedParts = normalizePresignedUploadParts(initData.presignedUrls, totalChunks);
+				const completedMap = new Map<number, { partNumber: number; etag: string }>();
+				if (Array.isArray(initData.completedParts)) {
+					for (const cp of initData.completedParts as Array<{ partNumber?: unknown; etag?: unknown }>) {
+						if (cp && Number.isInteger(cp.partNumber) && typeof cp.etag === 'string') {
+							completedMap.set(Number(cp.partNumber), {
+								partNumber: Number(cp.partNumber),
+								etag: cp.etag.replace(/"/g, '').trim()
+							});
+						}
+					}
+				}
+
+				// 3. Direct-to-R2 presigned PUT chunks (NO Authorization header!) or /api/upload/chunk fallback
+				const fd = openSync(filePath, 'r');
+				try {
+					for (const part of normalizedParts) {
+						const existingPart = completedMap.get(part.partNumber);
+						if (existingPart) {
+							uploadedParts.push(existingPart);
+							continue;
+						}
+						const offset = (part.partNumber - 1) * chunkSize;
+						const len = Math.min(chunkSize, fileSize - offset);
+						if (len <= 0) continue;
+						const buf = Buffer.alloc(len);
+						readSync(fd, buf, 0, len, offset);
+
+						if (part.url) {
+							const putRes = await fetchImpl(part.url, {
+								method: 'PUT',
+								body: buf
+							});
+							if (!putRes.ok) {
+								return { ok: false, error: `r2_chunk_${part.partNumber}_http_${putRes.status}` };
+							}
+							const etag = (putRes.headers.get('etag') || '').replace(/"/g, '').trim();
+							if (!etag) return { ok: false, error: `r2_chunk_${part.partNumber}_missing_etag` };
+							uploadedParts.push({ partNumber: part.partNumber, etag });
+						} else {
+							const query = new URLSearchParams({
+								uploadId,
+								storageKey,
+								partNumber: String(part.partNumber)
+							});
+							const chunkRes = await fetchImpl(`${gateway}/api/upload/chunk?${query.toString()}`, {
+								method: 'POST',
+								headers: {
+									'content-type': 'application/octet-stream',
+									authorization: `Bearer ${token}`
+								},
+								body: buf
+							});
+							const chunkBody = (await chunkRes.json().catch(() => ({}))) as Record<string, unknown>;
+							const chunkData = unwrapGatewayData(chunkBody);
+							if (!chunkRes.ok || chunkBody.success === false) {
+								return {
+									ok: false,
+									error:
+										(typeof chunkBody.error === 'string' && chunkBody.error) ||
+										`proxied_chunk_${part.partNumber}_http_${chunkRes.status}`
+								};
+							}
+							const etag = String(chunkData.etag ?? '').replace(/"/g, '').trim();
+							if (!etag) return { ok: false, error: `proxied_chunk_${part.partNumber}_missing_etag` };
+							uploadedParts.push({ partNumber: part.partNumber, etag });
+						}
+					}
+				} finally {
+					closeSync(fd);
+				}
+				uploadedParts.sort((a, b) => a.partNumber - b.partNumber);
+			}
+		}
+
+		// 4. Finalize multipart upload (RIC Gateway v4.2 sync 200 or async 202 `finalizeJobId` + `pollPath`)
+		const finRes = await fetchImpl(`${gateway}/api/upload/finalize`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify({
+				uploadId,
+				storageKey,
+				parts: uploadId === 'existing' ? [] : uploadedParts,
+				metadata: {
+					title: options.title.trim(),
+					...(options.description?.trim() ? { description: options.description.trim() } : {}),
+					filename,
+					mimeType,
+					fileSize,
+					fileHash,
+					mediaType,
+					genre: options.genre?.trim() || 'music_video',
+					...(options.keywords?.length ? { keywords: options.keywords } : {}),
+					durationSeconds: meta.durationSeconds,
+					...(meta.width > 0 ? { width: meta.width } : {}),
+					...(meta.height > 0 ? { height: meta.height } : {})
+				}
+			})
+		});
+		const finBody = (await finRes.json().catch(() => ({}))) as Record<string, unknown>;
+		if ((finRes.status !== 200 && finRes.status !== 202) || finBody.success === false) {
+			return {
+				ok: false,
+				error:
+					(typeof finBody.error === 'string' && finBody.error) ||
+					`upload_finalize_http_${finRes.status}`
+			};
+		}
+
+		let finData = unwrapGatewayData(finBody);
+		draftDid = String(finData.draftId ?? finData.contentDid ?? finData.did ?? '').trim();
+		mediaDidFromFinalize =
+			typeof finData.mediaDid === 'string' && finData.mediaDid.trim()
+				? finData.mediaDid.trim()
+				: undefined;
+
+		const jobId = String(finData.finalizeJobId ?? finData.jobId ?? '').trim();
+		const pollPathRaw =
+			typeof finData.pollPath === 'string' && finData.pollPath.trim()
+				? finData.pollPath.trim()
+				: jobId
+					? `/api/upload/finalize/status?jobId=${encodeURIComponent(jobId)}`
+					: '';
+
+		if (!draftDid && pollPathRaw) {
+			const pollUrl = pollPathRaw.startsWith('http') ? pollPathRaw : `${gateway}${pollPathRaw}`;
+			for (let i = 0; i < maxPollAttempts; i++) {
+				if (pollDelayMs > 0) {
+					await new Promise((r) => setTimeout(r, pollDelayMs));
+				}
+				const pollRes = await fetchImpl(pollUrl, {
+					headers: { authorization: `Bearer ${token}` }
+				});
+				const pollBody = (await pollRes.json().catch(() => ({}))) as Record<string, unknown>;
+				if (!pollRes.ok || pollBody.success === false) {
+					return {
+						ok: false,
+						error:
+							(typeof pollBody.error === 'string' && pollBody.error) ||
+							`async_finalize_poll_http_${pollRes.status}`
+					};
+				}
+				const pollData = unwrapGatewayData(pollBody);
+				const pollStatus = String(pollData.status ?? '').toLowerCase();
+				if (pollStatus === 'succeeded' || pollStatus === 'completed') {
+					const resultObj =
+						pollData.result && typeof pollData.result === 'object'
+							? (pollData.result as Record<string, unknown>)
+							: pollData;
+					draftDid = String(
+						resultObj.draftId ?? resultObj.contentDid ?? resultObj.did ?? ''
+					).trim();
+					if (typeof resultObj.mediaDid === 'string' && resultObj.mediaDid.trim()) {
+						mediaDidFromFinalize = resultObj.mediaDid.trim();
+					}
+					break;
+				}
+				if (pollStatus === 'failed') {
+					return {
+						ok: false,
+						error: String(pollData.error ?? 'async_finalize_failed')
+					};
+				}
+			}
+		}
+		if (!draftDid) return { ok: false, error: 'finalize_did_not_return_content_did' };
+	}
+
+	// 5. Publish draft content + mint OCME Split Sheet DID (skip if already canonical did:webvh:)
+	let contentDid = draftDid;
+	let mediaDid = mediaDidFromFinalize;
+	let splitSheetDid: string | undefined;
+	let pendingInvites = 0;
+	let invitationsSent = 0;
+	let pendingCollaboratorEmails: string[] = [];
+	let invitationWarning: string | undefined;
+
+	if (!isCanonicalWebVhDid(draftDid)) {
+		const hasExplicitBps = options.allocations.every(
+			(a) =>
+				(typeof a.shares === 'number' && Number.isInteger(a.shares) && a.shares > 0) ||
+				(typeof a.basisPoints === 'number' && Number.isInteger(a.basisPoints) && a.basisPoints > 0)
+		);
+		const normalizedAllocations = options.allocations.map((a) => {
+			const shares = a.shares ?? a.basisPoints;
+			return {
+				creatorEmail: a.creatorEmail,
+				...(a.creatorName ? { creatorName: a.creatorName } : {}),
+				...(a.creatorDid ? { creatorDid: a.creatorDid } : {}),
+				percentage: a.percentage,
+				...(hasExplicitBps && typeof shares === 'number' ? { shares } : {}),
+				role: a.role
+			};
+		});
+
+		const pubRes = await fetchImpl(`${gateway}/api/content/${encodeURIComponent(draftDid)}/publish`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify({
 				title: options.title.trim(),
 				...(options.description?.trim() ? { description: options.description.trim() } : {}),
-				filename,
-				mimeType,
-				fileSize,
-				fileHash,
-				durationSeconds: meta.durationSeconds,
-				...(meta.width > 0 ? { width: meta.width } : {}),
-				...(meta.height > 0 ? { height: meta.height } : {})
-			}
-		})
-	});
-	const finBody = (await finRes.json().catch(() => ({}))) as {
-		data?: { contentDid?: string; status?: string; jobId?: string; error?: string };
-		error?: string;
-	};
-	if (finRes.status !== 200 && finRes.status !== 202) {
-		return { ok: false, error: finBody.error || `upload_finalize_http_${finRes.status}` };
-	}
-
-	let draftDid = finBody.data?.contentDid?.trim() || '';
-	if (!draftDid && finBody.data?.jobId) {
-		for (let i = 0; i < 30; i++) {
-			await new Promise((r) => setTimeout(r, 1500));
-			const pollRes = await fetch(
-				`${gateway}/api/upload/finalize/status?jobId=${encodeURIComponent(finBody.data.jobId)}`,
-				{ headers: { authorization: `Bearer ${token}` } }
-			);
-			const pollBody = (await pollRes.json().catch(() => ({}))) as {
-				data?: { status?: string; contentDid?: string; error?: string };
+				genre: options.genre?.trim() || 'music_video',
+				...(options.keywords?.length ? { keywords: options.keywords } : {}),
+				mediaType,
+				surfaceClass: 'personal_upload',
+				splitSheet: {
+					...(hasExplicitBps ? { shareScale: 10000 } : {}),
+					allocations: normalizedAllocations
+				}
+			})
+		});
+		const pubBody = (await pubRes.json().catch(() => ({}))) as {
+			success?: boolean;
+			data?: {
+				contentDid?: string;
+				mediaDid?: string;
+				splitSheetDid?: string;
+				pendingInvites?: number;
+				invitationsSent?: number;
+				pendingCollaboratorEmails?: string[];
+				invitationWarning?: string;
 			};
-			if (pollBody.data?.status === 'completed' && pollBody.data.contentDid) {
-				draftDid = pollBody.data.contentDid.trim();
-				break;
-			}
-			if (pollBody.data?.status === 'failed') {
-				return { ok: false, error: pollBody.data.error || 'async_finalize_failed' };
-			}
-		}
-	}
-	if (!draftDid) return { ok: false, error: 'finalize_did_not_return_content_did' };
-
-	// 4. Publish draft content + mint OCME Split Sheet DID
-	const pubRes = await fetch(`${gateway}/api/content/${encodeURIComponent(draftDid)}/publish`, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			title: options.title.trim(),
-			...(options.description?.trim() ? { description: options.description.trim() } : {}),
-			genre: options.genre?.trim() || 'music_video',
-			...(options.keywords?.length ? { keywords: options.keywords } : {}),
-			surfaceClass: 'personal_upload',
-			splitSheet: {
-				allocations: options.allocations
-			}
-		})
-	});
-	const pubBody = (await pubRes.json().catch(() => ({}))) as {
-		data?: {
-			contentDid?: string;
-			mediaDid?: string;
-			splitSheetDid?: string;
-			pendingInvites?: number;
-			invitationsSent?: number;
-			pendingCollaboratorEmails?: string[];
-			invitationWarning?: string;
+			error?: string;
 		};
-		error?: string;
-	};
-	if (!pubRes.ok || !pubBody.data?.contentDid) {
-		return { ok: false, error: pubBody.error || `ocme_publish_http_${pubRes.status}` };
+		if (!pubRes.ok || pubBody.success === false || !pubBody.data?.contentDid) {
+			return { ok: false, error: pubBody.error || `ocme_publish_http_${pubRes.status}` };
+		}
+
+		contentDid = pubBody.data.contentDid;
+		mediaDid = pubBody.data.mediaDid ?? mediaDid;
+		splitSheetDid = pubBody.data.splitSheetDid;
+		pendingInvites = pubBody.data.pendingInvites ?? 0;
+		invitationsSent = pubBody.data.invitationsSent ?? 0;
+		pendingCollaboratorEmails = pubBody.data.pendingCollaboratorEmails ?? [];
+		invitationWarning = pubBody.data.invitationWarning;
 	}
 
-	const contentDid = pubBody.data.contentDid;
 	const renditionsAttached: string[] = [];
 
-	// 5. Optional: Auto-attach companion audio proxy (.m4a) & peaks.json to your CubiCube
+	// 6. Optional: Auto-attach companion audio proxy (.m4a) & peaks.json to your CubiCube
 	if (options.attachRenditions !== false) {
 		if (options.audioProxyPath && existsSync(options.audioProxyPath)) {
 			const r = await uploadRenditionToCreatorCubi({
@@ -827,13 +1211,14 @@ export async function uploadAndPublishToOcme(options: {
 	return {
 		ok: true,
 		contentDid,
-		mediaDid: pubBody.data.mediaDid,
-		splitSheetDid: pubBody.data.splitSheetDid,
+		mediaDid,
+		splitSheetDid,
 		fileHash,
-		pendingInvites: pubBody.data.pendingInvites ?? 0,
-		invitationsSent: pubBody.data.invitationsSent ?? 0,
-		pendingCollaboratorEmails: pubBody.data.pendingCollaboratorEmails ?? [],
-		invitationWarning: pubBody.data.invitationWarning,
+		...(isDuplicate ? { isDuplicate: true } : {}),
+		pendingInvites,
+		invitationsSent,
+		pendingCollaboratorEmails,
+		invitationWarning,
 		renditionsAttached
 	};
 }

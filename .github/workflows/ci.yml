@@ -26,6 +26,10 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -45,6 +49,9 @@ jobs:
 
       - name: Unit tests
         run: pnpm run test:unit
+
+      - name: Desktop shell tests
+        run: pnpm run test:desktop
 
       - name: Build & verify self-contained StudioRuntime
         run: pnpm run desktop:runtime

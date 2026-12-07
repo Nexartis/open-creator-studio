@@ -13,9 +13,11 @@ const BINARY_EXTS = /\.(png|jpe?g|webp|gif|ico|ttf|otf|woff2?|mp4|m4a|wav|mp3|db
 const FORBIDDEN_PATTERNS = [
 	{ name: 'proprietary_spdx', re: /LicenseRef-Nexartis-Proprietary/u },
 	{ name: 'personal_home_path', re: /\/home\/tony\b/u },
-	{ name: 'private_lore', re: /\b(dj-squircle-studio|djsquircle|solunaria|deep-archive-universe)\b/iu },
+	{ name: 'personal_macos_path', re: /\/Users\/[A-Za-z0-9._-]+\//u },
+	{ name: 'private_repo_ref', re: /\b(dj-squircle-studio|djsquircle|solunaria|deep-archive-universe|aimvc-omarchy)\b/iu },
 	{ name: 'private_key_block', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/u },
-	{ name: 'stripe_live_secret', re: /\bsk_live_[A-Za-z0-9]{16,}/u }
+	{ name: 'stripe_secret', re: /\bsk_(?:live|test)_[A-Za-z0-9]{16,}/u },
+	{ name: 'github_token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/u }
 ];
 
 const violations = [];

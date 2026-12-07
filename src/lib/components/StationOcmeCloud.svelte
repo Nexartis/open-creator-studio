@@ -40,7 +40,7 @@
 		error?: string;
 	} | null>(null);
 
-	// Native OCME Upload form (matching aimvc-omarchy direct-to-R2 flow)
+	// Native OCME Upload form (RIC Gateway v4.2 direct-to-R2 multipart flow)
 	let selectedReceiptId = $state('');
 	let uploadTitle = $state('');
 	let uploadDescription = $state('');
@@ -150,6 +150,7 @@
 					creatorName: row.label?.trim() || email.split('@')[0],
 					...(row.did?.trim() ? { creatorDid: row.did.trim() } : {}),
 					percentage: alloc?.percentage ?? 0,
+					...(alloc?.basisPoints ? { basisPoints: alloc.basisPoints, shares: alloc.basisPoints } : {}),
 					role: (row.ocmeRole ?? (idx === 0 ? 'primary' : 'collaborator')) as 'primary' | 'collaborator' | 'featured'
 				};
 			})
@@ -165,6 +166,8 @@
 								creatorEmail: fallbackEmail,
 								creatorName: activeProject?.splits[0]?.label || fallbackEmail.split('@')[0],
 								percentage: 100,
+								basisPoints: 10000,
+								shares: 10000,
 								role: 'primary' as const
 							}
 						]

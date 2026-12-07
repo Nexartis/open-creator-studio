@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Typed platform-boundary ports shared by App 1 (AIMVS Media Studio) and
-// App 2 (DJ Set & Video Production Studio).
+// Typed platform-boundary ports for Open Creator Studio OCME custody,
+// Showrunner distribution, and broadcast readback.
 
 export interface HlsReadinessAttestation {
 	packageId: string;

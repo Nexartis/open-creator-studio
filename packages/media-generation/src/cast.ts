@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Cast: reusable character/prop identity reference sets (absorbed from ClipSmith,
-// refactored to accept an injectable dataDir for configurable Media Roots).
+// Cast: reusable character/prop identity reference sets with an injectable
+// dataDir for configurable Media Roots.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';

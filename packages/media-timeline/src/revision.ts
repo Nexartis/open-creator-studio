@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Optimistic revision-fenced timeline mutation guard shared across App 1 and App 2.
+// Optimistic revision-fenced timeline mutation guard for Open Creator Studio.
 
 export class TimelineRevisionError extends Error {
 	readonly code = 'timeline_revision_conflict';

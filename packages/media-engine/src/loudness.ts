@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Shared loudness mastering profiles and two-pass loudnorm helpers powering
-// both AIMVS broadcast TV (-23 LUFS) and web/DJ set (-14 LUFS) delivery.
+// both broadcast TV (-23 LUFS) and web/music (-14 LUFS) delivery.
 
 export type ColorRange = 'tv' | 'pc';
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Pure batch shot planner (absorbed from ClipSmith).
+// Pure batch shot planner.
 
 import type { Intent } from './router.ts';
 

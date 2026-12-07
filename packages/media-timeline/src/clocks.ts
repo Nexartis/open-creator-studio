@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Dual-clock timeline domain primitives:
-//   Mode A — Sequential Cue-Clock (AIMVS whole-video broadcast wheels)
-//   Mode B — Master-Audio Beat-Grid (DJ Set & Video Production Studio)
+//   Mode A — Sequential Cue-Clock (whole-video broadcast wheels)
+//   Mode B — Master-Audio Beat-Grid (beat-locked music & video editing)
 
 export type CueKind =
 	| 'music-video'

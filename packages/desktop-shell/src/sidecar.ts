@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Supervised local sidecar contract shared by StudioRuntime (App 1) and the
-// Python MIR + Ardour mastering worker sidecar (App 2).
+// Supervised local sidecar contract for StudioRuntime and optional
+// audio MIR / mastering worker sidecars.
 
 export interface SidecarHealthSnapshot {
 	id: string;

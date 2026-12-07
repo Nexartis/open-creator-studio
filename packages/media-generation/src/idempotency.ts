@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Atomic TTL idempotency store for expensive render/upload submissions
-// (absorbed from ClipSmith, refactored with injectable dataDir).
+// with an injectable dataDir.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';

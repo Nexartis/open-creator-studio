@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Append-only daily spend-ceiling ledger (absorbed from ClipSmith, refactored
-// with injectable dataDir and ceilingUsd).
+// Append-only daily spend-ceiling ledger with injectable dataDir and ceilingUsd.
 
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Pure side-effect-free intent router + cost estimator (absorbed from ClipSmith).
+// Pure side-effect-free intent router + cost estimator.
 
 import { getClipModel } from './catalog.ts';
 

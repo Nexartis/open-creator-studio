@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Pairs: first/last-frame continuity reference pairs (absorbed from ClipSmith,
-// refactored to accept an injectable dataDir for configurable Media Roots).
+// Pairs: first/last-frame continuity reference pairs with an injectable
+// dataDir for configurable Media Roots.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';

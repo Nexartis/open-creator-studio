@@ -1,0 +1,10 @@
+{
+  "name": "open-creator-studio-desktop",
+  "exports": "./main.ts",
+  "tasks": {
+    "check": "deno check main.ts",
+    "dev": "deno desktop --hmr --backend webview --no-check --allow-net --allow-read --allow-write --allow-env --allow-run main.ts",
+    "build:linux": "deno desktop --backend webview --no-check -o Open-Creator-Studio --allow-net --allow-read --allow-write --allow-env --allow-run main.ts",
+    "build:mac": "deno desktop --backend webview --no-check -o Open-Creator-Studio --allow-net --allow-read --allow-write --allow-env --allow-run main.ts"
+  }
+}

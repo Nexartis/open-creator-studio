@@ -1,0 +1,63 @@
+{
+	"name": "open-creator-studio",
+	"version": "0.1.0",
+	"description": "Open-source cross-platform mini media studio (macOS Apple Silicon + Linux Omarchy ARM64/x86_64) built for Creator Cubi v2",
+	"license": "MIT",
+	"private": false,
+	"type": "module",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Nexartis/open-creator-studio.git"
+	},
+	"homepage": "https://github.com/Nexartis/open-creator-studio",
+	"engines": {
+		"node": ">=22.17"
+	},
+	"scripts": {
+		"dev": "vite dev --host 127.0.0.1 --port 5185",
+		"build": "vite build",
+		"preview": "vite preview --host 127.0.0.1 --port 4185 --strictPort",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"test:unit": "vitest run --passWithNoTests",
+		"test:e2e": "playwright test",
+		"test:desktop": "deno test --no-check --config desktop/deno.json --allow-all desktop/test/desktop.test.ts",
+		"audit:oss": "node scripts/audit-open-source.mjs",
+		"qa:native": "node scripts/qa-native-desktop.mjs",
+		"qa:all": "pnpm run audit:oss && pnpm run check && pnpm run test:unit && pnpm run test:e2e",
+		"mcp": "tsx mcp/server.ts",
+		"desktop:runtime": "node scripts/desktop-runtime.mjs --verify",
+		"desktop:install": "node scripts/desktop-installer.mjs install",
+		"desktop:status": "node scripts/desktop-installer.mjs status",
+		"desktop:uninstall": "node scripts/desktop-installer.mjs uninstall",
+		"package:macos": "bash packaging/macos/build-dmg.sh",
+		"validate": "pnpm run audit:oss && pnpm run check && pnpm run test:unit && pnpm run test:desktop"
+	},
+	"dependencies": {
+		"@modelcontextprotocol/sdk": "1.32.0",
+		"@open-creator-studio/desktop-shell": "workspace:*",
+		"@open-creator-studio/media-engine": "workspace:*",
+		"@open-creator-studio/media-generation": "workspace:*",
+		"@open-creator-studio/media-timeline": "workspace:*",
+		"@open-creator-studio/platform-ports": "workspace:*",
+		"better-sqlite3": "13.0.3",
+		"sharp": "0.35.5",
+		"zod": "4.6.6"
+	},
+	"devDependencies": {
+		"@playwright/test": "1.65.2",
+		"@sveltejs/adapter-node": "6.0.6",
+		"@sveltejs/kit": "3.1.1",
+		"@sveltejs/vite-plugin-svelte": "7.1.0",
+		"@tailwindcss/vite": "4.2.2",
+		"@types/better-sqlite3": "7.6.13",
+		"@types/node": "22.15.29",
+		"esbuild": "0.28.1",
+		"svelte": "5.57.1",
+		"svelte-check": "4.4.6",
+		"tailwindcss": "4.2.2",
+		"tsx": "4.21.0",
+		"typescript": "6.0.3",
+		"vite": "8.2.4",
+		"vitest": "4.1.11"
+	}
+}

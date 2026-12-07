@@ -1,0 +1,16 @@
+node_modules/
+.svelte-kit/
+build/
+dist/
+desktop/package/runtime/
+desktop/dist/
+desktop/Open-Creator-Studio/
+.ozzydev/
+test-results/
+playwright-report/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+.DS_Store

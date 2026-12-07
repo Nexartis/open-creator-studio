@@ -1,0 +1,10 @@
+{
+	"name": "@open-creator-studio/desktop-shell",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Portable desktop Media Root confinement, sidecar supervision contracts, and MCP envelope helpers.",
+	"exports": {
+		".": "./src/index.ts"
+	}
+}

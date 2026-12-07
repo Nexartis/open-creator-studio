@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: MIT */
+/* Open Creator Studio semantic token system (obsidian studio theme). */
+:root {
+	--font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--font-display: 'Poppins', 'Inter', sans-serif;
+	--font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+	/* Zinc obsidian canvas & elevation hierarchy */
+	--studio-canvas: #09090b;
+	--studio-surface: #111114;
+	--studio-card: #16161b;
+	--studio-raised: #1d1d24;
+	--studio-inset: #0c0c0f;
+
+	/* Borders */
+	--studio-border: rgba(255, 255, 255, 0.08);
+	--studio-border-strong: rgba(255, 255, 255, 0.16);
+
+	/* Typography */
+	--studio-ink: #f4f4f5;
+	--studio-ink-soft: #c4c4cc;
+	--studio-ink-muted: #8b8b96;
+
+	/* Semantic studio accents */
+	--studio-sky: #38bdf8;
+	--studio-sky-soft: rgba(56, 189, 248, 0.14);
+	--studio-amber: #f59e0b;
+	--studio-amber-soft: rgba(245, 158, 11, 0.14);
+	--studio-emerald: #10b981;
+	--studio-emerald-soft: rgba(16, 185, 129, 0.14);
+	--studio-violet: #a78bfa;
+	--studio-violet-soft: rgba(167, 139, 250, 0.14);
+	--studio-coral: #fb7185;
+	--studio-coral-soft: rgba(251, 113, 133, 0.14);
+	--studio-gold: #c9973b;
+	--studio-gold-soft: rgba(201, 151, 59, 0.16);
+}

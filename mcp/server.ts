@@ -1,0 +1,135 @@
+#!/usr/bin/env tsx
+// SPDX-License-Identifier: MIT
+// Stdio MCP server for Open Creator Studio (`open-creator-studio`).
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { CLIP_MODELS } from '@open-creator-studio/media-generation';
+import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
+import { checkMediaRootStatus, getStudioStore } from '../src/lib/server/studio-store.ts';
+import { renderSceneProof } from '../src/lib/server/visual-engines.ts';
+import { probeCreatorCubiSite, resolveCubiBearerToken } from '../src/lib/server/creator-cubi-client.ts';
+
+const server = new McpServer({
+	name: 'open-creator-studio',
+	version: '0.1.0'
+});
+
+server.tool('studio_health', 'Inspect Open Creator Studio runtime, media root, and Creator Cubi auth status', {}, async () => {
+	return {
+		content: [
+			{
+				type: 'text',
+				text: JSON.stringify(
+					{
+						ok: true,
+						service: 'open-creator-studio',
+						license: 'MIT',
+						platform: process.platform,
+						arch: process.arch,
+						mediaRoot: checkMediaRootStatus(),
+						cubiAuth: resolveCubiBearerToken().status
+					},
+					null,
+					2
+				)
+			}
+		]
+	};
+});
+
+server.tool('studio_list_projects', 'List local Creator Studio projects, scenes, splits, and recent render receipts', {}, async () => {
+	const store = getStudioStore();
+	return {
+		content: [
+			{
+				type: 'text',
+				text: JSON.stringify(
+					{ ok: true, projects: store.listProjects(), receipts: store.listRenderReceipts() },
+					null,
+					2
+				)
+			}
+		]
+	};
+});
+
+server.tool(
+	'studio_update_scene',
+	'Update a project scene (title, bpm, caption, palette) with optimistic revision fencing',
+	{
+		projectId: z.string(),
+		sceneId: z.string(),
+		expectedRevision: z.number().int(),
+		title: z.string().optional(),
+		bpm: z.number().int().min(60).max(200).optional(),
+		captionCue: z.string().optional(),
+		paletteId: z.string().optional()
+	},
+	async ({ projectId, sceneId, expectedRevision, title, bpm, captionCue, paletteId }) => {
+		const patch: Record<string, unknown> = {};
+		if (title !== undefined) patch.title = title;
+		if (bpm !== undefined) patch.bpm = bpm;
+		if (captionCue !== undefined) patch.captionCue = captionCue;
+		if (paletteId !== undefined) patch.paletteId = paletteId;
+		const res = getStudioStore().updateScene(projectId, sceneId, expectedRevision, patch);
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_allocate_splits',
+	'Calculate exact 10,000-bps Hamilton integer basis-point split sheets with zero rounding drift',
+	{
+		participants: z.array(
+			z.object({
+				id: z.string().min(1),
+				weight: z.number().positive(),
+				label: z.string().optional(),
+				did: z.string().optional()
+			})
+		)
+	},
+	async ({ participants }) => {
+		const allocations = allocateHamiltonBasisPoints(participants);
+		return {
+			content: [
+				{
+					type: 'text',
+					text: JSON.stringify({ ok: true, totalBasisPoints: TOTAL_BASIS_POINTS, allocations }, null, 2)
+				}
+			]
+		};
+	}
+);
+
+server.tool(
+	'studio_render_proof',
+	'Render a $0 local beat-locked BT.709 H.264 MP4 proof + companion .m4a audio proxy + peaks.json waveform',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		durationSeconds: z.number().min(2).max(12).default(5)
+	},
+	async ({ projectId, sceneId, durationSeconds }) => {
+		const receipt = await renderSceneProof({ projectId, sceneId, durationSeconds });
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, receipt }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_cubi_probe',
+	'Probe a Creator Cubi v2 instance (/.well-known/mcp.json, /api/health, and authenticated MCP tools/list)',
+	{ siteUrl: z.string().url() },
+	async ({ siteUrl }) => {
+		const result = await probeCreatorCubiSite(siteUrl);
+		return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+	}
+);
+
+server.tool('studio_list_models', 'List media generation model profiles from @open-creator-studio/media-generation', {}, async () => {
+	return { content: [{ type: 'text', text: JSON.stringify({ ok: true, models: CLIP_MODELS }, null, 2) }] };
+});
+
+const transport = new StdioServerTransport();
+await server.connect(transport);

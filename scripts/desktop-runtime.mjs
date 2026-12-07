@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT
+// Assemble & self-verify the self-contained StudioRuntime for Open Creator Studio.
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = join(REPO, 'desktop', 'package', 'runtime');
+const VERIFY = process.argv.includes('--verify');
+const NATIVE_PACKAGES = ['better-sqlite3', 'sharp'];
+
+console.log('== 1. Building Open Creator Studio (adapter-node) ==');
+const build = spawnSync('pnpm', ['run', 'build'], { cwd: REPO, stdio: 'inherit' });
+if (build.status !== 0) process.exit(build.status ?? 1);
+
+console.log(`== 2. Staging self-contained StudioRuntime -> ${OUT} ==`);
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(OUT, { recursive: true });
+cpSync(join(REPO, 'build'), join(OUT, 'build'), { recursive: true });
+renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
+writeFileSync(
+	join(OUT, 'build', 'index.js'),
+	"process.env.BODY_SIZE_LIMIT ??= '32M';\nawait import('./server.js');\n"
+);
+const linuxShellSrc = join(REPO, 'scripts', 'studio-linux-shell.mjs');
+if (existsSync(linuxShellSrc)) {
+	cpSync(linuxShellSrc, join(OUT, 'studio-linux-shell.mjs'));
+}
+for (const dir of ['static/fonts', 'static/assets']) {
+	const src = join(REPO, dir);
+	if (existsSync(src)) cpSync(src, join(OUT, dir), { recursive: true });
+}
+
+const MODULES = join(OUT, 'node_modules');
+mkdirSync(MODULES, { recursive: true });
+const seen = new Set();
+
+function packageDir(fromDir, name) {
+	const req = createRequire(join(fromDir, 'package.json'));
+	for (const sub of ['package.json', 'package']) {
+		try {
+			return dirname(req.resolve(`${name}/${sub}`));
+		} catch {
+			// next
+		}
+	}
+	try {
+		let dir = dirname(req.resolve(name));
+		while (dir !== dirname(dir)) {
+			if (existsSync(join(dir, 'package.json'))) return dir;
+			dir = dirname(dir);
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+function copyPackage(name, fromDir) {
+	if (seen.has(name)) return;
+	seen.add(name);
+	cpSync(fromDir, join(MODULES, name), { recursive: true, dereference: true });
+	let pkg;
+	try {
+		pkg = JSON.parse(readFileSync(join(fromDir, 'package.json'), 'utf8'));
+	} catch {
+		return;
+	}
+	for (const dep of [
+		...Object.keys(pkg.dependencies ?? {}),
+		...Object.keys(pkg.optionalDependencies ?? {})
+	]) {
+		const depDir = packageDir(fromDir, dep);
+		if (depDir) copyPackage(dep, depDir);
+	}
+}
+
+for (const name of NATIVE_PACKAGES) {
+	const dir = packageDir(REPO, name);
+	if (!dir) throw new Error(`native_package_missing: ${name}`);
+	copyPackage(name, dir);
+}
+
+console.log(`staged ${seen.size} native runtime packages`);
+
+if (VERIFY) {
+	const port = await new Promise((res, rej) => {
+		const srv = createServer();
+		srv.listen(0, '127.0.0.1', () => {
+			const addr = srv.address();
+			srv.close(() => res(addr.port));
+		});
+		srv.on('error', rej);
+	});
+	const scratch = join(tmpdir(), `open-creator-verify-${process.pid}`);
+	mkdirSync(scratch, { recursive: true });
+	const origin = `http://127.0.0.1:${port}`;
+	const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
+		cwd: scratch,
+		env: {
+			...process.env,
+			PORT: String(port),
+			HOST: '127.0.0.1',
+			ORIGIN: origin,
+			OPEN_CREATOR_DATA_DIR: scratch,
+			OPEN_CREATOR_MEDIA_ROOT: join(scratch, 'media')
+		},
+		stdio: 'inherit'
+	});
+	try {
+		let ok = false;
+		for (let i = 0; i < 40; i++) {
+			try {
+				const h = await fetch(`${origin}/api/health`);
+				const p = await fetch(`${origin}/api/projects`);
+				if (h.ok && p.ok) {
+					const health = await h.json();
+					const projects = await p.json();
+					console.log(
+						`verified: ${origin} healthy (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length})`
+					);
+					ok = true;
+					break;
+				}
+			} catch {
+				// wait
+			}
+			await setTimeout(250);
+		}
+		if (!ok) throw new Error('runtime_verification_failed');
+	} finally {
+		child.kill('SIGTERM');
+		rmSync(scratch, { recursive: true, force: true });
+	}
+}

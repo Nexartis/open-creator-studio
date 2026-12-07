@@ -1,0 +1,10 @@
+{
+	"name": "@open-creator-studio/media-engine",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Shared Nexartis FFmpeg/VideoToolbox loudness mastering, render-port, and broadcast QC contracts.",
+	"exports": {
+		".": "./src/index.ts"
+	}
+}

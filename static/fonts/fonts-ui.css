@@ -1,0 +1,41 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Operator-interface font faces.
+ *
+ * The design tokens declare `--font-sans: 'Inter'`. This file is what makes
+ * that declaration TRUE — without it the browser silently falls back to
+ * system-ui and the product never renders its own typography.
+ *
+ * Distinct from `/fonts/fonts.css`, which registers the `BL <Family>` editor
+ * catalog used for burned-in caption/overlay rendering. Same source files,
+ * different contract: this one serves the operator UI, that one serves the
+ * exported master. Both must be loaded or the finishing preview will not match
+ * the render.
+ *
+ * Source: Google Fonts, SIL Open Font License 1.1 (see fonts/licenses/).
+ */
+
+@font-face {
+	font-family: 'Inter';
+	src: url('/fonts/inter-400-normal.ttf') format('truetype');
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Inter';
+	src: url('/fonts/inter-400-italic.ttf') format('truetype');
+	font-style: italic;
+	font-weight: 400;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Inter';
+	src: url('/fonts/inter-700-normal.ttf') format('truetype');
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+}

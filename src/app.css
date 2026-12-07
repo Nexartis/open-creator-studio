@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MIT */
+@import 'tailwindcss';
+@import './lib/styles/tokens.css';
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	background: var(--studio-canvas);
+	color: var(--studio-ink);
+	font-family: var(--font-sans);
+	font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+	-webkit-font-smoothing: antialiased;
+	overflow: hidden;
+	height: 100%;
+	width: 100%;
+}
+
+::-webkit-scrollbar {
+	width: 7px;
+	height: 7px;
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+::-webkit-scrollbar-thumb {
+	background: var(--studio-border-strong);
+	border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+	background: var(--studio-ink-muted);
+}

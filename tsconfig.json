@@ -1,0 +1,33 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"allowJs": true,
+		"checkJs": false,
+		"esModuleInterop": true,
+		"forceConsistentCasingInFileNames": true,
+		"moduleResolution": "bundler",
+		"resolveJsonModule": true,
+		"rewriteRelativeImportExtensions": true,
+		"skipLibCheck": true,
+		"sourceMap": true,
+		"strict": true,
+		"types": ["$app/types", "node"],
+		"paths": {
+			"$lib": ["./src/lib"],
+			"$lib/*": ["./src/lib/*"],
+			"@nexartis/media-engine": ["./packages/media-engine/src/index.ts"],
+			"@nexartis/media-generation": ["./packages/media-generation/src/index.ts"],
+			"@nexartis/media-timeline": ["./packages/media-timeline/src/index.ts"],
+			"@nexartis/platform-ports": ["./packages/platform-ports/src/index.ts"],
+			"@nexartis/desktop-shell": ["./packages/desktop-shell/src/index.ts"]
+		}
+	},
+	"include": [
+		"src/**/*.ts",
+		"src/**/*.svelte",
+		"packages/**/*.ts",
+		"tests/**/*.ts",
+		"mcp/**/*.ts",
+		"vite.config.ts"
+	]
+}

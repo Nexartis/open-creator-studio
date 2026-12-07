@@ -1,0 +1,10 @@
+{
+	"name": "@open-creator-studio/platform-ports",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Shared Nexartis platform custody ports: Hamilton integer split-sheet math, Showrunner IN/OUT, OCME DID binding, SIGNAL, and broadcast readback.",
+	"exports": {
+		".": "./src/index.ts"
+	}
+}

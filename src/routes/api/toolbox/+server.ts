@@ -3,11 +3,14 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	animateStillToMotion,
+	enhanceVideoVulkan,
 	generateAceStepSong,
+	generateLocalVoice,
 	generateOpenAudioLoop,
 	generateOpenImage,
 	probeOpenToolbox,
-	refinePromptWithOllama
+	refinePromptWithOllama,
+	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
 
 export const GET: RequestHandler = async () => {
@@ -68,6 +71,37 @@ export const POST: RequestHandler = async ({ request }) => {
 				preferOpenModel: Boolean(body.preferOpenModel)
 			});
 			return json({ ok: true, asset });
+		}
+
+		if (action === 'generate_voice') {
+			const asset = await generateLocalVoice({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: String(body.sceneId ?? 'sc-01-music-video'),
+				text: String(body.text ?? body.prompt ?? ''),
+				voice: typeof body.voice === 'string' ? body.voice : undefined,
+				speed: body.speed !== undefined ? Number(body.speed) : undefined,
+				pitchSemitones: body.pitchSemitones !== undefined ? Number(body.pitchSemitones) : undefined
+			});
+			return json({ ok: true, asset });
+		}
+
+		if (action === 'enhance_video') {
+			const asset = await enhanceVideoVulkan({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: String(body.sceneId ?? 'sc-01-music-video'),
+				inputVideoPath: String(body.inputVideoPath ?? ''),
+				targetFps: body.targetFps !== undefined ? Number(body.targetFps) : 60,
+				upscale2x: Boolean(body.upscale2x)
+			});
+			return json({ ok: true, asset });
+		}
+
+		if (action === 'scan_assets') {
+			const res = await scanProjectMediaAssets({
+				projectId: String(body.projectId ?? 'proj-creator-launch'),
+				sceneId: typeof body.sceneId === 'string' ? body.sceneId : undefined
+			});
+			return json({ ok: true, ...res });
 		}
 
 		if (action === 'refine_prompt') {

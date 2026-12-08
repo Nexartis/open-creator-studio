@@ -32,11 +32,16 @@ import {
 } from '../src/lib/server/ocme-remix-catalog.ts';
 import {
 	animateStillToMotion,
+	enhanceVideoVulkan,
 	generateAceStepSong,
+	generateLocalVoice,
 	generateOpenAudioLoop,
 	generateOpenImage,
-	probeOpenToolbox
+	probeOpenToolbox,
+	scanProjectMediaAssets
 } from '../src/lib/server/open-toolbox.ts';
+import { runLayerReview } from '../src/lib/server/layer-review-service.ts';
+import { discoverRemovableVolumes } from '../src/lib/server/usb-export-service.ts';
 import { getAethrStatus, quoteAethrCreation } from '../src/lib/server/aethr-client.ts';
 import { renderProjectTimeline } from '../src/lib/server/timeline-render.ts';
 import { resolveDefaultCubiSiteUrl } from '../src/lib/studio/config.ts';
@@ -381,10 +386,12 @@ server.tool(
 
 server.tool(
 	'studio_create_project',
-	'Create a new music video, audio release, action sports edit, or channel promo project with seeded scenes & timeline',
+	'Create a new music video, DJ set, short film, audio release, action sports edit, or channel promo project with seeded scenes & timeline',
 	{
 		title: z.string().min(2),
-		category: z.enum(['music-video', 'action-sports', 'audio-release', 'channel-promo']).default('music-video'),
+		category: z
+			.enum(['music-video', 'dj-set', 'short-film', 'action-sports', 'audio-release', 'channel-promo'])
+			.default('music-video'),
 		bpm: z.number().int().min(60).max(200).default(120),
 		genre: z.string().optional()
 	},
@@ -670,6 +677,83 @@ server.tool(
 	}
 );
 
+server.tool(
+	'studio_generate_voice',
+	'Synthesize a local spoken narration or voiceover cue via Kokoro-82M ONNX ($0 local cost)',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		text: z.string().min(2),
+		voice: z.string().optional(),
+		speed: z.number().min(0.6).max(1.6).default(1.08),
+		pitchSemitones: z.number().min(-6).max(6).optional()
+	},
+	async (input) => {
+		const asset = await generateLocalVoice(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, asset }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_enhance_video',
+	'Interpolate a local project video clip to silky 60fps via rife-ncnn-vulkan with optional 2x Real-ESRGAN super-resolution ($0 local cost)',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().default('sc-01-music-video'),
+		inputVideoPath: z.string().min(1),
+		targetFps: z.number().int().min(24).max(120).default(60),
+		upscale2x: z.boolean().default(false)
+	},
+	async (input) => {
+		const asset = await enhanceVideoVulkan(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, asset }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_scan_media_assets',
+	'Scan a project media directory on disk and register any untracked local audio, voice, image, or video files into the Studio library',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().optional()
+	},
+	async (input) => {
+		const res = await scanProjectMediaAssets(input);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...res }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_review_layers',
+	'Packet-exact ffprobe layered review comparing baseline vs candidate MP4/MOV renders with SHA-256 verification and changed-window isolation',
+	{
+		baselinePath: z.string().min(1),
+		candidatePath: z.string().min(1),
+		baselineSha256: z.string().optional(),
+		candidateSha256: z.string().optional()
+	},
+	async ({ baselinePath, candidatePath, baselineSha256, candidateSha256 }) => {
+		const review = await runLayerReview({
+			baseline: { filePath: baselinePath, sha256: baselineSha256 },
+			candidate: { filePath: candidatePath, sha256: candidateSha256 }
+		});
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, review }, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_usb_volumes',
+	'Discover mounted removable Pioneer/Rekordbox USB volumes and list saved DJ USB export plans',
+	{
+		projectId: z.string().optional()
+	},
+	async ({ projectId }) => {
+		const volumes = await discoverRemovableVolumes();
+		const plans = getStudioStore().listUsbExportPlans(projectId);
+		return { content: [{ type: 'text', text: JSON.stringify({ ok: true, volumes, plans }, null, 2) }] };
+	}
+);
+
 export const STUDIO_MCP_SERVER = server;
 export const STUDIO_MCP_TOOL_NAMES = [
 	'studio_health',
@@ -678,6 +762,11 @@ export const STUDIO_MCP_TOOL_NAMES = [
 	'studio_generate_image',
 	'studio_animate_still',
 	'studio_generate_audio',
+	'studio_generate_voice',
+	'studio_enhance_video',
+	'studio_scan_media_assets',
+	'studio_review_layers',
+	'studio_usb_volumes',
 	'studio_update_scene',
 	'studio_allocate_splits',
 	'studio_render_proof',

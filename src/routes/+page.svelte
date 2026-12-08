@@ -86,6 +86,8 @@
 	let preferOpenModel = $state(false);
 	let generatingImage = $state(false);
 	let generatingAudio = $state(false);
+	let generatingVoice = $state(false);
+	let scanningAssets = $state(false);
 	let refiningPrompt = $state(false);
 	let animatingAssetId = $state<string | null>(null);
 
@@ -550,6 +552,56 @@
 			}
 		} finally {
 			generatingAudio = false;
+		}
+	}
+
+	async function generateVoiceTake() {
+		if (!activeProject || !activeScene) return;
+		const text = genPrompt.trim() || activeScene.captionCue || activeProject.title;
+		generatingVoice = true;
+		try {
+			const res = await fetch('/api/toolbox', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'generate_voice',
+					projectId: activeProject.id,
+					sceneId: activeScene.id,
+					text
+				})
+			}).then((r) => r.json());
+			if (res.ok && res.asset) {
+				assets = [res.asset, ...assets];
+				showToast(`Synthesized ${res.asset.durationSeconds.toFixed(1)}s local voice cue (${res.asset.engine})`);
+			} else {
+				showToast(`Voice synthesis failed: ${res.error}`);
+			}
+		} finally {
+			generatingVoice = false;
+		}
+	}
+
+	async function scanProjectAssets() {
+		if (!activeProject) return;
+		scanningAssets = true;
+		try {
+			const res = await fetch('/api/toolbox', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'scan_assets',
+					projectId: activeProject.id,
+					sceneId: activeScene?.id
+				})
+			}).then((r) => r.json());
+			if (res.ok) {
+				if (res.registered > 0) await loadAll();
+				showToast(`Scanned ${res.scanned} file(s); registered ${res.registered} new local asset(s).`);
+			} else {
+				showToast(`Folder scan failed: ${res.error}`);
+			}
+		} finally {
+			scanningAssets = false;
 		}
 	}
 
@@ -1173,6 +1225,24 @@
 									class="studio-btn studio-btn-accent"
 								>
 									{generatingAudio ? 'Generating Audio…' : `Generate 5s Audio Loop (${activeScene.bpm} BPM)`}
+								</button>
+								<button
+									type="button"
+									data-testid="generate-voice-btn"
+									disabled={generatingVoice}
+									onclick={generateVoiceTake}
+									class="studio-btn"
+								>
+									{generatingVoice ? 'Synthesizing Voice…' : 'Generate Voice Cue (Kokoro $0)'}
+								</button>
+								<button
+									type="button"
+									data-testid="scan-assets-btn"
+									disabled={scanningAssets}
+									onclick={scanProjectAssets}
+									class="studio-btn"
+								>
+									{scanningAssets ? 'Scanning…' : 'Rescan Project Folder'}
 								</button>
 								{#if toolbox?.capabilities.find((c) => c.id === 'ollama')?.ready}
 									<button

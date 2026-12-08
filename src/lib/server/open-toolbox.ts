@@ -14,10 +14,12 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import {
 	appendBoundedTail,
@@ -803,4 +805,319 @@ export async function refinePromptWithOllama(options: {
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/**
+ * Synthesizes a local voice narration WAV via Kokoro-82M ONNX (`scripts/kokoro-tts.py`).
+ */
+export async function generateLocalVoice(options: {
+	projectId: string;
+	sceneId: string;
+	text: string;
+	voice?: string;
+	speed?: number;
+	pitchSemitones?: number;
+}): Promise<LocalAssetRecord> {
+	const store = getStudioStore();
+	const project = store.getProject(options.projectId);
+	if (!project) throw new Error(`project_not_found:${options.projectId}`);
+
+	const text = options.text.trim();
+	if (!text) throw new Error('voice_text_required');
+
+	const toolboxRoot = resolveToolboxRoot();
+	const modelsRoot = resolveModelsRoot();
+	const scriptDir = dirname(fileURLToPath(import.meta.url));
+	const repoScript = resolve(scriptDir, '..', '..', '..', 'scripts', 'kokoro-tts.py');
+
+	const pyCandidates = [
+		join(toolboxRoot, 'kokoro', '.venv', 'bin', 'python'),
+		join(homedir(), 'Projects', 'toolbox', 'kokoro', '.venv', 'bin', 'python'),
+		'python3'
+	];
+	const pythonBin = pyCandidates.find((p) => p === 'python3' || existsSync(p)) ?? 'python3';
+
+	const modelPath = [
+		join(modelsRoot, 'kokoro', 'kokoro-v1.0.int8.onnx'),
+		join(modelsRoot, 'kokoro', 'kokoro-v1.0.onnx')
+	].find((p) => existsSync(p));
+	const voicesPath = join(modelsRoot, 'kokoro', 'voices-v1.0.bin');
+
+	if (!existsSync(repoScript) || !modelPath || !existsSync(voicesPath)) {
+		throw new Error(
+			'kokoro_not_installed: install kokoro-onnx model & voices-v1.0.bin under your Open Creator models/kokoro directory.'
+		);
+	}
+
+	const outDir = ensureAssetDir(project.slug, 'voice');
+	const outWav = join(outDir, `${options.sceneId}-voice-${Date.now()}.wav`);
+	const voice = options.voice?.trim() || 'af_sky:0.55,af_nova:0.45';
+	const speed = Number.isFinite(Number(options.speed))
+		? Math.max(0.6, Math.min(1.6, Number(options.speed)))
+		: 1.08;
+
+	const args = [
+		repoScript,
+		'--model',
+		modelPath,
+		'--voices',
+		voicesPath,
+		'--voice',
+		voice,
+		'--speed',
+		String(speed),
+		'--text',
+		text,
+		'--out',
+		outWav
+	];
+	if (typeof options.pitchSemitones === 'number' && Number.isFinite(options.pitchSemitones)) {
+		args.push('--pitch', String(options.pitchSemitones));
+	}
+
+	const { elapsedSeconds } = await runCommand(pythonBin, args, {
+		timeoutMs: 90_000,
+		memoryCap: defaultFfmpegMemoryCap()
+	});
+
+	if (!existsSync(outWav)) {
+		throw new Error('kokoro_output_missing');
+	}
+
+	const asset: LocalAssetRecord = {
+		id: randomUUID(),
+		projectId: project.id,
+		sceneId: options.sceneId,
+		engine: 'kokoro-82m',
+		kind: 'voice',
+		prompt: text,
+		outputPath: outWav,
+		sha256: await streamSha256File(outWav),
+		durationSeconds: probeDurationSeconds(outWav) || 2,
+		elapsedSeconds,
+		hearted: false,
+		meta: { voice, speed },
+		createdAt: new Date().toISOString()
+	};
+	store.saveLocalAsset(asset);
+	return asset;
+}
+
+/**
+ * Interpolates a local video clip to silky 60fps via `rife-ncnn-vulkan` (and optional 2x Real-ESRGAN).
+ */
+export async function enhanceVideoVulkan(options: {
+	projectId: string;
+	sceneId: string;
+	inputVideoPath: string;
+	targetFps?: number;
+	upscale2x?: boolean;
+}): Promise<LocalAssetRecord> {
+	const store = getStudioStore();
+	const project = store.getProject(options.projectId);
+	if (!project) throw new Error(`project_not_found:${options.projectId}`);
+
+	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+	const checked = assertPathWithinMediaRoots(options.inputVideoPath, roots);
+	if (!existsSync(checked.realPath)) {
+		throw new Error(`input_video_not_found:${options.inputVideoPath}`);
+	}
+
+	const toolboxRoot = resolveToolboxRoot();
+	const rifeBin = [
+		join(toolboxRoot, 'rife-ncnn-vulkan', 'rife-ncnn-vulkan'),
+		join(homedir(), 'Projects', 'toolbox', 'rife-ncnn-vulkan', 'rife-ncnn-vulkan'),
+		'/usr/bin/rife-ncnn-vulkan'
+	].find((p) => existsSync(p));
+	if (!rifeBin) {
+		throw new Error('rife_ncnn_vulkan_not_installed: install rife-ncnn-vulkan under your toolbox directory.');
+	}
+
+	const targetFps = Math.max(24, Math.min(120, Math.round(options.targetFps ?? 60)));
+	const duration = Math.max(0.5, probeDurationSeconds(checked.realPath) || 4);
+	const totalFrames = Math.max(12, Math.round(duration * targetFps));
+	const ffmpegBin = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
+
+	const outDir = ensureAssetDir(project.slug, 'video');
+	const outMp4 = join(outDir, `${options.sceneId}-rife-${targetFps}fps-${Date.now()}.mp4`);
+	const workDir = mkdtempSync(join(tmpdir(), 'ocs-rife-'));
+	const rawFramesDir = join(workDir, 'raw');
+	const interpFramesDir = join(workDir, 'interp');
+	mkdirSync(rawFramesDir, { recursive: true });
+	mkdirSync(interpFramesDir, { recursive: true });
+
+	const t0 = performance.now();
+	try {
+		await runCommand(
+			ffmpegBin,
+			['-nostdin', '-hide_banner', '-loglevel', 'warning', '-y', '-i', checked.realPath, join(rawFramesDir, '%06d.png')],
+			{ timeoutMs: 120_000, memoryCap: defaultFfmpegMemoryCap() }
+		);
+
+		const rifeModelDir = join(dirname(rifeBin), 'rife-v4.6');
+		const rifeArgs = ['-i', rawFramesDir, '-o', interpFramesDir, '-n', String(totalFrames)];
+		if (existsSync(rifeModelDir)) rifeArgs.push('-m', rifeModelDir);
+
+		await withGpuLock(() =>
+			runCommand(rifeBin, rifeArgs, {
+				timeoutMs: 300_000,
+				memoryCap: defaultGpuWorkerMemoryCap()
+			})
+		);
+
+		let encodeDir = interpFramesDir;
+		if (options.upscale2x) {
+			const esrganBin = [
+				join(toolboxRoot, 'realesrgan-ncnn-vulkan', 'realesrgan-ncnn-vulkan'),
+				join(homedir(), 'Projects', 'toolbox', 'realesrgan-ncnn-vulkan', 'realesrgan-ncnn-vulkan')
+			].find((p) => existsSync(p));
+			if (esrganBin) {
+				const upDir = join(workDir, 'up');
+				mkdirSync(upDir, { recursive: true });
+				await withGpuLock(() =>
+					runCommand(esrganBin, ['-i', interpFramesDir, '-o', upDir, '-s', '2'], {
+						timeoutMs: 420_000,
+						memoryCap: defaultGpuWorkerMemoryCap()
+					})
+				);
+				encodeDir = upDir;
+			}
+		}
+
+		await runCommand(
+			ffmpegBin,
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'warning',
+				'-y',
+				'-framerate',
+				String(targetFps),
+				'-i',
+				join(encodeDir, '%08d.png'),
+				'-c:v',
+				'libx264',
+				'-pix_fmt',
+				'yuv420p',
+				'-crf',
+				'18',
+				'-color_primaries',
+				'bt709',
+				'-color_trc',
+				'bt709',
+				'-colorspace',
+				'bt709',
+				'-color_range',
+				'tv',
+				'-movflags',
+				'+faststart',
+				outMp4
+			],
+			{ timeoutMs: 180_000, memoryCap: defaultFfmpegMemoryCap() }
+		);
+
+		const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
+		const asset: LocalAssetRecord = {
+			id: randomUUID(),
+			projectId: project.id,
+			sceneId: options.sceneId,
+			engine: options.upscale2x ? 'rife+esrgan-vulkan' : 'rife-ncnn-vulkan',
+			kind: 'video',
+			prompt: `Enhanced ${targetFps}fps${options.upscale2x ? ' 2x' : ''} (${checked.realPath})`,
+			outputPath: outMp4,
+			sha256: await streamSha256File(outMp4),
+			durationSeconds: probeDurationSeconds(outMp4) || duration,
+			elapsedSeconds,
+			hearted: false,
+			meta: { targetFps, upscale2x: Boolean(options.upscale2x), sourcePath: checked.realPath },
+			createdAt: new Date().toISOString()
+		};
+		store.saveLocalAsset(asset);
+		return asset;
+	} finally {
+		rmSync(workDir, { recursive: true, force: true });
+	}
+}
+
+const SCAN_EXTENSIONS: Record<string, 'audio' | 'voice' | 'image' | 'video'> = {
+	'.wav': 'audio',
+	'.flac': 'audio',
+	'.mp3': 'audio',
+	'.m4a': 'audio',
+	'.ogg': 'audio',
+	'.png': 'image',
+	'.jpg': 'image',
+	'.jpeg': 'image',
+	'.webp': 'image',
+	'.mp4': 'video',
+	'.mov': 'video',
+	'.webm': 'video'
+};
+
+/**
+ * Scans a project's local media assets folder on disk and registers any untracked
+ * audio, voice, image, or video files into the Studio SQLite asset bin.
+ */
+export async function scanProjectMediaAssets(options: {
+	projectId: string;
+	sceneId?: string | null;
+	store?: ReturnType<typeof getStudioStore>;
+}): Promise<{ scanned: number; registered: number; assets: LocalAssetRecord[] }> {
+	const store = options.store ?? getStudioStore();
+	const project = store.getProject(options.projectId);
+	if (!project) throw new Error(`project_not_found:${options.projectId}`);
+
+	const existing = new Set(store.listLocalAssets(project.id).map((a) => a.outputPath));
+	const baseDir = join(resolveMediaRoot(), 'projects', project.slug);
+	if (!existsSync(baseDir)) {
+		return { scanned: 0, registered: 0, assets: [] };
+	}
+
+	const discovered: string[] = [];
+	const walk = (dir: string, depth = 0) => {
+		if (depth > 4) return;
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (entry.name === 'auditions' || entry.name.startsWith('.')) continue;
+				walk(full, depth + 1);
+			} else if (entry.isFile()) {
+				const ext = extname(entry.name).toLowerCase();
+				if (SCAN_EXTENSIONS[ext]) discovered.push(full);
+			}
+		}
+	};
+	walk(baseDir);
+
+	const created: LocalAssetRecord[] = [];
+	for (const filePath of discovered) {
+		if (existing.has(filePath)) continue;
+		const info = statSync(filePath);
+		if (info.size <= 0) continue;
+		const ext = extname(filePath).toLowerCase();
+		let kind = SCAN_EXTENSIONS[ext];
+		if (kind === 'audio' && filePath.includes('/voice/')) kind = 'voice';
+		const dur = kind === 'image' ? 0 : probeDurationSeconds(filePath) || 0;
+		const asset: LocalAssetRecord = {
+			id: randomUUID(),
+			projectId: project.id,
+			sceneId: options.sceneId ?? project.scenes[0]?.id ?? null,
+			engine: 'folder-scan',
+			kind,
+			prompt: filePath.split('/').pop() ?? filePath,
+			outputPath: filePath,
+			sha256: await streamSha256File(filePath),
+			durationSeconds: dur,
+			elapsedSeconds: 0,
+			hearted: false,
+			meta: { importedByScan: true, byteLength: info.size },
+			createdAt: new Date().toISOString()
+		};
+		store.saveLocalAsset(asset);
+		existing.add(filePath);
+		created.push(asset);
+	}
+
+	return { scanned: discovered.length, registered: created.length, assets: created };
 }

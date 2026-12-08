@@ -7,10 +7,12 @@ import { DEFAULT_CUBI_SITE_URL, resolveDefaultCubiSiteUrl } from '$lib/studio/co
 import type {
 	CreatorProject,
 	LocalAssetRecord,
+	ProjectCategory,
 	RenderReceipt,
 	SplitCollaborator,
 	StudioScene,
-	StudioTimeline
+	StudioTimeline,
+	UsbExportPlanRecord
 } from '$lib/studio/types';
 
 export interface AttributionGrantRecord {
@@ -299,6 +301,15 @@ class OpenCreatorStore {
 				last_item_count INTEGER NOT NULL DEFAULT 0,
 				created_at TEXT NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS usb_export_plans (
+				id TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL,
+				status TEXT NOT NULL,
+				payload_json TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_usb_export_plans_project
+				ON usb_export_plans (project_id, updated_at DESC);
 		`);
 	}
 
@@ -333,15 +344,21 @@ class OpenCreatorStore {
 
 	createProject(input: {
 		title: string;
-		category?: 'music-video' | 'action-sports' | 'audio-release' | 'channel-promo';
+		category?: ProjectCategory;
 		bpm?: number;
 		genre?: string;
 		cubiSiteUrl?: string;
 	}): CreatorProject {
-		const title = input.title.trim().slice(0, 120) || 'Untitled Music Video Project';
-		const bpm = Math.max(60, Math.min(200, Math.round(input.bpm ?? 120)));
-		const category = input.category ?? 'music-video';
-		const genre = input.genre?.trim() || 'Electronic';
+		const title = input.title.trim().slice(0, 120) || 'Untitled Creator Project';
+		const bpm = Math.max(60, Math.min(200, Math.round(input.bpm ?? (input.category === 'dj-set' ? 126 : 120))));
+		const category: ProjectCategory = input.category ?? 'music-video';
+		const genre =
+			input.genre?.trim() ||
+			(category === 'dj-set'
+				? 'Melodic Techno / House'
+				: category === 'short-film'
+					? 'Cinematic Score'
+					: 'Electronic');
 		const slugBase = title
 			.toLowerCase()
 			.replace(/[^a-z0-9]+/g, '-')
@@ -355,9 +372,14 @@ class OpenCreatorStore {
 		const palette =
 			category === 'action-sports'
 				? { id: 'action-cobalt', anchors: ['#071324', '#102A43', '#38BDF8', '#0EA5E9'] }
-				: category === 'audio-release'
-					? { id: 'emerald-signal', anchors: ['#061A17', '#0F2E28', '#10B981', '#34D399'] }
-					: { id: 'obsidian-gold', anchors: ['#09090B', '#1C1917', '#C9973B', '#F59E0B'] };
+				: category === 'dj-set'
+					? { id: 'violet-stage', anchors: ['#0F0B1A', '#1E1635', '#A78BFA', '#38BDF8'] }
+					: category === 'audio-release'
+						? { id: 'emerald-signal', anchors: ['#061A17', '#0F2E28', '#10B981', '#34D399'] }
+						: { id: 'obsidian-gold', anchors: ['#09090B', '#1C1917', '#C9973B', '#F59E0B'] };
+
+		const defaultLufs =
+			category === 'dj-set' ? -9 : category === 'action-sports' ? -12 : -14;
 
 		const project: CreatorProject = {
 			id,
@@ -366,7 +388,7 @@ class OpenCreatorStore {
 			subtitle: `${genre} · ${bpm} BPM · Created in Open Creator Studio`,
 			revision: 1,
 			bpmRange: `${bpm} BPM`,
-			targetLufs: -14,
+			targetLufs: defaultLufs,
 			cubiSiteUrl: input.cubiSiteUrl?.trim() || resolveDefaultCubiSiteUrl(),
 			splits: [{ id: 'creator-lead', label: 'Lead Creator', role: 'Primary Creator', ocmeRole: 'primary', weight: 100 }],
 			updatedAt: now,
@@ -981,6 +1003,38 @@ class OpenCreatorStore {
 			.prepare('SELECT * FROM ocme_catalog_sites WHERE id = ? OR origin = ?')
 			.get(trimmed, trimmed) as Record<string, unknown> | undefined;
 		return row ? this.mapCatalogSiteRow(row) : null;
+	}
+
+	saveUsbExportPlan(plan: UsbExportPlanRecord): UsbExportPlanRecord {
+		this.db
+			.prepare(
+				`INSERT INTO usb_export_plans (id, project_id, status, payload_json, updated_at)
+				 VALUES (?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET
+				   status = excluded.status,
+				   payload_json = excluded.payload_json,
+				   updated_at = excluded.updated_at`
+			)
+			.run(plan.id, plan.projectId, plan.status, JSON.stringify(plan), plan.updatedAt);
+		return plan;
+	}
+
+	getUsbExportPlan(id: string): UsbExportPlanRecord | null {
+		const row = this.db
+			.prepare('SELECT payload_json FROM usb_export_plans WHERE id = ?')
+			.get(id) as { payload_json: string } | undefined;
+		return row ? (JSON.parse(row.payload_json) as UsbExportPlanRecord) : null;
+	}
+
+	listUsbExportPlans(projectId?: string): UsbExportPlanRecord[] {
+		const rows = projectId
+			? (this.db
+					.prepare('SELECT payload_json FROM usb_export_plans WHERE project_id = ? ORDER BY updated_at DESC LIMIT 30')
+					.all(projectId) as Array<{ payload_json: string }>)
+			: (this.db
+					.prepare('SELECT payload_json FROM usb_export_plans ORDER BY updated_at DESC LIMIT 30')
+					.all() as Array<{ payload_json: string }>);
+		return rows.map((r) => JSON.parse(r.payload_json) as UsbExportPlanRecord);
 	}
 }
 

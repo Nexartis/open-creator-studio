@@ -25,11 +25,17 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 	const title = String(body.title ?? '').trim();
 	if (!title) return json({ ok: false, error: 'title_required' }, { status: 400 });
-	const category = (['music-video', 'action-sports', 'audio-release', 'channel-promo'].includes(
+	const category = (['music-video', 'dj-set', 'short-film', 'action-sports', 'audio-release', 'channel-promo'].includes(
 		String(body.category)
 	)
 		? String(body.category)
-		: 'music-video') as 'music-video' | 'action-sports' | 'audio-release' | 'channel-promo';
+		: 'music-video') as
+		| 'music-video'
+		| 'dj-set'
+		| 'short-film'
+		| 'action-sports'
+		| 'audio-release'
+		| 'channel-promo';
 	const project = getStudioStore().createProject({
 		title,
 		category,

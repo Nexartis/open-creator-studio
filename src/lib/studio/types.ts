@@ -126,11 +126,94 @@ export interface SplitCollaborator {
 	weight: number;
 }
 
+export type ProjectCategory =
+	| 'music-video'
+	| 'dj-set'
+	| 'short-film'
+	| 'action-sports'
+	| 'audio-release'
+	| 'channel-promo';
+
+export type MasteringProfileId = 'club-dj' | 'social-punch' | 'web-release' | 'broadcast-tv';
+
+export interface MasteringProfilePreset {
+	id: MasteringProfileId;
+	label: string;
+	shortLabel: string;
+	targetLufs: number;
+	maxTruePeakDbtp: number;
+	targetLraLu: number;
+	hint: string;
+}
+
+export const MASTERING_PROFILES: readonly MasteringProfilePreset[] = Object.freeze([
+	{
+		id: 'club-dj',
+		label: 'Club / DJ Set (-9.0 LUFS)',
+		shortLabel: 'Club DJ -9 LUFS',
+		targetLufs: -9.0,
+		maxTruePeakDbtp: -1.0,
+		targetLraLu: 6.0,
+		hint: 'High-impact club & Rekordbox USB headroom'
+	},
+	{
+		id: 'social-punch',
+		label: 'Social Punch (-12.0 LUFS)',
+		shortLabel: 'Social -12 LUFS',
+		targetLufs: -12.0,
+		maxTruePeakDbtp: -1.0,
+		targetLraLu: 7.0,
+		hint: 'Punchy short-form, action sports & X/social video'
+	},
+	{
+		id: 'web-release',
+		label: 'Web / Streaming (-14.0 LUFS)',
+		shortLabel: 'Web -14 LUFS',
+		targetLufs: -14.0,
+		maxTruePeakDbtp: -1.0,
+		targetLraLu: 11.0,
+		hint: 'Creator Cubi v2 streaming & lossless audio storefronts'
+	},
+	{
+		id: 'broadcast-tv',
+		label: 'Broadcast TV (-23.0 LUFS)',
+		shortLabel: 'Broadcast -23 LUFS',
+		targetLufs: -23.0,
+		maxTruePeakDbtp: -2.0,
+		targetLraLu: 7.0,
+		hint: 'EBU R128 linear delivery for Broadcaster Cubi v2'
+	}
+]);
+
+export interface UsbExportTrackBinding {
+	id: string;
+	title: string;
+	sourcePath: string;
+	sha256: string;
+	byteLength: number;
+}
+
+export interface UsbExportPlanRecord {
+	id: string;
+	planSha256: string;
+	projectId: string;
+	volumeId: string;
+	volumeName: string;
+	mountPath: string;
+	expectedPdbSha256: string | null;
+	tracks: UsbExportTrackBinding[];
+	status: 'planned' | 'applying' | 'applied' | 'rolled_back';
+	error?: string;
+	rollbackManifest?: Record<string, unknown>;
+	createdAt: string;
+	updatedAt: string;
+}
+
 export interface StudioScene {
 	id: string;
 	index: number;
 	title: string;
-	category: 'music-video' | 'action-sports' | 'audio-release' | 'channel-promo';
+	category: ProjectCategory;
 	genre: string;
 	bpm: number;
 	musicalKey: string;
@@ -220,6 +303,7 @@ export interface StudioTimeline {
 	width: number;
 	height: number;
 	targetLufs: number;
+	shaderPreset?: string | null;
 	videoClips: TimelineVideoClip[];
 	audioClips: TimelineAudioClip[];
 	lastMasterPath: string | null;

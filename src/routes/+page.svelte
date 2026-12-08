@@ -9,6 +9,7 @@
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
+	import StationAudioMastering from '$lib/components/StationAudioMastering.svelte';
 	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
@@ -71,7 +72,9 @@
 	let selectedSceneId = $state<string>('sc-01-music-video');
 	let newProjectOpen = $state(false);
 	let newProjectTitle = $state('');
-	let newProjectCategory = $state<'music-video' | 'action-sports' | 'audio-release' | 'channel-promo'>('music-video');
+	let newProjectCategory = $state<
+		'music-video' | 'dj-set' | 'short-film' | 'action-sports' | 'audio-release' | 'channel-promo'
+	>('music-video');
 	let newProjectBpm = $state(122);
 	let creatingProject = $state(false);
 
@@ -983,6 +986,8 @@
 							<div class="flex gap-1">
 								<select bind:value={newProjectCategory} class="studio-select flex-1">
 									<option value="music-video">Music Video</option>
+									<option value="dj-set">DJ / Live Set</option>
+									<option value="short-film">Short Film</option>
 									<option value="audio-release">Audio Single</option>
 									<option value="action-sports">Action Sports</option>
 									<option value="channel-promo">Channel Promo</option>
@@ -1336,60 +1341,14 @@
 				</div>
 
 			{:else if activeStation === 'audio' && activeProject && activeScene}
-				<div class="mx-auto max-w-5xl space-y-4" data-oaei-target="audio-loudness">
-					<div>
-						<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 3 · Audio, Loudness &amp; Waveform Peaks</h1>
-						<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
-							Creator Cubi v2 audio-ready exports: <code>.m4a</code> AAC 256k proxy + normalized <code>peaks.json</code> waveform + EBU R128 loudness targets.
-						</p>
-					</div>
-
-					<div class="grid gap-3 md:grid-cols-3">
-						<div class="studio-panel p-3.5">
-							<div class="font-mono text-[10px] text-[var(--accent-primary-ink)] uppercase">Web Target</div>
-							<div class="mt-1 font-mono text-lg font-bold text-[var(--ink-bright)]">{activeProject.targetLufs} LUFS</div>
-							<p class="mt-1 text-[11px] text-[var(--ink-label)]">Creator Cubi v2 streaming &amp; lossless audio storefronts.</p>
-						</div>
-						<div class="studio-panel p-3.5">
-							<div class="font-mono text-[10px] text-[var(--accent-ready-ink)] uppercase">Broadcast TV Target</div>
-							<div class="mt-1 font-mono text-lg font-bold text-[var(--ink-bright)]">-23.0 LUFS</div>
-							<p class="mt-1 text-[11px] text-[var(--ink-label)]">EBU R128 linear broadcast delivery for Broadcaster Cubi v2.</p>
-						</div>
-						<div class="studio-panel p-3.5">
-							<div class="font-mono text-[10px] text-[var(--ink-label)] uppercase">Audio Proxy Status</div>
-							<div class="mt-1 text-[13px] font-semibold text-[var(--ink-bright)]">
-								{activeScene.audioProxyPath || receipts[0]?.audioProxyPath ? 'AAC .m4a + peaks.json Ready' : 'Render a Proof or Timeline'}
-							</div>
-							<p class="mt-1 text-[11px] text-[var(--ink-label)]">Ready for <code>PUT /api/workspace/renditions</code>.</p>
-						</div>
-					</div>
-
-					{#if activeScene.audioProxyPath || receipts[0]?.audioProxyPath}
-						{@const proxyPath = activeScene.audioProxyPath || receipts[0]?.audioProxyPath}
-						<div class="studio-panel p-4 space-y-3">
-							<div class="flex items-center justify-between text-[11px]">
-								<span class="font-semibold text-[var(--accent-ready-ink)]">Companion Audio Proxy</span>
-								<span class="font-mono text-[10px] text-[var(--ink-label)]">AAC 256 kbps · 48 kHz Stereo</span>
-							</div>
-							<audio controls src={`/api/media?path=${encodeURIComponent(proxyPath!)}`} class="w-full"></audio>
-							{#if peaksPreview.length > 0}
-								<div>
-									<div class="mb-1.5 text-[10px] text-[var(--ink-label)] uppercase">
-										Normalized Waveform (<code>peaks.json</code> · {peaksPreview.length} bins)
-									</div>
-									<div class="flex h-20 items-end gap-[2px] rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-2">
-										{#each peaksPreview.slice(0, 120) as p}
-											<div
-												class="flex-1 rounded-t-sm bg-[var(--accent-primary)]/80"
-												style="height: {Math.max(8, Math.round(p * 100))}%"
-											></div>
-										{/each}
-									</div>
-								</div>
-							{/if}
-						</div>
-					{/if}
-				</div>
+				<StationAudioMastering
+					{activeProject}
+					{activeScene}
+					{assets}
+					{receipts}
+					{peaksPreview}
+					onAssetsChanged={() => void loadAll()}
+				/>
 
 			{:else if activeStation === 'splits' && activeProject}
 				<div data-oaei-target="station-splits-panel">

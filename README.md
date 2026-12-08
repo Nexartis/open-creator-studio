@@ -85,12 +85,13 @@ pnpm run desktop:runtime  # Builds & verifies self-contained StudioRuntime
 pnpm run test:e2e         # Playwright Chromium full UI + open-model + timeline E2E
 ```
 
-## Companion Open-Source Core Cubis (MIT)
+## Companion Creator Cubi v2 & OCME Ecosystem
 
-Open Creator Studio pairs directly with our MIT-licensed CubiCube® web templates:
+Open Creator Studio pairs directly with **Creator Cubi v2** and the **Open Creator Media Ecosystem (OCME)**:
 
-- [**`Nexartis/core-cubi-creator-v2`**](https://github.com/Nexartis/core-cubi-creator-v2) — Next-generation Creator Core Cubi (composable archetypes, Stripe Connect v2 commerce, field-ready R2 multipart ingest, GPX/GoPro Telemetry HUD, Frame.io-style Crew Review Rooms, Remote MCP, WebMCP & x402).
-- [**`Nexartis/core-cubi-creator-v1`**](https://github.com/Nexartis/core-cubi-creator-v1) — Minimal Core Cubi v1 base model documenting all CubiCube® / OCME conventions for building and commercializing your own Core Cubis.
+- [**Creator Cubi v2 (`creatorcubi.link`)**](https://creatorcubi.link) — Flagship creator home & storefront (composable archetypes, Stripe Connect v2 commerce, field-ready R2 multipart ingest, GPX/GoPro Telemetry HUD, Crew Review Rooms, Remote MCP, WebMCP & x402).
+- [**CubiCube® (`cubicube.com`)**](https://cubicube.com) — Launch and personalize your own Creator Cubi v2 site in minutes with full audience & catalog ownership.
+- [**OCME Registry (`ocmeregistry.com`)**](https://ocmeregistry.com) — Open `did:webvh` provenance, 10,000-bps split sheets, and federated remix clearance.
 
 ## Credits & License
 

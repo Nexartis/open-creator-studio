@@ -16,37 +16,42 @@ function assTime(seconds: number): string {
 	return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
+const ASS_ESCAPE_MAP: Record<string, string> = {
+	'\\': '\\\\',
+	'{': '(',
+	'}': ')'
+};
+
 function escapeAss(text: string): string {
 	return text
 		.replace(/\0/g, '')
-		.replace(/\\/g, '\\\\')
-		.replace(/\{/g, '(')
-		.replace(/\}/g, ')')
-		.replace(/[\r\n]+/g, '\\N');
+		.replace(/[\\{}]|[\r\n]+/g, (match) => ASS_ESCAPE_MAP[match] ?? '\\N');
 }
+
+const FFMPEG_FILTER_ESCAPE_MAP: Record<string, string> = {
+	'\\': '\\\\\\\\',
+	':': '\\\\:',
+	"'": "\\\\\\'",
+	'"': '\\\\\\"',
+	',': '\\,',
+	';': '\\;',
+	'[': '\\[',
+	']': '\\]',
+	'%': '\\%'
+};
 
 /**
  * Escape an arbitrary text string or filesystem path for safe interpolation into an
  * unquoted FFmpeg filtergraph option value (e.g., `subtitles=filename=...`,
  * `drawtext=text=...`).
  *
- * FFmpeg parses filtergraphs in two passes (filtergraph graph parser, then per-filter
- * `av_opt_set_from_string`). Backslashes are escaped FIRST so no subsequent escape
- * sequence can be bypassed or double-interpreted.
+ * Uses a single-pass character-map replacement so backslashes and all FFmpeg
+ * filtergraph metacharacters are escaped atomically without double-escaping.
  */
 export function escapeFfmpegFilterValue(value: string): string {
 	return value
 		.replace(/\0/g, '')
-		.replace(/[\r\n]+/g, ' ')
-		.replace(/\\/g, '\\\\\\\\')
-		.replace(/:/g, '\\\\:')
-		.replace(/'/g, "\\\\\\'")
-		.replace(/"/g, '\\\\\\"')
-		.replace(/,/g, '\\,')
-		.replace(/;/g, '\\;')
-		.replace(/\[/g, '\\[')
-		.replace(/\]/g, '\\]')
-		.replace(/%/g, '\\%');
+		.replace(/[\\:'",;[\]%]|[\r\n]+/g, (match) => FFMPEG_FILTER_ESCAPE_MAP[match] ?? ' ');
 }
 
 export function compileSceneAss(options: {

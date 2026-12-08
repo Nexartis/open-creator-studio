@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -635,7 +635,7 @@ describe('P1-5, P1-6, P1-7 & P2: Splits, timeline path containment, approvalUrl/
 		const escapedMediaLink = join(mediaRoot, 'link.mp4');
 		symlinkSync(evilSibling, escapedMediaLink);
 
-		expect(assertSafeMediaPath(goodMedia, mediaRoot)).toBe(goodMedia);
+		expect(assertSafeMediaPath(goodMedia, mediaRoot)).toBe(realpathSync(goodMedia));
 		expect(() => assertSafeMediaPath(evilSibling, mediaRoot)).toThrow(/media_path_not_allowed/);
 		expect(() => assertSafeMediaPath(escapedMediaLink, mediaRoot)).toThrow(/media_path_not_allowed/);
 		expect(buildLibplaceboShaderFilter(escapedShaderLink, mediaRoot)).toBeNull();

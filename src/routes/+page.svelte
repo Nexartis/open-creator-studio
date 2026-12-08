@@ -10,6 +10,7 @@
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
 	import StationAudioMastering from '$lib/components/StationAudioMastering.svelte';
+	import ScreeningRoomReview from '$lib/components/ScreeningRoomReview.svelte';
 	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
@@ -1318,6 +1319,9 @@
 							onRenderTimeline={renderTimelineMaster}
 						/>
 					</div>
+
+					<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
+					<ScreeningRoomReview {receipts} />
 
 					<!-- Live Beat Stage & Active Scene Deck -->
 					<div class="grid gap-4 lg:grid-cols-12">

@@ -731,6 +731,24 @@
 					<option value="1920x1080">1080p Full HD</option>
 				</select>
 				<select
+					aria-label="Vulkan GLSL shader look"
+					data-testid="timeline-shader-select"
+					value={timeline.shaderPreset ?? ''}
+					onchange={(e) => {
+						const next = (e.currentTarget as HTMLSelectElement).value || null;
+						onSaveTimeline({ ...timeline, shaderPreset: next });
+					}}
+					class="studio-select"
+				>
+					<option value="">Shader: Clean (None)</option>
+					<option value="noir-warmth-35mm">Noir Warmth 35mm</option>
+					<option value="vhs-16mm-skate">VHS / 16mm Skate</option>
+					<option value="gold-cel">Astrolabe Gold Cel</option>
+					<option value="lunar-v5">Lunar Gold v5</option>
+					<option value="boiler-cyber-v3">Boiler Cyber v3</option>
+					<option value="monochrome-spot">Monochrome Spot</option>
+				</select>
+				<select
 					aria-label="Output frame rate"
 					value={String(timeline.fps)}
 					onchange={(e) => onSaveTimeline({ ...timeline, fps: Number((e.currentTarget as HTMLSelectElement).value) })}

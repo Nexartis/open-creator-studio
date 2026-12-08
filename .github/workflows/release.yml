@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: MIT
+name: Open Creator Studio Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.0); leave blank to run artifact build without publishing'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  source-zip:
+    name: Source Archive (.zip)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Open-source license & hygiene audit
+        run: pnpm run audit:oss
+
+      - name: Build reproducible source ZIP
+        run: pnpm run package:source-zip
+
+      - name: Upload source ZIP artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-source-zip
+          path: |
+            dist/open-creator-studio-*-source.zip
+            dist/open-creator-studio-*-source.zip.sha256
+            dist/open-creator-studio-source.zip
+            dist/open-creator-studio-source.zip.sha256
+          if-no-files-found: error
+
+  linux-bundle:
+    name: Linux / Omarchy Bundle (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Package self-contained Linux bundle
+        run: pnpm run package:linux
+
+      - name: Upload Linux bundle artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/linux/open-creator-studio-*-linux-${{ matrix.arch }}.tar.gz
+            dist/linux/open-creator-studio-*-linux-${{ matrix.arch }}.tar.gz.sha256
+            dist/linux/open-creator-studio-linux-${{ matrix.arch }}.tar.gz
+            dist/linux/open-creator-studio-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  macos-dmg:
+    name: macOS Apple Silicon (.dmg)
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Install FFmpeg and librsvg
+        run: brew install ffmpeg librsvg
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Open-source license & hygiene audit
+        run: pnpm run audit:oss
+
+      - name: Build macOS Apple Silicon DMG
+        run: pnpm run package:macos
+
+      - name: Upload macOS DMG artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/macos/open-creator-studio-*-macos-arm64.dmg
+            dist/macos/open-creator-studio-*-macos-arm64.dmg.sha256
+            dist/macos/open-creator-studio-macos-arm64.dmg
+            dist/macos/open-creator-studio-macos-arm64.dmg.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [source-zip, linux-bundle, macos-dmg]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download all release build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Assemble PKGBUILD, SHA256SUMS.txt, and release notes
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cp packaging/arch/PKGBUILD release-assets/PKGBUILD
+
+          for required in \
+            open-creator-studio-source.zip \
+            open-creator-studio-linux-arm64.tar.gz \
+            open-creator-studio-linux-x64.tar.gz \
+            open-creator-studio-macos-arm64.dmg \
+            PKGBUILD; do
+            if [[ ! -f "release-assets/${required}" ]]; then
+              echo "Error: Missing expected release asset release-assets/${required}" >&2
+              exit 1
+            fi
+          done
+
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs sha256sum > SHA256SUMS.txt
+          )
+
+          cat > release-notes.md <<'NOTES'
+          ## Open Creator Studio
+
+          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)** and **Linux / Omarchy (ARM64 & x86_64)** — built for **Creator Cubi v2** with 27 MCP tools, MIT Agent-OS Co-Drive, federated OCME Remix Search, and the Bulk Port Drawer.
+
+          ### Direct Downloads
+
+          | Platform | Download | Notes |
+          |---|---|---|
+          | **macOS (Apple Silicon)** | `open-creator-studio-macos-arm64.dmg` | Drag **Open Creator Studio** into `/Applications` |
+          | **Linux / Omarchy (ARM64)** | `open-creator-studio-linux-arm64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
+          | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
+          | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
+          | **Complete Source Code** | `open-creator-studio-source.zip` | Reproducible MIT-audited source snapshot |
+          | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt` |
+
+          ### Quick Install (Linux / Omarchy Binary Bundle — No Node.js Required)
+
+          ```bash
+          tar -xzf open-creator-studio-linux-arm64.tar.gz   # or linux-x64
+          cd open-creator-studio-*-linux-*
+          ./install.sh --cubi-url https://your-cubi-domain.example
+          ```
+
+          Then launch **Open Creator Studio** from your Omarchy / Linux app launcher (or run `~/.local/bin/open-creator-studio`).
+
+          ### Want Your AI Agent to Install or Build From Source?
+
+          Paste this into **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS**:
+
+          > Install Open Creator Studio from `https://github.com/Nexartis/open-creator-studio` for my OS and architecture. Pair it with my Creator Cubi v2 URL `https://YOUR-CUBI-URL` using `--cubi-url`, verify the installation passes health checks, and tell me how to launch it (and optionally connect its 27-tool MCP server).
+
+          Full step-by-step AI prompt: [`docs/AI_AGENT_INSTALL_PROMPT.md`](https://github.com/Nexartis/open-creator-studio/blob/main/docs/AI_AGENT_INSTALL_PROMPT.md)
+          NOTES
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Open Creator Studio ${{ env.RELEASE_TAG }}
+          body_path: release-notes.md
+          files: release-assets/*
+          overwrite_files: true
+          fail_on_unmatched_files: true

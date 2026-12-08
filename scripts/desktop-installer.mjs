@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Cross-platform Desktop Installer for Open Creator Studio (Linux Omarchy ARM64/x86_64 + macOS Apple Silicon).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +27,56 @@ function run(cmd, args, options = {}) {
 	if (res.status !== 0) throw new Error(`${cmd} exited with code ${res.status}`);
 }
 
-const action = (process.argv[2] || 'install').toLowerCase();
+function parseCubiUrlArg(argv) {
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === '--cubi-url') {
+			const next = argv[i + 1];
+			if (!next) throw new Error('--cubi-url requires a URL argument');
+			return next;
+		}
+		if (arg.startsWith('--cubi-url=')) {
+			return arg.slice('--cubi-url='.length);
+		}
+	}
+	return null;
+}
+
+function validateCubiUrl(url) {
+	const httpsRe = /^https:\/\/[^\s"'`\\$;]+$/u;
+	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[^\s"'`\\$;]*)?$/u;
+	if (!httpsRe.test(url) && !loopbackRe.test(url)) {
+		throw new Error('--cubi-url must start with https:// or be a loopback http://127.0.0.1 / http://localhost URL');
+	}
+	return url;
+}
+
+function saveCubiUrlEnv(url) {
+	const configHome = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
+	const configDir = join(configHome, 'open-creator-studio');
+	const envFile = join(configDir, 'env');
+	mkdirSync(configDir, { recursive: true, mode: 0o700 });
+	chmodSync(configDir, 0o700);
+	let existingLines = [];
+	if (existsSync(envFile)) {
+		const st = lstatSync(envFile);
+		if (st.isFile() && !st.isSymbolicLink()) {
+			existingLines = readFileSync(envFile, 'utf8')
+				.split('\n')
+				.filter((line) => line.trim().length > 0 && !line.startsWith('OPEN_CREATOR_STUDIO_CUBI_URL='));
+		}
+	}
+	existingLines.push(`OPEN_CREATOR_STUDIO_CUBI_URL="${url}"`);
+	const tmpEnv = `${envFile}.${process.pid}.tmp`;
+	writeFileSync(tmpEnv, `${existingLines.join('\n')}\n`, { mode: 0o600 });
+	chmodSync(tmpEnv, 0o600);
+	renameSync(tmpEnv, envFile);
+	console.log(`✓ Saved Creator Cubi v2 URL to ${envFile} (chmod 600)`);
+}
+
+const rawArgs = process.argv.slice(2);
+const action = (rawArgs.find((a) => !a.startsWith('-')) || 'install').toLowerCase();
+const cubiUrlArg = parseCubiUrlArg(rawArgs);
 const currentPlatform = platform();
 
 if (currentPlatform === 'darwin') {
@@ -39,6 +98,9 @@ const destBinary = join(installRoot, 'bin/Open-Creator-Studio');
 
 if (action === 'install') {
 	console.log('=== Installing Open Creator Studio (Linux / Omarchy) ===');
+	if (cubiUrlArg) {
+		saveCubiUrlEnv(validateCubiUrl(cubiUrlArg));
+	}
 	run('node', [join(REPO, 'scripts/desktop-runtime.mjs'), '--verify']);
 
 	const pageSize = Number((spawnSync('getconf', ['PAGESIZE'], { encoding: 'utf8' }).stdout || '').trim()) || 4096;
@@ -90,7 +152,29 @@ if (action === 'install') {
 	run('node', [join(REPO, 'scripts/stage-portable-node.mjs'), join(runtimeDest, 'node')]);
 
 	const launcherScript = `#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
+
+CONFIG_HOME="\${XDG_CONFIG_HOME:-$HOME/.config}"
+ENV_FILE="\${CONFIG_HOME}/open-creator-studio/env"
+if [[ -f "\${ENV_FILE}" && ! -L "\${ENV_FILE}" && -O "\${ENV_FILE}" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \\#* ]] && continue
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      key="\${BASH_REMATCH[1]}"
+      val="\${BASH_REMATCH[2]}"
+      if [[ "$val" =~ ^\\"(.*)\\"$ ]]; then
+        val="\${BASH_REMATCH[1]}"
+      elif [[ "$val" =~ ^\\'(.*)\\'$ ]]; then
+        val="\${BASH_REMATCH[1]}"
+      fi
+      if [[ -z "\${!key+x}" ]]; then
+        export "\${key}=\${val}"
+      fi
+    fi
+  done < "\${ENV_FILE}"
+fi
+
 export OPEN_CREATOR_RUNTIME_ROOT="${runtimeDest}"
 export OPEN_CREATOR_MEDIA_ROOT="\${OPEN_CREATOR_MEDIA_ROOT:-$HOME/Media/open-creator-studio}"
 export GDK_BACKEND="\${GDK_BACKEND:-wayland,x11}"

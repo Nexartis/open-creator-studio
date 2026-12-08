@@ -94,20 +94,52 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 	Deno.mkdirSync(dataDir, { recursive: true });
 	const home = Deno.env.get('HOME') ?? dataDir;
 
+	const envFilePath = join(
+		Deno.env.get('XDG_CONFIG_HOME')?.trim() || join(home, '.config'),
+		'open-creator-studio',
+		'env'
+	);
+	const fileEnv: Record<string, string> = {};
+	try {
+		const stat = Deno.lstatSync(envFilePath);
+		if (stat.isFile && !stat.isSymlink) {
+			const raw = Deno.readTextFileSync(envFilePath);
+			for (const rawLine of raw.split('\n')) {
+				const line = rawLine.trim();
+				if (!line || line.startsWith('#')) continue;
+				const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/u.exec(line);
+				if (!match) continue;
+				let val = match[2];
+				if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+					val = val.slice(1, -1);
+				}
+				fileEnv[match[1]] = val;
+			}
+		}
+	} catch {
+		// env file optional
+	}
+
+	const cubiUrl = Deno.env.get('OPEN_CREATOR_STUDIO_CUBI_URL')?.trim() || fileEnv.OPEN_CREATOR_STUDIO_CUBI_URL;
+	const childEnv: Record<string, string> = {
+		HOME: home,
+		PATH: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
+		PORT: String(BUNDLED_RUNTIME_PORT),
+		HOST: '127.0.0.1',
+		ORIGIN: bundledOrigin,
+		BODY_SIZE_LIMIT: '32M',
+		OPEN_CREATOR_DATA_DIR: dataDir,
+		OPEN_CREATOR_MEDIA_ROOT:
+			Deno.env.get('OPEN_CREATOR_MEDIA_ROOT') ?? join(home, 'Media', 'open-creator-studio')
+	};
+	if (cubiUrl) {
+		childEnv.OPEN_CREATOR_STUDIO_CUBI_URL = cubiUrl;
+	}
+
 	const child = new Deno.Command(plan.nodePath, {
 		args: [plan.entryPath],
 		cwd: dataDir,
-		env: {
-			HOME: home,
-			PATH: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
-			PORT: String(BUNDLED_RUNTIME_PORT),
-			HOST: '127.0.0.1',
-			ORIGIN: bundledOrigin,
-			BODY_SIZE_LIMIT: '32M',
-			OPEN_CREATOR_DATA_DIR: dataDir,
-			OPEN_CREATOR_MEDIA_ROOT:
-				Deno.env.get('OPEN_CREATOR_MEDIA_ROOT') ?? join(home, 'Media', 'open-creator-studio')
-		},
+		env: childEnv,
 		stdout: 'inherit',
 		stderr: 'inherit'
 	}).spawn();

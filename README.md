@@ -1,8 +1,8 @@
 # Open Creator Studio
 
-**Open Creator Studio** is a free, MIT-licensed, cross-platform desktop media studio for **macOS (Apple Silicon)** and **Linux / Omarchy (ARM64 & x86_64)** — shipped alongside **Creator Cubi v2** with its complete source code.
+**Open Creator Studio** is a free, MIT-licensed, cross-platform desktop media studio for **macOS (Apple Silicon)** and **Linux / Omarchy (ARM64 & x86_64)** — shipped alongside **Creator Cubi v2** with its complete source code and self-contained release binaries.
 
-Generate your own media locally with **open-source AI models and built-in `$0` engines**, assemble clips on a **multitrack NLE timeline** with EBU R128 loudness mastering, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2**.
+Generate your own media locally with **open-source AI models and built-in `$0` engines**, co-drive sessions with **MIT Agent-OS**, discover & license remix-cleared works via **Federated OCME Remix Search**, assemble & master clips on a **multitrack NLE timeline** with 2-pass EBU R128 loudness mastering + C2PA 2.4 claims, compute exact **10,000-bps Hamilton split sheets**, and publish or bulk-port directly to **Creator Cubi v2**.
 
 ## Highlights
 
@@ -10,19 +10,56 @@ Generate your own media locally with **open-source AI models and built-in `$0` e
   - **Built-in `$0` Engines (always ready):** 16:9 keyframe generator (Sharp/SVG), **Editorial Still-to-Motion** Ken Burns BT.709 animator (FFmpeg), beat-locked stereo WAV synth, and local media importer.
   - **Auto-Detected Open-Weight Local AI Engines:** `stable-diffusion.cpp` (`sd-cli` for Z-Image-Turbo / FLUX & Wan2.2 / Wan2.1 video), `acestep.cpp` (ACE-Step 1.5 Turbo 48 kHz songs), `sa3.cpp` (Stable Audio 3 music/SFX), `Kokoro-82M` ONNX TTS, `ComfyUI` loopback bridge, `Ollama` local LLM prompt co-pilot, and `ncnn-vulkan` (`rife` / `realesrgan`).
   - **Local Asset Take Bin:** Inline previews, **Heart (`★`) / Filter Hearted**, 1-click **Animate Motion**, and **+ Timeline**.
-- **Monolithic Pro-Studio UI & UX:**
-  - `44px` single-line header built for both macOS widescreen and Omarchy Hyprland tiling, Prev/Next station steppers (`Alt+Left/Right`), **`⌘K` / `Ctrl+K` Command Palette**, **Focus Stage (`F`)**, and two built-in themes (**Studio Obsidian** & **Warm Analog**).
+- **MIT Agent-OS Co-Drive (`@open-creator-studio/agent-os`):**
+  - Live **Observe / Co-Drive / Autopilot** rail with **Human Priority Law** (instant human yield), single-use SHA-256 approvals, L1/L2/L3 execution receipts, and loopback-guarded Streamable HTTP `/api/mcp` (`2025-06-18`).
+  - 1-click IDE & agent MCP connectors (Antigravity, Claude Code, Codex, Cursor, Windsurf, Omarchy Agent OS), isolated git-worktree self-evolution (`studio_dev_*`) with mandatory verification digest & MIT SPDX gate, plus hot-reloadable **Skins** & custom **GLSL shaders**.
+- **27-Tool MCP Server (`pnpm run mcp` & `/api/mcp`):**
+  - Exposes **27 MCP tools** covering local open-model generation, AethrMusik MCP, ACE-Step 1.5, multitrack timeline mastering, 10,000-bps Hamilton split sheets, federated OCME Remix Catalog search & import, Creator Cubi v2 cloud collections, collaborator onboarding invites, and OCME publishing.
+- **Federated OCME Remix Search (`ocme-remix-catalog-v1` / `ocme-license-v1`):**
+  - Search remix-cleared audio & video works across federated Creator Cubi v2 catalogs, stream-import with SSRF & byte-cap safety + SHA-256 / `ffprobe` verification, auto-merge upstream 10,000-bps remix splits, drop straight to Timeline (**Import + Timeline**), and emit automatic `derivations[]` / `attributionSegments[]` provenance.
 - **Multitrack NLE Timeline & OOM-Safe Mastering (`Alt+2` & `Alt+3`):**
-  - V1 Video/Stills + A1/A2 Audio buses with reorder, cut/fade transitions, systemd cgroup memory caps on Linux (`process-guard.ts`), BT.709 H.264 MP4 output, `-14 LUFS` web / `-23 LUFS` broadcast EBU R128 loudnorm, companion `.m4a` AAC proxy, and 160-bin `peaks.json` waveform.
-- **Splits & Creator Cubi v2 Publishing (`Alt+4` & `Alt+5`):**
-  - Exact **10,000-bps Hamilton integer split-sheet allocator** (zero rounding drift for Stripe payouts & Showrunner settlement), live OCME creator search, and automated collaborator onboarding invite emails.
-  - Direct Creator Cubi v2 discovery (`/.well-known/mcp.json`, remote MCP `tools/list` / `tools/call`), native **RIC Gateway v4.2** direct-to-R2 multipart upload (`check-duplicate` → `init` with resume → `finalize` sync/async poll → `publish` → Showrunner `publish-target`), and out-of-band rendition upload (`PUT /api/workspace/renditions`).
-- **Built-in Stdio MCP Server (`pnpm run mcp`):** Exposes 21 tools (local open models, AethrMusik MCP, ACE-Step 1.5, timeline mastering, 10,000-bps splits, Creator Cubi v2 cloud collections, and OCME publishing) so any MCP agent (Claude Code, Antigravity, Codex) can drive Open Creator Studio directly.
+  - V1 Video/Stills + A1/A2 Audio buses with audio-first xfade alignment, beat-synced FX, OOM-safe `showfreqs`, `libplacebo` shaders, systemd cgroup memory caps on Linux (`process-guard.ts`), BT.709 H.264 MP4 output, 2-pass `-14 LUFS` web / `-23 LUFS` broadcast EBU R128 loudnorm, companion `.m4a` AAC proxy, 160-bin `peaks.json` waveform, Master QC, and MIT RFC 8949 CBOR **C2PA 2.4** dual-binding claims.
+- **Splits, Bulk Port Drawer & Creator Cubi v2 Publishing (`Alt+4` & `Alt+5`):**
+  - Exact **10,000-bps Hamilton integer split-sheet allocator** (fail-closed validation, zero rounding drift for Stripe payouts & Showrunner settlement), live OCME creator search, and collaborator onboarding invites.
+  - **Bulk Port Drawer** for batch catalog porting, live Showrunner Target / HITL distribution, per-release Remix License toggles, searchable Collections & Releases, in-app Sentinel magic-code auth, native **RIC Gateway v4.2** direct-to-R2 multipart upload, and out-of-band rendition upload (`PUT /api/workspace/renditions`).
+- **Monolithic Pro-Studio UI & UX:**
+  - `44px` single-line header built for macOS widescreen and Omarchy Hyprland tiling, Prev/Next station steppers (`Alt+Left/Right`), **`⌘K` / `Ctrl+K` Command Palette**, **Focus Stage (`F`)**, and two built-in themes (**Studio Obsidian** & **Warm Analog**).
 
-## Quick Start
+## Binary Downloads (Linux / Omarchy & macOS)
+
+Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](https://github.com/Nexartis/open-creator-studio/releases/latest) — no Node.js or pnpm required for the binary bundles:
+
+| Platform | Asset | Install |
+|---|---|---|
+| **macOS (Apple Silicon)** | `open-creator-studio-macos-arm64.dmg` | Open `.dmg` and drag **Open Creator Studio** to `/Applications` |
+| **Linux / Omarchy (ARM64)** | `open-creator-studio-linux-arm64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
+| **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
+| **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
+| **Complete Source Code** | `open-creator-studio-source.zip` | Reproducible MIT-audited source snapshot |
+| **Checksums** | `SHA256SUMS.txt` | Verify downloads with `sha256sum -c SHA256SUMS.txt` |
+
+### 1-Command Binary Install on Linux / Omarchy (with optional `--cubi-url`)
+
+```bash
+tar -xzf open-creator-studio-linux-arm64.tar.gz   # or open-creator-studio-linux-x64.tar.gz
+cd open-creator-studio-*-linux-*
+./install.sh --cubi-url https://your-cubi-domain.example
+```
+
+Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback `http://`) and saves `OPEN_CREATOR_STUDIO_CUBI_URL` into `~/.config/open-creator-studio/env` (`chmod 600`) so the app launcher opens pre-paired to your Cubi.
+
+## Build From Source with an AI Agent
+
+Want **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS** to install, verify, and connect Open Creator Studio for you?
+
+See the copy-paste prompts in [**`docs/AI_AGENT_INSTALL_PROMPT.md`**](./docs/AI_AGENT_INSTALL_PROMPT.md).
+
+## Quick Start (From Source)
 
 ### Turnkey Install (macOS & Linux / Omarchy)
 ```bash
+./install-studio.sh --cubi-url https://your-cubi-domain.example
+# Or omit --cubi-url to use the default Cubi URL:
 ./install-studio.sh
 ```
 
@@ -34,7 +71,9 @@ pnpm run dev
 ```
 
 ### Packaging
-- **macOS Apple Silicon `.dmg`:** `pnpm run package:macos`
+- **Reproducible source ZIP:** `pnpm run package:source-zip` → `dist/open-creator-studio-source.zip` (+ `.sha256`)
+- **Self-contained Linux / Omarchy bundle:** `pnpm run package:linux` → `dist/linux/open-creator-studio-linux-<arch>.tar.gz` (+ `.sha256`)
+- **macOS Apple Silicon `.dmg`:** `pnpm run package:macos` → `dist/macos/open-creator-studio-macos-arm64.dmg` (+ `.sha256`)
 - **Arch / Omarchy package:** `cd packaging/arch && makepkg -si`
 - **Local Linux/Omarchy desktop entry:** `pnpm run desktop:install`
 

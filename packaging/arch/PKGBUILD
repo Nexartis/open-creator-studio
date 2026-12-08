@@ -63,14 +63,35 @@ package() {
 
   cat > "${pkgdir}/usr/bin/${pkgname}" <<'LAUNCHER'
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
+
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+
+ENV_FILE="${XDG_CONFIG_HOME}/open-creator-studio/env"
+if [[ -f "${ENV_FILE}" && ! -L "${ENV_FILE}" && -O "${ENV_FILE}" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      fi
+      if [[ -z "${!key+x}" ]]; then
+        export "${key}=${val}"
+      fi
+    fi
+  done < "${ENV_FILE}"
+fi
 
 RUNTIME_ROOT="/opt/open-creator-studio/StudioRuntime"
 export OPEN_CREATOR_RUNTIME_ROOT="${RUNTIME_ROOT}"
 export OPEN_CREATOR_MEDIA_ROOT="${OPEN_CREATOR_MEDIA_ROOT:-$HOME/Media/open-creator-studio}"
-export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
 
 SHELL_MODE="${OPEN_CREATOR_SHELL:-auto}"

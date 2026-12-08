@@ -29,6 +29,8 @@
 		"desktop:install": "node scripts/desktop-installer.mjs install",
 		"desktop:status": "node scripts/desktop-installer.mjs status",
 		"desktop:uninstall": "node scripts/desktop-installer.mjs uninstall",
+		"package:source-zip": "node scripts/package-source-zip.mjs",
+		"package:linux": "node scripts/package-linux.mjs",
 		"package:macos": "bash packaging/macos/build-dmg.sh",
 		"validate": "pnpm run audit:oss && pnpm run check && pnpm run test:unit && pnpm run test:desktop"
 	},

@@ -3,7 +3,7 @@
 # macOS Apple Silicon (.app + .dmg) Packager for Open Creator Studio.
 #
 # Environment variables:
-#   APP_VERSION              default: 0.1.0
+#   APP_VERSION              default: version from package.json (fallback 0.1.0)
 #   BUNDLE_ID                default: org.opencreatorstudio.app
 #   APPLE_SIGNING_IDENTITY   optional Developer ID Application certificate CN
 #   APPLE_NOTARY_PROFILE     optional xcrun notarytool keychain profile
@@ -19,12 +19,37 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_SLUG="open-creator-studio"
 APP_DISPLAY_NAME="Open Creator Studio"
-APP_VERSION="${APP_VERSION:-0.1.0}"
+PKG_VERSION="$(node -e "import('node:fs').then(fs => console.log(JSON.parse(fs.readFileSync('${REPO_ROOT}/package.json','utf8')).version))" 2>/dev/null || echo "0.1.0")"
+APP_VERSION="${APP_VERSION:-${PKG_VERSION}}"
 BUNDLE_ID="${BUNDLE_ID:-org.opencreatorstudio.app}"
 SOURCE_SHA="${SOURCE_SHA:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo dev)}"
 DIST_DIR="${REPO_ROOT}/dist/macos"
 APP_BUNDLE="${DIST_DIR}/${APP_DISPLAY_NAME}.app"
-DMG_PATH="${DIST_DIR}/${APP_SLUG}-${APP_VERSION}-arm64.dmg"
+DMG_PATH="${DIST_DIR}/${APP_SLUG}-${APP_VERSION}-macos-arm64.dmg"
+STABLE_DMG_PATH="${DIST_DIR}/${APP_SLUG}-macos-arm64.dmg"
+ICON_SVG="${REPO_ROOT}/static/brand/open-creator-mark.svg"
+
+render_icon_png() {
+  local size="$1"
+  local out_png="$2"
+  if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w "${size}" -h "${size}" "${ICON_SVG}" -o "${out_png}"
+    return 0
+  fi
+  if node --input-type=module -e "import sharp from 'sharp'; await sharp(process.argv[1]).resize(Number(process.argv[2]), Number(process.argv[2])).png().toFile(process.argv[3]);" "${ICON_SVG}" "${size}" "${out_png}" 2>/dev/null; then
+    return 0
+  fi
+  if command -v qlmanage >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
+    local ql_tmp="${DIST_DIR}/.ql-icon"
+    mkdir -p "${ql_tmp}"
+    qlmanage -t -s 1024 -o "${ql_tmp}" "${ICON_SVG}" >/dev/null 2>&1
+    local rendered="${ql_tmp}/$(basename "${ICON_SVG}").png"
+    sips -z "${size}" "${size}" "${rendered}" --out "${out_png}" >/dev/null
+    return 0
+  fi
+  echo "Error: Unable to rasterize ${ICON_SVG} (install librsvg via 'brew install librsvg')." >&2
+  return 1
+}
 
 echo "== 1. Building & verifying self-contained StudioRuntime =="
 node "${REPO_ROOT}/scripts/desktop-runtime.mjs" --verify
@@ -43,7 +68,22 @@ if command -v deno >/dev/null 2>&1; then
 else
   cat > "${APP_BUNDLE}/Contents/MacOS/Open-Creator-Studio" <<'FALLBACK'
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+ENV_FILE="${CONFIG_HOME}/open-creator-studio/env"
+if [[ -f "${ENV_FILE}" && ! -L "${ENV_FILE}" && -O "${ENV_FILE}" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      if [[ "$val" =~ ^\"(.*)\"$ ]]; then val="${BASH_REMATCH[1]}";
+      elif [[ "$val" =~ ^\'(.*)\'$ ]]; then val="${BASH_REMATCH[1]}"; fi
+      [[ -z "${!key+x}" ]] && export "${key}=${val}"
+    fi
+  done < "${ENV_FILE}"
+fi
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME="${APP_DIR}/Resources/StudioRuntime"
 export HOST="127.0.0.1"
@@ -63,6 +103,27 @@ echo "== 3. Staging StudioRuntime & portable Node binary =="
 cp -a "${REPO_ROOT}/desktop/package/runtime" "${APP_BUNDLE}/Contents/Resources/StudioRuntime"
 node "${REPO_ROOT}/scripts/stage-portable-node.mjs" "${APP_BUNDLE}/Contents/Resources/StudioRuntime/node"
 
+echo "== 4. Generating macOS AppIcon.icns from static/brand/open-creator-mark.svg =="
+if [[ ! -f "${ICON_SVG}" ]]; then
+  echo "Error: Missing brand icon SVG at ${ICON_SVG}" >&2
+  exit 1
+fi
+ICONSET_DIR="${DIST_DIR}/AppIcon.iconset"
+rm -rf "${ICONSET_DIR}"
+mkdir -p "${ICONSET_DIR}"
+render_icon_png 16   "${ICONSET_DIR}/icon_16x16.png"
+render_icon_png 32   "${ICONSET_DIR}/icon_16x16@2x.png"
+render_icon_png 32   "${ICONSET_DIR}/icon_32x32.png"
+render_icon_png 64   "${ICONSET_DIR}/icon_32x32@2x.png"
+render_icon_png 128  "${ICONSET_DIR}/icon_128x128.png"
+render_icon_png 256  "${ICONSET_DIR}/icon_128x128@2x.png"
+render_icon_png 256  "${ICONSET_DIR}/icon_256x256.png"
+render_icon_png 512  "${ICONSET_DIR}/icon_256x256@2x.png"
+render_icon_png 512  "${ICONSET_DIR}/icon_512x512.png"
+render_icon_png 1024 "${ICONSET_DIR}/icon_512x512@2x.png"
+iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+rm -rf "${ICONSET_DIR}" "${DIST_DIR}/.ql-icon"
+
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -74,6 +135,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
   <string>${APP_DISPLAY_NAME}</string>
   <key>CFBundleExecutable</key>
   <string>Open-Creator-Studio</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -95,14 +158,14 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 PLIST
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" && "${SKIP_CODESIGN:-0}" != "1" ]]; then
-  echo "== 4. Signing macOS app bundle =="
+  echo "== 5. Signing macOS app bundle =="
   codesign --force --deep --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}"
   codesign --verify --deep --strict "${APP_BUNDLE}"
 else
-  echo "== 4. Skipping Apple codesign (set APPLE_SIGNING_IDENTITY for signed release) =="
+  echo "== 5. Skipping Apple codesign (set APPLE_SIGNING_IDENTITY for signed release) =="
 fi
 
-echo "== 5. Creating DMG (${DMG_PATH}) =="
+echo "== 6. Creating DMG (${DMG_PATH}) =="
 DMG_STAGE="${DIST_DIR}/dmg-stage"
 rm -rf "${DMG_STAGE}"
 mkdir -p "${DMG_STAGE}"
@@ -112,10 +175,19 @@ hdiutil create -volname "${APP_DISPLAY_NAME}" -srcfolder "${DMG_STAGE}" -ov -for
 rm -rf "${DMG_STAGE}"
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" && -n "${APPLE_NOTARY_PROFILE:-}" && "${SKIP_CODESIGN:-0}" != "1" ]]; then
-  echo "== 6. Notarizing DMG =="
+  echo "== 7. Notarizing DMG =="
   codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${DMG_PATH}"
   xcrun notarytool submit "${DMG_PATH}" --keychain-profile "${APPLE_NOTARY_PROFILE}" --wait
   xcrun stapler staple "${DMG_PATH}"
 fi
 
-echo "✓ Built macOS DMG: ${DMG_PATH}"
+cp "${DMG_PATH}" "${STABLE_DMG_PATH}"
+(
+  cd "${DIST_DIR}"
+  shasum -a 256 "$(basename "${DMG_PATH}")" > "$(basename "${DMG_PATH}").sha256"
+  shasum -a 256 "$(basename "${STABLE_DMG_PATH}")" > "$(basename "${STABLE_DMG_PATH}").sha256"
+)
+
+echo "✓ Built macOS DMG (versioned): ${DMG_PATH}"
+echo "✓ Built macOS DMG (stable):    ${STABLE_DMG_PATH}"
+echo "✓ Checksums written to ${DMG_PATH}.sha256 and ${STABLE_DMG_PATH}.sha256"

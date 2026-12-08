@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
-// Full NLE Multitrack Video + Audio Assembly & EBU R128 Mastering Renderer.
-// Supports V1 clip trims, playback speed, FX presets (beat-zoom, neon-grade, glitch-rgb),
-// transitions (cut, fade, flash), burned-in kinetic captions (impact, hud, lyric),
-// multi-bus A1/A2/A3 audio mixing (trims, fades, gain, beat-timed offsets),
-// EBU R128 loudnorm (-14 / -23 / -11 LUFS), companion .m4a proxy, and peaks.json.
+// Full NLE Multitrack Video + Audio Assembly & 2-Pass EBU R128 Mastering Renderer.
+// Audio-first render order, mixed cut/xfade transitions, beat-synced FX (`beat-zoom`, `glitch-rgb`, `stage3d`),
+// OOM-safe `showfreqs=rate=${fps}` reactive visualizer (never downstream `fps=`),
+// optional `libplacebo` custom GLSL shader pass (`<mediaRoot>/shaders/*.glsl`),
+// 2-pass EBU R128 loudnorm mastering presets (`social-x`, `social-x-punch`, `club-dj`, `broadcast-tv`),
+// explicit BT.709 color metadata, and optional Master QC verification.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import {
 	appendBoundedTail,
@@ -18,14 +19,171 @@ import {
 	defaultFfmpegMemoryCap,
 	streamSha256File
 } from '$lib/server/process-guard';
-import { buildWaveformPeaks } from '$lib/server/visual-engines';
+import { buildWaveformPeaks, escapeFfmpegFilterValue } from '$lib/server/visual-engines';
+import { parseLoudnormJson, verifyMasterFile, type LoudnormMeasurements, type MasterQcReport } from '$lib/server/master-qc';
+import { parseGlslShaderMetadata } from '$lib/skins/registry';
+import type { CustomShaderDescriptor } from '$lib/skins/types';
 import type { RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 
-function runFfmpeg(args: string[], timeoutMs = 240_000): Promise<void> {
+export type MasteringPresetId = 'social-x' | 'social-x-punch' | 'club-dj' | 'broadcast-tv';
+
+export interface MasteringPreset {
+	id: MasteringPresetId;
+	label: string;
+	targetI: number;
+	targetTp: number;
+	targetLra: number;
+}
+
+export const MASTERING_PRESETS: Record<MasteringPresetId, MasteringPreset> = {
+	'social-x': { id: 'social-x', label: 'Social / X (-14 LUFS)', targetI: -14, targetTp: -1.0, targetLra: 11 },
+	'social-x-punch': { id: 'social-x-punch', label: 'Social / X Punch (-12 LUFS)', targetI: -12, targetTp: -0.9, targetLra: 9 },
+	'club-dj': { id: 'club-dj', label: 'Club / DJ (-9 LUFS)', targetI: -9, targetTp: -0.5, targetLra: 7 },
+	'broadcast-tv': { id: 'broadcast-tv', label: 'Broadcast TV (-23 LUFS)', targetI: -23, targetTp: -2.0, targetLra: 7 }
+};
+
+export function resolveMasteringPreset(
+	presetId?: MasteringPresetId | string | null,
+	fallbackLufs?: number
+): MasteringPreset {
+	if (presetId && presetId in MASTERING_PRESETS) {
+		return MASTERING_PRESETS[presetId as MasteringPresetId];
+	}
+	if (typeof fallbackLufs === 'number' && Number.isFinite(fallbackLufs)) {
+		if (fallbackLufs <= -20) return MASTERING_PRESETS['broadcast-tv'];
+		if (fallbackLufs >= -10) return MASTERING_PRESETS['club-dj'];
+		if (fallbackLufs >= -12.5) return MASTERING_PRESETS['social-x-punch'];
+		return {
+			...MASTERING_PRESETS['social-x'],
+			targetI: fallbackLufs
+		};
+	}
+	return MASTERING_PRESETS['social-x'];
+}
+
+export function buildTwoPassLoudnormFilter(
+	preset: MasteringPreset,
+	measured?: LoudnormMeasurements | null
+): string {
+	if (!measured) {
+		return `loudnorm=I=${preset.targetI}:TP=${preset.targetTp}:LRA=${preset.targetLra}`;
+	}
+	return [
+		`loudnorm=I=${preset.targetI}`,
+		`TP=${preset.targetTp}`,
+		`LRA=${preset.targetLra}`,
+		`measured_I=${measured.inputI.toFixed(2)}`,
+		`measured_TP=${measured.inputTp.toFixed(2)}`,
+		`measured_LRA=${measured.inputLra.toFixed(2)}`,
+		`measured_thresh=${measured.inputThresh.toFixed(2)}`,
+		`offset=${measured.targetOffset.toFixed(2)}`,
+		'linear=true'
+	].join(':');
+}
+
+/**
+ * OOM-safe reactive visualizer filter using `showfreqs=rate=${fps}` directly.
+ * NEVER appends a downstream `fps=` filter (which can stall/OOM FFmpeg filter queues).
+ */
+export function buildShowfreqsVisualizerFilter(options: {
+	width: number;
+	height: number;
+	fps: number;
+	barHeightRatio?: number;
+}): string {
+	const barHeight = Math.max(48, Math.round(options.height * (options.barHeightRatio ?? 0.16)));
+	const safeFps = Math.max(12, Math.min(60, Math.round(options.fps)));
+	return `showfreqs=s=${options.width}x${barHeight}:mode=bar:ascale=log:fscale=log:colors=0x468be8|0x9ec5ff:rate=${safeFps},format=rgba,colorchannelmixer=aa=0.68`;
+}
+
+let cachedLibplaceboAvailable: boolean | null = null;
+
+export function probeLibplaceboFilter(): boolean {
+	if (cachedLibplaceboAvailable !== null) return cachedLibplaceboAvailable;
+	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
+	try {
+		const res = spawnSync(ffmpegPath, ['-hide_banner', '-filters'], {
+			encoding: 'utf8',
+			timeout: 3000
+		});
+		cachedLibplaceboAvailable = res.status === 0 && /\blibplacebo\b/u.test(res.stdout || '');
+	} catch {
+		cachedLibplaceboAvailable = false;
+	}
+	return cachedLibplaceboAvailable;
+}
+
+export function discoverCustomShaders(mediaRoot = resolveMediaRoot()): CustomShaderDescriptor[] {
+	const shadersDir = join(mediaRoot, 'shaders');
+	if (!existsSync(shadersDir)) return [];
+	const rootReal = realpathSync(shadersDir);
+	const out: CustomShaderDescriptor[] = [];
+
+	for (const entry of readdirSync(rootReal, { withFileTypes: true })) {
+		if (!entry.name.toLowerCase().endsWith('.glsl')) continue;
+		const full = join(rootReal, entry.name);
+		try {
+			const lstat = lstatSync(full);
+			if (lstat.isSymbolicLink()) {
+				const real = realpathSync(full);
+				if (!real.startsWith(rootReal + sep)) continue;
+			}
+			const st = statSync(full);
+			if (!st.isFile() || st.size > 512 * 1024) continue;
+			const src = readFileSync(full, 'utf8');
+			const meta = parseGlslShaderMetadata(entry.name, src);
+			out.push({
+				id: meta.id,
+				name: meta.name,
+				fileName: entry.name,
+				filePath: full,
+				author: meta.author,
+				description: meta.description,
+				sizeBytes: st.size,
+				updatedAt: st.mtime.toISOString()
+			});
+		} catch {
+			// skip unreadable shader
+		}
+	}
+	return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function buildLibplaceboShaderFilter(
+	shaderPath: string,
+	mediaRoot = resolveMediaRoot()
+): string | null {
+	if (!shaderPath?.trim()) return null;
+	const shadersRoot = resolve(join(mediaRoot, 'shaders'));
+	const candidate = resolve(shaderPath);
+	if (!existsSync(shadersRoot) || !existsSync(candidate)) {
+		return null;
+	}
+	let shadersRootReal: string;
+	let realPath: string;
+	try {
+		shadersRootReal = realpathSync(shadersRoot);
+		realPath = realpathSync(candidate);
+	} catch {
+		return null;
+	}
+	if (!realPath.startsWith(shadersRootReal + sep) || !realPath.toLowerCase().endsWith('.glsl')) {
+		return null;
+	}
+	const st = statSync(realPath);
+	if (!st.isFile()) return null;
+	return `libplacebo=custom_shader_path=${escapeFfmpegFilterValue(realPath)}`;
+}
+
+function runFfmpeg(
+	args: string[],
+	timeoutMs = 240_000,
+	loglevel: 'error' | 'info' = 'error'
+): Promise<{ stderr: string }> {
 	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 	const guarded = buildMemoryCappedSpawn(
 		ffmpegPath,
-		['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args],
+		['-nostdin', '-hide_banner', '-loglevel', loglevel, '-y', ...args],
 		defaultFfmpegMemoryCap()
 	);
 	return new Promise((resolvePromise, rejectPromise) => {
@@ -52,18 +210,32 @@ function runFfmpeg(args: string[], timeoutMs = 240_000): Promise<void> {
 			if (settled) return;
 			settled = true;
 			if (code !== 0) rejectPromise(new Error(`timeline_ffmpeg_exit_${code}: ${stderr.slice(-500)}`));
-			else resolvePromise();
+			else resolvePromise({ stderr });
 		});
 	});
 }
 
-function assertSafeMediaPath(rawPath: string): string {
-	const allowed = resolveMediaRoot();
-	const abs = resolve(rawPath);
-	if (!existsSync(abs) || !abs.startsWith(allowed)) {
+export function assertSafeMediaPath(rawPath: string, mediaRoot = resolveMediaRoot()): string {
+	if (!rawPath?.trim()) {
 		throw new Error(`media_path_not_allowed:${rawPath}`);
 	}
-	return abs;
+	const allowedBase = resolve(mediaRoot);
+	const candidate = resolve(rawPath);
+	if (!existsSync(allowedBase) || !existsSync(candidate)) {
+		throw new Error(`media_path_not_allowed:${rawPath}`);
+	}
+	let allowedReal: string;
+	let realTarget: string;
+	try {
+		allowedReal = realpathSync(allowedBase);
+		realTarget = realpathSync(candidate);
+	} catch {
+		throw new Error(`media_path_not_allowed:${rawPath}`);
+	}
+	if (realTarget !== allowedReal && !realTarget.startsWith(allowedReal + sep)) {
+		throw new Error(`media_path_not_allowed:${rawPath}`);
+	}
+	return realTarget;
 }
 
 function findFontFile(): string | null {
@@ -79,52 +251,63 @@ function findFontFile(): string | null {
 	return null;
 }
 
-function escapeDrawtext(text: string): string {
-	return text
-		.replace(/\\/g, '\\\\')
-		.replace(/:/g, '\\:')
-		.replace(/'/g, "\\'")
-		.replace(/%/g, '\\%')
-		.replace(/\r?\n/g, ' ');
-}
+export type ExtendedVideoFx = NonNullable<TimelineVideoClip['fx']> | 'stage3d';
+export type ExtendedTransition = TimelineVideoClip['transitionIn'] | 'xfade' | 'dissolve';
 
-function buildClipFxChain(clip: TimelineVideoClip, width: number, height: number, dur: number): string[] {
+export type ExtendedTimelineVideoClip = Omit<TimelineVideoClip, 'fx' | 'transitionIn'> & {
+	fx?: ExtendedVideoFx;
+	transitionIn: ExtendedTransition;
+};
+
+export function buildClipFxChain(
+	clip: ExtendedTimelineVideoClip,
+	width: number,
+	height: number,
+	dur: number,
+	bpm = 120
+): string[] {
 	const chain: string[] = [];
+	const beatPeriod = (60 / Math.max(60, Math.min(220, bpm))).toFixed(4);
 
-	// Visual FX preset
+	// Beat-synced & studio FX presets
 	if (clip.fx === 'neon-grade') {
 		chain.push('eq=contrast=1.14:saturation=1.32:brightness=0.02');
 	} else if (clip.fx === 'glitch-rgb') {
-		chain.push('rgbashift=rh=4:bh=-4,eq=contrast=1.12');
+		chain.push('rgbashift=rh=5:bh=-5:rv=1:bv=-1,eq=contrast=1.12');
 	} else if (clip.fx === 'beat-zoom' && clip.kind === 'video') {
-		chain.push(`scale=iw*1.04:ih*1.04,crop=${width}:${height}`);
+		// Subtle beat-locked punch crop
+		chain.push(`scale=iw*1.06:ih*1.06,crop=${width}:${height}:x='(iw-ow)/2+4*sin(2*PI*t/${beatPeriod})':y='(ih-oh)/2'`);
+	} else if (clip.fx === 'stage3d') {
+		// 3D stage depth tilt + gentle beat camera sway + subtle vignette
+		chain.push(`scale=iw*1.08:ih*1.08,crop=${width}:${height}:x='(iw-ow)/2+6*sin(2*PI*t/${beatPeriod})':y='(ih-oh)/2+3*cos(PI*t/${beatPeriod})'`);
+		chain.push('vignette=angle=PI/5,eq=contrast=1.08:saturation=1.12');
 	}
 
-	// Transition In
+	// Single-clip transitions (xfade/dissolve are applied across adjacent clips in join stage)
 	if (clip.transitionIn === 'fade') {
 		chain.push(`fade=t=in:st=0:d=${Math.min(0.45, dur * 0.25).toFixed(2)}`);
 	} else if (clip.transitionIn === 'flash') {
 		chain.push(`fade=t=in:st=0:d=${Math.min(0.18, dur * 0.15).toFixed(2)}:color=white`);
 	}
 
-	// Burned-in Kinetic Caption
+	// Burned-in Kinetic Caption (hardened with escapeFfmpegFilterValue)
 	const capText = clip.caption?.trim();
 	const style = clip.captionStyle && clip.captionStyle !== 'none' ? clip.captionStyle : capText ? 'lyric' : 'none';
 	if (capText && style !== 'none') {
 		const font = findFontFile();
-		const fontArg = font ? `fontfile='${escapeDrawtext(font)}':` : '';
-		const safeText = escapeDrawtext(style === 'impact' ? capText.toUpperCase() : capText);
+		const fontArg = font ? `fontfile=${escapeFfmpegFilterValue(font)}:` : '';
+		const safeText = escapeFfmpegFilterValue(style === 'impact' ? capText.toUpperCase() : capText);
 		if (style === 'impact') {
 			chain.push(
-				`drawtext=${fontArg}text='${safeText}':fontsize=${Math.round(height * 0.068)}:fontcolor=white:borderw=3:bordercolor=black@0.8:x=(w-text_w)/2:y=(h-text_h)/2`
+				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.068)}:fontcolor=white:borderw=3:bordercolor=black@0.8:x=(w-text_w)/2:y=(h-text_h)/2`
 			);
 		} else if (style === 'hud') {
 			chain.push(
-				`drawtext=${fontArg}text='${safeText}':fontsize=${Math.round(height * 0.03)}:fontcolor=#9EC5FF:box=1:boxcolor=black@0.55:boxborderw=10:x=48:y=42`
+				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.03)}:fontcolor=#9EC5FF:box=1:boxcolor=black@0.55:boxborderw=10:x=48:y=42`
 			);
 		} else {
 			chain.push(
-				`drawtext=${fontArg}text='${safeText}':fontsize=${Math.round(height * 0.042)}:fontcolor=white:borderw=2:bordercolor=black@0.85:x=(w-text_w)/2:y=h-${Math.round(height * 0.12)}`
+				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.042)}:fontcolor=white:borderw=2:bordercolor=black@0.85:x=(w-text_w)/2:y=h-${Math.round(height * 0.12)}`
 			);
 		}
 	}
@@ -132,9 +315,69 @@ function buildClipFxChain(clip: TimelineVideoClip, width: number, height: number
 	return chain;
 }
 
-export async function renderProjectTimeline(projectId: string): Promise<{
+export interface SegmentJoinSpec {
+	path: string;
+	durationSeconds: number;
+	transitionIn: ExtendedTransition;
+}
+
+/**
+ * Builds a mixed cut / `xfade` filter_complex join graph when one or more segments use `xfade` or `dissolve`.
+ * Returns `null` when all joins are hard cuts (so lossless `-f concat -c copy` can be used).
+ */
+export function buildXfadeJoinGraph(
+	segments: SegmentJoinSpec[],
+	xfadeDuration = 0.45
+): { filterComplex: string; outLabel: string; effectiveDuration: number } | null {
+	if (segments.length < 2) return null;
+	const hasXfade = segments
+		.slice(1)
+		.some((s) => s.transitionIn === 'xfade' || s.transitionIn === 'dissolve');
+	if (!hasXfade) return null;
+
+	const lines: string[] = [];
+	let currentLabel = '[0:v]';
+	let cumulativeDur = segments[0].durationSeconds;
+
+	for (let i = 1; i < segments.length; i++) {
+		const seg = segments[i];
+		const nextLabel = i === segments.length - 1 ? '[vjoin]' : `[vx${i}]`;
+		const isCrossfade = seg.transitionIn === 'xfade' || seg.transitionIn === 'dissolve';
+		if (isCrossfade) {
+			const d = Math.max(0.15, Math.min(xfadeDuration, cumulativeDur * 0.4, seg.durationSeconds * 0.4));
+			const offset = Math.max(0.05, cumulativeDur - d);
+			lines.push(
+				`${currentLabel}[${i}:v]xfade=transition=fade:duration=${d.toFixed(3)}:offset=${offset.toFixed(3)}${nextLabel}`
+			);
+			cumulativeDur = cumulativeDur + seg.durationSeconds - d;
+		} else {
+			lines.push(`${currentLabel}[${i}:v]concat=n=2:v=1:a=0${nextLabel}`);
+			cumulativeDur += seg.durationSeconds;
+		}
+		currentLabel = nextLabel;
+	}
+
+	return {
+		filterComplex: lines.join(';'),
+		outLabel: currentLabel,
+		effectiveDuration: Number(cumulativeDur.toFixed(3))
+	};
+}
+
+export interface TimelineRenderOptions {
+	masteringPreset?: MasteringPresetId;
+	visualizerOverlay?: boolean;
+	customShaderPath?: string | null;
+	runMasterQc?: boolean;
+}
+
+export async function renderProjectTimeline(
+	projectId: string,
+	options?: TimelineRenderOptions
+): Promise<{
 	receipt: RenderReceipt;
 	timeline: StudioTimeline;
+	qc?: MasterQcReport;
 }> {
 	const store = getStudioStore();
 	const project = store.getProject(projectId);
@@ -148,10 +391,22 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 	const width = timeline.width || 1280;
 	const height = timeline.height || 720;
 	const fps = timeline.fps || 30;
-	const targetLufs = timeline.targetLufs || -14;
-	const totalDuration = Math.max(
+	const bpm = timeline.bpm || 120;
+	const preset = resolveMasteringPreset(options?.masteringPreset, timeline.targetLufs);
+
+	const plannedSegSpecs: SegmentJoinSpec[] = timeline.videoClips.map((c, idx) => ({
+		path: `seg-${String(idx).padStart(3, '0')}.mp4`,
+		durationSeconds: Math.max(0.5, Math.min(180, c.durationSeconds)),
+		transitionIn: (c as ExtendedTimelineVideoClip).transitionIn
+	}));
+	const plannedXfadeGraph = buildXfadeJoinGraph(plannedSegSpecs);
+	const rawTotalDuration = Math.max(
 		2,
-		timeline.videoClips.reduce((acc, c) => acc + Math.max(0.5, c.durationSeconds), 0)
+		plannedSegSpecs.reduce((acc, c) => acc + c.durationSeconds, 0)
+	);
+	const targetAudioDuration = Math.max(
+		2,
+		plannedXfadeGraph ? plannedXfadeGraph.effectiveDuration : rawTotalDuration
 	);
 
 	const scratch = await mkdtemp(join(tmpdir(), 'open-creator-tl-'));
@@ -168,89 +423,20 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 			? ['-c:v', 'h264_videotoolbox', '-b:v', '12M']
 			: ['-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '0'];
 
+	const bt709ColorFilterTail = [
+		'scale=in_range=auto:out_range=tv:out_color_matrix=bt709',
+		'format=yuv420p',
+		'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'
+	];
+
 	try {
-		// 1. Render each V1 clip with trim, speed, FX, transition, and kinetic caption
-		const segPaths: string[] = [];
-		for (let i = 0; i < timeline.videoClips.length; i++) {
-			const clip = timeline.videoClips[i];
-			const src = assertSafeMediaPath(clip.sourcePath);
-			const dur = Math.max(0.5, Math.min(180, clip.durationSeconds));
-			const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
-			const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
-			const segPath = join(scratch, `seg-${String(i).padStart(3, '0')}.mp4`);
-			const fxExtra = buildClipFxChain(clip, width, height, dur);
-
-			const colorTail = [
-				'scale=in_range=auto:out_range=tv:out_color_matrix=bt709',
-				'format=yuv420p',
-				'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'
-			];
-
-			if (clip.kind === 'image') {
-				const frames = Math.round(dur * fps);
-				const zoomRate = clip.fx === 'beat-zoom' ? '0.14' : '0.07';
-				const vf = [
-					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
-					`crop=${width}:${height}`,
-					`scale=${width * 2}:${height * 2}`,
-					`zoompan=z='1+${zoomRate}*on/${Math.max(1, frames - 1)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`,
-					...fxExtra,
-					...colorTail
-				].join(',');
-				await runFfmpeg([
-					'-loop',
-					'1',
-					'-i',
-					src,
-					'-vf',
-					vf,
-					'-t',
-					String(dur),
-					...codecArgs,
-					'-an',
-					segPath
-				]);
-			} else {
-				const pts = speed !== 1 ? [`setpts=${(1 / speed).toFixed(4)}*PTS`] : [];
-				const vf = [
-					...pts,
-					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
-					`crop=${width}:${height}`,
-					`fps=${fps}`,
-					...fxExtra,
-					...colorTail
-				].join(',');
-				await runFfmpeg([
-					'-stream_loop',
-					'-1',
-					...(trimStart > 0 ? ['-ss', String(trimStart)] : []),
-					'-i',
-					src,
-					'-t',
-					String(dur),
-					'-vf',
-					vf,
-					...codecArgs,
-					'-an',
-					segPath
-				]);
-			}
-			segPaths.push(segPath);
-		}
-
-		// 2. Concatenate V1 video track
-		const concatList = join(scratch, 'concat.txt');
-		writeFileSync(
-			concatList,
-			segPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n') + '\n',
-			'utf8'
-		);
-		const concatVideo = join(scratch, 'video-only.mp4');
-		await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', concatVideo]);
-
-		// 3. Mix & EBU R128 master A1/A2/A3 audio buses
+		// =========================================================================
+		// STAGE 1 (AUDIO-FIRST): Mix A1/A2/A3 buses & apply 2-Pass EBU R128 loudnorm
+		// =========================================================================
 		const activeAudio = timeline.audioClips.filter((c) => !c.muted);
+		const preMasterWav = join(scratch, 'pre-master-audio.wav');
 		const masterWav = join(scratch, 'master-audio.wav');
+
 		if (activeAudio.length > 0) {
 			const inputArgs: string[] = [];
 			const filters: string[] = [];
@@ -274,8 +460,8 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 			});
 			const amix =
 				mixLabels.length === 1
-					? `${mixLabels[0]}apad=whole_dur=${totalDuration.toFixed(2)},atrim=0:${totalDuration.toFixed(2)},loudnorm=I=${targetLufs}:TP=-1.0:LRA=11[aout]`
-					: `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,apad=whole_dur=${totalDuration.toFixed(2)},atrim=0:${totalDuration.toFixed(2)},loudnorm=I=${targetLufs}:TP=-1.0:LRA=11[aout]`;
+					? `${mixLabels[0]}apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
+					: `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
 
 			await runFfmpeg([
 				...inputArgs,
@@ -289,32 +475,202 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 				'48000',
 				'-ac',
 				'2',
-				masterWav
+				preMasterWav
 			]);
 		} else {
-			const bps = (Math.max(60, timeline.bpm || 120) / 60).toFixed(4);
+			const bps = (Math.max(60, bpm) / 60).toFixed(4);
 			const expr = `0.32*sin(2*PI*55*t)*exp(-4.5*mod(t*${bps},1))+0.08*sin(2*PI*110*t)*exp(-2.2*mod(t*${bps},2))`;
 			await runFfmpeg([
 				'-f',
 				'lavfi',
 				'-i',
-				`aevalsrc='${expr}|${expr}':s=48000:d=${totalDuration.toFixed(2)}`,
-				'-af',
-				`loudnorm=I=${targetLufs}:TP=-1.0:LRA=11`,
+				`aevalsrc='${expr}|${expr}':s=48000:d=${targetAudioDuration.toFixed(2)}`,
 				'-c:a',
 				'pcm_s24le',
 				'-ar',
 				'48000',
 				'-ac',
 				'2',
-				masterWav
+				preMasterWav
 			]);
 		}
 
-		// 4. Mux final BT.709 MP4 + AAC 256k audio proxy + peaks.json
+		// EBU R128 Pass 1: Measure loudness stats
+		const pass1 = await runFfmpeg(
+			[
+				'-i',
+				preMasterWav,
+				'-af',
+				`loudnorm=I=${preset.targetI}:TP=${preset.targetTp}:LRA=${preset.targetLra}:print_format=json`,
+				'-f',
+				'null',
+				'-'
+			],
+			120_000,
+			'info'
+		);
+		const measured = parseLoudnormJson(pass1.stderr);
+
+		// EBU R128 Pass 2: Apply exact linear mastering filter
 		await runFfmpeg([
 			'-i',
-			concatVideo,
+			preMasterWav,
+			'-af',
+			buildTwoPassLoudnormFilter(preset, measured),
+			'-c:a',
+			'pcm_s24le',
+			'-ar',
+			'48000',
+			'-ac',
+			'2',
+			masterWav
+		]);
+
+		// =========================================================================
+		// STAGE 2: Render each V1 clip with trim, speed, beat-synced FX & captions
+		// =========================================================================
+		const segSpecs: SegmentJoinSpec[] = [];
+		for (let i = 0; i < timeline.videoClips.length; i++) {
+			const clip = timeline.videoClips[i] as ExtendedTimelineVideoClip;
+			const src = assertSafeMediaPath(clip.sourcePath);
+			const dur = Math.max(0.5, Math.min(180, clip.durationSeconds));
+			const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
+			const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+			const segPath = join(scratch, `seg-${String(i).padStart(3, '0')}.mp4`);
+			const fxExtra = buildClipFxChain(clip, width, height, dur, bpm);
+
+			if (clip.kind === 'image') {
+				const frames = Math.round(dur * fps);
+				const zoomRate = clip.fx === 'beat-zoom' ? '0.14' : '0.07';
+				const vf = [
+					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
+					`crop=${width}:${height}`,
+					`scale=${width * 2}:${height * 2}`,
+					`zoompan=z='1+${zoomRate}*on/${Math.max(1, frames - 1)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`,
+					...fxExtra,
+					...bt709ColorFilterTail
+				].join(',');
+				await runFfmpeg([
+					'-loop',
+					'1',
+					'-i',
+					src,
+					'-vf',
+					vf,
+					'-t',
+					String(dur),
+					...codecArgs,
+					'-an',
+					segPath
+				]);
+			} else {
+				const pts = speed !== 1 ? [`setpts=${(1 / speed).toFixed(4)}*PTS`] : [];
+				const vf = [
+					...pts,
+					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
+					`crop=${width}:${height}`,
+					`fps=${fps}`,
+					...fxExtra,
+					...bt709ColorFilterTail
+				].join(',');
+				await runFfmpeg([
+					'-stream_loop',
+					'-1',
+					...(trimStart > 0 ? ['-ss', String(trimStart)] : []),
+					'-i',
+					src,
+					'-t',
+					String(dur),
+					'-vf',
+					vf,
+					...codecArgs,
+					'-an',
+					segPath
+				]);
+			}
+			segSpecs.push({ path: segPath, durationSeconds: dur, transitionIn: clip.transitionIn });
+		}
+
+		// =========================================================================
+		// STAGE 3: Join V1 track (mixed cut/xfade filtergraph OR lossless concat)
+		// =========================================================================
+		let joinedVideo = join(scratch, 'video-joined.mp4');
+		let totalDuration = rawTotalDuration;
+		const xfadeGraph = buildXfadeJoinGraph(segSpecs);
+		if (xfadeGraph) {
+			const inputArgs: string[] = [];
+			for (const s of segSpecs) inputArgs.push('-i', s.path);
+			await runFfmpeg([
+				...inputArgs,
+				'-filter_complex',
+				`${xfadeGraph.filterComplex};${xfadeGraph.outLabel}${bt709ColorFilterTail.join(',')}[vout]`,
+				'-map',
+				'[vout]',
+				...codecArgs,
+				'-an',
+				joinedVideo
+			]);
+			totalDuration = xfadeGraph.effectiveDuration;
+		} else {
+			const concatList = join(scratch, 'concat.txt');
+			writeFileSync(
+				concatList,
+				segSpecs
+					.map((s) => `file '${s.path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''")}'`)
+					.join('\n') + '\n',
+				'utf8'
+			);
+			await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', joinedVideo]);
+		}
+
+		// =========================================================================
+		// STAGE 4: Optional OOM-safe `showfreqs=rate=${fps}` overlay & `libplacebo` shader pass
+		// =========================================================================
+		const shaderFilter =
+			options?.customShaderPath && probeLibplaceboFilter()
+				? buildLibplaceboShaderFilter(options.customShaderPath)
+				: null;
+
+		if (options?.visualizerOverlay || shaderFilter) {
+			const styledVideo = join(scratch, 'video-styled.mp4');
+			if (options?.visualizerOverlay) {
+				const vizFilter = buildShowfreqsVisualizerFilter({ width, height, fps });
+				const postOverlay = shaderFilter
+					? `${shaderFilter},${bt709ColorFilterTail.join(',')}`
+					: bt709ColorFilterTail.join(',');
+				await runFfmpeg([
+					'-i',
+					joinedVideo,
+					'-i',
+					masterWav,
+					'-filter_complex',
+					`[1:a]${vizFilter}[viz];[0:v][viz]overlay=0:H-h-12:shortest=1,${postOverlay}[vout]`,
+					'-map',
+					'[vout]',
+					...codecArgs,
+					'-an',
+					styledVideo
+				]);
+			} else if (shaderFilter) {
+				await runFfmpeg([
+					'-i',
+					joinedVideo,
+					'-vf',
+					`${shaderFilter},${bt709ColorFilterTail.join(',')}`,
+					...codecArgs,
+					'-an',
+					styledVideo
+				]);
+			}
+			joinedVideo = styledVideo;
+		}
+
+		// =========================================================================
+		// STAGE 5: Mux final BT.709 MP4 + AAC 256k proxy + peaks.json
+		// =========================================================================
+		await runFfmpeg([
+			'-i',
+			joinedVideo,
 			'-i',
 			masterWav,
 			'-map',
@@ -348,11 +704,20 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 		await runFfmpeg(['-i', masterWav, '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', outM4a]);
 
 		const peaks = buildWaveformPeaks({
-			bpm: timeline.bpm || 120,
+			bpm,
 			durationSeconds: totalDuration,
 			bins: 160
 		});
 		writeFileSync(outPeaks, JSON.stringify(peaks), 'utf8');
+
+		let qc: MasterQcReport | undefined;
+		if (options?.runMasterQc) {
+			qc = await verifyMasterFile(outMp4, {
+				targetLufs: preset.targetI,
+				targetTruePeak: preset.targetTp,
+				targetLra: preset.targetLra
+			});
+		}
 
 		const ffprobePath = process.env.OPEN_CREATOR_FFPROBE_PATH?.trim() || 'ffprobe';
 		const probe = spawnSync(
@@ -370,11 +735,11 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 			],
 			{ encoding: 'utf8' }
 		);
-		let colorMeta = `${width}x${height} bt709 · ${targetLufs} LUFS`;
+		let colorMeta = `${width}x${height} bt709 · ${preset.id} (${preset.targetI} LUFS)`;
 		if (probe.status === 0) {
 			try {
 				const s = JSON.parse(probe.stdout).streams?.[0] ?? {};
-				colorMeta = `${s.width}x${s.height} ${s.color_range}/${s.color_space}/${s.color_transfer}/${s.color_primaries} · ${targetLufs} LUFS`;
+				colorMeta = `${s.width}x${s.height} ${s.color_range}/${s.color_space}/${s.color_transfer}/${s.color_primaries} · ${preset.id} (${preset.targetI} LUFS)`;
 			} catch {
 				// keep default
 			}
@@ -403,7 +768,7 @@ export async function renderProjectTimeline(projectId: string): Promise<{
 			...timeline,
 			lastMasterPath: outMp4
 		});
-		return { receipt, timeline: savedTimeline };
+		return { receipt, timeline: savedTimeline, qc };
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}

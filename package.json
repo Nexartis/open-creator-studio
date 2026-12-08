@@ -34,6 +34,7 @@
 	},
 	"dependencies": {
 		"@modelcontextprotocol/sdk": "1.32.0",
+		"@open-creator-studio/agent-os": "workspace:*",
 		"@open-creator-studio/desktop-shell": "workspace:*",
 		"@open-creator-studio/media-engine": "workspace:*",
 		"@open-creator-studio/media-generation": "workspace:*",

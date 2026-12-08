@@ -7,21 +7,35 @@
 // - Executes native direct-to-R2 multipart OCME uploads (RIC Gateway v4.2 contract) + rendition attach
 
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, openSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+	closeSync,
+	existsSync,
+	lstatSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	realpathSync,
+	statSync
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, extname, join, resolve } from 'node:path';
-import { resolveMediaRoot } from '$lib/server/studio-store';
+import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
 import { streamSha256File } from '$lib/server/process-guard';
+import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 
 const KEYRING_SERVICE = 'open-creator-studio-cubi';
 const KEYRING_ACCOUNT = 'sentinel-bearer';
+const KEYRING_REFRESH_ACCOUNT = 'sentinel-refresh';
 
 export interface CubiAuthStatus {
 	configured: boolean;
 	source: 'env' | 'keyring' | 'cubi-bridge-session' | 'none';
 	sessionHint?: string;
 	email?: string;
+	hasRefreshToken?: boolean;
+	expiresAt?: string;
 }
 
 export interface OcmeShowrunnerSite {
@@ -32,14 +46,67 @@ export interface OcmeShowrunnerSite {
 	domain: string;
 }
 
-function readCubiBridgeToken(siteUrl?: string): { token: string; hint: string; email?: string } | null {
+interface PendingSentinelLoginSession {
+	id: string;
+	origin: string;
+	email: string;
+	cookies: string[];
+	transactionId?: string;
+	clientToken?: string;
+	createdAt: number;
+}
+
+const pendingSentinelLogins = new Map<string, PendingSentinelLoginSession>();
+const LOGIN_SESSION_TTL_MS = 10 * 60 * 1000;
+
+function prunePendingLogins(): void {
+	const cutoff = Date.now() - LOGIN_SESSION_TTL_MS;
+	for (const [id, session] of pendingSentinelLogins.entries()) {
+		if (session.createdAt < cutoff) pendingSentinelLogins.delete(id);
+	}
+}
+
+function extractSetCookies(headers: Headers): string[] {
+	const rawList: string[] = [];
+	const anyHeaders = headers as Headers & { getSetCookie?: () => string[] };
+	if (typeof anyHeaders.getSetCookie === 'function') {
+		rawList.push(...anyHeaders.getSetCookie());
+	} else {
+		const single = headers.get('set-cookie');
+		if (single) rawList.push(single);
+	}
+	return rawList
+		.map((c) => c.split(';')[0]?.trim() || '')
+		.filter((pair) => pair.includes('='));
+}
+
+function extractCookieValue(cookiePairs: string[], names: string[]): string | null {
+	for (const pair of cookiePairs) {
+		const idx = pair.indexOf('=');
+		if (idx <= 0) continue;
+		const key = pair.slice(0, idx).trim();
+		const val = pair.slice(idx + 1).trim();
+		if (names.includes(key) && val) {
+			try {
+				return decodeURIComponent(val);
+			} catch {
+				return val;
+			}
+		}
+	}
+	return null;
+}
+
+function readCubiBridgeToken(
+	siteUrl?: string
+): { token: string; refreshToken?: string; hint: string; email?: string; expiresAt?: string } | null {
 	const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
 	const configBase = xdgConfig && xdgConfig.length > 0 ? xdgConfig : join(homedir(), '.config');
 	const dir = join(configBase, 'nexartis-cubi-bridge');
 	const isDev = Boolean(siteUrl && /dev\./i.test(siteUrl));
 	const candidates = isDev
 		? ['session-dev.json', 'session.json', 'session-prod.json']
-		: ['session-prod.json', 'session.json', 'session-dev.json'];
+		: ['session.json', 'session-prod.json', 'session-dev.json'];
 
 	for (const file of candidates) {
 		const full = join(dir, file);
@@ -47,16 +114,23 @@ function readCubiBridgeToken(siteUrl?: string): { token: string; hint: string; e
 		try {
 			const parsed = JSON.parse(readFileSync(full, 'utf8')) as {
 				accessToken?: string;
+				access_token?: string;
 				token?: string;
+				refreshToken?: string;
+				refresh_token?: string;
+				expiresAt?: string;
 				email?: string;
 				user?: { email?: string };
 			};
-			const tok = (parsed.accessToken || parsed.token || '').trim();
+			const tok = (parsed.accessToken || parsed.access_token || parsed.token || '').trim();
+			const refTok = (parsed.refreshToken || parsed.refresh_token || '').trim();
 			if (tok) {
 				return {
 					token: tok,
+					...(refTok ? { refreshToken: refTok } : {}),
 					hint: `~/.config/nexartis-cubi-bridge/${file}`,
-					email: parsed.email || parsed.user?.email
+					email: parsed.email || parsed.user?.email,
+					...(parsed.expiresAt ? { expiresAt: parsed.expiresAt } : {})
 				};
 			}
 		} catch {
@@ -66,12 +140,12 @@ function readCubiBridgeToken(siteUrl?: string): { token: string; hint: string; e
 	return null;
 }
 
-function readKeyringToken(): string | null {
+function readKeyringSecret(account: string): string | null {
 	try {
 		if (process.platform === 'darwin') {
 			const res = spawnSync(
 				'/usr/bin/security',
-				['find-generic-password', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT, '-w'],
+				['find-generic-password', '-s', KEYRING_SERVICE, '-a', account, '-w'],
 				{ encoding: 'utf8', timeout: 1500 }
 			);
 			const tok = (res.stdout || '').trim();
@@ -80,7 +154,7 @@ function readKeyringToken(): string | null {
 		if (process.platform === 'linux') {
 			const res = spawnSync(
 				'secret-tool',
-				['lookup', 'service', KEYRING_SERVICE, 'account', KEYRING_ACCOUNT],
+				['lookup', 'service', KEYRING_SERVICE, 'account', account],
 				{ encoding: 'utf8', timeout: 1500 }
 			);
 			const tok = (res.stdout || '').trim();
@@ -92,42 +166,18 @@ function readKeyringToken(): string | null {
 	return null;
 }
 
-export function resolveCubiBearerToken(siteUrl?: string): { token: string | null; status: CubiAuthStatus } {
-	const envTok = process.env.CUBI_BEARER_TOKEN?.trim();
-	if (envTok) {
-		return { token: envTok, status: { configured: true, source: 'env' } };
-	}
-	const keyringTok = readKeyringToken();
-	if (keyringTok) {
-		return { token: keyringTok, status: { configured: true, source: 'keyring' } };
-	}
-	const bridge = readCubiBridgeToken(siteUrl);
-	if (bridge) {
-		return {
-			token: bridge.token,
-			status: {
-				configured: true,
-				source: 'cubi-bridge-session',
-				sessionHint: bridge.hint,
-				...(bridge.email ? { email: bridge.email } : {})
-			}
-		};
-	}
-	return { token: null, status: { configured: false, source: 'none' } };
-}
-
-export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: string; error?: string } {
-	const cleaned = rawToken.replace(/^Bearer\s+/i, '').trim();
-	if (cleaned.length < 16) {
-		return { ok: false, backend: 'none', error: 'Token looks too short (expected Sentinel JWT).' };
-	}
+function writeKeyringSecret(
+	account: string,
+	label: string,
+	cleaned: string
+): { ok: boolean; backend: string; error?: string } {
 	try {
 		if (process.platform === 'darwin') {
 			if (/[\r\n"'\\]/.test(cleaned)) {
 				return { ok: false, backend: 'macos-keychain', error: 'invalid_token_characters' };
 			}
-			// Pass add-generic-password via stdin (`security -i`) so the bearer token never appears in argv (`ps`).
-			const cmd = `add-generic-password -U -s "${KEYRING_SERVICE}" -a "${KEYRING_ACCOUNT}" -w "${cleaned}"\n`;
+			// Pass add-generic-password via stdin (`security -i`) so secrets never appear in argv (`ps`).
+			const cmd = `add-generic-password -U -s "${KEYRING_SERVICE}" -a "${account}" -w "${cleaned}"\n`;
 			const res = spawnSync('/usr/bin/security', ['-i'], {
 				input: cmd,
 				encoding: 'utf8',
@@ -141,14 +191,7 @@ export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: s
 		if (process.platform === 'linux') {
 			const res = spawnSync(
 				'secret-tool',
-				[
-					'store',
-					'--label=Open Creator Studio (Creator Cubi v2)',
-					'service',
-					KEYRING_SERVICE,
-					'account',
-					KEYRING_ACCOUNT
-				],
+				['store', `--label=${label}`, 'service', KEYRING_SERVICE, 'account', account],
 				{ input: `${cleaned}\n`, encoding: 'utf8', timeout: 2000 }
 			);
 			return res.status === 0
@@ -161,13 +204,113 @@ export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: s
 	}
 }
 
+function readKeyringToken(): string | null {
+	return readKeyringSecret(KEYRING_ACCOUNT);
+}
+
+function readKeyringRefreshToken(): string | null {
+	return readKeyringSecret(KEYRING_REFRESH_ACCOUNT);
+}
+
+export function resolveCubiRefreshToken(siteUrl?: string): string | null {
+	const envRef = process.env.CUBI_REFRESH_TOKEN?.trim();
+	if (envRef) return envRef;
+	const keyringRef = readKeyringRefreshToken();
+	if (keyringRef) return keyringRef;
+	const bridge = readCubiBridgeToken(siteUrl);
+	return bridge?.refreshToken ?? null;
+}
+
+export function resolveCubiBearerToken(siteUrl?: string): { token: string | null; status: CubiAuthStatus } {
+	const hasRefreshToken = Boolean(resolveCubiRefreshToken(siteUrl));
+	const envTok = process.env.CUBI_BEARER_TOKEN?.trim();
+	if (envTok) {
+		return { token: envTok, status: { configured: true, source: 'env', hasRefreshToken } };
+	}
+	const keyringTok = readKeyringToken();
+	if (keyringTok) {
+		const bridge = readCubiBridgeToken(siteUrl);
+		return {
+			token: keyringTok,
+			status: {
+				configured: true,
+				source: 'keyring',
+				hasRefreshToken,
+				...(bridge?.email ? { email: bridge.email } : {})
+			}
+		};
+	}
+	const bridge = readCubiBridgeToken(siteUrl);
+	if (bridge) {
+		return {
+			token: bridge.token,
+			status: {
+				configured: true,
+				source: 'cubi-bridge-session',
+				sessionHint: bridge.hint,
+				hasRefreshToken: Boolean(bridge.refreshToken || hasRefreshToken),
+				...(bridge.email ? { email: bridge.email } : {}),
+				...(bridge.expiresAt ? { expiresAt: bridge.expiresAt } : {})
+			}
+		};
+	}
+	return { token: null, status: { configured: false, source: 'none', hasRefreshToken } };
+}
+
+export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: string; error?: string } {
+	const cleaned = rawToken.replace(/^Bearer\s+/i, '').trim();
+	if (cleaned.length < 16) {
+		return { ok: false, backend: 'none', error: 'Token looks too short (expected Sentinel JWT).' };
+	}
+	return writeKeyringSecret(KEYRING_ACCOUNT, 'Open Creator Studio (Creator Cubi v2)', cleaned);
+}
+
+export function saveCubiRefreshToken(rawToken: string): { ok: boolean; backend: string; error?: string } {
+	const cleaned = rawToken.trim();
+	if (cleaned.length < 12) {
+		return { ok: false, backend: 'none', error: 'Refresh token looks too short.' };
+	}
+	return writeKeyringSecret(
+		KEYRING_REFRESH_ACCOUNT,
+		'Open Creator Studio (Creator Cubi v2 Refresh)',
+		cleaned
+	);
+}
+
 function isLoopbackHostname(hostname: string): boolean {
 	const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
 	return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
+function isPrivateOrMetadataHostname(hostname: string): boolean {
+	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	if (isLoopbackHostname(host)) return false;
+	if (/^10\./.test(host)) return true;
+	if (/^127\./.test(host)) return true;
+	if (/^0\./.test(host)) return true;
+	if (/^169\.254\./.test(host)) return true;
+	if (/^192\.168\./.test(host)) return true;
+	if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
+	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
+	if (host.includes(':')) {
+		if (
+			host === '::' ||
+			/^fe[89ab][0-9a-f]?:/i.test(host) ||
+			/^f[cd][0-9a-f]{0,2}:/i.test(host) ||
+			host.startsWith('::ffff:')
+		) {
+			return true;
+		}
+	}
+	if (host === 'metadata.google.internal' || host.endsWith('.internal')) return true;
+	return false;
+}
+
 export function normalizeCubiOrigin(rawUrl: string): string {
 	const parsed = new URL(rawUrl.trim());
+	if (parsed.username || parsed.password) {
+		throw new Error('Credentials in Creator Cubi origin URL are not allowed.');
+	}
 	if (!['https:', 'http:'].includes(parsed.protocol)) {
 		throw new Error('Only http:// or https:// Creator Cubi origins are allowed.');
 	}
@@ -176,7 +319,75 @@ export function normalizeCubiOrigin(rawUrl: string): string {
 			'Plaintext http:// Creator Cubi origins are only allowed for loopback hosts (localhost, 127.0.0.1, ::1).'
 		);
 	}
+	if (isPrivateOrMetadataHostname(parsed.hostname)) {
+		throw new Error(`Private or metadata Creator Cubi host refused: ${parsed.hostname}`);
+	}
 	return parsed.origin;
+}
+
+/**
+ * Validates that a browser-facing Showrunner HITL approval URL uses ONLY `https:` (public)
+ * or loopback `http:`, rejecting `javascript:`, `data:`, embedded credentials, and private/metadata IPs.
+ */
+export function validateSafeApprovalUrl(rawUrl: string | undefined | null): string | null {
+	if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl.trim());
+	} catch {
+		return null;
+	}
+	if (parsed.username || parsed.password) return null;
+	if (parsed.protocol === 'https:') {
+		if (isPrivateOrMetadataHostname(parsed.hostname)) return null;
+		return parsed.toString();
+	}
+	if (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) {
+		return parsed.toString();
+	}
+	return null;
+}
+
+/**
+ * Returns true if `origin` is trusted to automatically receive the stored Sentinel Bearer JWT
+ * during an unauthenticated probe (loopback, configured default Cubi origin, explicit allowlist env,
+ * or canonical CubiCube/CreatorCubi domains). Prevents leaking Sentinel tokens to arbitrary domains.
+ */
+export function isTrustedCubiTokenOrigin(origin: string): boolean {
+	let parsed: URL;
+	try {
+		parsed = new URL(origin);
+	} catch {
+		return false;
+	}
+	const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	if (isLoopbackHostname(host)) return true;
+	try {
+		const defOrigin = new URL(resolveDefaultCubiSiteUrl()).origin;
+		if (parsed.origin === defOrigin) return true;
+	} catch {
+		// ignore malformed default
+	}
+	const extra = (process.env.OPEN_CREATOR_TRUSTED_CUBI_ORIGINS ?? '')
+		.split(',')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	for (const candidate of extra) {
+		try {
+			if (new URL(candidate).origin === parsed.origin) return true;
+		} catch {
+			// ignore invalid env entry
+		}
+	}
+	return (
+		host === 'creatorcubi.link' ||
+		host.endsWith('.creatorcubi.link') ||
+		host === 'cubicube.com' ||
+		host.endsWith('.cubicube.com') ||
+		host === 'creatorcubi.test' ||
+		host.endsWith('.cubicube.test') ||
+		host.endsWith('.theric.link')
+	);
 }
 
 export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string): string {
@@ -196,41 +407,447 @@ function parseMcpToolResult(body: Record<string, unknown>): unknown {
 	}
 }
 
-export async function callCubiMcpTool(
-	siteUrl: string,
-	toolName: string,
-	args: Record<string, unknown> = {},
-	options?: { token?: string; fetchImpl?: typeof fetch }
-): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
-	const origin = normalizeCubiOrigin(siteUrl);
-	const token = options?.token?.trim() || resolveCubiBearerToken(origin).token;
-	if (!token) {
-		return { ok: false, status: 401, error: 'missing_cubi_bearer_token' };
+export async function startSentinelLogin(
+	cubiSiteUrl: string,
+	email: string,
+	options?: { rememberMe?: boolean; redirectTo?: string; fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	origin: string;
+	email: string;
+	loginSessionId?: string;
+	transactionId?: string;
+	message?: string;
+	error?: string;
+}> {
+	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	const cleanEmail = email.trim().toLowerCase();
+	if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+		return { ok: false, origin, email: cleanEmail, error: 'invalid_email' };
 	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), 12_000);
+	const timer = setTimeout(() => ctrl.abort(), 10_000);
 	try {
-		const res = await fetchImpl(`${origin}/api/mcp`, {
+		const res = await fetchImpl(`${origin}/api/auth/start-login`, {
 			method: 'POST',
-			headers: {
-				'content-type': 'application/json',
-				authorization: `Bearer ${token}`
-			},
+			redirect: 'error',
+			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: Date.now(),
-				method: 'tools/call',
-				params: { name: toolName, arguments: args }
+				email: cleanEmail,
+				rememberMe: options?.rememberMe !== false,
+				redirectTo: options?.redirectTo || '/dashboard'
 			}),
 			signal: ctrl.signal
 		});
 		const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+		if (!res.ok || body.success === false) {
+			return {
+				ok: false,
+				origin,
+				email: cleanEmail,
+				error: String(body.error || body.message || `start_login_http_${res.status}`)
+			};
+		}
+		prunePendingLogins();
+		const cookies = extractSetCookies(res.headers);
+		const transactionId =
+			(typeof body.transactionId === 'string' && body.transactionId.trim()) ||
+			extractCookieValue(cookies, ['login_transaction_id']) ||
+			undefined;
+		const clientToken =
+			(typeof body.clientToken === 'string' && body.clientToken.trim()) ||
+			extractCookieValue(cookies, ['login_client_token']) ||
+			undefined;
+		const loginSessionId = `sl_${randomUUID()}`;
+		pendingSentinelLogins.set(loginSessionId, {
+			id: loginSessionId,
+			origin,
+			email: cleanEmail,
+			cookies,
+			transactionId,
+			clientToken,
+			createdAt: Date.now()
+		});
+		return {
+			ok: true,
+			origin,
+			email: cleanEmail,
+			loginSessionId,
+			...(transactionId ? { transactionId } : {}),
+			message:
+				typeof body.message === 'string' && body.message.trim()
+					? body.message.trim()
+					: 'Magic link sent. Check your inbox and click Verify / Complete Sign-In.'
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			origin,
+			email: cleanEmail,
+			error: err instanceof Error ? err.message : String(err)
+		};
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+export async function pollOrVerifySentinelSession(
+	cubiSiteUrl: string,
+	options?: {
+		loginSessionId?: string;
+		transactionId?: string;
+		clientToken?: string;
+		accessToken?: string;
+		refreshToken?: string;
+		persistToKeyring?: boolean;
+		fetchImpl?: typeof fetch;
+	}
+): Promise<{
+	ok: boolean;
+	authenticated: boolean;
+	status: 'authenticated' | 'pending' | 'failed';
+	origin: string;
+	email?: string;
+	backend?: string;
+	hasRefreshToken?: boolean;
+	error?: string;
+}> {
+	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const persist = options?.persistToKeyring !== false;
+
+	// Fast path: caller pasted/supplied an access token directly to verify + persist
+	if (options?.accessToken?.trim()) {
+		const tok = options.accessToken.replace(/^Bearer\s+/i, '').trim();
+		const saved = persist ? saveCubiBearerToken(tok) : { ok: true, backend: 'memory' };
+		if (!saved.ok) {
+			return { ok: false, authenticated: false, status: 'failed', origin, error: saved.error };
+		}
+		if (options.refreshToken?.trim() && persist) {
+			saveCubiRefreshToken(options.refreshToken.trim());
+		}
+		return {
+			ok: true,
+			authenticated: true,
+			status: 'authenticated',
+			origin,
+			backend: saved.backend,
+			hasRefreshToken: Boolean(options.refreshToken?.trim())
+		};
+	}
+
+	prunePendingLogins();
+	const pending = options?.loginSessionId ? pendingSentinelLogins.get(options.loginSessionId) : undefined;
+	const cookiePairs = [...(pending?.cookies ?? [])];
+	const txId = options?.transactionId?.trim() || pending?.transactionId;
+	const cliTok = options?.clientToken?.trim() || pending?.clientToken;
+	if (txId && !cookiePairs.some((c) => c.startsWith('login_transaction_id='))) {
+		cookiePairs.push(`login_transaction_id=${encodeURIComponent(txId)}`);
+	}
+	if (cliTok && !cookiePairs.some((c) => c.startsWith('login_client_token='))) {
+		cookiePairs.push(`login_client_token=${encodeURIComponent(cliTok)}`);
+	}
+	if (cookiePairs.length === 0) {
+		return {
+			ok: false,
+			authenticated: false,
+			status: 'failed',
+			origin,
+			error: 'missing_login_session'
+		};
+	}
+
+	const cookieHeader = cookiePairs.join('; ');
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), 10_000);
+	try {
+		// Step A: Poll login transaction status
+		const pollRes = await fetchImpl(`${origin}/api/auth/poll`, {
+			method: 'POST',
+			redirect: 'error',
+			headers: {
+				'content-type': 'application/json',
+				cookie: cookieHeader
+			},
+			body: JSON.stringify({
+				...(txId ? { transactionId: txId } : {}),
+				...(cliTok ? { clientToken: cliTok } : {})
+			}),
+			signal: ctrl.signal
+		});
+		const pollBody = (await pollRes.json().catch(() => ({}))) as Record<string, unknown>;
+		const pollCookies = extractSetCookies(pollRes.headers);
+		let accessToken =
+			(typeof pollBody.access_token === 'string' && pollBody.access_token.trim()) ||
+			(typeof pollBody.accessToken === 'string' && pollBody.accessToken.trim()) ||
+			extractCookieValue(pollCookies, ['sentinel_access_token', 'access_token']) ||
+			'';
+		let refreshToken =
+			(typeof pollBody.refresh_token === 'string' && pollBody.refresh_token.trim()) ||
+			(typeof pollBody.refreshToken === 'string' && pollBody.refreshToken.trim()) ||
+			extractCookieValue(pollCookies, ['sentinel_refresh_token', 'refresh_token']) ||
+			'';
+
+		const pollState = String(pollBody.status ?? '').toLowerCase();
+		const readyToClaim =
+			!accessToken &&
+			(pollBody.authenticated === true ||
+				pollBody.verified === true ||
+				pollBody.claimed === true ||
+				pollState === 'verified' ||
+				pollState === 'approved' ||
+				pollState === 'ready' ||
+				pollState === 'completed');
+
+		if (readyToClaim) {
+			const mergedCookies = [...cookiePairs, ...pollCookies].join('; ');
+			const claimRes = await fetchImpl(`${origin}/api/auth/claim`, {
+				method: 'POST',
+				redirect: 'error',
+				headers: {
+					'content-type': 'application/json',
+					cookie: mergedCookies
+				},
+				body: JSON.stringify({
+					...(txId ? { transactionId: txId } : {}),
+					...(cliTok ? { clientToken: cliTok } : {})
+				}),
+				signal: ctrl.signal
+			});
+			const claimBody = (await claimRes.json().catch(() => ({}))) as Record<string, unknown>;
+			const claimCookies = extractSetCookies(claimRes.headers);
+			accessToken =
+				(typeof claimBody.access_token === 'string' && claimBody.access_token.trim()) ||
+				(typeof claimBody.accessToken === 'string' && claimBody.accessToken.trim()) ||
+				extractCookieValue(claimCookies, ['sentinel_access_token', 'access_token']) ||
+				'';
+			refreshToken =
+				(typeof claimBody.refresh_token === 'string' && claimBody.refresh_token.trim()) ||
+				(typeof claimBody.refreshToken === 'string' && claimBody.refreshToken.trim()) ||
+				extractCookieValue(claimCookies, ['sentinel_refresh_token', 'refresh_token']) ||
+				refreshToken;
+		}
+
+		if (accessToken) {
+			const saved = persist ? saveCubiBearerToken(accessToken) : { ok: true, backend: 'memory' };
+			if (refreshToken && persist) {
+				saveCubiRefreshToken(refreshToken);
+			}
+			if (options?.loginSessionId) pendingSentinelLogins.delete(options.loginSessionId);
+			return {
+				ok: saved.ok,
+				authenticated: saved.ok,
+				status: saved.ok ? 'authenticated' : 'failed',
+				origin,
+				email: pending?.email,
+				backend: saved.backend,
+				hasRefreshToken: Boolean(refreshToken),
+				...(saved.ok ? {} : { error: saved.error })
+			};
+		}
+
+		if (pollRes.ok && (pollState === 'pending' || pollBody.pending === true || pollBody.status === 'waiting')) {
+			return {
+				ok: true,
+				authenticated: false,
+				status: 'pending',
+				origin,
+				email: pending?.email
+			};
+		}
+
+		if (pollRes.ok) {
+			return {
+				ok: true,
+				authenticated: false,
+				status: 'pending',
+				origin,
+				email: pending?.email
+			};
+		}
+
+		return {
+			ok: false,
+			authenticated: false,
+			status: 'failed',
+			origin,
+			error: String(pollBody.error || pollBody.message || `sentinel_poll_http_${pollRes.status}`)
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			authenticated: false,
+			status: 'failed',
+			origin,
+			error: err instanceof Error ? err.message : String(err)
+		};
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+export async function refreshSentinelToken(
+	cubiSiteUrl: string,
+	options?: {
+		refreshToken?: string;
+		currentAccessToken?: string;
+		persistToKeyring?: boolean;
+		fetchImpl?: typeof fetch;
+	}
+): Promise<{
+	ok: boolean;
+	refreshed: boolean;
+	origin: string;
+	token?: string;
+	backend?: string;
+	error?: string;
+}> {
+	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	const refreshToken = options?.refreshToken?.trim() || resolveCubiRefreshToken(origin);
+	const currentAccess = options?.currentAccessToken?.trim() || resolveCubiBearerToken(origin).token;
+	if (!refreshToken) {
+		return { ok: false, refreshed: false, origin, error: 'missing_refresh_token' };
+	}
+
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const persist = options?.persistToKeyring ?? process.env.VITEST !== 'true';
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), 10_000);
+	try {
+		const headers: Record<string, string> = {
+			'content-type': 'application/json',
+			cookie: `sentinel_refresh_token=${encodeURIComponent(refreshToken)}; refresh_token=${encodeURIComponent(refreshToken)}`
+		};
+		if (currentAccess) {
+			headers.authorization = `Bearer ${currentAccess}`;
+		}
+		const res = await fetchImpl(`${origin}/api/auth/refresh`, {
+			method: 'POST',
+			redirect: 'error',
+			headers,
+			body: JSON.stringify({
+				refreshToken,
+				refresh_token: refreshToken
+			}),
+			signal: ctrl.signal
+		});
+		const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+		const resCookies = extractSetCookies(res.headers);
+		const dataObj = unwrapGatewayData(body);
+		const rotatedAccess =
+			(typeof body.access_token === 'string' && body.access_token.trim()) ||
+			(typeof body.accessToken === 'string' && body.accessToken.trim()) ||
+			(typeof dataObj.access_token === 'string' && dataObj.access_token.trim()) ||
+			(typeof dataObj.accessToken === 'string' && dataObj.accessToken.trim()) ||
+			extractCookieValue(resCookies, ['sentinel_access_token', 'access_token']) ||
+			'';
+		const rotatedRefresh =
+			(typeof body.refresh_token === 'string' && body.refresh_token.trim()) ||
+			(typeof body.refreshToken === 'string' && body.refreshToken.trim()) ||
+			(typeof dataObj.refresh_token === 'string' && dataObj.refresh_token.trim()) ||
+			(typeof dataObj.refreshToken === 'string' && dataObj.refreshToken.trim()) ||
+			extractCookieValue(resCookies, ['sentinel_refresh_token', 'refresh_token']) ||
+			'';
+
+		if (!res.ok || !rotatedAccess) {
+			return {
+				ok: false,
+				refreshed: false,
+				origin,
+				error: String(body.error || body.message || `sentinel_refresh_http_${res.status}`)
+			};
+		}
+
+		const saved = persist ? saveCubiBearerToken(rotatedAccess) : { ok: true, backend: 'memory' };
+		if (rotatedRefresh && persist) {
+			saveCubiRefreshToken(rotatedRefresh);
+		}
+		return {
+			ok: saved.ok,
+			refreshed: saved.ok,
+			origin,
+			token: rotatedAccess,
+			backend: saved.backend,
+			...(saved.ok ? {} : { error: saved.error })
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			refreshed: false,
+			origin,
+			error: err instanceof Error ? err.message : String(err)
+		};
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+export async function callCubiMcpTool(
+	siteUrl: string,
+	toolName: string,
+	args: Record<string, unknown> = {},
+	options?: { token?: string; fetchImpl?: typeof fetch; allowRefreshRetry?: boolean }
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string; tokenRefreshed?: boolean }> {
+	const origin = normalizeCubiOrigin(siteUrl);
+	let token = options?.token?.trim() || resolveCubiBearerToken(origin).token;
+	if (!token) {
+		return { ok: false, status: 401, error: 'missing_cubi_bearer_token' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+
+	const invokeOnce = async (bearer: string) => {
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), 12_000);
+		try {
+			const res = await fetchImpl(`${origin}/api/mcp`, {
+				method: 'POST',
+				redirect: 'error',
+				headers: {
+					'content-type': 'application/json',
+					authorization: `Bearer ${bearer}`
+				},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: Date.now(),
+					method: 'tools/call',
+					params: { name: toolName, arguments: args }
+				}),
+				signal: ctrl.signal
+			});
+			const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+			return { res, body };
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	try {
+		let { res, body } = await invokeOnce(token);
+		let tokenRefreshed = false;
+
+		if (
+			(res.status === 401 || res.status === 403) &&
+			options?.allowRefreshRetry !== false &&
+			resolveCubiRefreshToken(origin)
+		) {
+			const refreshed = await refreshSentinelToken(origin, {
+				currentAccessToken: token,
+				fetchImpl
+			});
+			if (refreshed.ok && refreshed.token) {
+				token = refreshed.token;
+				tokenRefreshed = true;
+				({ res, body } = await invokeOnce(token));
+			}
+		}
+
 		if (!res.ok || body.error) {
 			return {
 				ok: false,
 				status: res.status,
-				error: JSON.stringify(body.error ?? body)
+				error: JSON.stringify(body.error ?? body),
+				...(tokenRefreshed ? { tokenRefreshed: true } : {})
 			};
 		}
 		const rpcResult = body.result as
@@ -246,18 +863,25 @@ export async function callCubiMcpTool(
 				ok: false,
 				status: res.status === 200 ? 400 : res.status,
 				data: parsed,
-				error: msg || 'mcp_tool_error'
+				error: msg || 'mcp_tool_error',
+				...(tokenRefreshed ? { tokenRefreshed: true } : {})
 			};
 		}
-		return { ok: true, status: res.status, data: parsed };
+		return {
+			ok: true,
+			status: res.status,
+			data: parsed,
+			...(tokenRefreshed ? { tokenRefreshed: true } : {})
+		};
 	} catch (err) {
 		return { ok: false, status: 502, error: err instanceof Error ? err.message : String(err) };
-	} finally {
-		clearTimeout(timer);
 	}
 }
 
-export async function probeCreatorCubiSite(rawUrl: string): Promise<{
+export async function probeCreatorCubiSite(
+	rawUrl: string,
+	options?: { allowTokenProbe?: boolean; fetchImpl?: typeof fetch }
+): Promise<{
 	ok: boolean;
 	origin: string;
 	gatewayUrl: string;
@@ -270,13 +894,14 @@ export async function probeCreatorCubiSite(rawUrl: string): Promise<{
 	const origin = normalizeCubiOrigin(rawUrl);
 	const gatewayUrl = resolveOcmeGatewayUrl(origin);
 	const { token, status: auth } = resolveCubiBearerToken(origin);
+	const fetchImpl = options?.fetchImpl ?? fetch;
 
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), 6000);
 	try {
 		const [healthRes, mcpDiscRes] = await Promise.allSettled([
-			fetch(`${origin}/api/health`, { signal: ctrl.signal }),
-			fetch(`${origin}/.well-known/mcp.json`, { signal: ctrl.signal })
+			fetchImpl(`${origin}/api/health`, { redirect: 'error', signal: ctrl.signal }),
+			fetchImpl(`${origin}/.well-known/mcp.json`, { redirect: 'error', signal: ctrl.signal })
 		]);
 
 		const health =
@@ -289,9 +914,13 @@ export async function probeCreatorCubiSite(rawUrl: string): Promise<{
 				: null;
 
 		let mcpTools: Array<{ name: string; description?: string }> = [];
-		if (token) {
-			const toolsRes = await fetch(`${origin}/api/mcp`, {
+		const canSendStoredToken = Boolean(
+			token && (options?.allowTokenProbe === true || isTrustedCubiTokenOrigin(origin))
+		);
+		if (canSendStoredToken && token) {
+			const toolsRes = await fetchImpl(`${origin}/api/mcp`, {
 				method: 'POST',
+				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
 					authorization: `Bearer ${token}`
@@ -355,6 +984,7 @@ export async function searchOcmeCreators(
 	try {
 		const url = `${gatewayUrl}/api/creators/search?q=${encodeURIComponent(q)}&limit=${Math.min(20, Math.max(1, limit))}`;
 		const res = await fetch(url, {
+			redirect: 'error',
 			headers: { authorization: `Bearer ${token}` },
 			signal: ctrl.signal
 		});
@@ -400,6 +1030,7 @@ export async function resendOcmeCollabInvites(options: {
 		`${gatewayUrl}/api/content/${encodeURIComponent(options.contentDid.trim())}/resend-collab-invites`,
 		{
 			method: 'POST',
+			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
 				authorization: `Bearer ${token}`
@@ -448,6 +1079,7 @@ export async function fetchOcmeShowrunners(
 	const timer = setTimeout(() => ctrl.abort(), 8000);
 	try {
 		const res = await fetch(`${gatewayUrl}/api/sites`, {
+			redirect: 'error',
 			headers: { authorization: `Bearer ${token}` },
 			signal: ctrl.signal
 		});
@@ -546,9 +1178,11 @@ export async function uploadRenditionToCreatorCubi(options: {
 	hint: 'audio_proxy' | 'video_proxy' | 'peaks_json' | 'image';
 	contentDid: string;
 	fileHash?: string;
+	token?: string;
+	fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; status: number; response: Record<string, unknown> }> {
 	const origin = normalizeCubiOrigin(options.siteUrl);
-	const { token } = resolveCubiBearerToken(origin);
+	const token = options.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) {
 		return {
 			ok: false,
@@ -557,9 +1191,15 @@ export async function uploadRenditionToCreatorCubi(options: {
 		};
 	}
 
-	const allowedRoot = realpathSync(resolveMediaRoot());
-	const resolvedPath = realpathSync(resolve(options.localFilePath));
-	if (resolvedPath !== allowedRoot && !resolvedPath.startsWith(`${allowedRoot}/`)) {
+	const rawTarget = resolve(options.localFilePath);
+	const mediaRootRaw = resolveMediaRoot();
+	if (!existsSync(rawTarget) || !existsSync(mediaRootRaw)) {
+		return { ok: false, status: 404, response: { error: 'file_not_found' } };
+	}
+
+	const allowedRoot = realpathSync(mediaRootRaw);
+	const resolvedPath = realpathSync(rawTarget);
+	if (resolvedPath !== allowedRoot && !resolvedPath.startsWith(`${allowedRoot}${sep}`)) {
 		return { ok: false, status: 403, response: { error: 'media_root_escape_refused' } };
 	}
 
@@ -574,8 +1214,10 @@ export async function uploadRenditionToCreatorCubi(options: {
 		fileName: basename(resolvedPath)
 	});
 
-	const res = await fetch(`${origin}/api/workspace/renditions?${params.toString()}`, {
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const res = await fetchImpl(`${origin}/api/workspace/renditions?${params.toString()}`, {
 		method: 'PUT',
+		redirect: 'error',
 		headers: {
 			authorization: `Bearer ${token}`,
 			'content-type': 'application/octet-stream'
@@ -745,6 +1387,7 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		`${gateway}/api/content/${encodeURIComponent(options.contentDid.trim())}/publish-target`,
 		{
 			method: 'POST',
+			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
 				authorization: `Bearer ${token}`
@@ -808,14 +1451,1065 @@ function probeMediaMetadata(filePath: string): { durationSeconds: number; width:
 	}
 }
 
+export interface OcmeRemixLicenseInput {
+	contentDid: string;
+	remixEnabled: boolean;
+	allowDjSetDerivative?: boolean;
+	allowMusicVideoSync?: boolean;
+	allowOcmeBroadcast?: boolean;
+	allowLosslessDownload?: boolean;
+	allowAiTraining?: boolean;
+	revShareMode?: 'pro_rata_audible' | 'fixed_pool_bps' | 'equal_split' | 'negotiated';
+	minAudioPoolBps?: number;
+	minVisualPoolBps?: number;
+	territoryScope?: string;
+	attributionTemplate?: string;
+}
+
+export interface OcmeDerivationInput {
+	parentContentDid: string;
+	sourceSiteOrigin?: string;
+	licenseRuleId?: string;
+	policyVersion?: string;
+	consentReceiptSha256?: string;
+	revShareMode?: string;
+	minAudioPoolBps?: number;
+	minVisualPoolBps?: number;
+	creatorName?: string;
+	creatorEmail?: string;
+	creatorDid?: string | null;
+	attributionText?: string | null;
+}
+
+export interface OcmeAttributionSegmentInput {
+	contentDid: string;
+	startSeconds: number;
+	durationSeconds: number;
+	mediaType: 'audio' | 'video';
+	creatorName?: string;
+	creatorEmail?: string;
+	creatorDid?: string | null;
+	licenseRuleId?: string;
+}
+
+export interface BulkPortScannedFile {
+	localPath: string;
+	relativePath: string;
+	fileName: string;
+	title: string;
+	mimeType: string;
+	mediaType: 'audio' | 'video';
+	fileSizeBytes: number;
+	durationSeconds: number;
+	width: number;
+	height: number;
+}
+
+export async function setOcmeRemixLicense(
+	cubiSiteUrl: string,
+	payload: OcmeRemixLicenseInput,
+	options?: { token?: string; fetchImpl?: typeof fetch; store?: StudioStore }
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+	const args: Record<string, unknown> = {
+		contentDid: payload.contentDid.trim(),
+		remixEnabled: Boolean(payload.remixEnabled),
+		allowDjSetDerivative: payload.allowDjSetDerivative ?? true,
+		allowMusicVideoSync: payload.allowMusicVideoSync ?? true,
+		allowOcmeBroadcast: payload.allowOcmeBroadcast ?? true,
+		allowLosslessDownload: payload.allowLosslessDownload ?? false,
+		allowAiTraining: payload.allowAiTraining ?? false,
+		revShareMode: payload.revShareMode ?? 'pro_rata_audible',
+		minAudioPoolBps: Math.max(0, Math.min(10_000, Math.round(payload.minAudioPoolBps ?? 5000))),
+		minVisualPoolBps: Math.max(0, Math.min(10_000, Math.round(payload.minVisualPoolBps ?? 2500))),
+		territoryScope: payload.territoryScope?.trim() || 'global',
+		...(payload.attributionTemplate?.trim()
+			? { attributionTemplate: payload.attributionTemplate.trim() }
+			: {})
+	};
+	const res = await callCubiMcpTool(cubiSiteUrl, 'cubi_set_remix_license', args, options);
+	if (res.ok && options?.store) {
+		const existing = options.store
+			.listPublishedReleases()
+			.find((r) => r.contentDid === payload.contentDid.trim());
+		if (existing) {
+			options.store.updatePublishedReleaseShowrunners(
+				existing.contentDid,
+				existing.publishedShowrunnerSites,
+				{ remixEnabled: Boolean(payload.remixEnabled) }
+			);
+		}
+	}
+	return res;
+}
+
+export async function syncCubiManifest(
+	cubiSiteUrl: string,
+	options?: {
+		force?: boolean;
+		cursor?: string | null;
+		maxItemsPerRun?: number;
+		token?: string;
+		fetchImpl?: typeof fetch;
+	}
+): Promise<{ ok: boolean; status: number; data?: Record<string, unknown>; error?: string }> {
+	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	let token = options?.token?.trim() || resolveCubiBearerToken(origin).token;
+	if (!token) return { ok: false, status: 401, error: 'missing_cubi_bearer_token' };
+	const fetchImpl = options?.fetchImpl ?? fetch;
+
+	const send = async (bearer: string) => {
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), 15_000);
+		try {
+			const res = await fetchImpl(`${origin}/api/content/sync`, {
+				method: 'POST',
+				redirect: 'error',
+				headers: {
+					'content-type': 'application/json',
+					authorization: `Bearer ${bearer}`
+				},
+				body: JSON.stringify({
+					force: options?.force ?? true,
+					...(options?.cursor ? { cursor: options.cursor } : {}),
+					...(typeof options?.maxItemsPerRun === 'number'
+						? { maxItemsPerRun: options.maxItemsPerRun }
+						: {})
+				}),
+				signal: ctrl.signal
+			});
+			const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+			return { res, body };
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	try {
+		let { res, body } = await send(token);
+		if ((res.status === 401 || res.status === 403) && resolveCubiRefreshToken(origin)) {
+			const refreshed = await refreshSentinelToken(origin, { currentAccessToken: token, fetchImpl });
+			if (refreshed.ok && refreshed.token) {
+				token = refreshed.token;
+				({ res, body } = await send(token));
+			}
+		}
+		if (!res.ok || body.ok === false) {
+			return {
+				ok: false,
+				status: res.status,
+				data: body,
+				error: String(body.error || `manifest_sync_http_${res.status}`)
+			};
+		}
+		return { ok: true, status: res.status, data: body };
+	} catch (err) {
+		return { ok: false, status: 502, error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+export async function bindReleaseToCubiCollection(
+	cubiSiteUrl: string,
+	collectionSlug: string,
+	contentDid: string,
+	options?: {
+		collectionId?: string;
+		title?: string;
+		kind?: 'album' | 'ep' | 'single' | 'mix' | 'podcast_show' | 'video_series' | 'gallery' | 'playlist';
+		visibility?: 'draft' | 'scheduled' | 'public' | 'unlisted' | 'fans_only';
+		existingContentDids?: string[];
+		customTitle?: string;
+		token?: string;
+		fetchImpl?: typeof fetch;
+	}
+): Promise<{
+	ok: boolean;
+	collectionId?: string;
+	collectionSlug: string;
+	contentDid: string;
+	itemCount?: number;
+	data?: unknown;
+	error?: string;
+}> {
+	const slug = collectionSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+	const did = contentDid.trim();
+	if (!slug || !did) {
+		return { ok: false, collectionSlug: slug, contentDid: did, error: 'collectionSlug_and_contentDid_required' };
+	}
+
+	let collectionId = options?.collectionId?.trim() || '';
+	let discoveredExistingDids: string[] = [];
+
+	const extractCollectionContentDids = (col: Record<string, unknown>): string[] => {
+		const foundDids: string[] = [];
+		const candidates = [col.items, col.contentDids, col.releases];
+		for (const list of candidates) {
+			if (!Array.isArray(list)) continue;
+			for (const entry of list) {
+				if (typeof entry === 'string' && entry.trim()) {
+					foundDids.push(entry.trim());
+				} else if (entry && typeof entry === 'object') {
+					const rec = entry as Record<string, unknown>;
+					const itemDid = String(rec.contentDid ?? rec.content_did ?? rec.did ?? '').trim();
+					if (itemDid) foundDids.push(itemDid);
+				}
+			}
+			if (foundDids.length > 0) break;
+		}
+		return foundDids;
+	};
+
+	const shouldListCollections = !collectionId || options?.existingContentDids === undefined;
+	if (shouldListCollections) {
+		const listRes = await callCubiMcpTool(cubiSiteUrl, 'cubi_list_collections', {}, options);
+		if (listRes.ok && listRes.data && typeof listRes.data === 'object') {
+			const dataObj = unwrapGatewayData(listRes.data);
+			const cols = Array.isArray(dataObj.collections)
+				? (dataObj.collections as Array<Record<string, unknown>>)
+				: Array.isArray(listRes.data)
+					? (listRes.data as Array<Record<string, unknown>>)
+					: [];
+			const found = cols.find((c) => {
+				if (collectionId && String(c.id ?? '').trim() === collectionId) return true;
+				return String(c.slug ?? '').trim().toLowerCase() === slug;
+			});
+			if (found) {
+				if (!collectionId && typeof found.id === 'string' && found.id.trim()) {
+					collectionId = found.id.trim();
+				}
+				if (options?.existingContentDids === undefined) {
+					discoveredExistingDids = extractCollectionContentDids(found);
+				}
+			}
+		}
+	}
+
+	if (!collectionId) {
+		const upsertRes = await callCubiMcpTool(
+			cubiSiteUrl,
+			'cubi_upsert_collection',
+			{
+				slug,
+				title: options?.title?.trim() || slug.replace(/-/g, ' '),
+				kind: options?.kind ?? 'video_series',
+				visibility: options?.visibility ?? 'public'
+			},
+			options
+		);
+		if (!upsertRes.ok) {
+			return {
+				ok: false,
+				collectionSlug: slug,
+				contentDid: did,
+				error: upsertRes.error || 'upsert_collection_failed'
+			};
+		}
+		const upsertData = unwrapGatewayData(upsertRes.data);
+		collectionId = String(upsertData.id ?? '').trim();
+	}
+
+	if (!collectionId) {
+		return { ok: false, collectionSlug: slug, contentDid: did, error: 'collection_id_not_resolved' };
+	}
+
+	const priorDids = options?.existingContentDids ?? discoveredExistingDids;
+	const orderedDids = Array.from(
+		new Set([...priorDids.map((x) => x.trim()).filter(Boolean), did])
+	);
+	const items = orderedDids.map((itemDid, idx) => ({
+		contentDid: itemDid,
+		position: idx,
+		discNumber: 1,
+		...(itemDid === did && options?.customTitle?.trim()
+			? { customTitle: options.customTitle.trim() }
+			: {})
+	}));
+
+	const reorderRes = await callCubiMcpTool(
+		cubiSiteUrl,
+		'cubi_reorder_collection_items',
+		{ collectionId, items },
+		options
+	);
+	if (!reorderRes.ok) {
+		return {
+			ok: false,
+			collectionId,
+			collectionSlug: slug,
+			contentDid: did,
+			error: reorderRes.error || 'reorder_collection_items_failed'
+		};
+	}
+
+	return {
+		ok: true,
+		collectionId,
+		collectionSlug: slug,
+		contentDid: did,
+		itemCount: items.length,
+		data: reorderRes.data
+	};
+}
+
+export async function proposeShowrunnerPublish(
+	cubiSiteUrl: string,
+	payload: {
+		contentDid: string;
+		siteDid: string;
+		showrunnerLabel?: string;
+	},
+	options?: { token?: string; fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	status: number;
+	proposalId?: string;
+	approvalUrl?: string;
+	approvalPath?: string;
+	pollTool?: string;
+	data?: unknown;
+	error?: string;
+}> {
+	const siteDid = payload.siteDid.trim();
+	const contentDid = payload.contentDid.trim();
+	if (!contentDid) {
+		return { ok: false, status: 400, error: 'contentDid_required' };
+	}
+	if (!siteDid.startsWith('did:')) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'Concrete Showrunner siteDid (starting with "did:") is required.'
+		};
+	}
+	const res = await callCubiMcpTool(
+		cubiSiteUrl,
+		'cubi_propose_publish_to_showrunner',
+		{
+			contentDid,
+			siteDid,
+			...(payload.showrunnerLabel?.trim() ? { showrunnerLabel: payload.showrunnerLabel.trim() } : {})
+		},
+		options
+	);
+	if (!res.ok) {
+		return { ok: false, status: res.status, data: res.data, error: res.error };
+	}
+	const dataObj = unwrapGatewayData(res.data);
+	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	const rawApprovalPath =
+		typeof dataObj.approvalPath === 'string' && dataObj.approvalPath.trim()
+			? dataObj.approvalPath.trim()
+			: undefined;
+	const safeApprovalPath =
+		rawApprovalPath && rawApprovalPath.startsWith('/') && !rawApprovalPath.startsWith('//')
+			? rawApprovalPath
+			: undefined;
+	const rawApprovalUrl =
+		typeof dataObj.approvalUrl === 'string' && dataObj.approvalUrl.trim()
+			? dataObj.approvalUrl.trim()
+			: undefined;
+
+	let approvalUrl: string | undefined;
+	if (rawApprovalUrl) {
+		const validated = validateSafeApprovalUrl(rawApprovalUrl);
+		if (!validated) {
+			return {
+				ok: false,
+				status: 502,
+				error: 'unsafe_approval_url'
+			};
+		}
+		approvalUrl = validated;
+	} else if (safeApprovalPath) {
+		const validated = validateSafeApprovalUrl(`${origin}${safeApprovalPath}`);
+		if (!validated) {
+			return {
+				ok: false,
+				status: 502,
+				error: 'unsafe_approval_url'
+			};
+		}
+		approvalUrl = validated;
+	}
+
+	const approvalPath = safeApprovalPath;
+	const proposalId =
+		(typeof dataObj.proposalId === 'string' && dataObj.proposalId.trim()) ||
+		(typeof dataObj.id === 'string' && dataObj.id.trim()) ||
+		undefined;
+	return {
+		ok: true,
+		status: res.status,
+		proposalId,
+		approvalUrl,
+		approvalPath,
+		pollTool:
+			typeof dataObj.pollTool === 'string' && dataObj.pollTool.trim()
+				? dataObj.pollTool.trim()
+				: 'cubi_get_proposal_status',
+		data: res.data
+	};
+}
+
+export async function getCubiProposalStatus(
+	cubiSiteUrl: string,
+	proposalId: string,
+	options?: { token?: string; fetchImpl?: typeof fetch }
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+	return callCubiMcpTool(cubiSiteUrl, 'cubi_get_proposal_status', { proposalId: proposalId.trim() }, options);
+}
+
+export async function auditCubiSplitSheet(
+	cubiSiteUrl: string,
+	contentDid: string,
+	options?: { token?: string; fetchImpl?: typeof fetch }
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+	return callCubiMcpTool(cubiSiteUrl, 'cubi_audit_split_sheet', { contentDid: contentDid.trim() }, options);
+}
+
+export async function recordCubiMediaProvenance(
+	cubiSiteUrl: string,
+	payload: {
+		contentDid: string;
+		fileHash: string;
+		c2paPresent?: boolean;
+		c2paValid?: boolean;
+		c2paClaimGenerator?: string;
+		cameraMake?: string;
+		cameraModel?: string;
+		containerFormat?: string;
+		codecVideo?: string;
+		codecAudio?: string;
+		width?: number;
+		height?: number;
+		fps?: number;
+		durationSeconds?: number;
+		hasGpmfTelemetry?: boolean;
+		manifestSha256?: string;
+	},
+	options?: { token?: string; fetchImpl?: typeof fetch }
+): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+	return callCubiMcpTool(
+		cubiSiteUrl,
+		'cubi_record_media_provenance',
+		{
+			contentDid: payload.contentDid.trim(),
+			fileHash: payload.fileHash.trim().toLowerCase(),
+			c2paPresent: payload.c2paPresent ?? false,
+			c2paValid: payload.c2paValid ?? false,
+			hasGpmfTelemetry: payload.hasGpmfTelemetry ?? false,
+			...(payload.c2paClaimGenerator ? { c2paClaimGenerator: payload.c2paClaimGenerator } : {}),
+			...(payload.cameraMake ? { cameraMake: payload.cameraMake } : {}),
+			...(payload.cameraModel ? { cameraModel: payload.cameraModel } : {}),
+			...(payload.containerFormat ? { containerFormat: payload.containerFormat } : {}),
+			...(payload.codecVideo ? { codecVideo: payload.codecVideo } : {}),
+			...(payload.codecAudio ? { codecAudio: payload.codecAudio } : {}),
+			...(payload.width && payload.width > 0 ? { width: Math.round(payload.width) } : {}),
+			...(payload.height && payload.height > 0 ? { height: Math.round(payload.height) } : {}),
+			...(payload.fps && payload.fps > 0 ? { fps: payload.fps } : {}),
+			...(typeof payload.durationSeconds === 'number' && payload.durationSeconds >= 0
+				? { durationSeconds: payload.durationSeconds }
+				: {}),
+			...(payload.manifestSha256 ? { manifestSha256: payload.manifestSha256.toLowerCase() } : {})
+		},
+		options
+	);
+}
+
+export async function planAndCommitBulkIngest(
+	cubiSiteUrl: string,
+	payload: {
+		collectionTitle?: string;
+		collectionSlug?: string;
+		collectionId?: string;
+		makePublic?: boolean;
+		items: Array<{
+			localRef: string;
+			title: string;
+			fileName: string;
+			fileSizeBytes: number;
+			fileHash?: string;
+			mediaType?: 'audio' | 'video';
+			contentDid?: string;
+			renditionUploadIds?: string[];
+		}>;
+	},
+	options?: { token?: string; fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	jobId?: string;
+	plan?: unknown;
+	committed: Array<{ contentDid: string; title: string; ok: boolean; error?: string }>;
+	error?: string;
+}> {
+	if (!payload.items || payload.items.length === 0) {
+		return { ok: false, committed: [], error: 'bulk_ingest_items_required' };
+	}
+	const planRes = await callCubiMcpTool(
+		cubiSiteUrl,
+		'cubi_plan_bulk_ingest',
+		{
+			...(payload.collectionTitle?.trim() ? { collectionTitle: payload.collectionTitle.trim() } : {}),
+			...(payload.collectionSlug?.trim() ? { collectionSlug: payload.collectionSlug.trim() } : {}),
+			tracks: payload.items.map((item) => ({
+				localRef: item.localRef,
+				title: item.title,
+				fileName: item.fileName,
+				fileSizeBytes: Math.max(1, Math.floor(item.fileSizeBytes)),
+				...(item.fileHash && /^[a-f0-9]{64}$/i.test(item.fileHash)
+					? { fileHash: item.fileHash.toLowerCase() }
+					: {}),
+				mediaType: item.mediaType ?? 'audio'
+			}))
+		},
+		options
+	);
+	if (!planRes.ok) {
+		return { ok: false, committed: [], error: planRes.error || 'plan_bulk_ingest_failed' };
+	}
+	const planData = unwrapGatewayData(planRes.data);
+	const jobId = String(planData.jobId ?? '').trim() || undefined;
+	const committed: Array<{ contentDid: string; title: string; ok: boolean; error?: string }> = [];
+
+	if (jobId) {
+		for (let idx = 0; idx < payload.items.length; idx++) {
+			const item = payload.items[idx];
+			if (!item.contentDid || !item.fileHash || !/^[a-f0-9]{64}$/i.test(item.fileHash)) continue;
+			const commitRes = await callCubiMcpTool(
+				cubiSiteUrl,
+				'cubi_commit_bulk_ingest_item',
+				{
+					jobId,
+					contentDid: item.contentDid.trim(),
+					fileHash: item.fileHash.toLowerCase(),
+					title: item.title,
+					mediaType: item.mediaType ?? 'audio',
+					renditionUploadIds: item.renditionUploadIds ?? [],
+					...(payload.collectionId ? { collectionId: payload.collectionId } : {}),
+					position: idx,
+					makePublic: payload.makePublic ?? false
+				},
+				options
+			);
+			committed.push({
+				contentDid: item.contentDid.trim(),
+				title: item.title,
+				ok: commitRes.ok,
+				...(commitRes.ok ? {} : { error: commitRes.error })
+			});
+		}
+	}
+
+	return {
+		ok: true,
+		jobId,
+		plan: planRes.data,
+		committed
+	};
+}
+
+const BULK_PORT_MEDIA_EXTS = new Set([
+	'.mp4',
+	'.m4v',
+	'.mov',
+	'.webm',
+	'.wav',
+	'.flac',
+	'.aif',
+	'.aiff',
+	'.mp3',
+	'.ogg',
+	'.opus',
+	'.m4a'
+]);
+
+const FORBIDDEN_SYSTEM_PREFIXES = ['/etc', '/proc', '/sys', '/dev', '/boot', '/root', '/var/run'];
+
+function resolveAllowedBulkPortRoots(extraAllowedRoots?: string[]): string[] {
+	const roots: string[] = [];
+	const pushIfExists = (candidate: string) => {
+		try {
+			if (existsSync(candidate)) roots.push(realpathSync(resolve(candidate)));
+		} catch {
+			// ignore inaccessible root
+		}
+	};
+
+	pushIfExists(resolveMediaRoot());
+	const home = homedir();
+	for (const sub of ['Media', 'Music', 'Videos', 'Movies', 'Downloads', 'Documents', 'Desktop']) {
+		pushIfExists(join(home, sub));
+	}
+	const envRoots = process.env.OPEN_CREATOR_BULK_PORT_ROOTS?.split(':')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	for (const r of envRoots ?? []) pushIfExists(r);
+	for (const r of extraAllowedRoots ?? []) pushIfExists(r);
+	return Array.from(new Set(roots));
+}
+
+export function isPathConfinedToAllowedBulkRoots(
+	resolvedPath: string,
+	extraAllowedRoots?: string[]
+): boolean {
+	for (const bad of FORBIDDEN_SYSTEM_PREFIXES) {
+		const badCandidates = new Set<string>([bad]);
+		try {
+			if (existsSync(bad)) badCandidates.add(realpathSync(bad));
+		} catch {
+			// ignore inaccessible prefix
+		}
+		for (const b of badCandidates) {
+			if (resolvedPath === b || resolvedPath.startsWith(`${b}${sep}`)) return false;
+		}
+	}
+	const home = homedir();
+	const homeCandidates = new Set<string>([resolve(home)]);
+	try {
+		if (existsSync(home)) homeCandidates.add(realpathSync(home));
+	} catch {
+		// ignore
+	}
+	for (const sensitive of ['.ssh', '.gnupg', '.aws', '.config']) {
+		for (const baseHome of homeCandidates) {
+			const sensPath = join(baseHome, sensitive);
+			if (resolvedPath === sensPath || resolvedPath.startsWith(`${sensPath}${sep}`)) return false;
+			try {
+				if (existsSync(sensPath)) {
+					const sensReal = realpathSync(sensPath);
+					if (resolvedPath === sensReal || resolvedPath.startsWith(`${sensReal}${sep}`)) return false;
+				}
+			} catch {
+				// ignore inaccessible sensitive dir
+			}
+		}
+	}
+	const allowedRoots = resolveAllowedBulkPortRoots(extraAllowedRoots);
+	return allowedRoots.some((root) => resolvedPath === root || resolvedPath.startsWith(`${root}${sep}`));
+}
+
+function prettifyTrackTitle(fileName: string): string {
+	const stem = fileName.replace(/\.[^.]+$/, '');
+	return stem
+		.replace(/^\d+[\s._-]+/, '')
+		.replace(/[_-]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim() || stem;
+}
+
+export function scanLocalFolderForBulkPort(
+	folderPath: string,
+	options?: { maxFiles?: number; maxDepth?: number; allowedRoots?: string[] }
+): {
+	ok: boolean;
+	folderPath: string;
+	files: BulkPortScannedFile[];
+	skippedCount: number;
+	totalSizeBytes: number;
+	error?: string;
+} {
+	const raw = folderPath.trim();
+	if (!raw) {
+		return { ok: false, folderPath: raw, files: [], skippedCount: 0, totalSizeBytes: 0, error: 'folder_path_required' };
+	}
+	if (!existsSync(raw)) {
+		return { ok: false, folderPath: raw, files: [], skippedCount: 0, totalSizeBytes: 0, error: 'folder_not_found' };
+	}
+	const resolvedDir = realpathSync(resolve(raw));
+	if (!isPathConfinedToAllowedBulkRoots(resolvedDir, options?.allowedRoots)) {
+		return {
+			ok: false,
+			folderPath: resolvedDir,
+			files: [],
+			skippedCount: 0,
+			totalSizeBytes: 0,
+			error: 'bulk_port_path_outside_allowed_roots'
+		};
+	}
+	const st = statSync(resolvedDir);
+	if (!st.isDirectory()) {
+		return { ok: false, folderPath: resolvedDir, files: [], skippedCount: 0, totalSizeBytes: 0, error: 'not_a_directory' };
+	}
+
+	const maxFiles = Math.max(1, Math.min(200, options?.maxFiles ?? 100));
+	const maxDepth = Math.max(0, Math.min(6, options?.maxDepth ?? 3));
+	const files: BulkPortScannedFile[] = [];
+	let skippedCount = 0;
+
+	const walk = (dir: string, depth: number) => {
+		if (files.length >= maxFiles) return;
+		const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+			a.name.localeCompare(b.name)
+		);
+		for (const entry of entries) {
+			if (files.length >= maxFiles) break;
+			if (entry.name.startsWith('.')) continue;
+			const full = join(dir, entry.name);
+			let realFull: string;
+			try {
+				realFull = realpathSync(full);
+			} catch {
+				skippedCount += 1;
+				continue;
+			}
+			// Guard against symlink escapes out of the selected folder
+			if (realFull !== resolvedDir && !realFull.startsWith(`${resolvedDir}/`)) {
+				skippedCount += 1;
+				continue;
+			}
+			if (entry.isDirectory()) {
+				if (depth < maxDepth) walk(realFull, depth + 1);
+				continue;
+			}
+			if (!entry.isFile()) continue;
+			const ext = extname(entry.name).toLowerCase();
+			if (!BULK_PORT_MEDIA_EXTS.has(ext)) {
+				skippedCount += 1;
+				continue;
+			}
+			const fileStat = statSync(realFull);
+			if (fileStat.size <= 0) {
+				skippedCount += 1;
+				continue;
+			}
+			const mimeType = detectOcmeMimeType(realFull);
+			const mediaType = detectOcmeMediaType(mimeType);
+			const meta = probeMediaMetadata(realFull);
+			files.push({
+				localPath: realFull,
+				relativePath: relative(resolvedDir, realFull),
+				fileName: entry.name,
+				title: prettifyTrackTitle(entry.name),
+				mimeType,
+				mediaType,
+				fileSizeBytes: fileStat.size,
+				durationSeconds: meta.durationSeconds,
+				width: meta.width,
+				height: meta.height
+			});
+		}
+	};
+
+	walk(resolvedDir, 0);
+	const totalSizeBytes = files.reduce((sum, f) => sum + f.fileSizeBytes, 0);
+	return {
+		ok: true,
+		folderPath: resolvedDir,
+		files,
+		skippedCount,
+		totalSizeBytes
+	};
+}
+
+export async function bulkPortLocalFilesToOcme(options: {
+	siteUrl: string;
+	gatewayUrl?: string;
+	folderPath?: string;
+	files?: Array<{ localPath: string; title?: string; genre?: string }>;
+	allocations: Array<{
+		creatorEmail: string;
+		creatorName?: string;
+		creatorDid?: string;
+		percentage: number;
+		shares?: number;
+		basisPoints?: number;
+		role: 'primary' | 'collaborator' | 'featured';
+	}>;
+	collectionSlug?: string;
+	collectionTitle?: string;
+	collectionKind?: 'album' | 'ep' | 'single' | 'mix' | 'video_series' | 'playlist';
+	remixLicense?: OcmeRemixLicenseInput extends infer R
+		? Omit<R, 'contentDid'> & { enabled?: boolean }
+		: never;
+	genre?: string;
+	keywords?: string[];
+	projectId?: string;
+	allowedRoots?: string[];
+	token?: string;
+	fetchImpl?: typeof fetch;
+	store?: StudioStore;
+	pollDelayMs?: number;
+}): Promise<{
+	ok: boolean;
+	totalFiles: number;
+	succeededCount: number;
+	failedCount: number;
+	collectionSlug?: string;
+	manifestSynced?: boolean;
+	results: Array<{
+		localPath: string;
+		title: string;
+		ok: boolean;
+		contentDid?: string;
+		splitSheetDid?: string;
+		isDuplicate?: boolean;
+		error?: string;
+	}>;
+	error?: string;
+}> {
+	let targetFiles: Array<{ localPath: string; title: string; genre?: string }> = [];
+	if (Array.isArray(options.files) && options.files.length > 0) {
+		for (const f of options.files) {
+			if (!f.localPath || !existsSync(f.localPath)) {
+				return {
+					ok: false,
+					totalFiles: 0,
+					succeededCount: 0,
+					failedCount: 0,
+					results: [],
+					error: `bulk_port_file_not_found:${f.localPath}`
+				};
+			}
+			const resolvedPath = realpathSync(resolve(f.localPath));
+			// (a) Confine to allowed bulk roots + sensitive exclusions
+			if (!isPathConfinedToAllowedBulkRoots(resolvedPath, options.allowedRoots)) {
+				return {
+					ok: false,
+					totalFiles: 0,
+					succeededCount: 0,
+					failedCount: 0,
+					results: [],
+					error: `bulk_port_path_outside_allowed_roots:${f.localPath}`
+				};
+			}
+			// (b) Confirm regular file (not directory, socket, FIFO, device)
+			const lStat = lstatSync(resolvedPath);
+			const fStat = statSync(resolvedPath);
+			if (!lStat.isFile() || !fStat.isFile() || fStat.size <= 0) {
+				return {
+					ok: false,
+					totalFiles: 0,
+					succeededCount: 0,
+					failedCount: 0,
+					results: [],
+					error: `bulk_port_not_regular_file:${f.localPath}`
+				};
+			}
+			// (c) Enforce media-only extension strictly inside BULK_PORT_MEDIA_EXTS
+			const ext = extname(resolvedPath).toLowerCase();
+			if (!BULK_PORT_MEDIA_EXTS.has(ext)) {
+				return {
+					ok: false,
+					totalFiles: 0,
+					succeededCount: 0,
+					failedCount: 0,
+					results: [],
+					error: `bulk_port_unsupported_media_ext:${f.localPath}`
+				};
+			}
+			targetFiles.push({
+				localPath: resolvedPath,
+				title: f.title?.trim() || prettifyTrackTitle(basename(resolvedPath)),
+				genre: f.genre
+			});
+		}
+	} else if (options.folderPath) {
+		const scanned = scanLocalFolderForBulkPort(options.folderPath, {
+			allowedRoots: options.allowedRoots
+		});
+		if (!scanned.ok) {
+			return {
+				ok: false,
+				totalFiles: 0,
+				succeededCount: 0,
+				failedCount: 0,
+				results: [],
+				error: scanned.error
+			};
+		}
+		targetFiles = scanned.files.map((f) => ({
+			localPath: f.localPath,
+			title: f.title
+		}));
+	}
+
+	if (targetFiles.length === 0) {
+		return {
+			ok: false,
+			totalFiles: 0,
+			succeededCount: 0,
+			failedCount: 0,
+			results: [],
+			error: 'no_media_files_found'
+		};
+	}
+
+	const origin = normalizeCubiOrigin(options.siteUrl);
+	const results: Array<{
+		localPath: string;
+		title: string;
+		ok: boolean;
+		contentDid?: string;
+		splitSheetDid?: string;
+		isDuplicate?: boolean;
+		error?: string;
+	}> = [];
+	const mintedDids: string[] = [];
+
+	for (const item of targetFiles) {
+		const allowedBaseRoot = options.folderPath
+			? realpathSync(resolve(options.folderPath))
+			: realpathSync(resolve(item.localPath, '..'));
+		const up = await uploadAndPublishToOcme({
+			siteUrl: origin,
+			gatewayUrl: options.gatewayUrl,
+			localFilePath: item.localPath,
+			title: item.title,
+			genre: item.genre || options.genre || 'audio_release',
+			keywords: options.keywords,
+			allocations: options.allocations,
+			attachRenditions: false,
+			projectId: options.projectId,
+			remixLicense:
+				options.remixLicense && (options.remixLicense.enabled || options.remixLicense.remixEnabled)
+					? { ...options.remixLicense, remixEnabled: true }
+					: undefined,
+			syncManifest: false,
+			allowedBaseRoot,
+			allowedRoots: options.allowedRoots,
+			token: options.token,
+			fetchImpl: options.fetchImpl,
+			store: options.store,
+			pollDelayMs: options.pollDelayMs
+		});
+		if (up.ok && up.contentDid) {
+			mintedDids.push(up.contentDid);
+		}
+		results.push({
+			localPath: item.localPath,
+			title: item.title,
+			ok: up.ok,
+			...(up.contentDid ? { contentDid: up.contentDid } : {}),
+			...(up.splitSheetDid ? { splitSheetDid: up.splitSheetDid } : {}),
+			...(up.isDuplicate ? { isDuplicate: true } : {}),
+			...(up.error ? { error: up.error } : {})
+		});
+	}
+
+	const collectionSlug = options.collectionSlug?.trim() || undefined;
+	if (collectionSlug && mintedDids.length > 0) {
+		await bindReleaseToCubiCollection(origin, collectionSlug, mintedDids[mintedDids.length - 1], {
+			title: options.collectionTitle || collectionSlug,
+			kind: options.collectionKind ?? 'album',
+			existingContentDids: mintedDids.slice(0, -1),
+			token: options.token,
+			fetchImpl: options.fetchImpl
+		});
+	}
+
+	let manifestSynced = false;
+	if (mintedDids.length > 0) {
+		const syncRes = await syncCubiManifest(origin, {
+			token: options.token,
+			fetchImpl: options.fetchImpl
+		});
+		manifestSynced = syncRes.ok;
+	}
+
+	const succeededCount = results.filter((r) => r.ok).length;
+	const failedCount = results.length - succeededCount;
+	return {
+		ok: succeededCount > 0,
+		totalFiles: results.length,
+		succeededCount,
+		failedCount,
+		...(collectionSlug ? { collectionSlug } : {}),
+		manifestSynced,
+		results
+	};
+}
+
+function resolveProjectAttributionLineage(
+	projectId: string,
+	store: StudioStore
+): { derivations: OcmeDerivationInput[]; attributionSegments: OcmeAttributionSegmentInput[] } {
+	const grants = store.listAttributionGrants(projectId);
+	if (grants.length === 0) return { derivations: [], attributionSegments: [] };
+
+	const assets = store.listLocalAssets(projectId);
+	const assetById = new Map(assets.map((a) => [a.id, a]));
+	const timeline = store.getTimeline(projectId);
+
+	const derivationsByDid = new Map<string, OcmeDerivationInput>();
+	const attributionSegments: OcmeAttributionSegmentInput[] = [];
+
+	const addDerivation = (grant: (typeof grants)[number]) => {
+		if (derivationsByDid.has(grant.contentDid)) return;
+		derivationsByDid.set(grant.contentDid, {
+			parentContentDid: grant.contentDid,
+			sourceSiteOrigin: grant.sourceSiteOrigin,
+			licenseRuleId: grant.licenseRuleId,
+			policyVersion: grant.policyVersion,
+			consentReceiptSha256: grant.consentReceiptSha256,
+			revShareMode: grant.revShareMode,
+			minAudioPoolBps: grant.minAudioPoolBps,
+			minVisualPoolBps: grant.minVisualPoolBps,
+			creatorName: grant.creatorName,
+			creatorEmail: grant.creatorEmail,
+			creatorDid: grant.creatorDid,
+			attributionText: grant.attributionText
+		});
+	};
+
+	const grantsByPath = new Map<string, (typeof grants)[number]>();
+	for (const g of grants) {
+		const asset = assetById.get(g.assetId);
+		if (asset?.outputPath) {
+			grantsByPath.set(asset.outputPath, g);
+		}
+	}
+
+	for (const clip of timeline.videoClips) {
+		const g = grantsByPath.get(clip.sourcePath);
+		if (!g) continue;
+		addDerivation(g);
+		attributionSegments.push({
+			contentDid: g.contentDid,
+			startSeconds: clip.startSeconds,
+			durationSeconds: clip.durationSeconds,
+			mediaType: 'video',
+			creatorName: g.creatorName,
+			creatorEmail: g.creatorEmail,
+			creatorDid: g.creatorDid,
+			licenseRuleId: g.licenseRuleId
+		});
+	}
+
+	for (const clip of timeline.audioClips) {
+		if (clip.muted) continue;
+		const g = grantsByPath.get(clip.sourcePath);
+		if (!g) continue;
+		addDerivation(g);
+		attributionSegments.push({
+			contentDid: g.contentDid,
+			startSeconds: clip.startSeconds,
+			durationSeconds: clip.durationSeconds,
+			mediaType: 'audio',
+			creatorName: g.creatorName,
+			creatorEmail: g.creatorEmail,
+			creatorDid: g.creatorDid,
+			licenseRuleId: g.licenseRuleId
+		});
+	}
+
+	// If no timeline clips matched directly, still preserve project-level imported grants as derivations
+	if (derivationsByDid.size === 0) {
+		for (const g of grants) addDerivation(g);
+	}
+
+	return {
+		derivations: Array.from(derivationsByDid.values()),
+		attributionSegments
+	};
+}
+
 /**
  * Native Direct-to-R2 OCME Upload & Publish (RIC Gateway v4.2 contract):
  * 1. POST /api/upload/check-duplicate -> canonical duplicate short-circuit or reusable storageKey
  * 2. POST /api/upload/init -> presigned R2 URLs + server-authoritative `completedParts` for resume
  * 3. PUT chunks directly to R2 presigned URLs (NO Authorization header!), or fallback POST /api/upload/chunk
  * 4. POST /api/upload/finalize (+ async poll via `pollPath` / `finalizeJobId` if HTTP 202 / `processing`)
- * 5. POST /api/content/{draftDid}/publish -> mints OCME Content DID + 10,000-bps Split Sheet DID
- * 6. Optional: attaches companion audioProxy (.m4a) & peaks.json to your Creator Cubi v2 site!
+ * 5. POST /api/content/{draftDid}/publish -> mints OCME Content DID + 10,000-bps Split Sheet DID (+ derivations & attributionSegments)
+ * 6. Optional: attaches companion audioProxy (.m4a) & peaks.json, sets remix license, binds collection, syncs manifest, persists `published_releases`!
  */
 export async function uploadAndPublishToOcme(options: {
 	siteUrl: string;
@@ -836,7 +2530,18 @@ export async function uploadAndPublishToOcme(options: {
 		basisPoints?: number;
 		role: 'primary' | 'collaborator' | 'featured';
 	}>;
+	derivations?: OcmeDerivationInput[];
+	attributionSegments?: OcmeAttributionSegmentInput[];
+	collectionSlug?: string;
+	collectionTitle?: string;
+	remixLicense?: Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean };
+	syncManifest?: boolean;
+	projectId?: string;
+	renderReceiptId?: string;
 	attachRenditions?: boolean;
+	allowedBaseRoot?: string;
+	allowedRoots?: string[];
+	store?: StudioStore;
 	token?: string;
 	fetchImpl?: typeof fetch;
 	pollDelayMs?: number;
@@ -853,6 +2558,11 @@ export async function uploadAndPublishToOcme(options: {
 	pendingCollaboratorEmails?: string[];
 	invitationWarning?: string;
 	renditionsAttached?: string[];
+	derivationsCount?: number;
+	attributionSegmentsCount?: number;
+	collectionBound?: boolean;
+	remixLicenseApplied?: boolean;
+	manifestSynced?: boolean;
 	error?: string;
 }> {
 	const origin = normalizeCubiOrigin(options.siteUrl);
@@ -864,11 +2574,45 @@ export async function uploadAndPublishToOcme(options: {
 	const pollDelayMs = options.pollDelayMs ?? 1500;
 	const maxPollAttempts = options.maxPollAttempts ?? 60;
 
-	const allowedRoot = realpathSync(resolveMediaRoot());
-	const filePath = realpathSync(resolve(options.localFilePath));
-	if (filePath !== allowedRoot && !filePath.startsWith(`${allowedRoot}/`)) {
+	const rawLocalPath = resolve(options.localFilePath);
+	if (!existsSync(rawLocalPath)) {
+		return { ok: false, error: 'file_not_found' };
+	}
+	const filePath = realpathSync(rawLocalPath);
+	const mediaRootExists = existsSync(resolveMediaRoot());
+	const allowedMediaRoot = mediaRootExists ? realpathSync(resolveMediaRoot()) : null;
+	const insideMediaRoot = Boolean(
+		allowedMediaRoot && (filePath === allowedMediaRoot || filePath.startsWith(`${allowedMediaRoot}${sep}`))
+	);
+	let insideExplicitBulkRoot = false;
+	if (!insideMediaRoot && options.allowedBaseRoot && existsSync(resolve(options.allowedBaseRoot))) {
+		const bulkRoot = realpathSync(resolve(options.allowedBaseRoot));
+		if (
+			isPathConfinedToAllowedBulkRoots(bulkRoot, options.allowedRoots) &&
+			(filePath === bulkRoot || filePath.startsWith(`${bulkRoot}${sep}`))
+		) {
+			insideExplicitBulkRoot = true;
+		}
+	}
+	if (!insideMediaRoot && !insideExplicitBulkRoot) {
 		return { ok: false, error: 'media_root_escape_refused' };
 	}
+
+	const store = options.store ?? (options.projectId ? getStudioStore() : null);
+	const autoLineage =
+		options.projectId && store
+			? resolveProjectAttributionLineage(options.projectId, store)
+			: { derivations: [], attributionSegments: [] };
+
+	const mergedDerivationsMap = new Map<string, OcmeDerivationInput>();
+	for (const d of autoLineage.derivations) mergedDerivationsMap.set(d.parentContentDid, d);
+	for (const d of options.derivations ?? []) mergedDerivationsMap.set(d.parentContentDid, d);
+	const mergedDerivations = Array.from(mergedDerivationsMap.values());
+
+	const mergedAttributionSegments = [
+		...autoLineage.attributionSegments,
+		...(options.attributionSegments ?? [])
+	];
 
 	const fileSize = statSync(filePath).size;
 	const filename = basename(filePath);
@@ -884,6 +2628,7 @@ export async function uploadAndPublishToOcme(options: {
 	try {
 		const dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
 			method: 'POST',
+			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
 				authorization: `Bearer ${token}`
@@ -924,6 +2669,7 @@ export async function uploadAndPublishToOcme(options: {
 		if (!reuseStorageKey) {
 			const initRes = await fetchImpl(`${gateway}/api/upload/init`, {
 				method: 'POST',
+				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
 					authorization: `Bearer ${token}`
@@ -1001,6 +2747,7 @@ export async function uploadAndPublishToOcme(options: {
 							}
 							const putRes = await fetchImpl(parsedPartUrl.toString(), {
 								method: 'PUT',
+								redirect: 'error',
 								body: buf
 							});
 							if (!putRes.ok) {
@@ -1017,6 +2764,7 @@ export async function uploadAndPublishToOcme(options: {
 							});
 							const chunkRes = await fetchImpl(`${gateway}/api/upload/chunk?${query.toString()}`, {
 								method: 'POST',
+								redirect: 'error',
 								headers: {
 									'content-type': 'application/octet-stream',
 									authorization: `Bearer ${token}`
@@ -1048,6 +2796,7 @@ export async function uploadAndPublishToOcme(options: {
 		// 4. Finalize multipart upload (RIC Gateway v4.2 sync 200 or async 202 `finalizeJobId` + `pollPath`)
 		const finRes = await fetchImpl(`${gateway}/api/upload/finalize`, {
 			method: 'POST',
+			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
 				authorization: `Bearer ${token}`
@@ -1119,6 +2868,7 @@ export async function uploadAndPublishToOcme(options: {
 					await new Promise((r) => setTimeout(r, pollDelayMs));
 				}
 				const pollRes = await fetchImpl(pollUrl, {
+					redirect: 'error',
 					headers: { authorization: `Bearer ${token}` }
 				});
 				const pollBody = (await pollRes.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1185,6 +2935,7 @@ export async function uploadAndPublishToOcme(options: {
 
 		const pubRes = await fetchImpl(`${gateway}/api/content/${encodeURIComponent(draftDid)}/publish`, {
 			method: 'POST',
+			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
 				authorization: `Bearer ${token}`
@@ -1199,7 +2950,11 @@ export async function uploadAndPublishToOcme(options: {
 				splitSheet: {
 					...(hasExplicitBps ? { shareScale: 10000 } : {}),
 					allocations: normalizedAllocations
-				}
+				},
+				...(mergedDerivations.length > 0 ? { derivations: mergedDerivations } : {}),
+				...(mergedAttributionSegments.length > 0
+					? { attributionSegments: mergedAttributionSegments }
+					: {})
 			})
 		});
 		const pubBody = (await pubRes.json().catch(() => ({}))) as {
@@ -1238,7 +2993,9 @@ export async function uploadAndPublishToOcme(options: {
 				localFilePath: options.audioProxyPath,
 				hint: 'audio_proxy',
 				contentDid,
-				fileHash
+				fileHash,
+				token,
+				fetchImpl
 			});
 			if (r.ok) renditionsAttached.push('stream.m4a');
 		}
@@ -1248,10 +3005,66 @@ export async function uploadAndPublishToOcme(options: {
 				localFilePath: options.peaksPath,
 				hint: 'peaks_json',
 				contentDid,
-				fileHash
+				fileHash,
+				token,
+				fetchImpl
 			});
 			if (r.ok) renditionsAttached.push('peaks.json');
 		}
+	}
+
+	const wantRemix = Boolean(
+		options.remixLicense && (options.remixLicense.enabled || options.remixLicense.remixEnabled)
+	);
+	let remixLicenseApplied = false;
+	if (wantRemix && options.remixLicense) {
+		const rlRes = await setOcmeRemixLicense(
+			origin,
+			{
+				...options.remixLicense,
+				contentDid,
+				remixEnabled: true
+			},
+			{ token, fetchImpl }
+		);
+		remixLicenseApplied = rlRes.ok;
+	}
+
+	let collectionBound = false;
+	const cleanCollectionSlug = options.collectionSlug?.trim() || undefined;
+	if (cleanCollectionSlug) {
+		const bindRes = await bindReleaseToCubiCollection(origin, cleanCollectionSlug, contentDid, {
+			title: options.collectionTitle || cleanCollectionSlug,
+			token,
+			fetchImpl
+		});
+		collectionBound = bindRes.ok;
+	}
+
+	let manifestSynced = false;
+	const shouldSyncManifest =
+		options.syncManifest === true ||
+		(options.syncManifest !== false && (Boolean(cleanCollectionSlug) || wantRemix));
+	if (shouldSyncManifest) {
+		const syncRes = await syncCubiManifest(origin, { token, fetchImpl });
+		manifestSynced = syncRes.ok;
+	}
+
+	if (store && options.projectId) {
+		store.savePublishedRelease({
+			id: `rel-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+			projectId: options.projectId,
+			renderReceiptId: options.renderReceiptId ?? null,
+			contentDid,
+			splitSheetDid: splitSheetDid ?? null,
+			cubiSiteUrl: origin,
+			collectionSlug: cleanCollectionSlug ?? null,
+			title: options.title.trim(),
+			mediaType,
+			remixEnabled: remixLicenseApplied,
+			publishedShowrunnerSites: [],
+			provenanceManifestSha256: fileHash
+		});
 	}
 
 	return {
@@ -1265,6 +3078,13 @@ export async function uploadAndPublishToOcme(options: {
 		invitationsSent,
 		pendingCollaboratorEmails,
 		invitationWarning,
-		renditionsAttached
+		renditionsAttached,
+		...(mergedDerivations.length > 0 ? { derivationsCount: mergedDerivations.length } : {}),
+		...(mergedAttributionSegments.length > 0
+			? { attributionSegmentsCount: mergedAttributionSegments.length }
+			: {}),
+		...(cleanCollectionSlug ? { collectionBound } : {}),
+		...(wantRemix ? { remixLicenseApplied } : {}),
+		...(shouldSyncManifest ? { manifestSynced } : {})
 	};
 }

@@ -2,6 +2,7 @@
 /* Monolithic Pro-Studio Design Token System for Open Creator Studio. */
 
 :root,
+:root[data-skin='midnight-console'],
 :root[data-skin='studio-obsidian'] {
 	--font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 	--font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -94,35 +95,69 @@
 	--ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+:root[data-skin='analog-tape'],
 :root[data-skin='warm-analog'] {
-	--bg-page: #100e0d;
-	--bg-body: #070606;
-	--bg-titlebar: #1a1817;
-	--bg-toolbar: #161414;
-	--bg-sidebar: #151312;
-	--bg-inspector: #0d0c0b;
-	--bg-card: #12100f;
-	--bg-switcher: #131110;
+	--bg-page: #110f0d;
+	--bg-body: #080706;
+	--bg-titlebar: #1b1815;
+	--bg-toolbar: #161412;
+	--bg-sidebar: #151210;
+	--bg-inspector: #0e0c0a;
+	--bg-card: #13110f;
+	--bg-switcher: #141210;
 	--bg-preview: #050404;
-	--bg-timeline: #191716;
+	--bg-timeline: #191614;
 
-	--ink-bright: #f2ede4;
-	--ink-active: #e2dcd1;
-	--ink-main: #bfb8ab;
-	--ink-muted: #9a9285;
-	--ink-label: #847c70;
-	--ink-dim: #665f55;
+	--ink-bright: #f4efe6;
+	--ink-active: #e5ded2;
+	--ink-main: #c4bcb0;
+	--ink-muted: #9f9689;
+	--ink-label: #8b8275;
+	--ink-dim: #6c6459;
 
-	--border-window: #302c28;
-	--border-panel: #38332e;
-	--border-subtle: #25221e;
-	--border-track: #47413b;
+	--border-window: #312c27;
+	--border-panel: #3c3630;
+	--border-subtle: #26221e;
+	--border-track: #4a433c;
 
-	--state-active: #292521;
-	--state-hover: #1f1c19;
+	--state-active: #2a2520;
+	--state-hover: #1f1b17;
 
-	--accent-primary: #c9973b;
-	--accent-primary-soft: rgba(201, 151, 59, 0.15);
-	--accent-primary-border: rgba(201, 151, 59, 0.48);
-	--accent-primary-ink: #e8c47a;
+	--accent-primary: #d49a45;
+	--accent-primary-soft: rgba(212, 154, 69, 0.16);
+	--accent-primary-border: rgba(212, 154, 69, 0.5);
+	--accent-primary-ink: #f4cb87;
+}
+
+:root[data-skin='cobalt-broadcast'] {
+	--bg-page: #081220;
+	--bg-body: #040912;
+	--bg-titlebar: #0f1e33;
+	--bg-toolbar: #0c1829;
+	--bg-sidebar: #0b1626;
+	--bg-inspector: #07101c;
+	--bg-card: #0b1524;
+	--bg-switcher: #0a1423;
+	--bg-preview: #02060c;
+	--bg-timeline: #0e1c30;
+
+	--ink-bright: #eef6ff;
+	--ink-active: #d8e7f8;
+	--ink-main: #adc4de;
+	--ink-muted: #8aa4c2;
+	--ink-label: #7490b0;
+	--ink-dim: #56708f;
+
+	--border-window: #1d324d;
+	--border-panel: #264163;
+	--border-subtle: #16273d;
+	--border-track: #325178;
+
+	--state-active: #162c47;
+	--state-hover: #102137;
+
+	--accent-primary: #22b8cf;
+	--accent-primary-soft: rgba(34, 184, 207, 0.16);
+	--accent-primary-border: rgba(34, 184, 207, 0.52);
+	--accent-primary-ink: #8ce9f6;
 }

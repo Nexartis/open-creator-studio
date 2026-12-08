@@ -73,14 +73,20 @@ export function saveAethrToken(rawToken: string): { ok: boolean; store: string; 
 	}
 	try {
 		if (process.platform === 'darwin') {
-			const res = spawnSync(
-				'/usr/bin/security',
-				['add-generic-password', '-U', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT, '-w', cleaned],
-				{ encoding: 'utf8', timeout: 2000 }
-			);
-			return res.status === 0
+			if (/[\r\n"'\\]/.test(cleaned)) {
+				return { ok: false, store: 'macos-keychain', error: 'invalid_token_characters' };
+			}
+			// Pass add-generic-password via stdin (`security -i`) so the bearer token never appears in argv (`ps`).
+			const cmd = `add-generic-password -U -s "${KEYRING_SERVICE}" -a "${KEYRING_ACCOUNT}" -w "${cleaned}"\n`;
+			const res = spawnSync('/usr/bin/security', ['-i'], {
+				input: cmd,
+				encoding: 'utf8',
+				timeout: 2000
+			});
+			const stderr = res.stderr || '';
+			return res.status === 0 && !stderr.includes('security:')
 				? { ok: true, store: 'macos-keychain' }
-				: { ok: false, store: 'macos-keychain', error: res.stderr || 'keychain_store_failed' };
+				: { ok: false, store: 'macos-keychain', error: stderr || 'keychain_store_failed' };
 		}
 		if (process.platform === 'linux') {
 			const res = spawnSync(

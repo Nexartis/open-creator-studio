@@ -6,6 +6,9 @@ on:
     branches: [main, dev]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Verify (${{ matrix.os }})

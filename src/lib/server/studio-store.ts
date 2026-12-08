@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { DEFAULT_CUBI_SITE_URL, resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 import type {
 	CreatorProject,
 	LocalAssetRecord,
@@ -11,6 +12,59 @@ import type {
 	StudioScene,
 	StudioTimeline
 } from '$lib/studio/types';
+
+export interface AttributionGrantRecord {
+	id: string;
+	projectId: string;
+	assetId: string;
+	contentDid: string;
+	sourceSiteOrigin: string;
+	sourceSiteTitle: string | null;
+	creatorName: string;
+	creatorEmail: string;
+	creatorDid: string | null;
+	licenseRuleId: string;
+	policyVersion: string;
+	consentReceiptSha256: string;
+	revShareMode: string;
+	minAudioPoolBps: number;
+	minVisualPoolBps: number;
+	allowDjSetDerivative: boolean;
+	allowMusicVideoSync: boolean;
+	allowOcmeBroadcast: boolean;
+	allowAiTraining: boolean;
+	attributionText: string | null;
+	upstreamSplits: Array<Record<string, unknown>>;
+	importedSha256: string;
+	createdAt: string;
+}
+
+export interface PublishedReleaseRecord {
+	id: string;
+	projectId: string;
+	renderReceiptId: string | null;
+	contentDid: string;
+	splitSheetDid: string | null;
+	cubiSiteUrl: string;
+	collectionSlug: string | null;
+	title: string;
+	mediaType: 'audio' | 'video' | string;
+	remixEnabled: boolean;
+	publishedShowrunnerSites: string[];
+	provenanceManifestSha256: string | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface OcmeCatalogSiteRecord {
+	id: string;
+	origin: string;
+	label: string;
+	enabled: boolean;
+	lastProbedAt: string | null;
+	lastItemCount: number;
+	createdAt: string;
+}
 
 export function resolveStudioDataDir(): string {
 	const explicit = process.env.OPEN_CREATOR_DATA_DIR?.trim();
@@ -38,7 +92,7 @@ const DEFAULT_STARTER_PROJECT: CreatorProject = {
 	revision: 1,
 	bpmRange: '118 → 128 BPM',
 	targetLufs: -14,
-	cubiSiteUrl: 'https://dev.creatorcubi.link',
+	cubiSiteUrl: DEFAULT_CUBI_SITE_URL,
 	splits: [
 		{ id: 'creator-lead', label: 'Lead Creator', role: 'Producer / Visual Director', weight: 70 },
 		{ id: 'audio-collab', label: 'Featured Vocalist / Sound', role: 'Audio & Mix', weight: 30 }
@@ -189,6 +243,62 @@ class OpenCreatorStore {
 				payload_json TEXT NOT NULL,
 				updated_at TEXT NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS attribution_grants (
+				id TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL,
+				asset_id TEXT UNIQUE NOT NULL,
+				content_did TEXT NOT NULL,
+				source_site_origin TEXT NOT NULL,
+				source_site_title TEXT,
+				creator_name TEXT NOT NULL,
+				creator_email TEXT NOT NULL,
+				creator_did TEXT,
+				license_rule_id TEXT NOT NULL,
+				policy_version TEXT NOT NULL,
+				consent_receipt_sha256 TEXT NOT NULL,
+				rev_share_mode TEXT NOT NULL,
+				min_audio_pool_bps INTEGER NOT NULL DEFAULT 0,
+				min_visual_pool_bps INTEGER NOT NULL DEFAULT 0,
+				allow_dj_set_derivative INTEGER NOT NULL DEFAULT 0,
+				allow_music_video_sync INTEGER NOT NULL DEFAULT 0,
+				allow_ocme_broadcast INTEGER NOT NULL DEFAULT 0,
+				allow_ai_training INTEGER NOT NULL DEFAULT 0,
+				attribution_text TEXT,
+				upstream_splits_json TEXT NOT NULL DEFAULT '[]',
+				imported_sha256 TEXT NOT NULL,
+				created_at TEXT NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_attribution_grants_project
+				ON attribution_grants (project_id, created_at DESC);
+			CREATE TABLE IF NOT EXISTS published_releases (
+				id TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL,
+				render_receipt_id TEXT,
+				content_did TEXT NOT NULL,
+				split_sheet_did TEXT,
+				cubi_site_url TEXT NOT NULL,
+				collection_slug TEXT,
+				title TEXT NOT NULL,
+				media_type TEXT NOT NULL,
+				remix_enabled INTEGER NOT NULL DEFAULT 0,
+				published_showrunner_sites_json TEXT NOT NULL DEFAULT '[]',
+				provenance_manifest_sha256 TEXT,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_published_releases_project
+				ON published_releases (project_id, updated_at DESC);
+			CREATE INDEX IF NOT EXISTS idx_published_releases_content_did
+				ON published_releases (content_did);
+			CREATE TABLE IF NOT EXISTS ocme_catalog_sites (
+				id TEXT PRIMARY KEY,
+				origin TEXT UNIQUE NOT NULL,
+				label TEXT NOT NULL,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				last_probed_at TEXT,
+				last_item_count INTEGER NOT NULL DEFAULT 0,
+				created_at TEXT NOT NULL
+			);
 		`);
 	}
 
@@ -257,7 +367,7 @@ class OpenCreatorStore {
 			revision: 1,
 			bpmRange: `${bpm} BPM`,
 			targetLufs: -14,
-			cubiSiteUrl: input.cubiSiteUrl?.trim() || 'https://dev.creatorcubi.link',
+			cubiSiteUrl: input.cubiSiteUrl?.trim() || resolveDefaultCubiSiteUrl(),
 			splits: [{ id: 'creator-lead', label: 'Lead Creator', role: 'Primary Creator', ocmeRole: 'primary', weight: 100 }],
 			updatedAt: now,
 			scenes: [
@@ -541,7 +651,340 @@ class OpenCreatorStore {
 			createdAt: String(r.created_at)
 		}));
 	}
+
+	private mapAttributionGrantRow(r: Record<string, unknown>): AttributionGrantRecord {
+		return {
+			id: String(r.id),
+			projectId: String(r.project_id),
+			assetId: String(r.asset_id),
+			contentDid: String(r.content_did),
+			sourceSiteOrigin: String(r.source_site_origin),
+			sourceSiteTitle: r.source_site_title ? String(r.source_site_title) : null,
+			creatorName: String(r.creator_name),
+			creatorEmail: String(r.creator_email),
+			creatorDid: r.creator_did ? String(r.creator_did) : null,
+			licenseRuleId: String(r.license_rule_id),
+			policyVersion: String(r.policy_version),
+			consentReceiptSha256: String(r.consent_receipt_sha256),
+			revShareMode: String(r.rev_share_mode),
+			minAudioPoolBps: Number(r.min_audio_pool_bps ?? 0),
+			minVisualPoolBps: Number(r.min_visual_pool_bps ?? 0),
+			allowDjSetDerivative: Boolean(r.allow_dj_set_derivative),
+			allowMusicVideoSync: Boolean(r.allow_music_video_sync),
+			allowOcmeBroadcast: Boolean(r.allow_ocme_broadcast),
+			allowAiTraining: Boolean(r.allow_ai_training),
+			attributionText: r.attribution_text ? String(r.attribution_text) : null,
+			upstreamSplits: (() => {
+				try {
+					const parsed = JSON.parse(String(r.upstream_splits_json || '[]'));
+					return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
+				} catch {
+					return [];
+				}
+			})(),
+			importedSha256: String(r.imported_sha256),
+			createdAt: String(r.created_at)
+		};
+	}
+
+	saveAttributionGrant(grant: AttributionGrantRecord): AttributionGrantRecord {
+		const createdAt = grant.createdAt || new Date().toISOString();
+		this.db
+			.prepare(
+				`INSERT INTO attribution_grants (
+					id, project_id, asset_id, content_did, source_site_origin, source_site_title,
+					creator_name, creator_email, creator_did, license_rule_id, policy_version,
+					consent_receipt_sha256, rev_share_mode, min_audio_pool_bps, min_visual_pool_bps,
+					allow_dj_set_derivative, allow_music_video_sync, allow_ocme_broadcast,
+					allow_ai_training, attribution_text, upstream_splits_json, imported_sha256, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(asset_id) DO UPDATE SET
+					project_id = excluded.project_id,
+					content_did = excluded.content_did,
+					source_site_origin = excluded.source_site_origin,
+					source_site_title = excluded.source_site_title,
+					creator_name = excluded.creator_name,
+					creator_email = excluded.creator_email,
+					creator_did = excluded.creator_did,
+					license_rule_id = excluded.license_rule_id,
+					policy_version = excluded.policy_version,
+					consent_receipt_sha256 = excluded.consent_receipt_sha256,
+					rev_share_mode = excluded.rev_share_mode,
+					min_audio_pool_bps = excluded.min_audio_pool_bps,
+					min_visual_pool_bps = excluded.min_visual_pool_bps,
+					allow_dj_set_derivative = excluded.allow_dj_set_derivative,
+					allow_music_video_sync = excluded.allow_music_video_sync,
+					allow_ocme_broadcast = excluded.allow_ocme_broadcast,
+					allow_ai_training = excluded.allow_ai_training,
+					attribution_text = excluded.attribution_text,
+					upstream_splits_json = excluded.upstream_splits_json,
+					imported_sha256 = excluded.imported_sha256`
+			)
+			.run(
+				grant.id,
+				grant.projectId,
+				grant.assetId,
+				grant.contentDid,
+				grant.sourceSiteOrigin,
+				grant.sourceSiteTitle,
+				grant.creatorName,
+				grant.creatorEmail,
+				grant.creatorDid,
+				grant.licenseRuleId,
+				grant.policyVersion,
+				grant.consentReceiptSha256,
+				grant.revShareMode,
+				Math.max(0, Math.min(10_000, Math.round(grant.minAudioPoolBps || 0))),
+				Math.max(0, Math.min(10_000, Math.round(grant.minVisualPoolBps || 0))),
+				grant.allowDjSetDerivative ? 1 : 0,
+				grant.allowMusicVideoSync ? 1 : 0,
+				grant.allowOcmeBroadcast ? 1 : 0,
+				grant.allowAiTraining ? 1 : 0,
+				grant.attributionText,
+				JSON.stringify(grant.upstreamSplits ?? []),
+				grant.importedSha256,
+				createdAt
+			);
+		return { ...grant, createdAt };
+	}
+
+	listAttributionGrants(projectId?: string): AttributionGrantRecord[] {
+		const rows = projectId
+			? (this.db
+					.prepare('SELECT * FROM attribution_grants WHERE project_id = ? ORDER BY created_at DESC LIMIT 200')
+					.all(projectId) as Array<Record<string, unknown>>)
+			: (this.db
+					.prepare('SELECT * FROM attribution_grants ORDER BY created_at DESC LIMIT 200')
+					.all() as Array<Record<string, unknown>>);
+		return rows.map((r) => this.mapAttributionGrantRow(r));
+	}
+
+	private mapPublishedReleaseRow(r: Record<string, unknown>): PublishedReleaseRecord {
+		return {
+			id: String(r.id),
+			projectId: String(r.project_id),
+			renderReceiptId: r.render_receipt_id ? String(r.render_receipt_id) : null,
+			contentDid: String(r.content_did),
+			splitSheetDid: r.split_sheet_did ? String(r.split_sheet_did) : null,
+			cubiSiteUrl: String(r.cubi_site_url),
+			collectionSlug: r.collection_slug ? String(r.collection_slug) : null,
+			title: String(r.title),
+			mediaType: String(r.media_type),
+			remixEnabled: Boolean(r.remix_enabled),
+			publishedShowrunnerSites: (() => {
+				try {
+					const parsed = JSON.parse(String(r.published_showrunner_sites_json || '[]'));
+					return Array.isArray(parsed)
+						? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+						: [];
+				} catch {
+					return [];
+				}
+			})(),
+			provenanceManifestSha256: r.provenance_manifest_sha256 ? String(r.provenance_manifest_sha256) : null,
+			createdAt: String(r.created_at),
+			updatedAt: String(r.updated_at)
+		};
+	}
+
+	savePublishedRelease(release: Omit<PublishedReleaseRecord, 'createdAt' | 'updatedAt'> & {
+		createdAt?: string;
+		updatedAt?: string;
+	}): PublishedReleaseRecord {
+		const now = new Date().toISOString();
+		const createdAt = release.createdAt || now;
+		const updatedAt = release.updatedAt || now;
+		this.db
+			.prepare(
+				`INSERT OR REPLACE INTO published_releases (
+					id, project_id, render_receipt_id, content_did, split_sheet_did,
+					cubi_site_url, collection_slug, title, media_type, remix_enabled,
+					published_showrunner_sites_json, provenance_manifest_sha256, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			)
+			.run(
+				release.id,
+				release.projectId,
+				release.renderReceiptId,
+				release.contentDid,
+				release.splitSheetDid,
+				release.cubiSiteUrl,
+				release.collectionSlug,
+				release.title,
+				release.mediaType,
+				release.remixEnabled ? 1 : 0,
+				JSON.stringify(release.publishedShowrunnerSites ?? []),
+				release.provenanceManifestSha256,
+				createdAt,
+				updatedAt
+			);
+		return {
+			...release,
+			publishedShowrunnerSites: release.publishedShowrunnerSites ?? [],
+			createdAt,
+			updatedAt
+		};
+	}
+
+	listPublishedReleases(projectId?: string): PublishedReleaseRecord[] {
+		const rows = projectId
+			? (this.db
+					.prepare('SELECT * FROM published_releases WHERE project_id = ? ORDER BY updated_at DESC LIMIT 200')
+					.all(projectId) as Array<Record<string, unknown>>)
+			: (this.db
+					.prepare('SELECT * FROM published_releases ORDER BY updated_at DESC LIMIT 200')
+					.all() as Array<Record<string, unknown>>);
+		return rows.map((r) => this.mapPublishedReleaseRow(r));
+	}
+
+	updatePublishedReleaseShowrunners(
+		contentDid: string,
+		publishedShowrunnerSites: string[],
+		options?: { remixEnabled?: boolean; collectionSlug?: string | null }
+	): PublishedReleaseRecord | null {
+		const existing = this.db
+			.prepare('SELECT * FROM published_releases WHERE content_did = ? ORDER BY updated_at DESC LIMIT 1')
+			.get(contentDid) as Record<string, unknown> | undefined;
+		if (!existing) return null;
+		const deduped = Array.from(
+			new Set(publishedShowrunnerSites.map((s) => s.trim()).filter((s) => s.length > 0))
+		);
+		const now = new Date().toISOString();
+		const nextRemix =
+			options?.remixEnabled !== undefined ? (options.remixEnabled ? 1 : 0) : Number(existing.remix_enabled ?? 0);
+		const nextCollection =
+			options?.collectionSlug !== undefined ? options.collectionSlug : existing.collection_slug;
+		this.db
+			.prepare(
+				`UPDATE published_releases
+				 SET published_showrunner_sites_json = ?, remix_enabled = ?, collection_slug = ?, updated_at = ?
+				 WHERE id = ?`
+			)
+			.run(JSON.stringify(deduped), nextRemix, nextCollection, now, String(existing.id));
+		const updated = this.db
+			.prepare('SELECT * FROM published_releases WHERE id = ?')
+			.get(String(existing.id)) as Record<string, unknown> | undefined;
+		return updated ? this.mapPublishedReleaseRow(updated) : null;
+	}
+
+	private mapCatalogSiteRow(r: Record<string, unknown>): OcmeCatalogSiteRecord {
+		return {
+			id: String(r.id),
+			origin: String(r.origin),
+			label: String(r.label),
+			enabled: Boolean(r.enabled),
+			lastProbedAt: r.last_probed_at ? String(r.last_probed_at) : null,
+			lastItemCount: Number(r.last_item_count ?? 0),
+			createdAt: String(r.created_at)
+		};
+	}
+
+	listCatalogSites(options?: { enabledOnly?: boolean }): OcmeCatalogSiteRecord[] {
+		const rows = options?.enabledOnly
+			? (this.db
+					.prepare('SELECT * FROM ocme_catalog_sites WHERE enabled = 1 ORDER BY created_at ASC')
+					.all() as Array<Record<string, unknown>>)
+			: (this.db
+					.prepare('SELECT * FROM ocme_catalog_sites ORDER BY created_at ASC')
+					.all() as Array<Record<string, unknown>>);
+		return rows.map((r) => this.mapCatalogSiteRow(r));
+	}
+
+	upsertCatalogSite(input: {
+		id?: string;
+		origin: string;
+		label?: string;
+		enabled?: boolean;
+		lastProbedAt?: string | null;
+		lastItemCount?: number;
+	}): OcmeCatalogSiteRecord {
+		const normalizedOrigin = input.origin.trim().replace(/\/+$/, '');
+		const existing = this.db
+			.prepare('SELECT * FROM ocme_catalog_sites WHERE origin = ?')
+			.get(normalizedOrigin) as Record<string, unknown> | undefined;
+		const now = new Date().toISOString();
+		let fallbackLabel = normalizedOrigin;
+		try {
+			fallbackLabel = new URL(normalizedOrigin).host;
+		} catch {
+			// keep raw origin as label
+		}
+		if (existing) {
+			const nextLabel = input.label?.trim() || String(existing.label);
+			const nextEnabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : Number(existing.enabled ?? 1);
+			const nextProbedAt =
+				input.lastProbedAt !== undefined
+					? input.lastProbedAt
+					: existing.last_probed_at
+						? String(existing.last_probed_at)
+						: null;
+			const nextCount =
+				input.lastItemCount !== undefined
+					? Math.max(0, Math.floor(input.lastItemCount))
+					: Number(existing.last_item_count ?? 0);
+			this.db
+				.prepare(
+					`UPDATE ocme_catalog_sites
+					 SET label = ?, enabled = ?, last_probed_at = ?, last_item_count = ?
+					 WHERE id = ?`
+				)
+				.run(nextLabel, nextEnabled, nextProbedAt, nextCount, String(existing.id));
+			const updated = this.db
+				.prepare('SELECT * FROM ocme_catalog_sites WHERE id = ?')
+				.get(String(existing.id)) as Record<string, unknown>;
+			return this.mapCatalogSiteRow(updated);
+		}
+
+		const id =
+			input.id?.trim() ||
+			`site-${normalizedOrigin
+				.replace(/^https?:\/\//i, '')
+				.replace(/[^a-z0-9]+/gi, '-')
+				.toLowerCase()
+				.slice(0, 32)}-${Date.now().toString(36).slice(-4)}`;
+		const label = input.label?.trim() || fallbackLabel;
+		const enabled = input.enabled !== false ? 1 : 0;
+		const lastProbedAt = input.lastProbedAt ?? null;
+		const lastItemCount = Math.max(0, Math.floor(input.lastItemCount ?? 0));
+		this.db
+			.prepare(
+				`INSERT INTO ocme_catalog_sites (id, origin, label, enabled, last_probed_at, last_item_count, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`
+			)
+			.run(id, normalizedOrigin, label, enabled, lastProbedAt, lastItemCount, now);
+		return {
+			id,
+			origin: normalizedOrigin,
+			label,
+			enabled: Boolean(enabled),
+			lastProbedAt,
+			lastItemCount,
+			createdAt: now
+		};
+	}
+
+	removeCatalogSite(idOrOrigin: string): boolean {
+		const trimmed = idOrOrigin.trim().replace(/\/+$/, '');
+		const res = this.db
+			.prepare('DELETE FROM ocme_catalog_sites WHERE id = ? OR origin = ?')
+			.run(trimmed, trimmed);
+		return res.changes > 0;
+	}
+
+	setCatalogSiteEnabled(idOrOrigin: string, enabled: boolean): OcmeCatalogSiteRecord | null {
+		const trimmed = idOrOrigin.trim().replace(/\/+$/, '');
+		const res = this.db
+			.prepare('UPDATE ocme_catalog_sites SET enabled = ? WHERE id = ? OR origin = ?')
+			.run(enabled ? 1 : 0, trimmed, trimmed);
+		if (res.changes === 0) return null;
+		const row = this.db
+			.prepare('SELECT * FROM ocme_catalog_sites WHERE id = ? OR origin = ?')
+			.get(trimmed, trimmed) as Record<string, unknown> | undefined;
+		return row ? this.mapCatalogSiteRow(row) : null;
+	}
 }
+
+export type StudioStore = OpenCreatorStore;
 
 let singleton: OpenCreatorStore | null = null;
 export function getStudioStore(): OpenCreatorStore {

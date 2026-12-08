@@ -1,5 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
+	import {
+		applySplitPreset,
+		OCME_EMAIL_RE,
+		SPLIT_PRESETS,
+		splitDraftsEvenly
+	} from '$lib/studio/split-validation';
 	import type { CreatorProject, OcmeSplitRole, SplitCollaborator } from '$lib/studio/types';
 
 	interface SplitAllocationRow {
@@ -22,7 +29,7 @@
 		splitAllocations,
 		splitError,
 		ownerEmail = '',
-		cubiSiteUrl = 'https://dev.creatorcubi.link',
+		cubiSiteUrl = DEFAULT_CUBI_SITE_URL,
 		onUpdateDrafts,
 		onSaveSplits,
 		onGoToPublish,
@@ -41,7 +48,7 @@
 	} = $props();
 
 	const SEGMENT_COLORS = ['#468be8', '#22c55e', '#c9973b', '#a78bfa', '#fb7185', '#38bdf8'];
-	const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+	const EMAIL_RE = OCME_EMAIL_RE;
 
 	// Search & Invite Collaborator composer state
 	let searchQuery = $state('');
@@ -184,16 +191,13 @@
 	}
 
 	function splitEvenly() {
-		onUpdateDrafts(splitDrafts.map((s) => ({ ...s, weight: 100 })));
+		onUpdateDrafts(splitDraftsEvenly(splitDrafts));
 		onToast('Balanced split sheet evenly (exact 10,000 bps Hamilton).');
 	}
 
-	function applyPreset(weights: number[]) {
+	function applyPreset(weights: ReadonlyArray<number>) {
 		if (splitDrafts.length === 0) return;
-		const next = splitDrafts.map((s, idx) => ({
-			...s,
-			weight: weights[idx] ?? 10
-		}));
+		const next = applySplitPreset(splitDrafts, weights);
 		onUpdateDrafts(next);
 	}
 
@@ -263,10 +267,10 @@
 			</div>
 			<div class="flex items-center gap-1.5 text-[10px]">
 				<span class="text-[var(--ink-label)]">Quick Presets:</span>
-				<button type="button" onclick={() => applyPreset([100, 0])} class="studio-btn studio-btn-sm">Solo</button>
-				<button type="button" onclick={() => applyPreset([50, 50])} class="studio-btn studio-btn-sm">50 / 50</button>
-				<button type="button" onclick={() => applyPreset([70, 30])} class="studio-btn studio-btn-sm">70 / 30</button>
-				<button type="button" onclick={() => applyPreset([60, 25, 15])} class="studio-btn studio-btn-sm">60 / 25 / 15</button>
+				<button type="button" onclick={() => applyPreset(SPLIT_PRESETS.solo)} class="studio-btn studio-btn-sm">Solo</button>
+				<button type="button" onclick={() => applyPreset(SPLIT_PRESETS.even_50_50)} class="studio-btn studio-btn-sm">50 / 50</button>
+				<button type="button" onclick={() => applyPreset(SPLIT_PRESETS.lead_70_30)} class="studio-btn studio-btn-sm">70 / 30</button>
+				<button type="button" onclick={() => applyPreset(SPLIT_PRESETS.trio_60_25_15)} class="studio-btn studio-btn-sm">60 / 25 / 15</button>
 			</div>
 		</div>
 
@@ -484,9 +488,9 @@
 						<td class="w-24 px-3 py-2">
 							<input
 								type="number"
-								min="1"
+								min="0"
 								value={row.weight}
-								oninput={(e) => updateRow(row.id, { weight: Number((e.currentTarget as HTMLInputElement).value) || 1 })}
+								oninput={(e) => updateRow(row.id, { weight: Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0) })}
 								class="studio-input font-mono"
 							/>
 						</td>

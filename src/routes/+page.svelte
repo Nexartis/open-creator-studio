@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import StudioHeader from '$lib/components/StudioHeader.svelte';
 	import CommandPalette from '$lib/components/CommandPalette.svelte';
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
@@ -9,6 +9,29 @@
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
+	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
+	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
+	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
+	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import { getStudioSkinStore } from '$lib/skins/store.svelte';
+	import type { HotSkinId } from '$lib/skins/types';
+	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
+	import {
+		createOperatorTelemetryController,
+		type OperatorTelemetryController
+	} from '@open-creator-studio/agent-os/client-telemetry';
+	import type {
+		AgentOsEvent,
+		AgentOsSnapshot,
+		AgentPresence,
+		AgentSpotlight,
+		ApprovalPrompt,
+		AutonomyMode,
+		CoDriveMessage,
+		OaeiReceipt,
+		OperatorTelemetry,
+		ReceiptDepth
+	} from '@open-creator-studio/agent-os/types';
 	import {
 		STATIONS,
 		type CreatorProject,
@@ -18,14 +41,24 @@
 		type RenderReceipt,
 		type SplitCollaborator,
 		type StationId,
-		type StudioSkinId,
 		type StudioTimeline
 	} from '$lib/studio/types';
 
+	const skinStore = getStudioSkinStore();
+
 	let activeStation = $state<StationId>('editor');
-	let skinId = $state<StudioSkinId>('studio-obsidian');
+	let skinId = $derived<HotSkinId>(skinStore.activeSkinId);
 	let focusMode = $state(false);
 	let paletteOpen = $state(false);
+	let coDriveOpen = $state(false);
+	let coDriveDock = $state<'side' | 'bottom'>('side');
+	let connectAgentOpen = $state(false);
+	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
+	let agentStreamConnected = $state(false);
+	let selfDevBranch = $state<string | null>(null);
+	let selfDevVerified = $state(false);
+	let labRemixSearchOpen = $state(false);
+	let telemetryController: OperatorTelemetryController | null = null;
 
 	let health = $state<Record<string, any> | null>(null);
 	let toolbox = $state<OpenToolboxStatus | null>(null);
@@ -87,17 +120,290 @@
 		}, 4000);
 	}
 
-	function applySkin(next: StudioSkinId) {
-		skinId = next;
-		if (typeof document !== 'undefined') {
-			document.documentElement.setAttribute('data-skin', next);
+	function applySkin(next: HotSkinId | string) {
+		const def = skinStore.setSkin(next);
+		if (typeof localStorage !== 'undefined') {
 			try {
-				localStorage.setItem('open-creator-studio:skin', next);
+				localStorage.setItem('open-creator-studio:skin', def.id);
 			} catch {
 				// ignore storage restriction
 			}
 		}
 	}
+
+	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.navigateStation') {
+			const station = String(args.station ?? '') as StationId;
+			if (STATIONS.some((s) => s.id === station)) {
+				activeStation = station;
+				const meta = STATIONS.find((s) => s.id === station);
+				showToast(`Co-Drive navigated to ${meta?.label ?? station}`);
+			}
+			return;
+		}
+		if (command === 'studio.setSkin' && typeof args.skinId === 'string') {
+			const def = skinStore.setSkin(args.skinId);
+			showToast(`Co-Drive switched skin to ${def.name}`);
+			return;
+		}
+		if (command === 'studio.openRemixSearch') {
+			activeStation = 'lab';
+			labRemixSearchOpen = true;
+			showToast('Co-Drive opened Federated OCME Remix Search');
+			return;
+		}
+		if (command === 'studio.transport') {
+			const action = String(args.action ?? '');
+			const media =
+				typeof document !== 'undefined'
+					? (document.querySelector('main video, main audio') as HTMLMediaElement | null)
+					: null;
+			if (media) {
+				if (action === 'play') {
+					void media.play().catch(() => {});
+				} else if (action === 'pause') {
+					media.pause();
+				} else if (action === 'stop') {
+					media.pause();
+					media.currentTime = 0;
+				} else if (action === 'toggle') {
+					if (media.paused) void media.play().catch(() => {});
+					else media.pause();
+				} else if (action === 'seek' && typeof args.seconds === 'number' && Number.isFinite(args.seconds)) {
+					media.currentTime = Math.max(0, args.seconds);
+				}
+			}
+			showToast(
+				action === 'seek' && typeof args.seconds === 'number'
+					? `Co-Drive seeked to ${args.seconds.toFixed(1)}s`
+					: `Co-Drive transport: ${action}`
+			);
+		}
+	}
+
+	function applyAgentOsEvent(evt: AgentOsEvent) {
+		const evtType = String(evt.type ?? '');
+		if ((evtType === 'SNAPSHOT' || evtType === 'STATE_SNAPSHOT') && evt.payload.snapshot) {
+			agentSnapshot = evt.payload.snapshot as AgentOsSnapshot;
+			return;
+		}
+		if (evtType === 'UI_COMMAND') {
+			handleAgentUiCommand(
+				String(evt.payload.command ?? ''),
+				(evt.payload.args as Record<string, unknown>) ?? {}
+			);
+			return;
+		}
+		if (!agentSnapshot) return;
+
+		if (evtType === 'STATE_DELTA') {
+			const delta = (evt.payload.delta ?? evt.payload) as Partial<AgentOsSnapshot>;
+			agentSnapshot = { ...agentSnapshot, ...delta };
+			return;
+		}
+		if (evtType === 'MODE_CHANGED') {
+			agentSnapshot = {
+				...agentSnapshot,
+				...(typeof evt.payload.mode === 'string' ? { mode: evt.payload.mode as AutonomyMode } : {}),
+				...(typeof evt.payload.receiptDepth === 'string'
+					? { receiptDepth: evt.payload.receiptDepth as ReceiptDepth }
+					: {})
+			};
+			return;
+		}
+		if (evtType === 'WHEEL_STATE') {
+			agentSnapshot = {
+				...agentSnapshot,
+				wheelHeldByOperator: Boolean(evt.payload.wheelHeldByOperator),
+				wheelReason:
+					typeof evt.payload.wheelReason === 'string' || evt.payload.wheelReason === null
+						? (evt.payload.wheelReason as string | null)
+						: agentSnapshot.wheelReason
+			};
+			return;
+		}
+		if (evtType === 'PRESENCE_UPDATE' && evt.payload.presence) {
+			agentSnapshot = {
+				...agentSnapshot,
+				presence: evt.payload.presence as AgentPresence
+			};
+			return;
+		}
+		if (evtType === 'SPOTLIGHT_UPDATE' && evt.payload.spotlight) {
+			agentSnapshot = {
+				...agentSnapshot,
+				presence: {
+					...agentSnapshot.presence,
+					spotlight: evt.payload.spotlight as AgentSpotlight
+				}
+			};
+			return;
+		}
+		if (evtType === 'TELEMETRY_UPDATE' && evt.payload.telemetry) {
+			agentSnapshot = {
+				...agentSnapshot,
+				telemetry: evt.payload.telemetry as OperatorTelemetry
+			};
+			return;
+		}
+		if ((evtType === 'APPROVAL_REQUESTED' || evtType === 'APPROVAL_DECIDED') && evt.payload.prompt) {
+			const prompt = evt.payload.prompt as ApprovalPrompt;
+			const others = agentSnapshot.pendingApprovals.filter((p) => p.id !== prompt.id);
+			const nextApprovals =
+				prompt.status === 'pending' || prompt.status === 'approved' ? [...others, prompt] : others;
+			agentSnapshot = {
+				...agentSnapshot,
+				pendingApprovals: nextApprovals
+			};
+			return;
+		}
+		if (evtType === 'RECEIPT' && evt.payload.receipt) {
+			const receipt = evt.payload.receipt as OaeiReceipt;
+			const nextReceipts = [
+				receipt,
+				...agentSnapshot.recentReceipts.filter((r) => r.id !== receipt.id)
+			].slice(0, 80);
+			agentSnapshot = {
+				...agentSnapshot,
+				recentReceipts: nextReceipts
+			};
+			return;
+		}
+		if (evtType === 'TEXT_MESSAGE' && evt.payload.message) {
+			const message = evt.payload.message as CoDriveMessage;
+			const nextMessages = [
+				...agentSnapshot.messages.filter((m) => m.id !== message.id),
+				message
+			].slice(-100);
+			agentSnapshot = {
+				...agentSnapshot,
+				messages: nextMessages
+			};
+		}
+	}
+
+	// Keep the Agent OS EventSource alive at the page shell level so collapsing Co-Drive
+	// never drops external MCP UI commands or live AgentPresenceOverlay updates.
+	$effect(() => {
+		if (typeof EventSource === 'undefined') return;
+		const es = new EventSource('/api/local/agent-os/stream');
+		es.onopen = () => {
+			agentStreamConnected = true;
+		};
+		es.onerror = () => {
+			agentStreamConnected = false;
+		};
+
+		const handleSseFrame = (raw: MessageEvent) => {
+			try {
+				const evt = JSON.parse(raw.data) as AgentOsEvent;
+				applyAgentOsEvent(evt);
+			} catch {
+				// ignore malformed SSE frame
+			}
+		};
+
+		for (const evtType of [
+			'SNAPSHOT',
+			'STATE_SNAPSHOT',
+			'STATE_DELTA',
+			'MODE_CHANGED',
+			'WHEEL_STATE',
+			'PRESENCE_UPDATE',
+			'SPOTLIGHT_UPDATE',
+			'TELEMETRY_UPDATE',
+			'APPROVAL_REQUESTED',
+			'APPROVAL_DECIDED',
+			'RECEIPT',
+			'TEXT_MESSAGE',
+			'UI_COMMAND'
+		]) {
+			es.addEventListener(evtType, handleSseFrame as EventListener);
+		}
+
+		return () => {
+			agentStreamConnected = false;
+			es.close();
+		};
+	});
+
+	async function loadSelfDevStatus() {
+		try {
+			const res = await fetch('/api/local/agent-os/self-dev');
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				ok?: boolean;
+				status?: {
+					branch?: string;
+					worktrees?: Array<{ path: string; branch: string | null }>;
+					lastVerification?: { ok?: boolean } | null;
+				};
+			};
+			if (data.ok && data.status) {
+				const extraWt = (data.status.worktrees ?? []).slice(1).find((w) => w.branch);
+				selfDevBranch = extraWt?.branch ?? (data.status.lastVerification ? (data.status.branch ?? null) : null);
+				selfDevVerified = Boolean(data.status.lastVerification?.ok);
+			}
+		} catch {
+			// offline or disabled
+		}
+	}
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		const initial = untrack(() => ({
+			station: activeStation,
+			projectId: selectedProjectId,
+			sceneId: selectedSceneId
+		}));
+		const controller = createOperatorTelemetryController({
+			throttleMs: 300,
+			initialContext: initial,
+			onEmit: (telemetry) => {
+				void fetch('/api/local/agent-os/telemetry', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(telemetry)
+				}).catch(() => {});
+			},
+			onHumanActivity: () => {
+				if (agentSnapshot?.presence.status === 'acting') {
+					void fetch('/api/local/agent-os/telemetry', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							humanInterrupt: true,
+							station: activeStation,
+							projectId: selectedProjectId,
+							sceneId: selectedSceneId
+						})
+					}).catch(() => {});
+				}
+			}
+		});
+		telemetryController = controller;
+		controller.start();
+		return () => {
+			controller.stop();
+			if (telemetryController === controller) {
+				telemetryController = null;
+			}
+		};
+	});
+
+	$effect(() => {
+		telemetryController?.setContext({
+			station: activeStation,
+			projectId: selectedProjectId,
+			sceneId: selectedSceneId
+		});
+	});
+
+	$effect(() => {
+		if (coDriveOpen) {
+			void loadSelfDevStatus();
+		}
+	});
 
 	function syncInputsFromSelection() {
 		if (activeScene) {
@@ -172,7 +478,7 @@
 					title: newProjectTitle.trim(),
 					category: newProjectCategory,
 					bpm: Number(newProjectBpm) || 120,
-					cubiSiteUrl: activeProject?.cubiSiteUrl || 'https://dev.creatorcubi.link'
+					cubiSiteUrl: activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL
 				})
 			}).then((r) => r.json());
 			if (res.ok && res.project) {
@@ -554,10 +860,17 @@
 
 	onMount(() => {
 		try {
-			const savedSkin = localStorage.getItem('open-creator-studio:skin') as StudioSkinId | null;
-			if (savedSkin === 'studio-obsidian' || savedSkin === 'warm-analog') applySkin(savedSkin);
+			const savedHot = localStorage.getItem('ocs.hot-skin.v1');
+			const savedLegacy = localStorage.getItem('open-creator-studio:skin');
+			if (savedHot) {
+				applySkin(savedHot);
+			} else if (savedLegacy) {
+				applySkin(savedLegacy);
+			} else {
+				applySkin(skinStore.activeSkinId);
+			}
 		} catch {
-			// ignore
+			applySkin(skinStore.activeSkinId);
 		}
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
@@ -578,7 +891,11 @@
 			{activeProject}
 			{toolbox}
 			{focusMode}
+			{coDriveOpen}
+			wheelHeld={agentSnapshot?.wheelHeldByOperator ?? false}
 			onToggleFocus={() => (focusMode = !focusMode)}
+			onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
+			onOpenConnectAgent={() => (connectAgentOpen = true)}
 			onOpenPalette={() => (paletteOpen = true)}
 		/>
 	{:else}
@@ -598,6 +915,7 @@
 		{skinId}
 		{activeProject}
 		{focusMode}
+		{coDriveOpen}
 		onClose={() => (paletteOpen = false)}
 		onSelectStation={(id) => (activeStation = id)}
 		onSelectScene={(id) => {
@@ -606,9 +924,22 @@
 		}}
 		onSelectSkin={applySkin}
 		onToggleFocus={() => (focusMode = !focusMode)}
+		onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
+		onOpenConnectAgent={() => (connectAgentOpen = true)}
+		onOpenRemixSearch={() => {
+			activeStation = 'lab';
+			labRemixSearchOpen = true;
+		}}
 		onGenerateImage={generateImageTake}
 		onTriggerProof={triggerProofRender}
 	/>
+
+	<ConnectAgentModal
+		open={connectAgentOpen}
+		onClose={() => (connectAgentOpen = false)}
+	/>
+
+	<AgentPresenceOverlay presence={agentSnapshot?.presence ?? null} />
 
 	{#if statusToast}
 		<div
@@ -671,6 +1002,7 @@
 					{:else}
 						<select
 							aria-label="Active project"
+							data-oaei-target="project-selector"
 							value={selectedProjectId}
 							onchange={(e) => void switchProject((e.currentTarget as HTMLSelectElement).value)}
 							class="studio-select w-full"
@@ -686,6 +1018,8 @@
 						{#each activeProject.scenes as sc (sc.id)}
 							<button
 								type="button"
+								data-oaei-target="scene-card"
+								data-oaei-item-id={sc.id}
 								onclick={() => {
 									selectedSceneId = sc.id;
 									syncInputsFromSelection();
@@ -728,27 +1062,60 @@
 			</aside>
 		{/if}
 
-		<!-- Right Active Station Surface -->
-		<main class="min-w-0 flex-1 overflow-y-auto p-4 lg:p-5">
-			{#if activeStation === 'lab' && activeScene}
-				<div class="mx-auto max-w-6xl space-y-4">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<div>
-							<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 1 · Open Model Lab &amp; Media Ingest</h1>
-							<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
-								Run open-source local models (sd.cpp, Wan2.2, ACE-Step, SA3, Kokoro, ComfyUI, Ollama) or zero-download built-in FFmpeg/Sharp generators.
-							</p>
+		<!-- Center/Right Active Station Surface + Collapsible Co-Drive Dock -->
+		<div class="flex min-h-0 min-w-0 flex-1 {coDriveDock === 'bottom' ? 'flex-col' : 'flex-row'}">
+			<main class="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 lg:p-5">
+				{#if activeStation === 'lab' && activeScene}
+					<div class="mx-auto max-w-6xl space-y-4">
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<div>
+								<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 1 · Open Model Lab &amp; Media Ingest</h1>
+								<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
+									Run open-source local models (sd.cpp, Wan2.2, ACE-Step, SA3, Kokoro, ComfyUI, Ollama), pull cleared OCME remix stems, or run built-in FFmpeg/Sharp generators.
+								</p>
+							</div>
+							<div class="flex flex-wrap items-center gap-2">
+								<button
+									type="button"
+									data-testid="lab-remix-search-toggle"
+									data-oaei-target="ocme-remix-search"
+									aria-expanded={labRemixSearchOpen}
+									onclick={() => (labRemixSearchOpen = !labRemixSearchOpen)}
+									class="studio-btn {labRemixSearchOpen ? 'studio-btn-accent' : ''}"
+								>
+									<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<circle cx="11" cy="11" r="7" />
+										<path d="m20 20-3.5-3.5" />
+										<path d="M11 8v6M8 11h6" />
+									</svg>
+									<span>{labRemixSearchOpen ? 'Hide OCME Remix Search' : 'OCME Remix Search'}</span>
+								</button>
+								<label class="studio-btn cursor-pointer" data-oaei-target="import-local-media">
+									<svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<path d="M8 3v10M3 8h10" />
+									</svg>
+									<span>Import Local Media</span>
+									<input
+										type="file"
+										accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.wav,.m4a,.mp3,.flac"
+										onchange={handleFileImport}
+										class="hidden"
+									/>
+								</label>
+							</div>
 						</div>
-						<label class="studio-btn cursor-pointer">
-							<span>+ Import Local Media</span>
-							<input
-								type="file"
-								accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.wav,.m4a,.mp3,.flac"
-								onchange={handleFileImport}
-								class="hidden"
-							/>
-						</label>
-					</div>
+
+						{#if labRemixSearchOpen}
+							<div data-oaei-target="ocme-remix-panel">
+								<OcmeRemixSearchPanel
+									projectId={activeProject?.id ?? null}
+									sceneId={activeScene.id}
+									cubiSiteUrl={activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL}
+									onToast={showToast}
+									onImported={loadAll}
+								/>
+							</div>
+						{/if}
 
 					<!-- Full-Song Music Deck (AethrMusik MCP + Local ACE-Step 1.5) -->
 					{#if activeProject}
@@ -764,7 +1131,7 @@
 					{/if}
 
 					<!-- Visual & Beat Loop Generator Bar -->
-					<div class="studio-panel">
+					<div class="studio-panel" data-oaei-target="model-lab-generator">
 						<div class="studio-panel-head">
 							<div>
 								<div class="studio-panel-title">Generate Local Take (Zero Cloud Lock-In)</div>
@@ -785,6 +1152,7 @@
 							<div class="flex flex-wrap items-center gap-2">
 								<button
 									type="button"
+									data-oaei-target="generate-keyframe"
 									disabled={generatingImage}
 									onclick={generateImageTake}
 									class="studio-btn studio-btn-primary"
@@ -793,6 +1161,7 @@
 								</button>
 								<button
 									type="button"
+									data-oaei-target="generate-audio"
 									disabled={generatingAudio}
 									onclick={generateAudioTake}
 									class="studio-btn studio-btn-accent"
@@ -858,7 +1227,7 @@
 					{/if}
 
 					<!-- Scene Properties & Palette Presets -->
-					<div class="studio-panel">
+					<div class="studio-panel" data-oaei-target="scene-inspector">
 						<div class="studio-panel-head">
 							<div class="studio-panel-title">Scene Settings &amp; Palette Presets · {activeScene.title}</div>
 							<button type="button" onclick={saveSceneEdits} class="studio-btn studio-btn-sm studio-btn-primary">
@@ -917,6 +1286,7 @@
 							</button>
 							<button
 								type="button"
+								data-oaei-target="render-proof"
 								disabled={renderingProof}
 								onclick={triggerProofRender}
 								class="studio-btn studio-btn-primary"
@@ -933,14 +1303,16 @@
 					{/if}
 
 					<!-- Multitrack NLE Video & Audio Editor (Primary Above-the-Fold Surface) -->
-					<TimelineWorkbench
-						{timeline}
-						assets={projectAssets}
-						fallbackVideoPath={latestVideoPath}
-						rendering={renderingTimeline}
-						onSaveTimeline={saveTimeline}
-						onRenderTimeline={renderTimelineMaster}
-					/>
+					<div data-oaei-target="timeline-workbench">
+						<TimelineWorkbench
+							{timeline}
+							assets={projectAssets}
+							fallbackVideoPath={latestVideoPath}
+							rendering={renderingTimeline}
+							onSaveTimeline={saveTimeline}
+							onRenderTimeline={renderTimelineMaster}
+						/>
+					</div>
 
 					<!-- Live Beat Stage & Active Scene Deck -->
 					<div class="grid gap-4 lg:grid-cols-12">
@@ -949,7 +1321,7 @@
 						</div>
 
 						<div class="space-y-3 lg:col-span-5">
-							<div class="studio-panel">
+							<div class="studio-panel" data-oaei-target="scene-inspector">
 								<div class="studio-panel-head">
 									<div class="studio-panel-title">Active Scene · {activeScene.title}</div>
 									<span class="studio-pill studio-pill-accent">{activeScene.bpm} BPM · {activeScene.musicalKey}</span>
@@ -964,7 +1336,7 @@
 				</div>
 
 			{:else if activeStation === 'audio' && activeProject && activeScene}
-				<div class="mx-auto max-w-5xl space-y-4">
+				<div class="mx-auto max-w-5xl space-y-4" data-oaei-target="audio-loudness">
 					<div>
 						<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 3 · Audio, Loudness &amp; Waveform Peaks</h1>
 						<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
@@ -1020,33 +1392,50 @@
 				</div>
 
 			{:else if activeStation === 'splits' && activeProject}
-				<StationSplitSheet
-					{activeProject}
-					{splitDrafts}
-					{splitAllocations}
-					{splitError}
-					ownerEmail={health?.cubiAuth?.email ?? ''}
-					cubiSiteUrl={activeProject.cubiSiteUrl || 'https://dev.creatorcubi.link'}
-					onUpdateDrafts={handleUpdateSplitDrafts}
-					onSaveSplits={saveSplitsToProject}
-					onGoToPublish={() => (activeStation = 'publish')}
-					onToast={showToast}
-				/>
+				<div data-oaei-target="station-splits-panel">
+					<StationSplitSheet
+						{activeProject}
+						{splitDrafts}
+						{splitAllocations}
+						{splitError}
+						ownerEmail={health?.cubiAuth?.email ?? ''}
+						cubiSiteUrl={activeProject.cubiSiteUrl || DEFAULT_CUBI_SITE_URL}
+						onUpdateDrafts={handleUpdateSplitDrafts}
+						onSaveSplits={saveSplitsToProject}
+						onGoToPublish={() => (activeStation = 'publish')}
+						onToast={showToast}
+					/>
+				</div>
 
 			{:else if activeStation === 'publish'}
-				<StationOcmeCloud
-					{activeProject}
-					receipts={projectReceipts}
-					assets={projectAssets}
-					{splitDrafts}
-					{splitAllocations}
-					authStatus={health?.cubiAuth ?? null}
-					onSaveSiteUrl={saveCubiSiteUrl}
-					onGoToSplits={() => (activeStation = 'splits')}
-					onToast={showToast}
-					onRefreshAuth={loadAll}
+				<div data-oaei-target="station-publish-panel">
+					<StationOcmeCloud
+						{activeProject}
+						receipts={projectReceipts}
+						assets={projectAssets}
+						{splitDrafts}
+						{splitAllocations}
+						authStatus={health?.cubiAuth ?? null}
+						onSaveSiteUrl={saveCubiSiteUrl}
+						onGoToSplits={() => (activeStation = 'splits')}
+						onToast={showToast}
+						onRefreshAuth={loadAll}
+					/>
+				</div>
+			{/if}
+			</main>
+
+			{#if !focusMode && coDriveOpen}
+				<AgentCoDriveRail
+					bind:dock={coDriveDock}
+					bind:snapshot={agentSnapshot}
+					connected={agentStreamConnected}
+					{selfDevBranch}
+					{selfDevVerified}
+					onOpenConnectModal={() => (connectAgentOpen = true)}
+					onClose={() => (coDriveOpen = false)}
 				/>
 			{/if}
-		</main>
+		</div>
 	</div>
 </div>

@@ -31,12 +31,18 @@ import {
 import type { LocalAssetRecord, OpenToolCapability, OpenToolboxStatus } from '$lib/studio/types';
 
 export function resolveToolboxRoot(): string {
-	const explicit = process.env.OPEN_CREATOR_TOOLBOX_ROOT?.trim();
+	const explicit =
+		process.env.OPEN_CREATOR_TOOLBOX_DIR?.trim() || process.env.OPEN_CREATOR_TOOLBOX_ROOT?.trim();
 	if (explicit) return resolve(explicit);
+	const xdgData = process.env.XDG_DATA_HOME?.trim();
+	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
 	const candidates = [
+		join(xdgBase, 'open-creator-studio', 'toolbox'),
+		...(process.platform === 'darwin'
+			? [join(homedir(), 'Library', 'Application Support', 'Open Creator Studio', 'toolbox')]
+			: []),
 		join(homedir(), '.local', 'share', 'open-creator-studio', 'toolbox'),
-		join(homedir(), 'Media', 'open-creator-studio', 'toolbox'),
-		join(homedir(), 'Work', 'video-dj-studio', 'toolbox')
+		join(homedir(), 'Media', 'open-creator-studio', 'toolbox')
 	];
 	for (const c of candidates) {
 		if (existsSync(c)) return c;
@@ -47,8 +53,14 @@ export function resolveToolboxRoot(): string {
 export function resolveModelsRoot(): string {
 	const explicit = process.env.OPEN_CREATOR_MODELS_ROOT?.trim();
 	if (explicit) return resolve(explicit);
+	const xdgData = process.env.XDG_DATA_HOME?.trim();
+	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
 	const candidates = [
 		join(resolveMediaRoot(), 'models'),
+		join(xdgBase, 'open-creator-studio', 'models'),
+		...(process.platform === 'darwin'
+			? [join(homedir(), 'Library', 'Application Support', 'Open Creator Studio', 'models')]
+			: []),
 		join(homedir(), '.local', 'share', 'open-creator-studio', 'models')
 	];
 	for (const c of candidates) {

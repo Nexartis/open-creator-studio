@@ -1,6 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
+	import { isValidOcmeEmail, resolveOcmePublishAllocations } from '$lib/studio/split-validation';
 	import type { CreatorProject, LocalAssetRecord, RenderReceipt, SplitCollaborator } from '$lib/studio/types';
+	import type { AttributionGrantRecord, PublishedReleaseRecord } from '$lib/server/studio-store';
+	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
+	import BulkPortDrawer from '$lib/components/BulkPortDrawer.svelte';
 
 	let {
 		activeProject,
@@ -19,16 +25,35 @@
 		assets: LocalAssetRecord[];
 		splitDrafts?: SplitCollaborator[];
 		splitAllocations?: Array<{ id: string; basisPoints: number; percentage: number }>;
-		authStatus: { configured?: boolean; source?: string; email?: string; sessionHint?: string } | null;
+		authStatus: {
+			configured?: boolean;
+			source?: string;
+			email?: string;
+			sessionHint?: string;
+			hasRefreshToken?: boolean;
+		} | null;
 		onSaveSiteUrl: (url: string) => Promise<void>;
 		onGoToSplits?: () => void;
 		onToast: (msg: string) => void;
 		onRefreshAuth: () => Promise<void>;
 	} = $props();
 
-	let cubiSiteUrl = $state('https://dev.creatorcubi.link');
+	let cubiSiteUrl = $state(DEFAULT_CUBI_SITE_URL);
 	let cubiTokenInput = $state('');
 	let syncing = $state(false);
+	let bulkPortOpen = $state(false);
+
+	// Collapsible In-App Sentinel Passwordless Sign-In (one-shot auto-open so user can close it cleanly)
+	let authDrawerOpen = $state(false);
+	let didAutoOpenAuth = $state(false);
+	let lastProjectId = $state<string | null>(null);
+	let sentinelEmail = $state('');
+	let sentinelLoginSessionId = $state<string | null>(null);
+	let sentinelStarting = $state(false);
+	let sentinelVerifying = $state(false);
+	let sentinelRefreshing = $state(false);
+	let sentinelMessage = $state<string | null>(null);
+
 	let cloudSnapshot = $state<{
 		ok?: boolean;
 		origin?: string;
@@ -36,7 +61,38 @@
 		mcpToolsCount?: number;
 		collections?: Array<Record<string, unknown>>;
 		releases?: Array<Record<string, unknown>>;
-		showrunners?: Array<{ siteDid: string; name: string; domain: string }>;
+		showrunners?: Array<{
+			siteDid: string;
+			showrunnerDid?: string;
+			showrunnerSlug?: string;
+			name: string;
+			domain: string;
+		}>;
+		error?: string;
+	} | null>(null);
+
+	// Local SQLite history (published_releases + attribution_grants)
+	let publishedReleases = $state<PublishedReleaseRecord[]>([]);
+	let attributionGrants = $state<AttributionGrantRecord[]>([]);
+
+	// Inline search filters (zero arbitrary .slice truncation)
+	let collectionFilter = $state('');
+	let releaseFilter = $state('');
+	let remixTogglingDid = $state<string | null>(null);
+	let remixEnabledOverrides = $state<Record<string, boolean>>({});
+
+	// Showrunner Target Distribution Bar
+	let showrunnerContentDid = $state('');
+	let selectedShowrunnerSiteDid = $state('');
+	let showrunnerMode = $state<'propose' | 'direct'>('propose');
+	let dispatchingShowrunner = $state(false);
+	let showrunnerDispatchResult = $state<{
+		ok?: boolean;
+		mode?: 'propose' | 'direct';
+		approvalUrl?: string;
+		proposalId?: string;
+		publishedSites?: string[];
+		reviewPending?: boolean;
 		error?: string;
 	} | null>(null);
 
@@ -48,21 +104,78 @@
 	let uploadKeywords = $state('ai-music-video, open-creator-studio, ocme');
 	let creatorEmail = $state('');
 	let attachRenditions = $state(true);
+	let targetCollectionSlug = $state('');
+	let enableRemixOnPublish = $state(false);
+	let publishRemixRevShareMode = $state<'pro_rata_audible' | 'fixed_pool_bps' | 'equal_split'>('pro_rata_audible');
+	let publishMinAudioPoolBps = $state(5000);
 	let uploadingOcme = $state(false);
 	let resendingInvites = $state(false);
 	let ocmeUploadResult = $state<Record<string, any> | null>(null);
 
+	let splitValidation = $derived.by(() =>
+		resolveOcmePublishAllocations({
+			splitDrafts,
+			fallbackEmail: creatorEmail.trim().toLowerCase(),
+			primaryLabel: activeProject?.splits[0]?.label
+		})
+	);
+
 	let activeSplitSummary = $derived.by(() => {
-		const validEmailRows = splitDrafts.filter((r) => r.email && r.email.includes('@'));
+		const validEmailRows = splitDrafts.filter((r) => isValidOcmeEmail(r.email));
 		const inviteRows = validEmailRows.filter(
 			(r) => !r.registered && r.email?.toLowerCase() !== (creatorEmail || authStatus?.email || '').toLowerCase()
 		);
+		const activeAllocations = splitValidation.ok ? splitValidation.allocations : [];
 		return {
 			totalRows: splitDrafts.length,
+			activeRows: splitValidation.ok ? activeAllocations.length : splitDrafts.length,
 			validEmailRows: validEmailRows.length,
 			inviteCount: inviteRows.length,
-			inviteEmails: inviteRows.map((r) => r.email!)
+			inviteEmails: inviteRows.map((r) => r.email!),
+			hasMultiPartySplits: splitDrafts.length > 1
 		};
+	});
+
+	let filteredCollections = $derived.by(() => {
+		const list = cloudSnapshot?.collections ?? [];
+		const q = collectionFilter.trim().toLowerCase();
+		if (!q) return list;
+		return list.filter((c) => {
+			const hay = `${c.title ?? ''} ${c.slug ?? ''} ${c.kind ?? ''} ${c.visibility ?? ''}`.toLowerCase();
+			return hay.includes(q);
+		});
+	});
+
+	let filteredReleases = $derived.by(() => {
+		const list = cloudSnapshot?.releases ?? [];
+		const q = releaseFilter.trim().toLowerCase();
+		if (!q) return list;
+		return list.filter((r) => {
+			const hay = `${r.title ?? ''} ${r.contentDid ?? r.did ?? ''} ${r.mediaType ?? ''}`.toLowerCase();
+			return hay.includes(q);
+		});
+	});
+
+	let distributableDids = $derived.by(() => {
+		const seen = new Map<string, { did: string; title: string }>();
+		if (ocmeUploadResult?.contentDid) {
+			seen.set(String(ocmeUploadResult.contentDid), {
+				did: String(ocmeUploadResult.contentDid),
+				title: uploadTitle || 'Latest Upload'
+			});
+		}
+		for (const pr of publishedReleases) {
+			if (pr.contentDid && !seen.has(pr.contentDid)) {
+				seen.set(pr.contentDid, { did: pr.contentDid, title: pr.title });
+			}
+		}
+		for (const rel of cloudSnapshot?.releases ?? []) {
+			const did = String(rel.contentDid ?? rel.did ?? '').trim();
+			if (did && !seen.has(did)) {
+				seen.set(did, { did, title: String(rel.title ?? did) });
+			}
+		}
+		return Array.from(seen.values());
 	});
 
 	// Cloud Collection Creator
@@ -76,18 +189,65 @@
 	let manualContentDid = $state('');
 	let uploadingRendition = $state(false);
 
+	function safeExternalUrl(raw?: string | null): string | null {
+		if (!raw || typeof raw !== 'string') return null;
+		try {
+			const parsed = new URL(raw.trim());
+			if (parsed.username || parsed.password) return null;
+			if (parsed.protocol === 'https:') return parsed.toString();
+			const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+			if (
+				parsed.protocol === 'http:' &&
+				(host === 'localhost' || host === '127.0.0.1' || host === '::1')
+			) {
+				return parsed.toString();
+			}
+			return null;
+		} catch {
+			return null;
+		}
+	}
+
+	let safeShowrunnerApprovalUrl = $derived(safeExternalUrl(showrunnerDispatchResult?.approvalUrl));
+
 	$effect(() => {
-		if (activeProject?.cubiSiteUrl && cubiSiteUrl === 'https://dev.creatorcubi.link') {
-			cubiSiteUrl = activeProject.cubiSiteUrl;
+		const nextPid = activeProject?.id ?? null;
+		if (nextPid !== lastProjectId) {
+			lastProjectId = nextPid;
+			cubiSiteUrl = activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL;
+			selectedReceiptId = receipts[0]?.id ?? '';
+			uploadTitle = activeProject?.title ?? '';
+			uploadDescription = '';
+			ocmeUploadResult = null;
+			showrunnerDispatchResult = null;
+			manualContentDid = '';
+			showrunnerContentDid = '';
+			remixEnabledOverrides = {};
+			void loadLocalPublishedHistory();
 		}
 		if (authStatus?.email && !creatorEmail) {
 			creatorEmail = authStatus.email;
+		}
+		if (authStatus?.email && !sentinelEmail) {
+			sentinelEmail = authStatus.email;
 		}
 		if (!selectedReceiptId && receipts.length > 0) {
 			selectedReceiptId = receipts[0].id;
 		}
 		if (!uploadTitle && activeProject?.title) {
 			uploadTitle = activeProject.title;
+		}
+		if (!didAutoOpenAuth && authStatus !== null) {
+			didAutoOpenAuth = true;
+			if (!authStatus.configured && !sentinelLoginSessionId) {
+				authDrawerOpen = true;
+			}
+		}
+		if (!selectedShowrunnerSiteDid && cloudSnapshot?.showrunners?.length) {
+			selectedShowrunnerSiteDid = cloudSnapshot.showrunners[0].siteDid;
+		}
+		if (!showrunnerContentDid && distributableDids.length > 0) {
+			showrunnerContentDid = distributableDids[0].did;
 		}
 	});
 
@@ -101,6 +261,21 @@
 			.slice(0, 48);
 	}
 
+	async function loadLocalPublishedHistory() {
+		try {
+			const pid = activeProject?.id ?? '';
+			const res = await fetch(
+				`/api/publish/cubi?siteUrl=${encodeURIComponent(cubiSiteUrl.trim())}${pid ? `&projectId=${encodeURIComponent(pid)}` : ''}`
+			).then((r) => r.json());
+			if (res.ok) {
+				publishedReleases = res.publishedReleases ?? [];
+				attributionGrants = res.attributionGrants ?? [];
+			}
+		} catch {
+			// ignore transient load failure
+		}
+	}
+
 	async function connectAndSyncCloud() {
 		syncing = true;
 		try {
@@ -108,9 +283,15 @@
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'cloud_snapshot', siteUrl: cubiSiteUrl.trim() })
+				body: JSON.stringify({
+					action: 'cloud_snapshot',
+					siteUrl: cubiSiteUrl.trim(),
+					projectId: activeProject?.id
+				})
 			}).then((r) => r.json());
 			cloudSnapshot = res;
+			if (Array.isArray(res.publishedReleases)) publishedReleases = res.publishedReleases;
+			if (Array.isArray(res.attributionGrants)) attributionGrants = res.attributionGrants;
 			if (res.ok) {
 				onToast(
 					`Connected to ${res.origin} · ${res.collections?.length ?? 0} collections · ${res.releases?.length ?? 0} releases · ${res.mcpToolsCount ?? 0} MCP tools`
@@ -123,6 +304,88 @@
 		}
 	}
 
+	async function startInAppSentinelLogin() {
+		if (!sentinelEmail.trim()) return;
+		sentinelStarting = true;
+		sentinelMessage = null;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'sentinel_start_login',
+					siteUrl: cubiSiteUrl.trim(),
+					email: sentinelEmail.trim()
+				})
+			}).then((r) => r.json());
+			if (res.ok) {
+				sentinelLoginSessionId = res.loginSessionId ?? null;
+				sentinelMessage =
+					res.message || 'Magic link sent. Open the link in your email, then click Verify Sign-In.';
+				onToast('Sentinel magic link dispatched.');
+			} else {
+				sentinelMessage = `Sign-in error: ${res.error ?? 'failed'}`;
+				onToast(sentinelMessage);
+			}
+		} finally {
+			sentinelStarting = false;
+		}
+	}
+
+	async function verifyInAppSentinelSession() {
+		if (!sentinelLoginSessionId) return;
+		sentinelVerifying = true;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'sentinel_verify',
+					siteUrl: cubiSiteUrl.trim(),
+					loginSessionId: sentinelLoginSessionId
+				})
+			}).then((r) => r.json());
+			if (res.authenticated) {
+				sentinelLoginSessionId = null;
+				sentinelMessage = `Authenticated and stored in ${res.backend ?? 'OS keyring'}.`;
+				authDrawerOpen = false;
+				onToast('Sentinel session verified and stored in OS keyring.');
+				await onRefreshAuth();
+				await connectAndSyncCloud();
+			} else if (res.status === 'pending') {
+				sentinelMessage = 'Still waiting for magic-link confirmation in your email.';
+				onToast(sentinelMessage);
+			} else {
+				sentinelMessage = `Verify failed: ${res.error ?? 'try starting login again'}`;
+				onToast(sentinelMessage);
+			}
+		} finally {
+			sentinelVerifying = false;
+		}
+	}
+
+	async function refreshSentinelSession() {
+		sentinelRefreshing = true;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'sentinel_refresh',
+					siteUrl: cubiSiteUrl.trim()
+				})
+			}).then((r) => r.json());
+			if (res.ok && res.refreshed) {
+				onToast(`Sentinel JWT rotated & saved to ${res.backend ?? 'OS keyring'}.`);
+				await onRefreshAuth();
+			} else {
+				onToast(`Token refresh unavailable: ${res.error ?? 'sign in again'}`);
+			}
+		} finally {
+			sentinelRefreshing = false;
+		}
+	}
+
 	async function saveToken() {
 		if (!cubiTokenInput.trim()) return;
 		const res = await fetch('/api/publish/cubi', {
@@ -132,6 +395,7 @@
 		}).then((r) => r.json());
 		cubiTokenInput = '';
 		onToast(res.ok ? `Sentinel JWT stored in ${res.backend}` : `Save failed: ${res.error}`);
+		if (res.ok) authDrawerOpen = false;
 		await onRefreshAuth();
 	}
 
@@ -140,43 +404,16 @@
 			onToast('Render a BT.709 proof or timeline master first.');
 			return;
 		}
-		const fallbackEmail = creatorEmail.trim().toLowerCase();
-		const splitRowsWithEmail = splitDrafts
-			.map((row, idx) => {
-				const alloc = splitAllocations.find((a) => a.id === row.id);
-				const email = (row.email || (idx === 0 ? fallbackEmail : '')).trim().toLowerCase();
-				return {
-					creatorEmail: email,
-					creatorName: row.label?.trim() || email.split('@')[0],
-					...(row.did?.trim() ? { creatorDid: row.did.trim() } : {}),
-					percentage: alloc?.percentage ?? 0,
-					...(alloc?.basisPoints ? { basisPoints: alloc.basisPoints, shares: alloc.basisPoints } : {}),
-					role: (row.ocmeRole ?? (idx === 0 ? 'primary' : 'collaborator')) as 'primary' | 'collaborator' | 'featured'
-				};
-			})
-			.filter((r) => r.creatorEmail.includes('@') && r.percentage > 0);
-
-		const allocations =
-			splitRowsWithEmail.length > 0 &&
-			Math.abs(splitRowsWithEmail.reduce((acc, r) => acc + r.percentage, 0) - 100) < 0.05
-				? splitRowsWithEmail
-				: fallbackEmail.includes('@')
-					? [
-							{
-								creatorEmail: fallbackEmail,
-								creatorName: activeProject?.splits[0]?.label || fallbackEmail.split('@')[0],
-								percentage: 100,
-								basisPoints: 10000,
-								shares: 10000,
-								role: 'primary' as const
-							}
-						]
-					: [];
-
-		if (allocations.length === 0) {
-			onToast('Enter collaborator email(s) in Station 4 (Splits) or your OCME creator email below.');
+		const resolvedSplits = resolveOcmePublishAllocations({
+			splitDrafts,
+			fallbackEmail: creatorEmail.trim().toLowerCase(),
+			primaryLabel: activeProject?.splits[0]?.label
+		});
+		if (!resolvedSplits.ok) {
+			onToast(resolvedSplits.error);
 			return;
 		}
+		const allocations = resolvedSplits.allocations;
 		uploadingOcme = true;
 		ocmeUploadResult = null;
 		try {
@@ -186,6 +423,8 @@
 				body: JSON.stringify({
 					action: 'ocme_upload_publish',
 					siteUrl: cubiSiteUrl.trim(),
+					projectId: activeProject?.id,
+					renderReceiptId: selectedReceipt.id,
 					localFilePath: selectedReceipt.outputPath,
 					audioProxyPath: selectedReceipt.audioProxyPath,
 					peaksPath: selectedReceipt.peaksPath,
@@ -197,23 +436,133 @@
 						.map((k) => k.trim())
 						.filter(Boolean),
 					attachRenditions,
+					collectionSlug: targetCollectionSlug.trim() || undefined,
+					remixLicense: enableRemixOnPublish
+						? {
+								enabled: true,
+								remixEnabled: true,
+								revShareMode: publishRemixRevShareMode,
+								minAudioPoolBps: publishMinAudioPoolBps
+							}
+						: undefined,
 					allocations
 				})
 			}).then((r) => r.json());
 			ocmeUploadResult = res;
 			if (res.ok) {
 				manualContentDid = res.contentDid ?? '';
+				showrunnerContentDid = res.contentDid ?? showrunnerContentDid;
 				const inviteMsg =
 					res.invitationsSent > 0
-						? ` · ${res.invitationsSent} new creator invite email(s) sent!`
+						? ` · ${res.invitationsSent} new creator invite email(s) sent`
 						: '';
-				onToast(`Uploaded & minted OCME Content DID: ${res.contentDid}${inviteMsg}`);
+				const extra = [
+					res.collectionBound ? `bound to /${targetCollectionSlug}` : '',
+					res.remixLicenseApplied ? 'ocme-license-v1 enabled' : '',
+					res.derivationsCount ? `${res.derivationsCount} derivation(s) linked` : ''
+				]
+					.filter(Boolean)
+					.join(' · ');
+				onToast(`Minted OCME Content DID: ${res.contentDid}${inviteMsg}${extra ? ` · ${extra}` : ''}`);
 				await connectAndSyncCloud();
 			} else {
 				onToast(`OCME upload failed: ${res.error ?? 'unknown error'}`);
 			}
 		} finally {
 			uploadingOcme = false;
+		}
+	}
+
+	async function dispatchToShowrunner() {
+		const contentDid = showrunnerContentDid.trim();
+		const siteDid = selectedShowrunnerSiteDid.trim();
+		if (!contentDid || !siteDid) {
+			onToast('Select both an OCME Content DID and a Showrunner target.');
+			return;
+		}
+		const sr = cloudSnapshot?.showrunners?.find((s) => s.siteDid === siteDid);
+		dispatchingShowrunner = true;
+		showrunnerDispatchResult = null;
+		try {
+			if (showrunnerMode === 'propose') {
+				const res = await fetch('/api/publish/cubi', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						action: 'propose_showrunner_publish',
+						siteUrl: cubiSiteUrl.trim(),
+						contentDid,
+						siteDid,
+						showrunnerLabel: sr?.name || sr?.domain || siteDid
+					})
+				}).then((r) => r.json());
+				showrunnerDispatchResult = { ...res, mode: 'propose' };
+				onToast(
+					res.ok
+						? `Created 2-Phase Showrunner approval proposal for ${sr?.name ?? siteDid}`
+						: `Proposal failed: ${res.error ?? 'unknown error'}`
+				);
+			} else {
+				const existingRelease = publishedReleases.find((r) => r.contentDid === contentDid);
+				const res = await fetch('/api/publish/cubi', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						action: 'publish_target',
+						siteUrl: cubiSiteUrl.trim(),
+						contentDid,
+						siteDid,
+						showrunnerDid: sr?.showrunnerDid,
+						showrunnerSlug: sr?.showrunnerSlug,
+						publishedSites: existingRelease?.publishedShowrunnerSites ?? [],
+						targetAction: 'publish'
+					})
+				}).then((r) => r.json());
+				showrunnerDispatchResult = { ...res, mode: 'direct' };
+				onToast(
+					res.ok
+						? res.reviewPending
+							? `Submitted ${contentDid} for Showrunner review`
+							: `Published ${contentDid} directly to ${sr?.name ?? siteDid}`
+						: `Direct publish failed: ${res.error ?? 'unknown error'}`
+				);
+				if (res.ok) await loadLocalPublishedHistory();
+			}
+		} finally {
+			dispatchingShowrunner = false;
+		}
+	}
+
+	async function toggleReleaseRemixLicense(contentDid: string, currentlyEnabled: boolean) {
+		remixTogglingDid = contentDid;
+		const nextEnabled = !currentlyEnabled;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'set_remix_license',
+					siteUrl: cubiSiteUrl.trim(),
+					contentDid,
+					remixEnabled: nextEnabled,
+					revShareMode: 'pro_rata_audible',
+					minAudioPoolBps: 5000,
+					minVisualPoolBps: 2500
+				})
+			}).then((r) => r.json());
+			if (res.ok) {
+				remixEnabledOverrides = { ...remixEnabledOverrides, [contentDid]: nextEnabled };
+				onToast(
+					nextEnabled
+						? `Enabled ocme-license-v1 remixing on ${contentDid}`
+						: `Disabled remix opt-in on ${contentDid}`
+				);
+				await loadLocalPublishedHistory();
+			} else {
+				onToast(`Remix license update failed: ${res.error ?? 'check auth'}`);
+			}
+		} finally {
+			remixTogglingDid = null;
 		}
 	}
 
@@ -231,7 +580,7 @@
 			}).then((r) => r.json());
 			onToast(
 				res.ok
-					? `Resent ${res.invitationsSent ?? 0} collaborator onboarding email(s)!`
+					? `Resent ${res.invitationsSent ?? 0} collaborator onboarding email(s).`
 					: `Resend failed: ${res.error ?? 'unknown error'}`
 			);
 		} finally {
@@ -263,7 +612,7 @@
 			if (res.ok) {
 				newColTitle = '';
 				newColSlug = '';
-				onToast(`Synced cloud collection "${title}" to your CubiCube!`);
+				onToast(`Synced cloud collection "${title}" to your CubiCube.`);
 				await connectAndSyncCloud();
 			} else {
 				onToast(`Collection sync failed: ${res.error ?? 'check auth'}`);
@@ -311,15 +660,19 @@
 					fileHash: hash
 				})
 			}).then((r) => r.json());
-			onToast(res.ok ? `Uploaded ${hint} to CubiCube!` : `Upload failed (HTTP ${res.status ?? 400})`);
+			onToast(res.ok ? `Uploaded ${hint} to CubiCube.` : `Upload failed (HTTP ${res.status ?? 400})`);
 		} finally {
 			uploadingRendition = false;
 		}
 	}
+
+	onMount(() => {
+		void loadLocalPublishedHistory();
+	});
 </script>
 
 <div class="mx-auto max-w-6xl space-y-4">
-	<!-- Ecosystem Hero Banner with Official AI Music Video Channel & CubiCube Marks -->
+	<!-- Ecosystem Hero Banner -->
 	<div
 		class="relative overflow-hidden rounded-[8px] border border-[var(--border-panel)] bg-[var(--bg-card)] p-4"
 		style="background-image: url('/brand/studio-banner.svg'); background-size: cover; background-position: center;"
@@ -328,44 +681,101 @@
 			<div class="flex items-center gap-3.5">
 				<img src="/brand/open-creator-mark.svg" alt="Open Creator Studio" class="h-11 w-11 shrink-0" />
 				<div>
-					<div class="flex items-center gap-2">
+					<div class="flex flex-wrap items-center gap-2">
 						<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">
-							Station 5 · OCME Upload &amp; CubiCube Cloud Collection
+							Station 5 · OCME Cloud, Remix Catalog &amp; Showrunner Distribution
 						</h1>
-						<span class="studio-pill studio-pill-ready">Native Direct-to-R2</span>
+						<span class="studio-pill studio-pill-ready">Bi-Directional v2</span>
 					</div>
 					<p class="mt-0.5 text-[11px] text-[var(--ink-main)]">
-						Connect once to your own Creator CubiCube, upload masters natively to OCME with exact split sheets, and manage your cloud collections via MCP.
+						Sign in with Sentinel, search federated OCME remix catalogs, bulk-port local folders, mint Content DIDs, and distribute to Showrunners.
 					</p>
 				</div>
 			</div>
 
-			<div class="flex items-center gap-3 rounded-[6px] border border-white/10 bg-black/45 px-3 py-2 backdrop-blur-sm">
-				<img src="/brand/aimvc-lunar.svg" alt="AIMVC" class="h-5 opacity-95" />
-				<span class="h-4 w-px bg-white/15"></span>
-				<img src="/brand/aimvc-channel-logo.png" alt="The AI Music Video Channel" class="h-5 opacity-90" />
-				<span class="h-4 w-px bg-white/15"></span>
-				<div class="flex items-center gap-1.5">
-					<img src="/brand/cubicube-mark.svg" alt="CubiCube" class="h-4 w-4" />
-					<span class="font-mono text-[10px] font-semibold text-[var(--ink-bright)]">CubiCube®</span>
+			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					onclick={() => (bulkPortOpen = !bulkPortOpen)}
+					data-testid="toggle-bulk-port-btn"
+					class="studio-btn {bulkPortOpen ? 'studio-btn-accent' : ''}"
+				>
+					<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+						<path d="M12 11v6M9.5 13.5 12 11l2.5 2.5" />
+					</svg>
+					<span>{bulkPortOpen ? 'Hide Bulk Porter' : 'Bulk Port Local Folder'}</span>
+				</button>
+
+				<div class="flex items-center gap-3 rounded-[6px] border border-white/10 bg-black/45 px-3 py-2 backdrop-blur-sm">
+					<img src="/brand/aimvc-lunar.svg" alt="AIMVC" class="h-5 opacity-95" />
+					<span class="h-4 w-px bg-white/15"></span>
+					<img src="/brand/aimvc-channel-logo.png" alt="The AI Music Video Channel" class="h-5 opacity-90" />
+					<span class="h-4 w-px bg-white/15"></span>
+					<div class="flex items-center gap-1.5">
+						<img src="/brand/cubicube-mark.svg" alt="CubiCube" class="h-4 w-4" />
+						<span class="font-mono text-[10px] font-semibold text-[var(--ink-bright)]">CubiCube®</span>
+					</div>
 				</div>
 			</div>
 		</div>
 	</div>
 
-	<!-- 1. Connect Your CubiCube -->
+	<!-- Collapsible Desktop Bulk Catalog Porter -->
+	<BulkPortDrawer
+		open={bulkPortOpen}
+		projectId={activeProject?.id ?? null}
+		{cubiSiteUrl}
+		{splitDrafts}
+		fallbackEmail={creatorEmail || authStatus?.email || ''}
+		collections={cloudSnapshot?.collections ?? []}
+		onClose={() => (bulkPortOpen = false)}
+		{onToast}
+		onCompleted={async () => {
+			await connectAndSyncCloud();
+			await onRefreshAuth();
+		}}
+	/>
+
+	<!-- 1. Connect Creator CubiCube & In-App Sentinel Session -->
 	<div class="studio-panel">
 		<div class="studio-panel-head">
 			<div>
-				<div class="studio-panel-title">1. Connect Your Creator CubiCube &amp; OCME Session</div>
+				<div class="studio-panel-title">Connect Creator CubiCube &amp; Sentinel Session</div>
 				<div class="studio-panel-sub">
-					Saved locally so both Open Creator Studio and your local MCP agents stay connected to your cloud catalog.
+					Bi-directional MCP + RIC Gateway v4.2 session with automatic token refresh in your OS keyring.
 				</div>
 			</div>
-			<span class="studio-pill {authStatus?.configured ? 'studio-pill-ready' : 'studio-pill-warn'}">
-				{authStatus?.configured ? `Sentinel Ready (${authStatus.source})` : 'Sign in via cubi-bridge or JWT'}
-			</span>
+			<div class="flex flex-wrap items-center gap-1.5">
+				{#if authStatus?.hasRefreshToken}
+					<span class="studio-pill studio-pill-ready" title="Automatic 401/403 token refresh enabled">
+						Auto-Refresh Ready
+					</span>
+				{/if}
+				<span class="studio-pill {authStatus?.configured ? 'studio-pill-ready' : 'studio-pill-warn'}">
+					{authStatus?.configured ? `Sentinel Ready (${authStatus.source})` : 'Sign In Required'}
+				</span>
+				{#if authStatus?.configured && authStatus?.hasRefreshToken}
+					<button
+						type="button"
+						disabled={sentinelRefreshing}
+						onclick={refreshSentinelSession}
+						class="studio-btn studio-btn-sm"
+					>
+						{sentinelRefreshing ? 'Refreshing…' : 'Rotate Token'}
+					</button>
+				{/if}
+				<button
+					type="button"
+					onclick={() => (authDrawerOpen = !authDrawerOpen)}
+					data-testid="toggle-sentinel-auth-btn"
+					class="studio-btn studio-btn-sm"
+				>
+					{authDrawerOpen ? 'Hide Sign-In' : 'Sentinel Sign-In'}
+				</button>
+			</div>
 		</div>
+
 		<div class="space-y-3 p-3.5">
 			<div class="flex flex-wrap items-end gap-2.5">
 				<label class="min-w-[260px] flex-1">
@@ -374,7 +784,7 @@
 						type="url"
 						bind:value={cubiSiteUrl}
 						data-testid="cubi-site-url-input"
-						placeholder="https://dev.creatorcubi.link or https://yourname.cubicube.com"
+						placeholder="{DEFAULT_CUBI_SITE_URL} or https://yourname.cubicube.com"
 						class="studio-input mt-1 font-mono"
 					/>
 				</label>
@@ -388,21 +798,69 @@
 				</button>
 			</div>
 
-			{#if !authStatus?.configured}
-				<div class="rounded-[6px] border border-[var(--accent-warn-border)] bg-[var(--bg-inspector)] p-3 space-y-2">
-					<div class="text-[11px] font-medium text-[var(--accent-warn-ink)]">
-						Run <code>cubi-bridge login</code> in terminal or store a Sentinel JWT in your OS keyring:
+			{#if authDrawerOpen}
+				<div class="grid gap-3 rounded-[6px] border border-[var(--border-panel)] bg-[var(--bg-inspector)] p-3 md:grid-cols-2">
+					<!-- Passwordless Sentinel Magic-Link Login -->
+					<div class="space-y-2">
+						<div class="text-[11px] font-semibold text-[var(--ink-bright)]">
+							In-App Sentinel Passwordless Sign-In
+						</div>
+						<p class="text-[10px] text-[var(--ink-label)]">
+							Request a magic link from your CubiCube and store the resulting Bearer &amp; refresh tokens securely in your OS keyring.
+						</p>
+						<div class="flex gap-2">
+							<input
+								type="email"
+								bind:value={sentinelEmail}
+								placeholder="owner@yourdomain.com"
+								class="studio-input flex-1 font-mono"
+							/>
+							<button
+								type="button"
+								disabled={sentinelStarting || !sentinelEmail.trim()}
+								onclick={startInAppSentinelLogin}
+								class="studio-btn studio-btn-accent"
+							>
+								{sentinelStarting ? 'Sending…' : 'Send Magic Link'}
+							</button>
+						</div>
+						{#if sentinelLoginSessionId}
+							<div class="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2.5 py-1.5 text-[10px] text-[var(--accent-primary-ink)]">
+								<span>Click the link in your email, then verify here:</span>
+								<button
+									type="button"
+									disabled={sentinelVerifying}
+									onclick={verifyInAppSentinelSession}
+									class="studio-btn studio-btn-sm studio-btn-primary"
+								>
+									{sentinelVerifying ? 'Checking…' : 'Verify Sign-In'}
+								</button>
+							</div>
+						{/if}
+						{#if sentinelMessage}
+							<div class="text-[10px] text-[var(--ink-main)]">{sentinelMessage}</div>
+						{/if}
 					</div>
-					<div class="flex gap-2">
-						<input
-							type="password"
-							bind:value={cubiTokenInput}
-							placeholder="Paste Sentinel Bearer JWT…"
-							class="studio-input flex-1 font-mono"
-						/>
-						<button type="button" onclick={saveToken} class="studio-btn studio-btn-accent">
-							Store in Keyring
-						</button>
+
+					<!-- Manual JWT / Keyring Fallback -->
+					<div class="space-y-2">
+						<div class="text-[11px] font-semibold text-[var(--ink-bright)]">
+							Manual Sentinel JWT / CLI Bridge
+						</div>
+						<p class="text-[10px] text-[var(--ink-label)]">
+							Alternatively run <code>cubi-bridge login</code> (auto-detected from <code>session.json</code>) or paste a Sentinel Bearer JWT directly into the OS keyring.
+						</p>
+						<div class="flex gap-2">
+							<input
+								type="password"
+								bind:value={cubiTokenInput}
+								placeholder="Paste Sentinel Bearer JWT…"
+								class="studio-input flex-1 font-mono"
+							/>
+							<button type="button" onclick={saveToken} class="studio-btn">
+								Store in Keyring
+							</button>
+						</div>
 					</div>
 				</div>
 			{/if}
@@ -415,12 +873,12 @@
 						</span>
 						<span class="studio-pill">Gateway: {cloudSnapshot.gatewayUrl?.replace('https://', '')}</span>
 						<span class="studio-pill studio-pill-accent">{cloudSnapshot.mcpToolsCount ?? 0} MCP Tools</span>
-						<span class="studio-pill">{cloudSnapshot.collections?.length ?? 0} Collections</span>
-						<span class="studio-pill">{cloudSnapshot.releases?.length ?? 0} Releases</span>
+						<span class="studio-pill tabular-nums">{cloudSnapshot.collections?.length ?? 0} Collections</span>
+						<span class="studio-pill tabular-nums">{cloudSnapshot.releases?.length ?? 0} Releases</span>
 					</div>
 					{#if cloudSnapshot.showrunners && cloudSnapshot.showrunners.length > 0}
-						<span class="font-mono text-[10px] text-[var(--ink-label)]">
-							{cloudSnapshot.showrunners.length} Active Showrunners Discovered
+						<span class="font-mono text-[10px] text-[var(--accent-ready-ink)] tabular-nums">
+							{cloudSnapshot.showrunners.length} Active Showrunner{cloudSnapshot.showrunners.length === 1 ? '' : 's'}
 						</span>
 					{/if}
 				</div>
@@ -428,15 +886,160 @@
 		</div>
 	</div>
 
-	<!-- 2. Native Direct-to-OCME Uploader + 3. Cloud Collection Manager -->
+	<!-- Showrunner Target Distribution Bar (wired directly to cloudSnapshot.showrunners) -->
+	{#if (cloudSnapshot?.showrunners && cloudSnapshot.showrunners.length > 0) || distributableDids.length > 0}
+		<div class="studio-panel" data-testid="showrunner-distribution-bar">
+			<div class="studio-panel-head">
+				<div>
+					<div class="studio-panel-title">Showrunner Target Distribution Bar</div>
+					<div class="studio-panel-sub">
+						Distribute any minted OCME Content DID to an active Showrunner site via 2-Phase HITL Proposal (browser approval URL) or Direct Gateway Publish Target.
+					</div>
+				</div>
+				<div class="studio-seg" role="group" aria-label="Showrunner dispatch mode">
+					<button
+						type="button"
+						onclick={() => (showrunnerMode = 'propose')}
+						class="studio-seg-btn {showrunnerMode === 'propose' ? 'active' : ''}"
+					>
+						2-Phase HITL Proposal
+					</button>
+					<button
+						type="button"
+						onclick={() => (showrunnerMode = 'direct')}
+						class="studio-seg-btn {showrunnerMode === 'direct' ? 'active' : ''}"
+					>
+						Direct Publish Target
+					</button>
+				</div>
+			</div>
+
+			<div class="space-y-2.5 p-3.5">
+				<div class="grid gap-2.5 md:grid-cols-12">
+					<label class="md:col-span-5">
+						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">OCME Release Content DID</span>
+						{#if distributableDids.length > 0}
+							<select bind:value={showrunnerContentDid} class="studio-select mt-1 h-[29px] w-full font-mono">
+								{#each distributableDids as d (d.did)}
+									<option value={d.did}>{d.title} · {d.did}</option>
+								{/each}
+							</select>
+						{:else}
+							<input
+								type="text"
+								bind:value={showrunnerContentDid}
+								placeholder="did:webvh:...:content:..."
+								class="studio-input mt-1 font-mono"
+							/>
+						{/if}
+					</label>
+
+					<label class="md:col-span-4">
+						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Active Showrunner Target</span>
+						{#if cloudSnapshot?.showrunners && cloudSnapshot.showrunners.length > 0}
+							<select bind:value={selectedShowrunnerSiteDid} class="studio-select mt-1 h-[29px] w-full">
+								{#each cloudSnapshot.showrunners as sr (sr.siteDid)}
+									<option value={sr.siteDid}>{sr.name} ({sr.domain || sr.siteDid})</option>
+								{/each}
+							</select>
+						{:else}
+							<input
+								type="text"
+								bind:value={selectedShowrunnerSiteDid}
+								placeholder="did:webvh:...:showrunner:...:site:..."
+								class="studio-input mt-1 font-mono"
+							/>
+						{/if}
+					</label>
+
+					<div class="flex items-end md:col-span-3">
+						<button
+							type="button"
+							disabled={dispatchingShowrunner || !showrunnerContentDid.trim() || !selectedShowrunnerSiteDid.trim()}
+							onclick={dispatchToShowrunner}
+							data-testid="showrunner-dispatch-btn"
+							class="studio-btn studio-btn-primary w-full"
+						>
+							{dispatchingShowrunner
+								? 'Dispatching…'
+								: showrunnerMode === 'propose'
+									? 'Create Approval Proposal'
+									: 'Publish to Showrunner'}
+						</button>
+					</div>
+				</div>
+
+				{#if showrunnerDispatchResult}
+					<div class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border {showrunnerDispatchResult.ok ? 'border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)]' : 'border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)]'} px-3 py-2 text-[11px]">
+						{#if showrunnerDispatchResult.ok && showrunnerDispatchResult.mode === 'propose'}
+							<div class="min-w-0 space-y-0.5">
+								<div class="font-semibold text-[var(--accent-ready-ink)]">
+									2-Phase Proposal Created{showrunnerDispatchResult.proposalId ? ` (${showrunnerDispatchResult.proposalId})` : ''}
+								</div>
+								{#if safeShowrunnerApprovalUrl}
+									<a
+										href={safeShowrunnerApprovalUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="block truncate font-mono text-[10px] text-[var(--ink-bright)] underline underline-offset-2"
+									>
+										{safeShowrunnerApprovalUrl}
+									</a>
+								{/if}
+							</div>
+							{#if safeShowrunnerApprovalUrl}
+								<a
+									href={safeShowrunnerApprovalUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="studio-btn studio-btn-sm studio-btn-primary shrink-0"
+								>
+									Open Approval Page
+								</a>
+							{/if}
+						{:else if showrunnerDispatchResult.ok}
+							<span class="font-semibold text-[var(--accent-ready-ink)]">
+								{showrunnerDispatchResult.reviewPending
+									? 'Showrunner submission queued for review.'
+									: `Published directly to ${showrunnerDispatchResult.publishedSites?.length ?? 1} Showrunner site(s).`}
+							</span>
+						{:else}
+							<span class="font-semibold text-[var(--accent-danger-ink)]">
+								{showrunnerDispatchResult.error ?? 'Showrunner dispatch failed'}
+							</span>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	<!-- Federated OCME Remix Catalog Search Panel -->
+	<OcmeRemixSearchPanel
+		projectId={activeProject?.id ?? null}
+		sceneId={activeProject?.scenes[0]?.id ?? null}
+		{cubiSiteUrl}
+		{onToast}
+		onImported={async () => {
+			await onRefreshAuth();
+			await loadLocalPublishedHistory();
+		}}
+	/>
+
+	<!-- Native Direct-to-OCME Uploader + Live Cloud Collection & Release Manager -->
 	<div class="grid gap-4 lg:grid-cols-12">
 		<!-- Left: Native OCME Upload Studio -->
 		<div class="studio-panel lg:col-span-6">
 			<div class="studio-panel-head">
 				<div>
-					<div class="studio-panel-title">2. Native OCME Upload &amp; Mint Content DID</div>
-					<div class="studio-panel-sub">Direct-to-R2 multipart upload (same protocol as Omarchy TV) + automatic CubiCube proxy attach.</div>
+					<div class="studio-panel-title">Native OCME Upload &amp; Mint Content DID</div>
+					<div class="studio-panel-sub">Direct-to-R2 multipart upload + automatic attribution lineage, collection binding &amp; CubiCube proxy attach.</div>
 				</div>
+				{#if attributionGrants.length > 0}
+					<span class="studio-pill studio-pill-accent" title="Imported OCME remix attribution grants auto-attached as derivations[]">
+						{attributionGrants.length} Attribution Grant{attributionGrants.length === 1 ? '' : 's'}
+					</span>
+				{/if}
 			</div>
 			<div class="space-y-3 p-3.5">
 				<label class="block">
@@ -473,25 +1076,59 @@
 
 				<div class="grid gap-2.5 sm:grid-cols-2">
 					<label class="block">
-						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">OCME Creator Email (100% Split)</span>
+						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">
+							{activeSplitSummary.hasMultiPartySplits
+								? 'Primary Creator Email (Row 1 Fallback Only)'
+								: 'Solo Fallback Creator Email (No Splits Configured)'}
+						</span>
 						<input type="email" bind:value={creatorEmail} placeholder="you@domain.com" class="studio-input mt-1 font-mono" />
 					</label>
+					<label class="block">
+						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Target Collection (Optional)</span>
+						{#if cloudSnapshot?.collections && cloudSnapshot.collections.length > 0}
+							<select bind:value={targetCollectionSlug} class="studio-select mt-1 h-[29px] w-full font-mono">
+								<option value="">None (Release Only)</option>
+								{#each cloudSnapshot.collections as col, idx (String(col.id ?? col.slug ?? idx))}
+									<option value={String(col.slug ?? '')}>
+										{String(col.title ?? col.slug)} (/{String(col.slug ?? '')})
+									</option>
+								{/each}
+							</select>
+						{:else}
+							<input
+								type="text"
+								bind:value={targetCollectionSlug}
+								placeholder="collection-slug (optional)"
+								class="studio-input mt-1 font-mono"
+							/>
+						{/if}
+					</label>
+				</div>
+
+				<div class="grid gap-2.5 sm:grid-cols-2">
 					<label class="block">
 						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Keywords (CSV)</span>
 						<input type="text" bind:value={uploadKeywords} class="studio-input mt-1" />
 					</label>
+					<label class="block">
+						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Description</span>
+						<input type="text" bind:value={uploadDescription} placeholder="Optional liner notes…" class="studio-input mt-1" />
+					</label>
 				</div>
-
-				<label class="block">
-					<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Description</span>
-					<textarea bind:value={uploadDescription} rows="2" placeholder="Optional liner notes or broadcast summary…" class="studio-input mt-1 resize-none"></textarea>
-				</label>
 
 				<!-- Active Split Sheet & New Creator Onboarding Summary -->
 				<div class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-3 py-2 text-[11px]">
 					<div class="flex flex-wrap items-center gap-1.5">
 						<span class="font-semibold text-[var(--ink-bright)]">Split Sheet:</span>
-						<span class="studio-pill studio-pill-ready">{activeSplitSummary.totalRows} Creator{activeSplitSummary.totalRows === 1 ? '' : 's'} (10,000 bps)</span>
+						{#if splitValidation.ok}
+							<span class="studio-pill studio-pill-ready">
+								{activeSplitSummary.activeRows} Creator{activeSplitSummary.activeRows === 1 ? '' : 's'} (10,000 bps)
+							</span>
+						{:else}
+							<span class="studio-pill studio-pill-warn">
+								Split Validation Required
+							</span>
+						{/if}
 						{#if activeSplitSummary.inviteCount > 0}
 							<span class="studio-pill studio-pill-warn">
 								{activeSplitSummary.inviteCount} Onboarding Invite Email{activeSplitSummary.inviteCount === 1 ? '' : 's'}
@@ -505,14 +1142,66 @@
 					{/if}
 				</div>
 
-				<label class="flex items-center gap-2 text-[11px] text-[var(--ink-main)] cursor-pointer">
-					<input type="checkbox" bind:checked={attachRenditions} />
-					<span>Auto-upload companion <code>.m4a</code> audio proxy &amp; <code>peaks.json</code> to my CubiCube</span>
-				</label>
+				{#if !splitValidation.ok}
+					<div
+						role="alert"
+						data-testid="ocme-split-validation-error"
+						class="rounded-[6px] border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] p-3 text-[11px] text-[var(--accent-danger-ink)] space-y-1.5"
+					>
+						<div class="font-semibold">{splitValidation.error}</div>
+						{#if splitValidation.invalidCollaborators.length > 0}
+							<ul class="list-disc pl-4 space-y-0.5 font-mono text-[10px]">
+								{#each splitValidation.invalidCollaborators as bad (bad.id)}
+									<li>
+										{bad.label} ({(bad.basisPoints / 100).toFixed(2)}%):
+										{bad.reason === 'missing_email'
+											? 'missing email address'
+											: bad.reason === 'duplicate_email'
+												? `duplicate email (${bad.email})`
+												: `invalid email (${bad.email})`}
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{/if}
+
+				<div class="space-y-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-2.5">
+					<label class="flex items-center gap-2 text-[11px] text-[var(--ink-main)] cursor-pointer">
+						<input type="checkbox" bind:checked={attachRenditions} />
+						<span>Auto-upload companion <code>.m4a</code> audio proxy &amp; <code>peaks.json</code> to my CubiCube</span>
+					</label>
+
+					<label class="flex items-center gap-2 text-[11px] text-[var(--ink-bright)] cursor-pointer">
+						<input type="checkbox" bind:checked={enableRemixOnPublish} data-testid="publish-remix-optin-checkbox" />
+						<span>Enable <code>ocme-license-v1</code> Remix Licensing on publish (opt into federated OCME catalog)</span>
+					</label>
+
+					{#if enableRemixOnPublish}
+						<div class="grid grid-cols-2 gap-2 pt-1 pl-5">
+							<select bind:value={publishRemixRevShareMode} class="studio-select h-[26px]">
+								<option value="pro_rata_audible">Pro-Rata Audible</option>
+								<option value="fixed_pool_bps">Fixed Pool bps</option>
+								<option value="equal_split">Equal Split</option>
+							</select>
+							<label class="flex items-center gap-1.5 text-[10px] text-[var(--ink-label)]">
+								<span class="shrink-0">Min Pool bps</span>
+								<input
+									type="number"
+									bind:value={publishMinAudioPoolBps}
+									min="0"
+									max="10000"
+									step="250"
+									class="studio-input !py-1 font-mono"
+								/>
+							</label>
+						</div>
+					{/if}
+				</div>
 
 				<button
 					type="button"
-					disabled={uploadingOcme || !selectedReceipt}
+					disabled={uploadingOcme || !selectedReceipt || !splitValidation.ok}
 					onclick={runNativeOcmeUpload}
 					class="studio-btn studio-btn-primary w-full"
 				>
@@ -541,19 +1230,19 @@
 			</div>
 		</div>
 
-		<!-- Right: Live Cloud Collection Manager -->
+		<!-- Right: Live Cloud Collection & Release Manager (Full Scrollable Lists + Search) -->
 		<div class="studio-panel lg:col-span-6">
 			<div class="studio-panel-head">
 				<div>
-					<div class="studio-panel-title">3. Your CubiCube Cloud Collections &amp; Releases</div>
-					<div class="studio-panel-sub">Create collections and manage visibility live via remote CubiCube MCP.</div>
+					<div class="studio-panel-title">CubiCube Cloud Collections &amp; OCME Releases</div>
+					<div class="studio-panel-sub">Filter full cloud catalog, manage visibility, and toggle per-release `ocme-license-v1` remix opt-in via MCP.</div>
 				</div>
 			</div>
 			<div class="space-y-3 p-3.5">
 				<!-- Create Collection Form -->
 				<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3 space-y-2.5">
 					<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase">
-						+ Create / Sync Cloud Collection
+						Create / Sync Cloud Collection
 					</div>
 					<div class="grid gap-2 sm:grid-cols-2">
 						<input
@@ -594,63 +1283,145 @@
 					</div>
 				</div>
 
-				<!-- Collections List -->
+				<!-- Full Scrollable Collections List with Inline Filter -->
 				<div class="space-y-1.5">
-					<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase">
-						Cloud Collections ({cloudSnapshot?.collections?.length ?? 0})
+					<div class="flex items-center justify-between gap-2">
+						<span class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase tabular-nums">
+							Cloud Collections ({filteredCollections.length}/{cloudSnapshot?.collections?.length ?? 0})
+						</span>
+						{#if (cloudSnapshot?.collections?.length ?? 0) > 3}
+							<input
+								type="search"
+								bind:value={collectionFilter}
+								placeholder="Filter collections…"
+								class="studio-input !w-44 !py-1 !text-[10px]"
+							/>
+						{/if}
 					</div>
 					{#if !cloudSnapshot?.collections || cloudSnapshot.collections.length === 0}
 						<div class="rounded-[5px] border border-dashed border-[var(--border-panel)] p-3 text-center text-[11px] text-[var(--ink-label)]">
 							Click <strong>Connect &amp; Sync Cloud Collection</strong> above to load collections from your CubiCube.
 						</div>
+					{:else if filteredCollections.length === 0}
+						<div class="rounded-[5px] border border-dashed border-[var(--border-panel)] p-2.5 text-center text-[10px] text-[var(--ink-label)]">
+							No collections match "{collectionFilter}".
+						</div>
 					{:else}
-						{#each cloudSnapshot.collections.slice(0, 6) as col}
-							<div class="flex items-center justify-between rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2 text-[11px]">
-								<div class="min-w-0">
-									<div class="truncate font-semibold text-[var(--ink-bright)]">{String(col.title ?? col.slug ?? 'Collection')}</div>
-									<div class="font-mono text-[10px] text-[var(--ink-label)]">/{String(col.slug ?? '')} · {String(col.kind ?? 'collection')}</div>
+						<div class="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+							{#each filteredCollections as col, idx (String(col.id ?? col.slug ?? idx))}
+								<div class="flex items-center justify-between rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2 text-[11px]">
+									<div class="min-w-0">
+										<div class="truncate font-semibold text-[var(--ink-bright)]">{String(col.title ?? col.slug ?? 'Collection')}</div>
+										<div class="font-mono text-[10px] text-[var(--ink-label)]">/{String(col.slug ?? '')} · {String(col.kind ?? 'collection')}</div>
+									</div>
+									<span class="studio-pill studio-pill-ready shrink-0">{String(col.visibility ?? 'draft')}</span>
 								</div>
-								<span class="studio-pill studio-pill-ready">{String(col.visibility ?? 'draft')}</span>
-							</div>
-						{/each}
+							{/each}
+						</div>
 					{/if}
 				</div>
 
-				<!-- Cloud Releases List -->
+				<!-- Full Scrollable Cloud Releases List with Inline Filter + Per-Release Remix Toggle -->
 				{#if cloudSnapshot?.releases && cloudSnapshot.releases.length > 0}
 					<div class="space-y-1.5">
-						<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase">
-							OCME Releases ({cloudSnapshot.releases.length})
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase tabular-nums">
+								OCME Releases ({filteredReleases.length}/{cloudSnapshot.releases.length})
+							</span>
+							{#if cloudSnapshot.releases.length > 3}
+								<input
+									type="search"
+									bind:value={releaseFilter}
+									placeholder="Filter releases…"
+									class="studio-input !w-44 !py-1 !text-[10px]"
+								/>
+							{/if}
 						</div>
-						{#each cloudSnapshot.releases.slice(0, 5) as rel}
-							{@const did = String(rel.contentDid ?? rel.did ?? '')}
-							<div class="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2 text-[11px]">
-								<div class="min-w-0">
-									<div class="truncate font-medium text-[var(--ink-bright)]">{String(rel.title ?? did)}</div>
-									<div class="truncate font-mono text-[9px] text-[var(--ink-label)]">{did}</div>
+						<div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+							{#each filteredReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
+								{@const did = String(rel.contentDid ?? rel.did ?? '')}
+								{@const isPublic = rel.visibility === 'public' || rel.isPublic === true}
+								{@const remixOn =
+									did in remixEnabledOverrides
+										? remixEnabledOverrides[did]
+										: Boolean(rel.remixEnabled)}
+								<div class="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2 text-[11px]">
+									<div class="min-w-0 flex-1">
+										<div class="truncate font-medium text-[var(--ink-bright)]">{String(rel.title ?? did)}</div>
+										<div class="truncate font-mono text-[9px] text-[var(--ink-label)]">{did}</div>
+									</div>
+									{#if did}
+										<div class="flex items-center gap-1.5 shrink-0">
+											<button
+												type="button"
+												disabled={remixTogglingDid === did}
+												onclick={() => toggleReleaseRemixLicense(did, remixOn)}
+												class="studio-btn studio-btn-sm {remixOn ? 'studio-btn-accent' : ''}"
+												title="Toggle ocme-license-v1 remix opt-in"
+											>
+												{remixTogglingDid === did
+													? 'Saving…'
+													: remixOn
+														? 'Remix: ON'
+														: 'Remix: OFF'}
+											</button>
+											<button
+												type="button"
+												onclick={() => setReleaseVisibility(did, isPublic ? 'unlisted' : 'public')}
+												class="studio-btn studio-btn-sm"
+											>
+												{isPublic ? 'Set Unlisted' : 'Make Public'}
+											</button>
+										</div>
+									{/if}
 								</div>
-								{#if did}
-									<button
-										type="button"
-										onclick={() => setReleaseVisibility(did, rel.visibility === 'public' ? 'unlisted' : 'public')}
-										class="studio-btn studio-btn-sm shrink-0"
-									>
-										{rel.visibility === 'public' ? 'Set Unlisted' : 'Make Public'}
-									</button>
-								{/if}
-							</div>
-						{/each}
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				<!-- Local SQLite Published Releases History -->
+				{#if publishedReleases.length > 0}
+					<div class="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]">
+						<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase tabular-nums">
+							Published Releases History ({publishedReleases.length})
+						</div>
+						<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+							{#each publishedReleases as pr (pr.id)}
+								<div class="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-3 py-2 text-[10px] space-y-1">
+									<div class="flex items-center justify-between gap-2">
+										<span class="truncate font-semibold text-[var(--ink-bright)]">{pr.title}</span>
+										<div class="flex items-center gap-1 shrink-0">
+											{#if pr.collectionSlug}
+												<span class="studio-pill">/{pr.collectionSlug}</span>
+											{/if}
+											{#if pr.remixEnabled}
+												<span class="studio-pill studio-pill-ready">Remix Cleared</span>
+											{/if}
+											{#if pr.publishedShowrunnerSites.length > 0}
+												<span class="studio-pill studio-pill-accent">
+													{pr.publishedShowrunnerSites.length} Showrunner{pr.publishedShowrunnerSites.length === 1 ? '' : 's'}
+												</span>
+											{/if}
+										</div>
+									</div>
+									<div class="truncate font-mono text-[9px] text-[var(--ink-label)]">
+										{pr.contentDid}{pr.splitSheetDid ? ` · Split: ${pr.splitSheetDid}` : ''}
+									</div>
+								</div>
+							{/each}
+						</div>
 					</div>
 				{/if}
 			</div>
 		</div>
 	</div>
 
-	<!-- 4. Verified Local Render Receipts & Direct Rendition Push -->
+	<!-- Verified Local Render Receipts & Direct Rendition Push -->
 	<div class="studio-panel p-3.5 space-y-3">
 		<div class="flex flex-wrap items-end justify-between gap-3">
 			<div>
-				<div class="studio-panel-title">4. Verified Local Render Receipts ({receipts.length}) · Local Assets ({assets.length})</div>
+				<div class="studio-panel-title">Verified Local Render Receipts ({receipts.length}) · Local Assets ({assets.length})</div>
 				<div class="studio-panel-sub">Attach any local render directly to an existing OCME Content DID on your CubiCube.</div>
 			</div>
 			<input
@@ -671,7 +1442,7 @@
 					<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3 text-[11px]">
 						<div class="flex items-center justify-between gap-2">
 							<span class="font-mono font-semibold text-[var(--accent-ready-ink)]">{r.kind} · {r.encoder}</span>
-							<span class="font-mono text-[10px] text-[var(--ink-label)]">{r.durationSeconds}s · {r.elapsedSeconds}s render</span>
+							<span class="font-mono text-[10px] text-[var(--ink-label)] tabular-nums">{r.durationSeconds}s · {r.elapsedSeconds}s render</span>
 						</div>
 						<div class="mt-1 truncate font-mono text-[10px] text-[var(--ink-muted)]">{r.outputPath}</div>
 						<div class="mt-1 font-mono text-[9px] text-[var(--ink-label)]">
@@ -698,7 +1469,7 @@
 		{/if}
 	</div>
 
-	<!-- Tasteful Standard Open-Source Attribution Footer -->
+	<!-- Standard Open-Source Attribution Footer -->
 	<footer class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3.5 py-2 text-[10px] text-[var(--ink-label)]">
 		<span>
 			<strong class="text-[var(--ink-main)]">Open Creator Studio</strong> · MIT License · Initial codebase produced by DJ Squircle &amp; Tony Rose

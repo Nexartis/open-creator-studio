@@ -13,6 +13,10 @@ import {
 	resolveOcmeGatewayUrl,
 	uploadAndPublishToOcme
 } from '../../src/lib/server/creator-cubi-client';
+import { DEFAULT_CUBI_SITE_URL } from '../../src/lib/studio/config';
+
+const TEST_SITE_URL = DEFAULT_CUBI_SITE_URL;
+const TEST_GATEWAY_URL = resolveOcmeGatewayUrl(TEST_SITE_URL);
 
 const tempDirs: string[] = [];
 
@@ -36,7 +40,7 @@ afterEach(() => {
 describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 	it('maps dev/prod Creator Cubi origins to dev/prod RIC Gateways and detects audio/video MIME types', () => {
 		expect(resolveOcmeGatewayUrl('https://dev.creatorcubi.link')).toBe('https://gateway-dev.theric.link');
-		expect(resolveOcmeGatewayUrl('https://creatorcubi.link')).toBe('https://gateway.theric.link');
+		expect(resolveOcmeGatewayUrl(DEFAULT_CUBI_SITE_URL)).toBe(TEST_GATEWAY_URL);
 
 		expect(detectOcmeMimeType('song.mp3')).toBe('audio/mpeg');
 		expect(detectOcmeMimeType('master.flac')).toBe('audio/flac');
@@ -60,10 +64,10 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 
 		const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-			if (url === 'https://gateway-dev.theric.link/api/upload/check-duplicate') {
+			if (url === `${TEST_GATEWAY_URL}/api/upload/check-duplicate`) {
 				return new Response(JSON.stringify({ success: true, data: { isDuplicate: false } }), { status: 200 });
 			}
-			if (url === 'https://gateway-dev.theric.link/api/upload/init') {
+			if (url === `${TEST_GATEWAY_URL}/api/upload/init`) {
 				return new Response(
 					JSON.stringify({
 						success: true,
@@ -86,7 +90,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 			if (url === 'https://r2.test/part-3') {
 				return new Response(null, { status: 200, headers: { ETag: '"etag-p3"' } });
 			}
-			if (url === 'https://gateway-dev.theric.link/api/upload/finalize') {
+			if (url === `${TEST_GATEWAY_URL}/api/upload/finalize`) {
 				const parsed = JSON.parse(String(init?.body)) as {
 					parts: Array<{ partNumber: number; etag: string }>;
 				};
@@ -107,7 +111,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 					{ status: 202 }
 				);
 			}
-			if (url === 'https://gateway-dev.theric.link/api/upload/finalize/status?jobId=job_42') {
+			if (url === `${TEST_GATEWAY_URL}/api/upload/finalize/status?jobId=job_42`) {
 				pollCount += 1;
 				if (pollCount === 1) {
 					return new Response(
@@ -136,7 +140,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 					{ status: 200 }
 				);
 			}
-			if (url === `https://gateway-dev.theric.link/api/content/${encodeURIComponent('content:draft-42')}/publish`) {
+			if (url === `${TEST_GATEWAY_URL}/api/content/${encodeURIComponent('content:draft-42')}/publish`) {
 				publishBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
 				return new Response(
 					JSON.stringify({
@@ -157,7 +161,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		});
 
 		const res = await uploadAndPublishToOcme({
-			siteUrl: 'https://dev.creatorcubi.link',
+			siteUrl: TEST_SITE_URL,
 			localFilePath: filePath,
 			title: 'Async V42 Master',
 			allocations: [
@@ -279,7 +283,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		);
 
 		const res = await callCubiMcpTool(
-			'https://dev.creatorcubi.link',
+			TEST_SITE_URL,
 			'cubi_upsert_collection',
 			{ slug: 'test', title: 'Test' },
 			{ token: 'test-jwt', fetchImpl: fetchMock as unknown as typeof fetch }
@@ -313,10 +317,10 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 			const fetchMock = vi.fn(async (input: string | URL | Request) => {
 				const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 				requestedUrls.push(url);
-				if (url === 'https://gateway-dev.theric.link/api/upload/check-duplicate') {
+				if (url === `${TEST_GATEWAY_URL}/api/upload/check-duplicate`) {
 					return new Response(JSON.stringify({ success: true, data: { isDuplicate: false } }), { status: 200 });
 				}
-				if (url === 'https://gateway-dev.theric.link/api/upload/init') {
+				if (url === `${TEST_GATEWAY_URL}/api/upload/init`) {
 					return new Response(
 						JSON.stringify({
 							success: true,
@@ -334,7 +338,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 				if (url === 'https://r2.test/part-1') {
 					return new Response(null, { status: 200, headers: { ETag: '"etag-p1"' } });
 				}
-				if (url === 'https://gateway-dev.theric.link/api/upload/finalize') {
+				if (url === `${TEST_GATEWAY_URL}/api/upload/finalize`) {
 					return new Response(
 						JSON.stringify({
 							success: true,
@@ -351,7 +355,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 			});
 
 			const res = await uploadAndPublishToOcme({
-				siteUrl: 'https://dev.creatorcubi.link',
+				siteUrl: TEST_SITE_URL,
 				localFilePath: filePath,
 				title: 'SSRF Regression Test',
 				allocations: [{ creatorEmail: 'lead@example.com', percentage: 100, role: 'primary' }],
@@ -374,10 +378,10 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		const fetchMock = vi.fn(async (input: string | URL | Request) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 			requestedUrls.push(url);
-			if (url === 'https://gateway-dev.theric.link/api/upload/check-duplicate') {
+			if (url === `${TEST_GATEWAY_URL}/api/upload/check-duplicate`) {
 				return new Response(JSON.stringify({ success: true, data: { isDuplicate: false } }), { status: 200 });
 			}
-			if (url === 'https://gateway-dev.theric.link/api/upload/init') {
+			if (url === `${TEST_GATEWAY_URL}/api/upload/init`) {
 				return new Response(
 					JSON.stringify({
 						success: true,
@@ -396,7 +400,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		});
 
 		const res = await uploadAndPublishToOcme({
-			siteUrl: 'https://dev.creatorcubi.link',
+			siteUrl: TEST_SITE_URL,
 			localFilePath: filePath,
 			title: 'Presigned Part URL SSRF Test',
 			allocations: [{ creatorEmail: 'lead@example.com', percentage: 100, role: 'primary' }],

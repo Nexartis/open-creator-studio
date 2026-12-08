@@ -3,20 +3,33 @@
 // Stdio MCP server for Open Creator Studio (`open-creator-studio`).
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { checkMediaRootStatus, getStudioStore } from '../src/lib/server/studio-store.ts';
 import { renderSceneProof } from '../src/lib/server/visual-engines.ts';
 import {
+	bindReleaseToCubiCollection,
+	bulkPortLocalFilesToOcme,
 	callCubiMcpTool,
 	fetchCubiCloudSnapshot,
 	probeCreatorCubiSite,
+	proposeShowrunnerPublish,
+	publishContentToOcmeShowrunnerTarget,
 	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
+	scanLocalFolderForBulkPort,
 	searchOcmeCreators,
+	setOcmeRemixLicense,
+	syncCubiManifest,
 	uploadAndPublishToOcme
 } from '../src/lib/server/creator-cubi-client.ts';
+import {
+	importOcmeRemixAsset,
+	searchOcmeRemixCatalog,
+	type OcmeRemixCatalogItem
+} from '../src/lib/server/ocme-remix-catalog.ts';
 import {
 	animateStillToMotion,
 	generateAceStepSong,
@@ -26,6 +39,11 @@ import {
 } from '../src/lib/server/open-toolbox.ts';
 import { getAethrStatus, quoteAethrCreation } from '../src/lib/server/aethr-client.ts';
 import { renderProjectTimeline } from '../src/lib/server/timeline-render.ts';
+import { resolveDefaultCubiSiteUrl } from '../src/lib/studio/config.ts';
+import {
+	resolveOcmePublishAllocations,
+	validateExplicitOcmeAllocations
+} from '../src/lib/studio/split-validation.ts';
 
 const server = new McpServer({
 	name: 'open-creator-studio',
@@ -216,7 +234,7 @@ server.tool(
 	'Fetch connected CubiCube cloud collections, OCME releases, and active Showrunners (uses saved project cubiSiteUrl by default)',
 	{ siteUrl: z.string().url().optional() },
 	async ({ siteUrl }) => {
-		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
 		const snapshot = await fetchCubiCloudSnapshot(target);
 		return { content: [{ type: 'text', text: JSON.stringify(snapshot, null, 2) }] };
 	}
@@ -233,7 +251,7 @@ server.tool(
 		visibility: z.enum(['draft', 'public', 'unlisted', 'fans_only']).default('public')
 	},
 	async ({ siteUrl, slug, title, kind, visibility }) => {
-		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
 		const res = await callCubiMcpTool(target, 'cubi_upsert_collection', { slug, title, kind, visibility });
 		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
 	}
@@ -241,28 +259,90 @@ server.tool(
 
 server.tool(
 	'studio_ocme_upload_publish',
-	'Upload a local rendered master natively to OCME (direct-to-R2 multipart), mint Content & Split Sheet DIDs, and attach .m4a + peaks.json to your CubiCube',
+	'Upload a local rendered master natively to OCME (direct-to-R2 multipart), mint Content & Split Sheet DIDs (using explicit allocations or saved project splits; fails closed if invalid), and attach .m4a + peaks.json to your CubiCube',
 	{
 		siteUrl: z.string().url().optional(),
+		projectId: z.string().optional(),
 		localFilePath: z.string().min(1),
 		title: z.string().min(1),
-		creatorEmail: z.string().email(),
+		creatorEmail: z.string().email().optional(),
+		allocations: z
+			.array(
+				z.object({
+					creatorEmail: z.string().email(),
+					creatorName: z.string().optional(),
+					creatorDid: z.string().optional(),
+					role: z.enum(['primary', 'collaborator', 'featured']).optional(),
+					basisPoints: z.number().int().positive().optional(),
+					shares: z.number().int().positive().optional(),
+					percentage: z.number().positive().optional()
+				})
+			)
+			.min(1)
+			.optional(),
 		genre: z.string().default('music_video'),
 		description: z.string().optional(),
 		audioProxyPath: z.string().optional(),
 		peaksPath: z.string().optional()
 	},
-	async ({ siteUrl, localFilePath, title, creatorEmail, genre, description, audioProxyPath, peaksPath }) => {
-		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+	async ({
+		siteUrl,
+		projectId,
+		localFilePath,
+		title,
+		creatorEmail,
+		allocations: rawAllocations,
+		genre,
+		description,
+		audioProxyPath,
+		peaksPath
+	}) => {
+		const store = getStudioStore();
+		const project = projectId ? store.getProject(projectId) : store.listProjects()[0] ?? null;
+		if (projectId && !project) {
+			return {
+				content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `project_not_found:${projectId}` }, null, 2) }]
+			};
+		}
+
+		const resolvedSplits = rawAllocations
+			? validateExplicitOcmeAllocations(rawAllocations)
+			: resolveOcmePublishAllocations({
+					splitDrafts: project?.splits ?? [],
+					fallbackEmail: creatorEmail,
+					primaryLabel: project?.splits[0]?.label
+				});
+
+		if (!resolvedSplits.ok) {
+			return {
+				content: [
+					{
+						type: 'text',
+						text: JSON.stringify(
+							{
+								ok: false,
+								error: resolvedSplits.error,
+								invalidCollaborators: resolvedSplits.invalidCollaborators
+							},
+							null,
+							2
+						)
+					}
+				]
+			};
+		}
+
+		const target = siteUrl || project?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
 		const res = await uploadAndPublishToOcme({
 			siteUrl: target,
+			projectId: project?.id,
 			localFilePath,
 			title,
 			genre,
 			description,
 			audioProxyPath,
 			peaksPath,
-			allocations: [{ creatorEmail, percentage: 100, role: 'primary' }],
+			allocations: resolvedSplits.allocations,
 			attachRenditions: true
 		});
 		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
@@ -278,7 +358,7 @@ server.tool(
 		limit: z.number().int().min(1).max(20).default(8)
 	},
 	async ({ query, siteUrl, limit }) => {
-		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
 		const res = await searchOcmeCreators(target, query, limit);
 		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
 	}
@@ -293,7 +373,7 @@ server.tool(
 		emails: z.array(z.string().email()).optional()
 	},
 	async ({ contentDid, siteUrl, emails }) => {
-		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || 'https://dev.creatorcubi.link';
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
 		const res = await resendOcmeCollabInvites({ siteUrl: target, contentDid, emails });
 		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
 	}
@@ -360,5 +440,274 @@ server.tool('studio_list_models', 'List media generation model profiles from @op
 	return { content: [{ type: 'text', text: JSON.stringify({ ok: true, models: CLIP_MODELS }, null, 2) }] };
 });
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+server.tool(
+	'studio_search_ocme_catalog',
+	'Federated search across Creator Cubi v2 ocme-remix-catalog-v1 sites for remix-cleared audio & video works with ocme-license-v1 terms',
+	{
+		query: z.string().optional(),
+		sites: z.array(z.string().url()).optional(),
+		mediaType: z.enum(['all', 'audio', 'video']).default('all'),
+		purpose: z
+			.enum(['any', 'dj_set_derivative', 'music_video_sync', 'ocme_broadcast', 'lossless_download'])
+			.default('any'),
+		genre: z.string().optional(),
+		bpmMin: z.number().optional(),
+		bpmMax: z.number().optional(),
+		musicalKey: z.string().optional(),
+		revShareMode: z
+			.enum(['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated'])
+			.optional(),
+		limit: z.number().int().min(1).max(100).default(25)
+	},
+	async (input) => {
+		const cubiSiteUrl = getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
+		const res = await searchOcmeRemixCatalog({
+			...input,
+			cubiSiteUrl
+		});
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_import_ocme_asset',
+	'Download a remix-cleared OCME catalog item with SSRF protection, record attribution_grants in SQLite, merge upstream creator into 10,000-bps splits, and optionally append to timeline',
+	{
+		projectId: z.string().default('proj-creator-launch'),
+		sceneId: z.string().optional(),
+		item: z.record(z.string(), z.unknown()),
+		addToTimeline: z.boolean().default(false),
+		targetBus: z.enum(['music', 'voice', 'sfx']).default('music')
+	},
+	async ({ projectId, sceneId, item, addToTimeline, targetBus }) => {
+		const res = await importOcmeRemixAsset({
+			projectId,
+			sceneId: sceneId ?? null,
+			item: item as unknown as OcmeRemixCatalogItem,
+			addToTimeline,
+			targetBus
+		});
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_publish_showrunner',
+	'Distribute an OCME Content DID to a concrete Showrunner siteDid via direct publish-target or 2-phase HITL proposal (returns approvalUrl)',
+	{
+		siteUrl: z.string().url().optional(),
+		contentDid: z.string().min(1),
+		siteDid: z.string().min(1),
+		mode: z.enum(['direct', 'propose']).default('propose'),
+		action: z.enum(['publish', 'unpublish']).default('publish'),
+		showrunnerLabel: z.string().optional(),
+		publishedSites: z.array(z.string()).optional(),
+		reason: z.string().optional()
+	},
+	async ({ siteUrl, contentDid, siteDid, mode, action, showrunnerLabel, publishedSites, reason }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
+		if (mode === 'propose') {
+			const res = await proposeShowrunnerPublish(target, {
+				contentDid,
+				siteDid,
+				showrunnerLabel
+			});
+			return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+		}
+		const res = await publishContentToOcmeShowrunnerTarget({
+			siteUrl: target,
+			contentDid,
+			siteDid,
+			action,
+			publishedSites,
+			reason
+		});
+		if (res.ok) {
+			getStudioStore().updatePublishedReleaseShowrunners(contentDid, res.publishedSites);
+		}
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_set_remix_license',
+	'Configure ocme-license-v1 remix opt-in terms (revShareMode, minAudioPoolBps, minVisualPoolBps, allowed purposes) on a published OCME Content DID via Creator Cubi v2 MCP',
+	{
+		siteUrl: z.string().url().optional(),
+		contentDid: z.string().min(1),
+		remixEnabled: z.boolean().default(true),
+		revShareMode: z
+			.enum(['pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated'])
+			.default('pro_rata_audible'),
+		minAudioPoolBps: z.number().int().min(0).max(10000).default(5000),
+		minVisualPoolBps: z.number().int().min(0).max(10000).default(2500),
+		allowDjSetDerivative: z.boolean().default(true),
+		allowMusicVideoSync: z.boolean().default(true),
+		allowOcmeBroadcast: z.boolean().default(true),
+		allowLosslessDownload: z.boolean().default(false),
+		allowAiTraining: z.boolean().default(false),
+		territoryScope: z.string().default('global'),
+		attributionTemplate: z.string().optional()
+	},
+	async ({ siteUrl, ...payload }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
+		const res = await setOcmeRemixLicense(target, payload, { store: getStudioStore() });
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+server.tool(
+	'studio_sync_collection_release',
+	'Bind an OCME Content DID into a Creator Cubi v2 collection slug (creating collection if needed) and sync the remote CubiCube content manifest',
+	{
+		siteUrl: z.string().url().optional(),
+		collectionSlug: z.string().min(1),
+		contentDid: z.string().min(1),
+		title: z.string().optional(),
+		kind: z.enum(['video_series', 'album', 'ep', 'single', 'mix', 'playlist']).default('video_series'),
+		visibility: z.enum(['draft', 'public', 'unlisted', 'fans_only']).default('public'),
+		existingContentDids: z.array(z.string()).optional(),
+		syncManifest: z.boolean().default(true)
+	},
+	async ({ siteUrl, collectionSlug, contentDid, title, kind, visibility, existingContentDids, syncManifest }) => {
+		const target = siteUrl || getStudioStore().listProjects()[0]?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
+		const bind = await bindReleaseToCubiCollection(target, collectionSlug, contentDid, {
+			title,
+			kind,
+			visibility,
+			existingContentDids
+		});
+		let manifestSynced = false;
+		if (bind.ok && syncManifest) {
+			const sync = await syncCubiManifest(target);
+			manifestSynced = sync.ok;
+		}
+		return {
+			content: [{ type: 'text', text: JSON.stringify({ ...bind, manifestSynced }, null, 2) }]
+		};
+	}
+);
+
+server.tool(
+	'studio_bulk_port_folder',
+	'Scan a confined local media folder (dryRun=true) or batch-upload & register all audio/video files to OCME + bind into a CubiCube collection with 10,000-bps splits',
+	{
+		folderPath: z.string().min(1),
+		dryRun: z.boolean().default(true),
+		siteUrl: z.string().url().optional(),
+		projectId: z.string().optional(),
+		collectionSlug: z.string().optional(),
+		collectionTitle: z.string().optional(),
+		collectionKind: z.enum(['album', 'ep', 'single', 'mix', 'video_series', 'playlist']).default('album'),
+		genre: z.string().default('audio_release'),
+		remixEnabled: z.boolean().default(false),
+		creatorEmail: z.string().email().optional(),
+		allocations: z
+			.array(
+				z.object({
+					creatorEmail: z.string().email(),
+					creatorName: z.string().optional(),
+					creatorDid: z.string().optional(),
+					role: z.enum(['primary', 'collaborator', 'featured']).optional(),
+					basisPoints: z.number().int().positive().optional(),
+					shares: z.number().int().positive().optional(),
+					percentage: z.number().positive().optional()
+				})
+			)
+			.min(1)
+			.optional()
+	},
+	async ({
+		folderPath,
+		dryRun,
+		siteUrl,
+		projectId,
+		collectionSlug,
+		collectionTitle,
+		collectionKind,
+		genre,
+		remixEnabled,
+		creatorEmail,
+		allocations: rawAllocations
+	}) => {
+		if (dryRun) {
+			const scan = scanLocalFolderForBulkPort(folderPath);
+			return { content: [{ type: 'text', text: JSON.stringify(scan, null, 2) }] };
+		}
+		const store = getStudioStore();
+		const project = projectId ? store.getProject(projectId) : store.listProjects()[0] ?? null;
+		if (projectId && !project) {
+			return {
+				content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `project_not_found:${projectId}` }, null, 2) }]
+			};
+		}
+		const resolvedSplits = rawAllocations
+			? validateExplicitOcmeAllocations(rawAllocations)
+			: resolveOcmePublishAllocations({
+					splitDrafts: project?.splits ?? [],
+					fallbackEmail: creatorEmail,
+					primaryLabel: project?.splits[0]?.label
+				});
+		if (!resolvedSplits.ok) {
+			return {
+				content: [{ type: 'text', text: JSON.stringify({ ok: false, error: resolvedSplits.error }, null, 2) }]
+			};
+		}
+		const target = siteUrl || project?.cubiSiteUrl || resolveDefaultCubiSiteUrl();
+		const res = await bulkPortLocalFilesToOcme({
+			siteUrl: target,
+			folderPath,
+			allocations: resolvedSplits.allocations,
+			collectionSlug,
+			collectionTitle,
+			collectionKind,
+			genre,
+			projectId: project?.id,
+			remixLicense: remixEnabled ? { remixEnabled: true } : undefined,
+			store
+		});
+		return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+	}
+);
+
+export const STUDIO_MCP_SERVER = server;
+export const STUDIO_MCP_TOOL_NAMES = [
+	'studio_health',
+	'studio_toolbox_status',
+	'studio_list_projects',
+	'studio_generate_image',
+	'studio_animate_still',
+	'studio_generate_audio',
+	'studio_update_scene',
+	'studio_allocate_splits',
+	'studio_render_proof',
+	'studio_render_timeline',
+	'studio_cubi_probe',
+	'studio_cloud_snapshot',
+	'studio_cloud_upsert_collection',
+	'studio_ocme_upload_publish',
+	'studio_search_creators',
+	'studio_resend_collab_invites',
+	'studio_create_project',
+	'studio_aethr_status',
+	'studio_aethr_quote',
+	'studio_generate_song_acestep',
+	'studio_list_models',
+	'studio_search_ocme_catalog',
+	'studio_import_ocme_asset',
+	'studio_publish_showrunner',
+	'studio_set_remix_license',
+	'studio_sync_collection_release',
+	'studio_bulk_port_folder'
+] as const;
+
+const isDirectEntry =
+	typeof process !== 'undefined' &&
+	process.env.VITEST !== 'true' &&
+	Boolean(process.argv[1]) &&
+	import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectEntry) {
+	const transport = new StdioServerTransport();
+	await server.connect(transport);
+}

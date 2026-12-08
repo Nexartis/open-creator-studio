@@ -17,7 +17,36 @@ function assTime(seconds: number): string {
 }
 
 function escapeAss(text: string): string {
-	return text.replace(/\\/g, '\\\\').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\r?\n/g, '\\N');
+	return text
+		.replace(/\0/g, '')
+		.replace(/\\/g, '\\\\')
+		.replace(/\{/g, '(')
+		.replace(/\}/g, ')')
+		.replace(/[\r\n]+/g, '\\N');
+}
+
+/**
+ * Escape an arbitrary text string or filesystem path for safe interpolation into an
+ * unquoted FFmpeg filtergraph option value (e.g., `subtitles=filename=...`,
+ * `drawtext=text=...`).
+ *
+ * FFmpeg parses filtergraphs in two passes (filtergraph graph parser, then per-filter
+ * `av_opt_set_from_string`). Backslashes are escaped FIRST so no subsequent escape
+ * sequence can be bypassed or double-interpreted.
+ */
+export function escapeFfmpegFilterValue(value: string): string {
+	return value
+		.replace(/\0/g, '')
+		.replace(/[\r\n]+/g, ' ')
+		.replace(/\\/g, '\\\\\\\\')
+		.replace(/:/g, '\\\\:')
+		.replace(/'/g, "\\\\\\'")
+		.replace(/"/g, '\\\\\\"')
+		.replace(/,/g, '\\,')
+		.replace(/;/g, '\\;')
+		.replace(/\[/g, '\\[')
+		.replace(/\]/g, '\\]')
+		.replace(/%/g, '\\%');
 }
 
 export function compileSceneAss(options: {
@@ -216,8 +245,8 @@ export async function renderSceneProof(options: {
 	const bps = (scene.bpm / 60).toFixed(4);
 	const audioExpr = `0.34*sin(2*PI*55*t)*exp(-4.5*mod(t*${bps},1))+0.09*sin(2*PI*110*t)*exp(-2.2*mod(t*${bps},2))+0.04*sin(2*PI*220*t)`;
 
-	const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
-	const escapedFonts = fontDir.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+	const escapedAss = escapeFfmpegFilterValue(assPath);
+	const escapedFonts = escapeFfmpegFilterValue(fontDir);
 
 	const t0 = performance.now();
 	const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
@@ -247,7 +276,7 @@ export async function renderSceneProof(options: {
 		'-i',
 		`aevalsrc='${audioExpr}|${audioExpr}':s=48000:d=${duration}`,
 		'-vf',
-		`subtitles=filename='${escapedAss}':fontsdir='${escapedFonts}',scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709`,
+		`subtitles=filename=${escapedAss}:fontsdir=${escapedFonts},scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709`,
 		'-map',
 		'0:v',
 		'-map',

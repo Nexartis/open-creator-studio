@@ -1,12 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { HOT_STUDIO_SKINS } from '$lib/skins/registry';
+	import type { HotSkinId } from '$lib/skins/types';
 	import {
 		STATIONS,
-		STUDIO_SKINS,
 		type CreatorProject,
-		type StationId,
-		type StudioSkinId
+		type StationId
 	} from '$lib/studio/types';
 
 	interface PaletteCommand {
@@ -23,23 +23,31 @@
 		skinId,
 		activeProject,
 		focusMode,
+		coDriveOpen = false,
 		onClose,
 		onSelectStation,
 		onSelectScene,
 		onSelectSkin,
 		onToggleFocus,
+		onToggleCoDrive,
+		onOpenConnectAgent,
+		onOpenRemixSearch,
 		onGenerateImage,
 		onTriggerProof
 	}: {
 		open: boolean;
-		skinId: StudioSkinId;
+		skinId: HotSkinId;
 		activeProject: CreatorProject | null;
 		focusMode: boolean;
+		coDriveOpen?: boolean;
 		onClose: () => void;
 		onSelectStation: (id: StationId) => void;
 		onSelectScene: (id: string) => void;
-		onSelectSkin: (id: StudioSkinId) => void;
+		onSelectSkin: (id: HotSkinId) => void;
 		onToggleFocus: () => void;
+		onToggleCoDrive?: () => void;
+		onOpenConnectAgent?: () => void;
+		onOpenRemixSearch?: () => void;
 		onGenerateImage: () => void;
 		onTriggerProof: () => void;
 	} = $props();
@@ -85,7 +93,40 @@
 			shortcut: 'F',
 			run: onToggleFocus
 		},
-		...STUDIO_SKINS.map((s) => ({
+		...(onToggleCoDrive
+			? [
+					{
+						id: 'act:codrive',
+						group: 'Actions' as const,
+						label: coDriveOpen ? 'Collapse Co-Drive Agent Rail' : 'Open Co-Drive Agent Rail',
+						hint: 'Live OAEI Co-Drive HUD, Take the Wheel & receipts',
+						run: onToggleCoDrive
+					}
+				]
+			: []),
+		...(onOpenConnectAgent
+			? [
+					{
+						id: 'act:connect-agent',
+						group: 'Actions' as const,
+						label: 'Connect Agent & MCP Clients',
+						hint: '1-click MCP setup, Ollama loopback, BYOK & capability consent',
+						run: onOpenConnectAgent
+					}
+				]
+			: []),
+		...(onOpenRemixSearch
+			? [
+					{
+						id: 'act:remix-search',
+						group: 'Actions' as const,
+						label: 'Search Federated OCME Remix Catalog',
+						hint: 'Audition & pull cleared OCME stems/clips with 10,000-bps attribution',
+						run: onOpenRemixSearch
+					}
+				]
+			: []),
+		...HOT_STUDIO_SKINS.map((s) => ({
 			id: `skin:${s.id}`,
 			group: 'Skins' as const,
 			label: `Skin · ${s.name}${skinId === s.id ? ' (Active)' : ''}`,
@@ -139,6 +180,7 @@
 {#if open}
 	<div
 		data-testid="command-palette"
+		data-oaei-ignore="true"
 		class="fixed inset-0 z-50 flex items-start justify-center bg-[#050505]/75 px-4 pt-[12vh]"
 		role="dialog"
 		aria-modal="true"

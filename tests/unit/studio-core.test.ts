@@ -11,6 +11,7 @@ import { normalizeCubiOrigin } from '../../src/lib/server/creator-cubi-client';
 import { probeOpenToolbox } from '../../src/lib/server/open-toolbox';
 import { appendBoundedTail, defaultFfmpegMemoryCap } from '../../src/lib/server/process-guard';
 import { AETHR_CONNECT_URL, AETHR_MCP_ENDPOINT, resolveAethrToken } from '../../src/lib/server/aethr-client';
+import { DEFAULT_CUBI_SITE_URL } from '../../src/lib/studio/config';
 
 describe('Open Creator Studio core', () => {
 	it('seeds Creator v2 Launch Session (4 scenes) and enforces 409 optimistic revision fencing', () => {
@@ -97,8 +98,8 @@ describe('Open Creator Studio core', () => {
 	});
 
 	it('normalizes Creator Cubi v2 origins and rejects non-HTTP schemes', () => {
-		expect(normalizeCubiOrigin('https://dev.creatorcubi.link/admin/releases')).toBe(
-			'https://dev.creatorcubi.link'
+		expect(normalizeCubiOrigin(`${DEFAULT_CUBI_SITE_URL}/admin/releases`)).toBe(
+			DEFAULT_CUBI_SITE_URL
 		);
 		expect(() => normalizeCubiOrigin('file:///etc/passwd')).toThrow();
 	});

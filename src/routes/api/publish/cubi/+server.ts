@@ -1,26 +1,64 @@
 // SPDX-License-Identifier: MIT
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 import {
+	validateExplicitOcmeAllocations,
+	type RawExplicitOcmeAllocation
+} from '$lib/studio/split-validation';
+import { getStudioStore } from '$lib/server/studio-store';
+import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import {
+	bindReleaseToCubiCollection,
+	bulkPortLocalFilesToOcme,
 	callCubiMcpTool,
 	fetchCubiCloudSnapshot,
+	normalizeCubiOrigin,
+	pollOrVerifySentinelSession,
 	probeCreatorCubiSite,
+	proposeShowrunnerPublish,
 	publishContentToOcmeShowrunnerTarget,
+	refreshSentinelToken,
 	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
 	saveCubiBearerToken,
+	scanLocalFolderForBulkPort,
 	searchOcmeCreators,
+	setOcmeRemixLicense,
+	startSentinelLogin,
+	syncCubiManifest,
 	uploadAndPublishToOcme,
-	uploadRenditionToCreatorCubi
+	uploadRenditionToCreatorCubi,
+	type OcmeAttributionSegmentInput,
+	type OcmeDerivationInput,
+	type OcmeRemixLicenseInput
 } from '$lib/server/creator-cubi-client';
+import {
+	importOcmeRemixAsset,
+	searchOcmeRemixCatalog,
+	validateRemixMediaUrl,
+	type OcmeRemixCatalogItem
+} from '$lib/server/ocme-remix-catalog';
 
-export const GET: RequestHandler = async ({ url }) => {
+export const GET: RequestHandler = async ({ request, url }) => {
+	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
+	if (blocked) return blocked;
 	const siteUrl = url.searchParams.get('siteUrl')?.trim() || undefined;
+	const projectId = url.searchParams.get('projectId')?.trim() || undefined;
 	const { status } = resolveCubiBearerToken(siteUrl);
-	return json({ ok: true, auth: status });
+	const store = getStudioStore();
+	return json({
+		ok: true,
+		auth: status,
+		catalogSites: store.listCatalogSites(),
+		publishedReleases: store.listPublishedReleases(projectId),
+		attributionGrants: store.listAttributionGrants(projectId)
+	});
 };
 
 export const POST: RequestHandler = async ({ request }) => {
+	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
+	if (blocked) return blocked;
 	let body: Record<string, unknown>;
 	try {
 		body = (await request.json()) as Record<string, unknown>;
@@ -29,14 +67,57 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const action = String(body.action ?? '');
+	const store = getStudioStore();
 
 	if (action === 'save_token') {
 		const res = saveCubiBearerToken(String(body.token ?? ''));
 		return json(res, { status: res.ok ? 200 : 400 });
 	}
 
+	if (action === 'sentinel_start_login') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		const email = String(body.email ?? '').trim();
+		if (!email) return json({ ok: false, error: 'email_required' }, { status: 400 });
+		try {
+			const res = await startSentinelLogin(siteUrl, email, {
+				rememberMe: body.rememberMe !== false
+			});
+			return json(res, { status: res.ok ? 200 : 400 });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
+	if (action === 'sentinel_verify') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		try {
+			const res = await pollOrVerifySentinelSession(siteUrl, {
+				loginSessionId: typeof body.loginSessionId === 'string' ? body.loginSessionId : undefined,
+				transactionId: typeof body.transactionId === 'string' ? body.transactionId : undefined,
+				clientToken: typeof body.clientToken === 'string' ? body.clientToken : undefined,
+				accessToken: typeof body.accessToken === 'string' ? body.accessToken : undefined,
+				refreshToken: typeof body.refreshToken === 'string' ? body.refreshToken : undefined
+			});
+			return json(res, { status: res.ok ? 200 : 400 });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
+	if (action === 'sentinel_refresh') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		try {
+			const res = await refreshSentinelToken(siteUrl, {
+				refreshToken: typeof body.refreshToken === 'string' ? body.refreshToken : undefined
+			});
+			return json(res, { status: res.ok ? 200 : 401 });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
 	if (action === 'search_creators') {
-		const siteUrl = String(body.siteUrl ?? 'https://dev.creatorcubi.link').trim();
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
 		const query = String(body.query ?? '').trim();
 		const limit = Number(body.limit ?? 8);
 		const res = await searchOcmeCreators(siteUrl, query, limit);
@@ -44,7 +125,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	if (action === 'resend_collab_invites') {
-		const siteUrl = String(body.siteUrl ?? 'https://dev.creatorcubi.link').trim();
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
 		const contentDid = String(body.contentDid ?? '').trim();
 		const emails = Array.isArray(body.emails) ? (body.emails as string[]) : undefined;
 		if (!contentDid) return json({ ok: false, error: 'contentDid_required' }, { status: 400 });
@@ -66,13 +147,28 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (action === 'cloud_snapshot') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const gatewayUrl = typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined;
+		const projectId = typeof body.projectId === 'string' ? body.projectId : undefined;
 		if (!siteUrl) return json({ ok: false, error: 'site_url_required' }, { status: 400 });
 		try {
 			const result = await fetchCubiCloudSnapshot(siteUrl, gatewayUrl);
-			return json(result);
+			return json({
+				...result,
+				publishedReleases: store.listPublishedReleases(projectId),
+				attributionGrants: store.listAttributionGrants(projectId),
+				catalogSites: store.listCatalogSites()
+			});
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
 		}
+	}
+
+	if (action === 'list_published_releases') {
+		const projectId = typeof body.projectId === 'string' ? body.projectId.trim() || undefined : undefined;
+		return json({
+			ok: true,
+			publishedReleases: store.listPublishedReleases(projectId),
+			attributionGrants: store.listAttributionGrants(projectId)
+		});
 	}
 
 	if (action === 'upsert_collection') {
@@ -95,6 +191,38 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json(res, { status: res.ok ? 200 : res.status });
 	}
 
+	if (action === 'bind_collection') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		const collectionSlug = String(body.collectionSlug ?? body.slug ?? '').trim();
+		const contentDid = String(body.contentDid ?? '').trim();
+		if (!collectionSlug || !contentDid) {
+			return json({ ok: false, error: 'collectionSlug and contentDid are required' }, { status: 400 });
+		}
+		try {
+			const res = await bindReleaseToCubiCollection(siteUrl, collectionSlug, contentDid, {
+				collectionId: typeof body.collectionId === 'string' ? body.collectionId : undefined,
+				title: typeof body.title === 'string' ? body.title : undefined,
+				kind: typeof body.kind === 'string' ? (body.kind as 'video_series' | 'album') : undefined,
+				visibility:
+					typeof body.visibility === 'string'
+						? (body.visibility as 'public' | 'draft' | 'unlisted' | 'fans_only')
+						: undefined,
+				existingContentDids: Array.isArray(body.existingContentDids)
+					? (body.existingContentDids as string[])
+					: undefined,
+				customTitle: typeof body.customTitle === 'string' ? body.customTitle : undefined
+			});
+			let manifestSynced = false;
+			if (res.ok && body.syncManifest !== false) {
+				const syncRes = await syncCubiManifest(siteUrl);
+				manifestSynced = syncRes.ok;
+			}
+			return json({ ...res, manifestSynced }, { status: res.ok ? 200 : 400 });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
 	if (action === 'set_visibility') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const contentDid = String(body.contentDid ?? '').trim();
@@ -109,6 +237,127 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json(res, { status: res.ok ? 200 : res.status });
 	}
 
+	if (action === 'set_remix_license') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		const contentDid = String(body.contentDid ?? '').trim();
+		if (!contentDid) {
+			return json({ ok: false, error: 'contentDid is required' }, { status: 400 });
+		}
+		try {
+			const payload: OcmeRemixLicenseInput = {
+				contentDid,
+				remixEnabled: body.remixEnabled !== false,
+				allowDjSetDerivative:
+					typeof body.allowDjSetDerivative === 'boolean' ? body.allowDjSetDerivative : true,
+				allowMusicVideoSync:
+					typeof body.allowMusicVideoSync === 'boolean' ? body.allowMusicVideoSync : true,
+				allowOcmeBroadcast:
+					typeof body.allowOcmeBroadcast === 'boolean' ? body.allowOcmeBroadcast : true,
+				allowLosslessDownload: Boolean(body.allowLosslessDownload),
+				allowAiTraining: Boolean(body.allowAiTraining),
+				revShareMode:
+					typeof body.revShareMode === 'string'
+						? (body.revShareMode as OcmeRemixLicenseInput['revShareMode'])
+						: 'pro_rata_audible',
+				minAudioPoolBps:
+					typeof body.minAudioPoolBps === 'number' ? body.minAudioPoolBps : 5000,
+				minVisualPoolBps:
+					typeof body.minVisualPoolBps === 'number' ? body.minVisualPoolBps : 2500,
+				territoryScope:
+					typeof body.territoryScope === 'string' ? body.territoryScope : 'global',
+				attributionTemplate:
+					typeof body.attributionTemplate === 'string' ? body.attributionTemplate : undefined
+			};
+			const res = await setOcmeRemixLicense(siteUrl, payload, { store });
+			return json(res, { status: res.ok ? 200 : res.status });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
+	if (action === 'list_catalog_sites') {
+		const enabledOnly = Boolean(body.enabledOnly);
+		return json({ ok: true, sites: store.listCatalogSites({ enabledOnly }) });
+	}
+
+	if (action === 'upsert_catalog_site') {
+		const rawOrigin = String(body.origin ?? '').trim();
+		if (!rawOrigin) return json({ ok: false, error: 'origin_required' }, { status: 400 });
+		try {
+			const normalized = normalizeCubiOrigin(rawOrigin);
+			validateRemixMediaUrl(normalized);
+			const site = store.upsertCatalogSite({
+				origin: normalized,
+				label: typeof body.label === 'string' ? body.label : undefined,
+				enabled: typeof body.enabled === 'boolean' ? body.enabled : true
+			});
+			return json({ ok: true, site, sites: store.listCatalogSites() });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
+	if (action === 'remove_catalog_site') {
+		const key = String(body.id ?? body.origin ?? '').trim();
+		if (!key) return json({ ok: false, error: 'id_or_origin_required' }, { status: 400 });
+		const removed = store.removeCatalogSite(key);
+		return json({ ok: removed, removed, sites: store.listCatalogSites() }, { status: removed ? 200 : 404 });
+	}
+
+	if (action === 'toggle_catalog_site') {
+		const key = String(body.id ?? body.origin ?? '').trim();
+		if (!key) return json({ ok: false, error: 'id_or_origin_required' }, { status: 400 });
+		const site = store.setCatalogSiteEnabled(key, Boolean(body.enabled));
+		return json(
+			{ ok: Boolean(site), site, sites: store.listCatalogSites() },
+			{ status: site ? 200 : 404 }
+		);
+	}
+
+	if (action === 'search_remix_catalog') {
+		try {
+			const res = await searchOcmeRemixCatalog({
+				query: typeof body.query === 'string' ? body.query : typeof body.q === 'string' ? body.q : '',
+				sites: Array.isArray(body.sites) ? (body.sites as string[]) : undefined,
+				cubiSiteUrl: typeof body.cubiSiteUrl === 'string' ? body.cubiSiteUrl : typeof body.siteUrl === 'string' ? body.siteUrl : undefined,
+				mediaType: typeof body.mediaType === 'string' ? body.mediaType : 'all',
+				purpose: typeof body.purpose === 'string' ? body.purpose : 'any',
+				genre: typeof body.genre === 'string' ? body.genre : undefined,
+				bpmMin: typeof body.bpmMin === 'number' && Number.isFinite(body.bpmMin) ? body.bpmMin : undefined,
+				bpmMax: typeof body.bpmMax === 'number' && Number.isFinite(body.bpmMax) ? body.bpmMax : undefined,
+				musicalKey: typeof body.musicalKey === 'string' ? body.musicalKey : undefined,
+				revShareMode: typeof body.revShareMode === 'string' ? body.revShareMode : undefined,
+				limit: typeof body.limit === 'number' ? body.limit : 30,
+				store
+			});
+			return json(res);
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+		}
+	}
+
+	if (action === 'import_remix_asset') {
+		const projectId = String(body.projectId ?? '').trim();
+		const item = body.item as OcmeRemixCatalogItem | undefined;
+		if (!projectId || !item?.contentDid) {
+			return json({ ok: false, error: 'projectId and item.contentDid are required' }, { status: 400 });
+		}
+		try {
+			const res = await importOcmeRemixAsset({
+				projectId,
+				sceneId: typeof body.sceneId === 'string' ? body.sceneId : null,
+				item,
+				addToTimeline: Boolean(body.addToTimeline),
+				targetBus:
+					body.targetBus === 'voice' || body.targetBus === 'sfx' ? body.targetBus : 'music',
+				store
+			});
+			return json(res, { status: res.ok ? 200 : 400 });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
 	if (action === 'ocme_upload_publish') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const localFilePath = String(body.localFilePath ?? '').trim();
@@ -116,20 +365,25 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (!siteUrl || !localFilePath || !title) {
 			return json({ ok: false, error: 'siteUrl, localFilePath, and title are required' }, { status: 400 });
 		}
-		const allocations = Array.isArray(body.allocations)
-			? (body.allocations as Array<{
-					creatorEmail: string;
-					creatorName?: string;
-					creatorDid?: string;
-					percentage: number;
-					shares?: number;
-					basisPoints?: number;
-					role: 'primary' | 'collaborator' | 'featured';
-				}>)
+		const rawAllocations = Array.isArray(body.allocations)
+			? (body.allocations as RawExplicitOcmeAllocation[])
 			: [];
-		if (allocations.length === 0) {
-			return json({ ok: false, error: 'at_least_one_split_allocation_required' }, { status: 400 });
+		const validated = validateExplicitOcmeAllocations(rawAllocations);
+		if (!validated.ok) {
+			return json(
+				{
+					ok: false,
+					error: validated.error,
+					invalidCollaborators: validated.invalidCollaborators
+				},
+				{ status: 400 }
+			);
 		}
+		const allocations = validated.allocations;
+		const remixLicense =
+			body.remixLicense && typeof body.remixLicense === 'object'
+				? (body.remixLicense as Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean })
+				: undefined;
 		try {
 			const res = await uploadAndPublishToOcme({
 				siteUrl,
@@ -142,7 +396,20 @@ export const POST: RequestHandler = async ({ request }) => {
 				genre: typeof body.genre === 'string' ? body.genre : 'music_video',
 				keywords: Array.isArray(body.keywords) ? (body.keywords as string[]) : [],
 				allocations,
-				attachRenditions: body.attachRenditions !== false
+				derivations: Array.isArray(body.derivations)
+					? (body.derivations as OcmeDerivationInput[])
+					: undefined,
+				attributionSegments: Array.isArray(body.attributionSegments)
+					? (body.attributionSegments as OcmeAttributionSegmentInput[])
+					: undefined,
+				collectionSlug: typeof body.collectionSlug === 'string' ? body.collectionSlug : undefined,
+				collectionTitle: typeof body.collectionTitle === 'string' ? body.collectionTitle : undefined,
+				remixLicense,
+				syncManifest: typeof body.syncManifest === 'boolean' ? body.syncManifest : undefined,
+				projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+				renderReceiptId: typeof body.renderReceiptId === 'string' ? body.renderReceiptId : undefined,
+				attachRenditions: body.attachRenditions !== false,
+				store
 			});
 			return json(res, { status: res.ok ? 200 : 400 });
 		} catch (err) {
@@ -178,7 +445,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	if (action === 'publish_target') {
-		const siteUrl = String(body.siteUrl ?? 'https://dev.creatorcubi.link').trim();
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
 		const contentDid = String(body.contentDid ?? '').trim();
 		const siteDid = String(body.siteDid ?? '').trim();
 		const targetAction = body.targetAction === 'unpublish' ? 'unpublish' : 'publish';
@@ -203,7 +470,89 @@ export const POST: RequestHandler = async ({ request }) => {
 				reason: typeof body.reason === 'string' ? body.reason : undefined,
 				requesterEmail: typeof body.requesterEmail === 'string' ? body.requesterEmail : undefined
 			});
+			if (res.ok) {
+				store.updatePublishedReleaseShowrunners(contentDid, res.publishedSites);
+			}
 			return json(res, { status: res.ok ? res.status : res.status });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
+	if (action === 'propose_showrunner_publish') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		const contentDid = String(body.contentDid ?? '').trim();
+		const siteDid = String(body.siteDid ?? '').trim();
+		if (!contentDid || !siteDid) {
+			return json(
+				{ ok: false, error: 'contentDid and concrete siteDid are required' },
+				{ status: 400 }
+			);
+		}
+		try {
+			const res = await proposeShowrunnerPublish(siteUrl, {
+				contentDid,
+				siteDid,
+				showrunnerLabel: typeof body.showrunnerLabel === 'string' ? body.showrunnerLabel : undefined
+			});
+			return json(res, { status: res.ok ? 200 : res.status });
+		} catch (err) {
+			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
+	if (action === 'bulk_port_scan') {
+		const folderPath = String(body.folderPath ?? '').trim();
+		if (!folderPath) return json({ ok: false, error: 'folderPath_required' }, { status: 400 });
+		const res = scanLocalFolderForBulkPort(folderPath, {
+			maxFiles: typeof body.maxFiles === 'number' ? body.maxFiles : 100,
+			maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : 3
+		});
+		return json(res, { status: res.ok ? 200 : 400 });
+	}
+
+	if (action === 'bulk_port_execute') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		const rawAllocations = Array.isArray(body.allocations)
+			? (body.allocations as RawExplicitOcmeAllocation[])
+			: [];
+		const validated = validateExplicitOcmeAllocations(rawAllocations);
+		if (!validated.ok) {
+			return json(
+				{
+					ok: false,
+					error: validated.error,
+					invalidCollaborators: validated.invalidCollaborators
+				},
+				{ status: 400 }
+			);
+		}
+		const remixLicense =
+			body.remixLicense && typeof body.remixLicense === 'object'
+				? (body.remixLicense as Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean })
+				: undefined;
+		try {
+			const res = await bulkPortLocalFilesToOcme({
+				siteUrl,
+				gatewayUrl: typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined,
+				folderPath: typeof body.folderPath === 'string' ? body.folderPath : undefined,
+				files: Array.isArray(body.files)
+					? (body.files as Array<{ localPath: string; title?: string; genre?: string }>)
+					: undefined,
+				allocations: validated.allocations,
+				collectionSlug: typeof body.collectionSlug === 'string' ? body.collectionSlug : undefined,
+				collectionTitle: typeof body.collectionTitle === 'string' ? body.collectionTitle : undefined,
+				collectionKind:
+					typeof body.collectionKind === 'string'
+						? (body.collectionKind as 'album' | 'ep' | 'single' | 'mix' | 'video_series' | 'playlist')
+						: 'album',
+				remixLicense,
+				genre: typeof body.genre === 'string' ? body.genre : 'audio_release',
+				keywords: Array.isArray(body.keywords) ? (body.keywords as string[]) : [],
+				projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+				store
+			});
+			return json(res, { status: res.ok ? 200 : 400 });
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
 		}

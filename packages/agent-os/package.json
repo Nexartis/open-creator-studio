@@ -1,0 +1,15 @@
+{
+	"name": "@open-creator-studio/agent-os",
+	"version": "0.1.0",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"description": "Open Agent Experience Interface (OAEI) Co-Drive session hub, human-priority preemption, consent store, and operator telemetry.",
+	"exports": {
+		".": "./src/index.ts",
+		"./types": "./src/types.ts",
+		"./session-hub": "./src/session-hub.ts",
+		"./consent": "./src/consent.ts",
+		"./client-telemetry": "./src/client-telemetry.ts"
+	}
+}

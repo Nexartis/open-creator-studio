@@ -7,6 +7,7 @@ import {
 	callCubiMcpTool,
 	detectOcmeMediaType,
 	detectOcmeMimeType,
+	normalizeCubiOrigin,
 	normalizePresignedUploadParts,
 	publishContentToOcmeShowrunnerTarget,
 	resolveOcmeGatewayUrl,
@@ -287,5 +288,126 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		expect(res.ok).toBe(false);
 		expect(res.status).toBe(400);
 		expect(res.error).toContain('FORBIDDEN');
+	});
+
+	it('rejects non-loopback plaintext http:// origins while allowing loopback dev and https:// origins', () => {
+		expect(() => normalizeCubiOrigin('http://creatorcubi.link')).toThrow(/loopback/i);
+		expect(() => normalizeCubiOrigin('http://gateway.theric.link')).toThrow(/loopback/i);
+		expect(normalizeCubiOrigin('http://127.0.0.1:5173/admin')).toBe('http://127.0.0.1:5173');
+		expect(normalizeCubiOrigin('http://localhost:5173')).toBe('http://localhost:5173');
+		expect(normalizeCubiOrigin('http://[::1]:5173')).toBe('http://[::1]:5173');
+		expect(normalizeCubiOrigin('https://creatorcubi.link/path')).toBe('https://creatorcubi.link');
+	});
+
+	it('rejects cross-origin and protocol-relative pollPath values before sending Bearer tokens', async () => {
+		const maliciousPollPaths = [
+			'https://attacker.example/steal',
+			'//evil.example/api/upload/finalize/job',
+			'/api/upload/finalize/../../admin/secrets'
+		];
+
+		for (const maliciousPollPath of maliciousPollPaths) {
+			const { filePath } = createTempMediaRoot();
+			const requestedUrls: string[] = [];
+
+			const fetchMock = vi.fn(async (input: string | URL | Request) => {
+				const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+				requestedUrls.push(url);
+				if (url === 'https://gateway-dev.theric.link/api/upload/check-duplicate') {
+					return new Response(JSON.stringify({ success: true, data: { isDuplicate: false } }), { status: 200 });
+				}
+				if (url === 'https://gateway-dev.theric.link/api/upload/init') {
+					return new Response(
+						JSON.stringify({
+							success: true,
+							data: {
+								uploadId: 'up_ssrf_test',
+								storageKey: 'content/creator/master-release.mp4',
+								chunkSize: 1024,
+								totalChunks: 1,
+								presignedUrls: ['https://r2.test/part-1']
+							}
+						}),
+						{ status: 200 }
+					);
+				}
+				if (url === 'https://r2.test/part-1') {
+					return new Response(null, { status: 200, headers: { ETag: '"etag-p1"' } });
+				}
+				if (url === 'https://gateway-dev.theric.link/api/upload/finalize') {
+					return new Response(
+						JSON.stringify({
+							success: true,
+							data: {
+								status: 'processing',
+								finalizeJobId: 'job_evil',
+								pollPath: maliciousPollPath
+							}
+						}),
+						{ status: 202 }
+					);
+				}
+				return new Response(JSON.stringify({ error: `unexpected ${url}` }), { status: 500 });
+			});
+
+			const res = await uploadAndPublishToOcme({
+				siteUrl: 'https://dev.creatorcubi.link',
+				localFilePath: filePath,
+				title: 'SSRF Regression Test',
+				allocations: [{ creatorEmail: 'lead@example.com', percentage: 100, role: 'primary' }],
+				attachRenditions: false,
+				token: 'secret-sentinel-jwt-token',
+				fetchImpl: fetchMock as unknown as typeof fetch,
+				pollDelayMs: 0
+			});
+
+			expect(res.ok).toBe(false);
+			expect(res.error).toBe('unsafe_finalize_poll_url');
+			expect(requestedUrls.some((u) => u.includes('attacker.example') || u.includes('evil.example') || u.includes('/admin/secrets'))).toBe(false);
+		}
+	});
+
+	it('rejects non-HTTPS presigned part.url targets before calling PUT fetch', async () => {
+		const { filePath } = createTempMediaRoot();
+		const requestedUrls: string[] = [];
+
+		const fetchMock = vi.fn(async (input: string | URL | Request) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+			requestedUrls.push(url);
+			if (url === 'https://gateway-dev.theric.link/api/upload/check-duplicate') {
+				return new Response(JSON.stringify({ success: true, data: { isDuplicate: false } }), { status: 200 });
+			}
+			if (url === 'https://gateway-dev.theric.link/api/upload/init') {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						data: {
+							uploadId: 'up_part_ssrf',
+							storageKey: 'content/creator/master-release.mp4',
+							chunkSize: 1024,
+							totalChunks: 1,
+							presignedUrls: ['http://169.254.169.254/latest/meta-data/']
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			return new Response(JSON.stringify({ error: `unexpected ${url}` }), { status: 500 });
+		});
+
+		const res = await uploadAndPublishToOcme({
+			siteUrl: 'https://dev.creatorcubi.link',
+			localFilePath: filePath,
+			title: 'Presigned Part URL SSRF Test',
+			allocations: [{ creatorEmail: 'lead@example.com', percentage: 100, role: 'primary' }],
+			attachRenditions: false,
+			token: 'secret-sentinel-jwt-token',
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			pollDelayMs: 0
+		});
+
+		expect(res.ok).toBe(false);
+		expect(res.error).toBe('r2_chunk_1_unsafe_url');
+		expect(requestedUrls.some((u) => u.includes('169.254.169.254'))).toBe(false);
 	});
 });

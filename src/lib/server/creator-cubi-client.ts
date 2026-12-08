@@ -123,14 +123,20 @@ export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: s
 	}
 	try {
 		if (process.platform === 'darwin') {
-			const res = spawnSync(
-				'/usr/bin/security',
-				['add-generic-password', '-U', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT, '-w', cleaned],
-				{ encoding: 'utf8', timeout: 2000 }
-			);
-			return res.status === 0
+			if (/[\r\n"'\\]/.test(cleaned)) {
+				return { ok: false, backend: 'macos-keychain', error: 'invalid_token_characters' };
+			}
+			// Pass add-generic-password via stdin (`security -i`) so the bearer token never appears in argv (`ps`).
+			const cmd = `add-generic-password -U -s "${KEYRING_SERVICE}" -a "${KEYRING_ACCOUNT}" -w "${cleaned}"\n`;
+			const res = spawnSync('/usr/bin/security', ['-i'], {
+				input: cmd,
+				encoding: 'utf8',
+				timeout: 2000
+			});
+			const stderr = res.stderr || '';
+			return res.status === 0 && !stderr.includes('security:')
 				? { ok: true, backend: 'macos-keychain' }
-				: { ok: false, backend: 'macos-keychain', error: res.stderr || 'keychain_write_failed' };
+				: { ok: false, backend: 'macos-keychain', error: stderr || 'keychain_write_failed' };
 		}
 		if (process.platform === 'linux') {
 			const res = spawnSync(
@@ -155,10 +161,20 @@ export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: s
 	}
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+	const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
 export function normalizeCubiOrigin(rawUrl: string): string {
 	const parsed = new URL(rawUrl.trim());
 	if (!['https:', 'http:'].includes(parsed.protocol)) {
 		throw new Error('Only http:// or https:// Creator Cubi origins are allowed.');
+	}
+	if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname)) {
+		throw new Error(
+			'Plaintext http:// Creator Cubi origins are only allowed for loopback hosts (localhost, 127.0.0.1, ::1).'
+		);
 	}
 	return parsed.origin;
 }
@@ -968,7 +984,22 @@ export async function uploadAndPublishToOcme(options: {
 						readSync(fd, buf, 0, len, offset);
 
 						if (part.url) {
-							const putRes = await fetchImpl(part.url, {
+							let parsedPartUrl: URL;
+							try {
+								parsedPartUrl = new URL(part.url);
+							} catch {
+								return { ok: false, error: `r2_chunk_${part.partNumber}_invalid_url` };
+							}
+							const gatewayOrigin = new URL(gateway).origin;
+							const isSafePartUrl =
+								parsedPartUrl.protocol === 'https:' ||
+								(parsedPartUrl.protocol === 'http:' &&
+									parsedPartUrl.origin === gatewayOrigin &&
+									isLoopbackHostname(parsedPartUrl.hostname));
+							if (!isSafePartUrl) {
+								return { ok: false, error: `r2_chunk_${part.partNumber}_unsafe_url` };
+							}
+							const putRes = await fetchImpl(parsedPartUrl.toString(), {
 								method: 'PUT',
 								body: buf
 							});
@@ -1067,7 +1098,22 @@ export async function uploadAndPublishToOcme(options: {
 					: '';
 
 		if (!draftDid && pollPathRaw) {
-			const pollUrl = pollPathRaw.startsWith('http') ? pollPathRaw : `${gateway}${pollPathRaw}`;
+			let parsedPollUrl: URL;
+			try {
+				parsedPollUrl = new URL(pollPathRaw, gateway);
+			} catch {
+				return { ok: false, error: 'unsafe_finalize_poll_url' };
+			}
+			const gatewayOrigin = new URL(gateway).origin;
+			if (
+				parsedPollUrl.origin !== gatewayOrigin ||
+				!parsedPollUrl.pathname.startsWith('/api/upload/finalize') ||
+				parsedPollUrl.username !== '' ||
+				parsedPollUrl.password !== ''
+			) {
+				return { ok: false, error: 'unsafe_finalize_poll_url' };
+			}
+			const pollUrl = parsedPollUrl.toString();
 			for (let i = 0; i < maxPollAttempts; i++) {
 				if (pollDelayMs > 0) {
 					await new Promise((r) => setTimeout(r, pollDelayMs));

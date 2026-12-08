@@ -30,7 +30,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	if (blocked) return blocked;
 	let endpointUrl: string;
 	try {
-		endpointUrl = resolveStudioMcpEndpoint(url.origin);
+		endpointUrl = resolveStudioMcpEndpoint(`http://${url.host}`);
 	} catch (err) {
 		return json(
 			{ ok: false, error: err instanceof Error ? err.message : 'invalid_mcp_endpoint_url' },
@@ -77,7 +77,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		endpointUrl =
 			typeof body.endpointUrl === 'string' && body.endpointUrl.trim()
 				? assertValidStudioMcpEndpoint(body.endpointUrl)
-				: resolveStudioMcpEndpoint(url.origin);
+				: resolveStudioMcpEndpoint(`http://${url.host}`);
 	} catch (err) {
 		return json(
 			{ ok: false, error: err instanceof Error ? err.message : 'invalid_mcp_endpoint_url' },

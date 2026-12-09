@@ -32,6 +32,7 @@ import {
 import { CUBICUBE_MANAGER_PLUGIN } from '@open-creator-studio/addon-cubicube-manager';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import {
+	getStudioAction,
 	registerStudioAction,
 	unregisterStudioAction
 } from '$lib/server/agent-os/studio-actions';
@@ -236,6 +237,13 @@ function buildHostContext(
 			if (!caps.has('mcp:tool')) {
 				throw new Error(`plugin_capability_denied:${pluginId}:mcp:tool`);
 			}
+			const declaredTools = manifest.contributes?.mcpTools ?? [];
+			if (declaredTools.length > 0 && !declaredTools.includes(spec.name)) {
+				throw new Error(`plugin_undeclared_mcp_tool:${pluginId}:${spec.name}`);
+			}
+			if (getStudioAction(spec.name)) {
+				throw new Error(`plugin_action_collision:${pluginId}:${spec.name}`);
+			}
 			const allowedCategories = new Set<ScopedToolDescriptor['category']>([
 				'navigation',
 				'project',
@@ -273,6 +281,18 @@ function buildHostContext(
 			}
 		},
 		registerHttpHandler: (handler) => {
+			const rawCaps = manifest.capabilities as readonly string[];
+			const rawContributes = manifest.contributes as
+				| (NonNullable<PluginManifest['contributes']> & { routes?: string[] })
+				| undefined;
+			const hasHttpCapability =
+				rawCaps.includes('http-routes') ||
+				rawCaps.includes('http:route') ||
+				(Array.isArray(rawContributes?.routes) && rawContributes.routes.length > 0) ||
+				(caps.has('ui:station') && Boolean(findBundledModule(pluginId)));
+			if (!hasHttpCapability) {
+				throw new Error(`plugin_capability_denied:${pluginId}:http-routes`);
+			}
 			handle.httpHandler = handler;
 		}
 	};
@@ -453,6 +473,25 @@ export function resetPluginManagerForTests(): void {
 	activeHandles.clear();
 	activationErrors.clear();
 	bootstrapped = false;
+}
+
+export function createPluginHostContextForTests(manifest: PluginManifest): {
+	host: PluginHostContext;
+	cleanup: () => void;
+} {
+	const handle: ActivePluginHandle = {
+		pluginId: manifest.id,
+		stations: [],
+		skills: [],
+		actions: [],
+		httpHandler: null
+	};
+	const host = buildHostContext(manifest, handle);
+	handle.host = host;
+	return {
+		host,
+		cleanup: () => cleanupHandle(handle)
+	};
 }
 
 export function getManagedPluginView(pluginId: string): ManagedPluginView | undefined {

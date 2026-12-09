@@ -36,6 +36,8 @@
 				host.endsWith('.creatorcubi.link') ||
 				host === 'cubicube.com' ||
 				host.endsWith('.cubicube.com') ||
+				host === 'cubicubes.ai' ||
+				host.endsWith('.cubicubes.ai') ||
 				host === 'creatorcubi.test' ||
 				host.endsWith('.cubicube.test') ||
 				host.endsWith('.theric.link')
@@ -82,6 +84,7 @@
 <div
 	class="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
 	data-testid="cubi-pairing-modal"
+	data-oaei-ignore="true"
 >
 	<button
 		type="button"

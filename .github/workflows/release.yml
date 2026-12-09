@@ -279,7 +279,7 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## Open Creator Studio
 
-          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Creator Cubi v2** with a unified **49-tool MCP registry**, **Drizzle ORM SQLite WAL persistence**, **`@open-creator-studio/plugin-sdk` (7 open registries)**, **OpenTimelineIO (`.otio`) interchange**, **persistent Undo/Redo**, **MIT Agent-OS Co-Drive**, and **federated OCME Remix Search**.
+          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Creator Cubi v2** with a unified **80+ tool MCP registry**, **Drizzle ORM SQLite WAL persistence**, **`@open-creator-studio/plugin-sdk` (7 open registries)**, **OpenTimelineIO (`.otio`) interchange**, **persistent Undo/Redo**, **MIT Agent-OS Co-Drive**, and **federated OCME Remix Search**.
 
           ### Direct Downloads
 

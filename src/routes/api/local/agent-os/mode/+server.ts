@@ -4,7 +4,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import type { AutonomyMode, ReceiptDepth } from '@open-creator-studio/agent-os/types';
 
 const VALID_MODES = new Set<AutonomyMode>(['observe', 'codrive', 'autopilot']);
@@ -17,9 +17,10 @@ export const GET: RequestHandler = async ({ request }) => {
 	return json({ ok: true, snapshot: hub.getSnapshot() });
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/mode' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/mode' });
 	if (blocked) return blocked;
+	const { request } = event;
 	const hub = getAgentOsHub();
 	let body: Record<string, unknown>;
 	try {

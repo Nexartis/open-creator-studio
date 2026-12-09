@@ -2,11 +2,13 @@
 // Unified Master QC + 3x3 Visual Contact Sheet Verification Gate (Sprint A4).
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
 	assertPathWithinMediaRoots,
-	resolveMediaRoots
+	MediaRootError,
+	resolveMediaRoots,
+	type MediaRootEntry
 } from '@open-creator-studio/desktop-shell';
 import { verifyMasterFile, type MasterQcReport } from '$lib/server/master-qc';
 import { streamSha256File } from '$lib/server/process-guard';
@@ -20,9 +22,64 @@ export interface MasterPackVerificationResult {
 	qc: MasterQcReport;
 }
 
+function assertOutputPathWithinMediaRoots(
+	targetPath: string,
+	roots: ReadonlyArray<MediaRootEntry>
+): string {
+	if (!targetPath || typeof targetPath !== 'string' || targetPath.includes('\0')) {
+		throw new MediaRootError('media_root_path_invalid', 'Output media path is invalid.', 400);
+	}
+	const abs = resolve(targetPath);
+
+	// Check for dangling symlinks on the target itself or any non-existent intermediate segments
+	let probe = abs;
+	while (!existsSync(probe)) {
+		try {
+			const st = lstatSync(probe);
+			if (st.isSymbolicLink()) {
+				throw new MediaRootError(
+					'media_root_escape_refused',
+					`Dangling symlink refused in media output path: ${probe}`,
+					403
+				);
+			}
+		} catch (err) {
+			if (err instanceof MediaRootError) throw err;
+		}
+		const parent = dirname(probe);
+		if (parent === probe) break;
+		probe = parent;
+	}
+
+	const checkedAncestor = assertPathWithinMediaRoots(probe, roots);
+	if (probe === abs) {
+		return checkedAncestor.realPath;
+	}
+	const rel = relative(probe, abs);
+	if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+		throw new MediaRootError(
+			'media_root_escape_refused',
+			`Resolved media output path escapes configured media roots: ${abs}`,
+			403
+		);
+	}
+	const safeTarget = join(checkedAncestor.realPath, rel);
+	const verifyRel = relative(checkedAncestor.realPath, safeTarget);
+	if (verifyRel.startsWith('..') || isAbsolute(verifyRel)) {
+		throw new MediaRootError(
+			'media_root_escape_refused',
+			`Resolved media output path escapes configured media roots: ${safeTarget}`,
+			403
+		);
+	}
+	return safeTarget;
+}
+
 /**
  * Runs strict full-file Master QC (`verifyMasterFile`: -xerror decode, BT.709, PTS/A-V sync,
  * EBU R128 loudness) AND optionally emits a 3x3 visual QA contact sheet for instant inspection.
+ * Defaults `generateContactSheet` to `false` when `contactSheetPath` is omitted so passive QC
+ * inspection stays strictly read-only by default.
  */
 export async function verifyMasterPack(options: {
 	videoPath: string;
@@ -37,6 +94,16 @@ export async function verifyMasterPack(options: {
 		throw new Error(`master_video_not_found:${options.videoPath}`);
 	}
 
+	const explicitSheetPath = options.contactSheetPath?.trim() || undefined;
+	const shouldGenerateContactSheet =
+		options.generateContactSheet ?? Boolean(explicitSheetPath);
+	let validatedTarget: string | null = null;
+	if (shouldGenerateContactSheet) {
+		const rawTarget =
+			explicitSheetPath ?? checked.realPath.replace(/\.[^.]+$/u, '-contact-3x3.jpg');
+		validatedTarget = assertOutputPathWithinMediaRoots(rawTarget, roots);
+	}
+
 	const [qc, sha256] = await Promise.all([
 		verifyMasterFile(checked.realPath, {
 			targetLufs: options.targetLufs,
@@ -46,11 +113,8 @@ export async function verifyMasterPack(options: {
 	]);
 
 	let contactSheetPath: string | null = null;
-	if (options.generateContactSheet !== false && qc.videoStream.present) {
-		const target =
-			options.contactSheetPath ??
-			checked.realPath.replace(/\.[^.]+$/u, '-contact-3x3.jpg');
-		mkdirSync(dirname(target), { recursive: true });
+	if (validatedTarget && qc.videoStream.present) {
+		mkdirSync(dirname(validatedTarget), { recursive: true });
 		const dur = Math.max(1, qc.durationSeconds || 8);
 		const sampleFps = (9 / dur).toFixed(4);
 		const ffmpegBin = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
@@ -70,12 +134,12 @@ export async function verifyMasterPack(options: {
 				'1',
 				'-q:v',
 				'3',
-				target
+				validatedTarget
 			],
 			{ encoding: 'utf8', timeout: 60_000 }
 		);
-		if (res.status === 0 && existsSync(target)) {
-			contactSheetPath = target;
+		if (res.status === 0 && existsSync(validatedTarget)) {
+			contactSheetPath = validatedTarget;
 		}
 	}
 

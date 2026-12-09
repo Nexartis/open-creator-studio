@@ -184,21 +184,19 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_codrive_point',
-		description: 'Point the Co-Drive presence spotlight at a UI target anchor (e.g., station-nav, scene-inspector, timeline-transport, cubicube-fleet) with an optional label.',
+		description: 'Point the Co-Drive presence spotlight at a UI target anchor (e.g., station-nav, scene-inspector, timeline-workbench, station-cubicubes) with an optional label.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
 		riskLevel: 'low',
+		requiredConsent: 'live_telemetry_spotlight',
 		schema: z.object({
 			target: z.string().min(1).max(80),
 			label: z.string().max(120).optional(),
 			itemId: z.string().max(80).optional(),
 			active: z.boolean().optional()
 		}),
-		run: (args, { hub, consent }) => {
-			if (!consent.isGranted('live_telemetry_spotlight')) {
-				return { ok: false, skipped: true, reason: 'consent_not_granted:live_telemetry_spotlight' };
-			}
+		run: (args, { hub }) => {
 			const spotlight = hub.setSpotlight({
 				target: args.target,
 				label: args.label ?? args.target,
@@ -215,7 +213,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 		mutates: false,
 		authorityTier: 'observe',
 		riskLevel: 'low',
-		spotlightTarget: 'timeline-transport',
+		spotlightTarget: 'timeline-workbench',
 		schema: z.object({
 			action: z.enum(['play', 'pause', 'toggle', 'stop', 'seek']),
 			timeSec: z.number().min(0).max(86_400).optional()
@@ -490,6 +488,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 		mutates: true,
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({ worktreePath: z.string().min(1) }),
 		run: (args) => studioDevVerifyAsync(args)
 	}),
@@ -577,8 +577,79 @@ function sha256Hex(input: string): string {
 	return createHash('sha256').update(input, 'utf8').digest('hex');
 }
 
+const FORBIDDEN_MCP_TOOL_PATTERNS: readonly RegExp[] = [
+	/^.*_(commit|approve)_proposal$/i,
+	/decide_approval/i
+];
+
+export function assertNoForbiddenMcpTools(actions: ReadonlyArray<{ name: string }>): void {
+	for (const action of actions) {
+		if (FORBIDDEN_MCP_TOOL_PATTERNS.some((re) => re.test(action.name))) {
+			throw new Error(`forbidden_mcp_tool_exposed:${action.name}`);
+		}
+	}
+}
+
+const UI_SIDE_EFFECT_TOOLS = new Set([
+	'studio_codrive_say',
+	'studio_codrive_ask',
+	'studio_codrive_player',
+	'studio_navigate_station',
+	'studio_switch_skin',
+	'studio_codrive_point'
+]);
+
+const OPEN_WORLD_TOOLS = new Set([
+	'studio_aethr_status',
+	'studio_aethr_quote',
+	'studio_search_creators',
+	'studio_resend_collab_invites',
+	'studio_search_ocme_catalog',
+	'studio_import_ocme_asset',
+	'cubi_code_pull',
+	'cubi_code_push_preview',
+	'cubi_code_preview_status'
+]);
+
+const LOCAL_ONLY_TOOLS = new Set([
+	'studio_list_connectors',
+	'studio_usb_volumes',
+	'studio_usb_plan',
+	'studio_usb_apply',
+	'cubi_code_validate'
+]);
+
+const DESTRUCTIVE_TOOLS = new Set(['studio_gc_media']);
+
+export function deriveMcpToolAnnotations(action: StudioActionDefinition): StudioMcpToolAnnotations {
+	const isUiSideEffect = UI_SIDE_EFFECT_TOOLS.has(action.name);
+	const isLocalOnly = LOCAL_ONLY_TOOLS.has(action.name) || action.name.startsWith('studio_usb_');
+	const defaultReadOnly = isUiSideEffect ? false : !action.mutates;
+	const defaultDestructive =
+		DESTRUCTIVE_TOOLS.has(action.name) ||
+		action.riskLevel === 'high' ||
+		action.riskLevel === 'critical';
+	const defaultIdempotent = !action.mutates && !isUiSideEffect;
+	const defaultOpenWorld = isLocalOnly
+		? false
+		: action.name.startsWith('cubicube_') ||
+			action.name.startsWith('studio_aethr_') ||
+			OPEN_WORLD_TOOLS.has(action.name) ||
+			action.category === 'publish' ||
+			action.category === 'connectors';
+
+	return {
+		readOnlyHint: action.annotations?.readOnlyHint ?? defaultReadOnly,
+		destructiveHint: action.annotations?.destructiveHint ?? defaultDestructive,
+		idempotentHint: action.annotations?.idempotentHint ?? defaultIdempotent,
+		openWorldHint: action.annotations?.openWorldHint ?? defaultOpenWorld
+	};
+}
+
 export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
-	return listAllStudioActions().map((a) => {
+	const actions = [...listAllStudioActions()].sort((a, b) => a.name.localeCompare(b.name));
+	assertNoForbiddenMcpTools(actions);
+	return actions.map((a) => {
 		let inputSchema = a.jsonSchema;
 		if (a.mutates && inputSchema && typeof inputSchema === 'object') {
 			const existingProps =
@@ -601,12 +672,7 @@ export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
 			name: a.name,
 			description: a.description,
 			inputSchema,
-			annotations: {
-				readOnlyHint: !a.mutates,
-				destructiveHint: a.riskLevel === 'high',
-				idempotentHint: !a.mutates,
-				openWorldHint: a.category === 'publish' || a.category === 'connectors'
-			}
+			annotations: deriveMcpToolAnnotations(a)
 		};
 	});
 }
@@ -614,6 +680,7 @@ export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
 export function computeStudioToolSurfaceFingerprint(
 	definitions: readonly StudioMcpToolDefinition[] = listMcpToolDefinitions()
 ): StudioToolSurfaceFingerprint {
+	assertNoForbiddenMcpTools(definitions);
 	const sorted = [...definitions].sort((a, b) => a.name.localeCompare(b.name));
 	const tools: Record<string, string> = {};
 	for (const d of sorted) {
@@ -797,22 +864,39 @@ export async function executeStudioAction(
 	}
 	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: validatedArgs });
 
-	const timeoutMs = Math.max(250, Math.min(180_000, options?.timeoutMs ?? 30_000));
+	const maxTimeoutCeiling = Math.max(
+		30_000,
+		Math.min(600_000, def.maxTimeoutMs ?? Math.max(180_000, def.defaultTimeoutMs ?? 180_000))
+	);
+	const requestedTimeoutMs = options?.timeoutMs ?? def.defaultTimeoutMs ?? 30_000;
+	const timeoutMs = Math.max(250, Math.min(maxTimeoutCeiling, requestedTimeoutMs));
 	const runWithGuards = async (): Promise<unknown> => {
 		if (options?.signal?.aborted) {
 			throw new Error('action_aborted');
 		}
+		const controller = new AbortController();
 		let timer: ReturnType<typeof setTimeout> | null = null;
 		let abortHandler: (() => void) | null = null;
 		const guardPromise = new Promise<never>((_resolve, reject) => {
-			timer = setTimeout(() => reject(new Error(`tool_timeout:${actionName}:${timeoutMs}ms`)), timeoutMs);
+			timer = setTimeout(() => {
+				const timeoutError = new Error(`tool_timeout:${actionName}:${timeoutMs}ms`);
+				controller.abort(timeoutError);
+				reject(timeoutError);
+			}, timeoutMs);
 			if (options?.signal) {
-				abortHandler = () => reject(new Error('action_aborted'));
+				abortHandler = () => {
+					const abortError = new Error('action_aborted');
+					controller.abort(abortError);
+					reject(abortError);
+				};
 				options.signal.addEventListener('abort', abortHandler, { once: true });
 			}
 		});
 		try {
-			return await Promise.race([Promise.resolve(def.run(validatedArgs, { hub, consent })), guardPromise]);
+			return await Promise.race([
+				Promise.resolve(def.run(validatedArgs, { hub, consent, signal: controller.signal })),
+				guardPromise
+			]);
 		} finally {
 			if (timer) clearTimeout(timer);
 			if (abortHandler && options?.signal) {

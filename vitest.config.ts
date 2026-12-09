@@ -9,7 +9,7 @@ export default defineConfig({
 		}
 	},
 	test: {
-		include: ['tests/unit/**/*.test.ts'],
+		include: ['tests/unit/**/*.test.ts', 'src/**/*.test.ts'],
 		setupFiles: ['tests/unit/setup.ts'],
 		environment: 'node'
 	}

@@ -25,12 +25,13 @@ import {
 } from '$lib/server/agent-os/context-builder';
 import { executeStudioAction, listAllStudioActions } from '$lib/server/agent-os/studio-actions';
 import { ensurePluginsBootstrapped, listActiveCopilotSkills } from '$lib/server/plugins/manager';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/chat' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/chat' });
 	if (blocked) return blocked;
+	const { request } = event;
 	await ensurePluginsBootstrapped();
 	const hub = getAgentOsHub();
 	const consent = getAgentOsConsentStore();
@@ -186,11 +187,28 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (body.useOsAcp === true) {
 			hub.updateTurn(turn.turnId, { phase: 'thinking', detail: 'Consulting scoped OS agent (ACP)...' });
 			hub.updatePresence({ status: 'thinking', message: 'Consulting scoped OS agent (ACP)...' });
-			const acpRes = await runScopedAgyAcpTurn({
-				prompt: scrubbedMessage,
-				consentGranted: consent.isGranted('os_agent_acp')
-			});
+			const acpRes = await runScopedAgyAcpTurn(
+				{
+					prompt: scrubbedMessage,
+					consentGranted: consent.isGranted('os_agent_acp'),
+					signal
+				},
+				{ signal }
+			);
 			hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
+			if (acpRes.aborted || signal.aborted) {
+				const replyMsg = hub.addMessage({
+					role: 'system',
+					text: 'Co-Drive turn stopped by operator.'
+				});
+				return json({
+					ok: false,
+					aborted: true,
+					routed: 'os_acp',
+					message: replyMsg,
+					snapshot: hub.getSnapshot()
+				});
+			}
 			if (!acpRes.ok) {
 				const replyMsg = hub.addMessage({
 					role: 'system',

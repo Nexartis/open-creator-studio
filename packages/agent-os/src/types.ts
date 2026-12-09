@@ -79,10 +79,60 @@ export interface ApprovalPrompt {
 	argsPreview: Record<string, unknown>;
 	riskLevel: ApprovalRiskLevel;
 	source?: 'ui' | 'mcp';
+	agentId?: string;
 	status: ApprovalStatus;
 	createdAt: string;
 	expiresAt: string;
 	decidedAt: string | null;
+}
+
+export type TurnPhase =
+	| 'idle'
+	| 'thinking'
+	| 'calling_tool'
+	| 'awaiting_approval'
+	| 'synthesizing'
+	| 'retrying'
+	| 'aborted';
+
+export interface TurnStepRecord {
+	id: string;
+	index: number;
+	name: string;
+	status: 'running' | 'ok' | 'blocked' | 'failed';
+	summary?: string;
+	durationMs?: number;
+	startedAt: string;
+	finishedAt?: string;
+}
+
+export interface ActiveTurnState {
+	turnId: string;
+	agentId: string;
+	phase: TurnPhase;
+	stepIndex: number;
+	maxSteps: number;
+	detail: string;
+	steps: TurnStepRecord[];
+	startedAt: string;
+	updatedAt: string;
+}
+
+export interface InteractiveChoiceOption {
+	id: string;
+	label: string;
+	description?: string;
+	value?: string;
+}
+
+export interface InteractiveChoicePrompt {
+	id: string;
+	question: string;
+	options: InteractiveChoiceOption[];
+	status: 'pending' | 'answered' | 'dismissed';
+	selectedOptionId?: string;
+	createdAt: string;
+	answeredAt?: string;
 }
 
 export interface OaeiReceipt {
@@ -122,6 +172,11 @@ export type AgentOsEventType =
 	| 'TELEMETRY_UPDATE'
 	| 'APPROVAL_REQUESTED'
 	| 'APPROVAL_DECIDED'
+	| 'CHOICE_REQUESTED'
+	| 'CHOICE_ANSWERED'
+	| 'TURN_STATE'
+	| 'HISTORY_CLEARED'
+	| 'SIGNAL'
 	| 'RECEIPT'
 	| 'TEXT_MESSAGE'
 	| 'TOOL_CALL_START'
@@ -142,10 +197,13 @@ export interface AgentOsSnapshot {
 	mode: AutonomyMode;
 	wheelHeldByOperator: boolean;
 	wheelReason: string | null;
+	autoYieldUntil?: string | null;
 	receiptDepth: ReceiptDepth;
 	presence: AgentPresence;
 	telemetry: OperatorTelemetry;
+	activeTurn: ActiveTurnState | null;
 	pendingApprovals: ApprovalPrompt[];
+	pendingChoices: InteractiveChoicePrompt[];
 	recentReceipts: OaeiReceipt[];
 	messages: CoDriveMessage[];
 }

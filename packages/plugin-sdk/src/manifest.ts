@@ -9,6 +9,7 @@ export const PLUGIN_CAPABILITIES = [
 	'network:domain',
 	'ui:station',
 	'mcp:tool',
+	'skill:register',
 	'engine:register',
 	'shader:register',
 	'video_fx:register',
@@ -18,6 +19,8 @@ export const PLUGIN_CAPABILITIES = [
 ] as const;
 
 export type PluginCapability = (typeof PLUGIN_CAPABILITIES)[number];
+export type PluginSourceKind = 'bundled' | 'user';
+export type PluginLifecycleStatus = 'active' | 'inactive' | 'error';
 
 export const PluginManifestSchema = z.object({
 	id: z
@@ -33,6 +36,8 @@ export const PluginManifestSchema = z.object({
 	author: z.string().max(120).optional(),
 	homepage: z.string().url().optional(),
 	entry: z.string().max(160).optional(),
+	packageName: z.string().max(120).optional(),
+	defaultEnabled: z.boolean().default(false),
 	capabilities: z.array(z.enum(PLUGIN_CAPABILITIES)).default([]),
 	allowedDomains: z.array(z.string().min(1).max(255)).default([]),
 	contributes: z
@@ -42,7 +47,8 @@ export const PluginManifestSchema = z.object({
 			skins: z.array(z.string().min(1)).default([]),
 			exporters: z.array(z.string().min(1)).default([]),
 			stations: z.array(z.string().min(1)).default([]),
-			mcpTools: z.array(z.string().min(1)).default([])
+			mcpTools: z.array(z.string().min(1)).default([]),
+			skills: z.array(z.string().min(1)).default([])
 		})
 		.optional()
 });

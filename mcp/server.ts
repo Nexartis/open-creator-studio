@@ -14,9 +14,9 @@ import { z } from 'zod';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import {
 	executeStudioAction,
-	listAllStudioActions,
-	STUDIO_ACTIONS
+	listAllStudioActions
 } from '../src/lib/server/agent-os/studio-actions';
+import { ensurePluginsBootstrapped } from '../src/lib/server/plugins/manager';
 import { STUDIO_VERSION } from '../src/lib/server/version';
 
 const server = new McpServer({
@@ -178,6 +178,8 @@ export function buildStdioToolInputShape(action: {
 	}
 	return shape;
 }
+
+await ensurePluginsBootstrapped();
 
 for (const action of listAllStudioActions()) {
 	const shape = buildStdioToolInputShape(action);

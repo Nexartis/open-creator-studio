@@ -16,6 +16,8 @@
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
 	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import PluginManagerModal from '$lib/components/PluginManagerModal.svelte';
+	import CubiCubeManagerStation from '$lib/components/CubiCubeManagerStation.svelte';
 	import CubiPairingModal, {
 		type PendingCubiPairing
 	} from '$lib/components/CubiPairingModal.svelte';
@@ -28,6 +30,7 @@
 		type OperatorTelemetryController
 	} from '@open-creator-studio/agent-os/client-telemetry';
 	import type {
+		ActiveTurnState,
 		AgentOsEvent,
 		AgentOsSnapshot,
 		AgentPresence,
@@ -35,6 +38,7 @@
 		ApprovalPrompt,
 		AutonomyMode,
 		CoDriveMessage,
+		InteractiveChoicePrompt,
 		OaeiReceipt,
 		OperatorTelemetry,
 		ReceiptDepth
@@ -48,6 +52,7 @@
 		type RenderReceipt,
 		type SplitCollaborator,
 		type StationId,
+		type StationMeta,
 		type StudioTimeline
 	} from '$lib/studio/types';
 
@@ -66,6 +71,9 @@
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
+	let pluginManagerOpen = $state(false);
+	let pluginStations = $state<StationMeta[]>([]);
+	let activeAddonsCount = $state(0);
 	let pendingPairing = $state<PendingCubiPairing | null>(null);
 	let pairingBusy = $state(false);
 	let pairingError = $state<string | null>(null);
@@ -184,8 +192,12 @@
 	let pendingApprovalsCount = $derived(
 		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length
 	);
-	let activeStationIndex = $derived(Math.max(1, STATIONS.findIndex((s) => s.id === activeStation) + 1));
-	let activeStationMeta = $derived(STATIONS.find((s) => s.id === activeStation) ?? STATIONS[1]);
+	let allStations = $derived<StationMeta[]>([...STATIONS, ...pluginStations]);
+	let activeStationIndex = $derived(Math.max(1, allStations.findIndex((s) => s.id === activeStation) + 1));
+	let activeStationMeta = $derived(allStations.find((s) => s.id === activeStation) ?? allStations[1] ?? STATIONS[1]);
+	let activePluginStation = $derived(
+		pluginStations.find((s) => s.id === activeStation) ?? null
+	);
 
 	function showToast(msg: string) {
 		statusToast = msg;
@@ -206,11 +218,15 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.pluginsChanged') {
+			void loadPlugins();
+			return;
+		}
 		if (command === 'studio.navigateStation') {
 			const station = String(args.station ?? '') as StationId;
-			if (STATIONS.some((s) => s.id === station)) {
+			if (allStations.some((s) => s.id === station)) {
 				activeStation = station;
-				const meta = STATIONS.find((s) => s.id === station);
+				const meta = allStations.find((s) => s.id === station);
 				showToast(`Co-Drive navigated to ${meta?.label ?? station}`);
 			}
 			return;
@@ -226,8 +242,14 @@
 			showToast('Co-Drive opened Federated OCME Remix Search');
 			return;
 		}
-		if (command === 'studio.transport') {
+		if (command === 'studio.transport' || command === 'studio.player') {
 			const action = String(args.action ?? '');
+			const seekSec =
+				typeof args.seconds === 'number'
+					? args.seconds
+					: typeof args.timeSec === 'number'
+						? args.timeSec
+						: undefined;
 			const media =
 				typeof document !== 'undefined'
 					? (document.querySelector('main video, main audio') as HTMLMediaElement | null)
@@ -243,13 +265,13 @@
 				} else if (action === 'toggle') {
 					if (media.paused) void media.play().catch(() => {});
 					else media.pause();
-				} else if (action === 'seek' && typeof args.seconds === 'number' && Number.isFinite(args.seconds)) {
-					media.currentTime = Math.max(0, args.seconds);
+				} else if (action === 'seek' && typeof seekSec === 'number' && Number.isFinite(seekSec)) {
+					media.currentTime = Math.max(0, seekSec);
 				}
 			}
 			showToast(
-				action === 'seek' && typeof args.seconds === 'number'
-					? `Co-Drive seeked to ${args.seconds.toFixed(1)}s`
+				action === 'seek' && typeof seekSec === 'number'
+					? `Co-Drive seeked to ${seekSec.toFixed(1)}s`
 					: `Co-Drive transport: ${action}`
 			);
 		}
@@ -348,6 +370,30 @@
 			};
 			return;
 		}
+		if (evtType === 'TURN_STATE') {
+			agentSnapshot = {
+				...agentSnapshot,
+				activeTurn: (evt.payload.activeTurn as ActiveTurnState | null) ?? null
+			};
+			return;
+		}
+		if (evtType === 'HISTORY_CLEARED') {
+			agentSnapshot = {
+				...agentSnapshot,
+				messages: []
+			};
+			return;
+		}
+		if ((evtType === 'CHOICE_REQUESTED' || evtType === 'CHOICE_ANSWERED') && evt.payload.choice) {
+			const choice = evt.payload.choice as InteractiveChoicePrompt;
+			const others = (agentSnapshot.pendingChoices ?? []).filter((c) => c.id !== choice.id);
+			const nextChoices = choice.status === 'pending' ? [...others, choice] : others;
+			agentSnapshot = {
+				...agentSnapshot,
+				pendingChoices: nextChoices
+			};
+			return;
+		}
 		if (evtType === 'TEXT_MESSAGE' && evt.payload.message) {
 			const message = evt.payload.message as CoDriveMessage;
 			const nextMessages = [
@@ -393,6 +439,10 @@
 			'TELEMETRY_UPDATE',
 			'APPROVAL_REQUESTED',
 			'APPROVAL_DECIDED',
+			'CHOICE_REQUESTED',
+			'CHOICE_ANSWERED',
+			'TURN_STATE',
+			'HISTORY_CLEARED',
 			'RECEIPT',
 			'TEXT_MESSAGE',
 			'UI_COMMAND'
@@ -515,13 +565,38 @@
 		}
 	}
 
+	async function loadPlugins() {
+		try {
+			const res = await fetch('/api/plugins');
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				installedPlugins?: Array<{ enabled?: boolean }>;
+				registries?: {
+					stations?: Array<StationMeta & { order?: number }>;
+				};
+			};
+			const rawStations = data.registries?.stations ?? [];
+			const nextPluginStations = rawStations.filter((st) => st.source === 'plugin');
+			pluginStations = nextPluginStations;
+			activeAddonsCount = (data.installedPlugins ?? []).filter((p) => p.enabled).length;
+
+			const validIds = new Set([...STATIONS.map((s) => s.id), ...nextPluginStations.map((s) => s.id)]);
+			if (!validIds.has(activeStation)) {
+				activeStation = 'editor';
+			}
+		} catch {
+			// Ignore transient plugin load failure
+		}
+	}
+
 	async function loadAll() {
 		try {
 			const [hRes, pRes, tRes, aRes] = await Promise.all([
 				fetch('/api/health').then((r) => r.json()),
 				fetch('/api/projects').then((r) => r.json()),
 				fetch('/api/toolbox').then((r) => r.json()),
-				fetch('/api/assets').then((r) => r.json())
+				fetch('/api/assets').then((r) => r.json()),
+				loadPlugins()
 			]);
 			health = hRes;
 			projects = pRes.projects ?? [];
@@ -991,7 +1066,7 @@
 			paletteOpen = !paletteOpen;
 			return;
 		}
-		if (paletteOpen || connectAgentOpen) return;
+		if (paletteOpen || connectAgentOpen || pluginManagerOpen) return;
 
 		if (e.key === 'Escape') {
 			if (isCompactViewport && leftRailOpen) {
@@ -1042,9 +1117,9 @@
 		}
 		if (e.altKey && !e.ctrlKey && !e.metaKey) {
 			const idx = Number(e.key) - 1;
-			if (idx >= 0 && idx < STATIONS.length) {
+			if (idx >= 0 && idx < allStations.length) {
 				e.preventDefault();
-				activeStation = STATIONS[idx].id;
+				activeStation = allStations[idx].id;
 				return;
 			}
 		}
@@ -1247,8 +1322,11 @@
 		}
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
-		if (st && STATIONS.some((s) => s.id === st)) activeStation = st;
-		void loadAll();
+		void loadAll().then(() => {
+			if (st && allStations.some((s) => s.id === st)) {
+				activeStation = st;
+			}
+		});
 	});
 </script>
 
@@ -1257,6 +1335,7 @@
 <div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-body)] text-[var(--ink-main)]">
 	{#if !focusMode}
 		<StudioHeader
+			stations={allStations}
 			{activeStation}
 			onSelectStation={(id) => (activeStation = id)}
 			{skinId}
@@ -1267,10 +1346,12 @@
 			{coDriveOpen}
 			wheelHeld={agentSnapshot?.wheelHeldByOperator ?? false}
 			{pendingApprovalsCount}
+			{activeAddonsCount}
 			onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
 			onToggleFocus={() => (focusMode = !focusMode)}
 			onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 			onOpenConnectAgent={() => (connectAgentOpen = true)}
+			onOpenPlugins={() => (pluginManagerOpen = true)}
 			onOpenPalette={() => (paletteOpen = true)}
 		/>
 	{:else}
@@ -1310,6 +1391,7 @@
 
 	<CommandPalette
 		open={paletteOpen}
+		stations={allStations}
 		{skinId}
 		{projects}
 		{activeProject}
@@ -1328,6 +1410,7 @@
 		onToggleFocus={() => (focusMode = !focusMode)}
 		onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 		onOpenConnectAgent={() => (connectAgentOpen = true)}
+		onOpenPlugins={() => (pluginManagerOpen = true)}
 		onOpenRemixSearch={() => {
 			activeStation = 'lab';
 			labRemixSearchOpen = true;
@@ -1339,6 +1422,13 @@
 	<ConnectAgentModal
 		open={connectAgentOpen}
 		onClose={() => (connectAgentOpen = false)}
+	/>
+
+	<PluginManagerModal
+		open={pluginManagerOpen}
+		onClose={() => (pluginManagerOpen = false)}
+		onPluginsUpdated={loadPlugins}
+		onNavigateStation={(id) => (activeStation = id)}
 	/>
 
 	{#if pendingPairing}
@@ -1592,6 +1682,43 @@
 						/>
 					</div>
 
+				{:else if activePluginStation}
+					{#if activePluginStation.componentKey === 'cubicube-manager'}
+						<CubiCubeManagerStation
+							{activeProject}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onOpenPlugins={() => (pluginManagerOpen = true)}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
+						/>
+					{:else}
+						<div class="space-y-4">
+							<StationHeader
+								title={activePluginStation.label}
+								subtitle={activePluginStation.hint}
+							>
+								{#snippet badges()}
+									<span class="studio-pill studio-pill-accent">
+										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
+									</span>
+								{/snippet}
+								{#snippet actions()}
+									<button
+										type="button"
+										onclick={() => (pluginManagerOpen = true)}
+										class="studio-btn studio-btn-sm"
+									>
+										Manage Add-Ons
+									</button>
+								{/snippet}
+							</StationHeader>
+							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
+								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
+							</div>
+						</div>
+					{/if}
+
 				{:else}
 					<div class="studio-empty mx-auto my-12 max-w-md space-y-2">
 						<div class="text-[13px] font-semibold text-[var(--ink-bright)]">
@@ -1635,6 +1762,43 @@
 						onChange={setCoDriveWidth}
 						onReset={() => setCoDriveWidth(340)}
 					/>
+				{:else if activePluginStation}
+					{#if activePluginStation.componentKey === 'cubicube-manager'}
+						<CubiCubeManagerStation
+							{activeProject}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onOpenPlugins={() => (pluginManagerOpen = true)}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
+						/>
+					{:else}
+						<div class="space-y-4">
+							<StationHeader
+								title={activePluginStation.label}
+								subtitle={activePluginStation.hint}
+							>
+								{#snippet badges()}
+									<span class="studio-pill studio-pill-accent">
+										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
+									</span>
+								{/snippet}
+								{#snippet actions()}
+									<button
+										type="button"
+										onclick={() => (pluginManagerOpen = true)}
+										class="studio-btn studio-btn-sm"
+									>
+										Manage Add-Ons
+									</button>
+								{/snippet}
+							</StationHeader>
+							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
+								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
+							</div>
+						</div>
+					{/if}
+
 				{:else}
 					<SplitHandle
 						orientation="horizontal"
@@ -1651,6 +1815,7 @@
 					bind:dock={coDriveDock}
 					bind:snapshot={agentSnapshot}
 					connected={agentStreamConnected}
+					{activeStation}
 					{selfDevBranch}
 					{selfDevVerified}
 					isDrawer={coDriveDock === 'side' && isCompactViewport}

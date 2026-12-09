@@ -5,10 +5,12 @@
 	import {
 		STATIONS,
 		type CreatorProject,
-		type StationId
+		type StationId,
+		type StationMeta
 	} from '$lib/studio/types';
 
 	let {
+		stations = STATIONS,
 		activeStation,
 		onSelectStation,
 		skinId,
@@ -19,12 +21,15 @@
 		coDriveOpen = false,
 		wheelHeld = false,
 		pendingApprovalsCount = 0,
+		activeAddonsCount = 0,
 		onToggleLeftRail,
 		onToggleFocus,
 		onToggleCoDrive,
 		onOpenConnectAgent,
+		onOpenPlugins,
 		onOpenPalette
 	}: {
+		stations?: StationMeta[];
 		activeStation: StationId;
 		onSelectStation: (id: StationId) => void;
 		skinId: HotSkinId;
@@ -35,16 +40,18 @@
 		coDriveOpen?: boolean;
 		wheelHeld?: boolean;
 		pendingApprovalsCount?: number;
+		activeAddonsCount?: number;
 		onToggleLeftRail: () => void;
 		onToggleFocus: () => void;
 		onToggleCoDrive: () => void;
 		onOpenConnectAgent: () => void;
+		onOpenPlugins?: () => void;
 		onOpenPalette: () => void;
 	} = $props();
 
-	let activeIndex = $derived(Math.max(0, STATIONS.findIndex((s) => s.id === activeStation)));
-	let prevStation = $derived(STATIONS[(activeIndex - 1 + STATIONS.length) % STATIONS.length]);
-	let nextStation = $derived(STATIONS[(activeIndex + 1) % STATIONS.length]);
+	let activeIndex = $derived(Math.max(0, stations.findIndex((s) => s.id === activeStation)));
+	let prevStation = $derived(stations[(activeIndex - 1 + stations.length) % stations.length] ?? STATIONS[0]);
+	let nextStation = $derived(stations[(activeIndex + 1) % stations.length] ?? STATIONS[0]);
 </script>
 
 <header
@@ -104,7 +111,7 @@
 			class="studio-seg min-w-0 overflow-x-auto"
 			aria-label="Studio stations"
 		>
-			{#each STATIONS as st, idx (st.id)}
+			{#each stations as st, idx (st.id)}
 				<button
 					type="button"
 					data-testid={`station-tab-${st.id}`}
@@ -112,7 +119,7 @@
 					aria-current={activeStation === st.id ? 'page' : undefined}
 					onclick={() => onSelectStation(st.id)}
 					class="studio-seg-btn px-2 lg:px-2.5 {activeStation === st.id ? 'active' : ''}"
-					title={`${st.label} — ${st.hint} (${st.key})`}
+					title={`${st.label} — ${st.hint} (Alt+${idx + 1})`}
 				>
 					<span class="font-mono text-[9px] text-[var(--ink-label)]">{idx + 1}</span>
 					<span>{st.shortLabel}</span>
@@ -201,6 +208,24 @@
 				</span>
 			{/if}
 		</button>
+
+		{#if onOpenPlugins}
+			<button
+				type="button"
+				data-testid="open-plugins-btn"
+				data-oaei-ignore="true"
+				onclick={onOpenPlugins}
+				aria-label="Manage Add-Ons"
+				class="studio-btn studio-btn-sm studio-btn-ghost px-1.5 2xl:px-2"
+				title={`Add-On Packages (${activeAddonsCount} active)`}
+			>
+				<svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="M8 2l5.5 3v6L8 14 2.5 11V5L8 2z" />
+					<path d="M8 8l5.5-3M8 8v6M8 8L2.5 5" />
+				</svg>
+				<span class="hidden 2xl:inline">Add-Ons</span>
+			</button>
+		{/if}
 
 		<button
 			type="button"

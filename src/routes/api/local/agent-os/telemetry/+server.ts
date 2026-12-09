@@ -21,8 +21,19 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	// Human Priority Law: ALWAYS preempt an acting agent on operator interaction,
 	// regardless of whether `live_telemetry_spotlight` consent is granted.
-	if (body.humanInterrupt === true && hub.getSnapshot().presence.status === 'acting') {
-		hub.takeTheWheel('operator_dom_interaction');
+	// Uses 5s auto-yield by default so smooth Co-Drive resumes once the operator finishes their gesture.
+	const snap = hub.getSnapshot();
+	if (
+		body.humanInterrupt === true &&
+		(snap.presence.status === 'acting' || snap.activeTurn !== null)
+	) {
+		const autoYieldMs =
+			body.permanent === true
+				? undefined
+				: typeof body.autoYieldMs === 'number'
+					? body.autoYieldMs
+					: 5_000;
+		hub.takeTheWheel('operator_dom_interaction', autoYieldMs);
 	}
 
 	if (!consent.isGranted('live_telemetry_spotlight')) {

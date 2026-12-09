@@ -9,9 +9,11 @@ import { randomUUID } from 'node:crypto';
 import { sequence, type Handle, type HandleServerError } from '@sveltejs/kit/hooks';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { createLogger, redactLogText, studioLog } from '$lib/server/logger';
+import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
 import { getStudioStore } from '$lib/server/studio-store';
 
 const requestContextHandle: Handle = async ({ event, resolve }) => {
+	await ensurePluginsBootstrapped();
 	const incomingId = event.request.headers.get('x-request-id')?.trim();
 	const requestId =
 		incomingId && /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId)

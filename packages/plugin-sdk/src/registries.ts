@@ -125,6 +125,27 @@ export interface StationPlugin extends RegistryEntry {
 	hint: string;
 	order: number;
 	source: 'builtin' | 'plugin';
+	pluginId?: string;
+	componentKey?: string;
+	badge?: string;
+}
+
+export interface CopilotSkillCommand {
+	phrase: string;
+	description: string;
+	stationId?: string;
+}
+
+export interface CopilotSkillPlugin extends RegistryEntry {
+	id: string;
+	pluginId: string;
+	name: string;
+	description: string;
+	stationIds?: string[];
+	keywords?: string[];
+	instructions: string;
+	commands?: CopilotSkillCommand[];
+	source: 'builtin' | 'plugin';
 }
 
 export interface StudioRegistries {
@@ -135,6 +156,7 @@ export interface StudioRegistries {
 	exportTargets: ExtensionRegistry<ExportTargetPlugin>;
 	skins: ExtensionRegistry<SkinPlugin>;
 	stations: ExtensionRegistry<StationPlugin>;
+	skills: ExtensionRegistry<CopilotSkillPlugin>;
 }
 
 export function createStudioRegistries(): StudioRegistries {
@@ -145,6 +167,7 @@ export function createStudioRegistries(): StudioRegistries {
 		masteringProfiles: new ExtensionRegistry<MasteringProfilePlugin>(),
 		exportTargets: new ExtensionRegistry<ExportTargetPlugin>(),
 		skins: new ExtensionRegistry<SkinPlugin>(),
-		stations: new ExtensionRegistry<StationPlugin>()
+		stations: new ExtensionRegistry<StationPlugin>(),
+		skills: new ExtensionRegistry<CopilotSkillPlugin>()
 	};
 }

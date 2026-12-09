@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 export type StudioSkinId = 'midnight-console' | 'analog-tape' | 'cobalt-broadcast';
 
-export type StationId = 'lab' | 'editor' | 'audio' | 'splits' | 'publish';
+export type BuiltInStationId = 'lab' | 'editor' | 'audio' | 'splits' | 'publish';
+export type StationId = BuiltInStationId | (string & {});
 
 export interface StationMeta {
 	id: StationId;
@@ -9,6 +10,10 @@ export interface StationMeta {
 	shortLabel: string;
 	key: string;
 	hint: string;
+	source?: 'builtin' | 'plugin';
+	pluginId?: string;
+	componentKey?: string;
+	badge?: string;
 }
 
 export const STATIONS: StationMeta[] = [

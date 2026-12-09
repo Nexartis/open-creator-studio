@@ -8,6 +8,7 @@ import {
 	listMcpToolDefinitions
 } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -15,6 +16,7 @@ const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const GET: RequestHandler = async ({ request, url }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/.well-known/mcp.json', isMcp: true });
 	if (blocked) return blocked;
+	await ensurePluginsBootstrapped();
 
 	const origin = url.origin.replace(/\/+$/, '');
 	const tools = listMcpToolDefinitions();
@@ -35,7 +37,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				loopbackOnly: true
 			},
 			capabilities: {
-				tools: { listChanged: false },
+				tools: { listChanged: true },
 				humanInTheLoop: {
 					contract: 'oaei-codrive/v1',
 					humanPriorityLaw: true,

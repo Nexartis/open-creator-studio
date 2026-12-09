@@ -7,6 +7,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { executeStudioAction, listMcpToolDefinitions } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 
@@ -52,7 +53,7 @@ export const GET: RequestHandler = async ({ request }) => {
 		{
 			ok: true,
 			name: 'open-creator-studio',
-			version: '0.1.0',
+			version: STUDIO_VERSION,
 			license: 'MIT',
 			transport: 'streamable-http',
 			protocolVersion: MCP_PROTOCOL_VERSION,

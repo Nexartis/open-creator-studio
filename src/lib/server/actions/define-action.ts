@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+// Shared action definition factory with automatic Zod v4 JSON Schema derivation.
+
+import { z } from 'zod';
+import type {
+	AgentOsConsentStore,
+	AgentOsSessionHub,
+	ApprovalRiskLevel,
+	ConsentCapability
+} from '@open-creator-studio/agent-os';
+import type { ScopedToolDescriptor } from '$lib/server/agent-os/agent-backend';
+
+export type ActionAuthorityTier = 'observe' | 'codrive_safe' | 'operator_confirm';
+
+export interface ActionRunContext {
+	hub: AgentOsSessionHub;
+	consent: AgentOsConsentStore;
+}
+
+export interface StudioActionSpec<T extends z.ZodTypeAny = z.ZodTypeAny> extends ScopedToolDescriptor {
+	schema: T;
+	jsonSchema?: Record<string, unknown>;
+	authorityTier?: ActionAuthorityTier;
+	riskLevel: ApprovalRiskLevel;
+	requiredConsent?: ConsentCapability;
+	alwaysConfirm?: boolean;
+	spotlightTarget?: string;
+	run: (args: z.infer<T>, ctx: ActionRunContext) => Promise<unknown> | unknown;
+}
+
+export interface StudioActionDefinition<T extends z.ZodTypeAny = z.ZodTypeAny>
+	extends StudioActionSpec<T> {
+	jsonSchema: Record<string, unknown>;
+}
+
+function deriveJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
+	try {
+		const raw = z.toJSONSchema(schema, { unrepresentable: 'any' }) as Record<string, unknown>;
+		const cleaned = { ...raw };
+		delete cleaned.$schema;
+		return cleaned;
+	} catch {
+		return { type: 'object', properties: {} };
+	}
+}
+
+export function defineAction<T extends z.ZodTypeAny>(
+	def: StudioActionSpec<T>
+): StudioActionDefinition<T> {
+	return {
+		...def,
+		jsonSchema: def.jsonSchema ?? deriveJsonSchema(def.schema)
+	};
+}

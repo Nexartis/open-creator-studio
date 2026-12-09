@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: MIT
+// Creative, Media Generation, Timeline, Mastering, USB, Shaders & OCME Cloud Studio Actions.
+// Shared single source of truth mounted by both Streamable HTTP `/api/mcp` and Stdio `mcp/server.ts`.
+
+import { z } from 'zod';
+import { CLIP_MODELS } from '@open-creator-studio/media-generation';
+import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
+import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
+import {
+	bindReleaseToCubiCollection,
+	bulkPortLocalFilesToOcme,
+	callCubiMcpTool,
+	fetchCubiCloudSnapshot,
+	probeCreatorCubiSite,
+	proposeShowrunnerPublish,
+	publishContentToOcmeShowrunnerTarget,
+	resendOcmeCollabInvites,
+	resolveCubiBearerToken,
+	scanLocalFolderForBulkPort,
+	searchOcmeCreators,
+	setOcmeRemixLicense,
+	syncCubiManifest,
+	uploadAndPublishToOcme
+} from '$lib/server/creator-cubi-client';
+import { runLayerReview } from '$lib/server/layer-review-service';
+import { auditAndGcMediaRoot } from '$lib/server/media-gc';
+import {
+	importOcmeRemixAsset,
+	searchOcmeRemixCatalog,
+	type OcmeRemixCatalogItem
+} from '$lib/server/ocme-remix-catalog';
+import {
+	animateStillToMotion,
+	enhanceVideoVulkan,
+	generateAceStepSong,
+	generateLocalVoice,
+	generateOpenAudioLoop,
+	generateOpenImage,
+	probeOpenToolbox,
+	scanProjectMediaAssets
+} from '$lib/server/open-toolbox';
+import { listAvailableShaders } from '$lib/server/shaders';
+import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
+import { renderProjectTimeline } from '$lib/server/timeline-render';
+import {
+	applyUsbExportPlan,
+	discoverRemovableVolumes,
+	planUsbExport
+} from '$lib/server/usb-export-service';
+import { STUDIO_VERSION } from '$lib/server/version';
+import { renderSceneProof } from '$lib/server/visual-engines';
+import { defineAction, type StudioActionDefinition } from './define-action';
+
+export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
+	defineAction({
+		name: 'studio_health',
+		description: 'Check Open Creator Studio local runtime health, SQLite WAL status, media root, and Cubi auth.',
+		category: 'project',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => {
+			const store = getStudioStore();
+			return {
+				ok: true,
+				service: 'open-creator-studio',
+				version: STUDIO_VERSION,
+				platform: process.platform,
+				arch: process.arch,
+				mediaRoot: checkMediaRootStatus(),
+				dbPath: store.dbPath,
+				cubiAuth: resolveCubiBearerToken().status
+			};
+		}
+	}),
+	defineAction({
+		name: 'studio_toolbox_status',
+		description: 'Probe locally installed open-source AI models and media engines (sd.cpp, ACE-Step, SA3, Kokoro, Ollama, ComfyUI, Vulkan).',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: async () => probeOpenToolbox()
+	}),
+	defineAction({
+		name: 'studio_list_models',
+		description: 'List supported open-weight and generation models from @open-creator-studio/media-generation.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => ({ models: CLIP_MODELS })
+	}),
+	defineAction({
+		name: 'studio_list_shaders',
+		description: 'List available built-in Vulkan / libplacebo GLSL cinema shaders.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => ({ shaders: listAvailableShaders() })
+	}),
+	defineAction({
+		name: 'studio_create_project',
+		description: 'Create a new creator project (music-video, dj-set, short-film, action-sports, audio-release, channel-promo).',
+		category: 'project',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			title: z.string().min(1).max(120),
+			category: z
+				.enum(['music-video', 'dj-set', 'short-film', 'action-sports', 'audio-release', 'channel-promo'])
+				.optional(),
+			bpm: z.number().min(60).max(200).optional(),
+			genre: z.string().max(80).optional(),
+			cubiSiteUrl: z.string().max(256).optional()
+		}),
+		run: (args) => ({ project: getStudioStore().createProject(args) })
+	}),
+	defineAction({
+		name: 'studio_generate_image',
+		description: 'Generate a local 16:9 keyframe image into the project take bin ($0 built-in or local sd.cpp).',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			prompt: z.string().min(1),
+			preferOpenModel: z.boolean().optional()
+		}),
+		run: async (args) => ({ asset: await generateOpenImage(args) })
+	}),
+	defineAction({
+		name: 'studio_animate_still',
+		description: 'Animate a local keyframe image inside mediaRoot into a BT.709 Ken Burns motion clip.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			imagePath: z.string().min(1),
+			durationSeconds: z.number().min(2).max(12).optional(),
+			zoomEnd: z.number().min(1.02).max(1.35).optional()
+		}),
+		run: async (args) => ({ asset: await animateStillToMotion(args) })
+	}),
+	defineAction({
+		name: 'studio_generate_audio',
+		description: 'Generate a beat-locked local stereo WAV loop via built-in FFmpeg synth or Stable Audio 3.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			prompt: z.string().min(1),
+			bpm: z.number().min(60).max(200).default(120),
+			durationSeconds: z.number().min(2).max(20).optional(),
+			preferOpenModel: z.boolean().optional()
+		}),
+		run: async (args) => ({ asset: await generateOpenAudioLoop(args) })
+	}),
+	defineAction({
+		name: 'studio_generate_voice',
+		description: 'Synthesize local voice narration WAV via Kokoro-82M ONNX.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			text: z.string().min(1),
+			voice: z.string().optional(),
+			speed: z.number().min(0.6).max(1.6).optional(),
+			pitchSemitones: z.number().min(-12).max(12).optional()
+		}),
+		run: async (args) => ({ asset: await generateLocalVoice(args) })
+	}),
+	defineAction({
+		name: 'studio_enhance_video',
+		description: 'Interpolate a local video clip to 60fps via rife-ncnn-vulkan (with optional 2x Real-ESRGAN upscale).',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			inputVideoPath: z.string().min(1),
+			targetFps: z.number().min(24).max(120).optional(),
+			upscale2x: z.boolean().optional()
+		}),
+		run: async (args) => ({ asset: await enhanceVideoVulkan(args) })
+	}),
+	defineAction({
+		name: 'studio_scan_media_assets',
+		description: 'Scan a project media folder on disk and register untracked local audio/video/image takes.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().optional()
+		}),
+		run: async (args) => scanProjectMediaAssets(args)
+	}),
+	defineAction({
+		name: 'studio_generate_song_acestep',
+		description: 'Synthesize a 48 kHz full song locally via ACE-Step 1.5 Turbo GGUF.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			caption: z.string().min(1),
+			lyrics: z.string().optional(),
+			bpm: z.number().min(60).max(200).optional(),
+			durationSeconds: z.number().min(15).max(180).optional()
+		}),
+		run: async (args) => ({ asset: await generateAceStepSong(args) })
+	}),
+	defineAction({
+		name: 'studio_render_proof',
+		description: 'Render a 5s local BT.709 H.264 proof MP4 + 256k AAC .m4a proxy + real PCM RMS peaks.json.',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			durationSeconds: z.number().min(1).max(30).optional()
+		}),
+		run: async (args) => ({ receipt: await renderSceneProof(args) })
+	}),
+	defineAction({
+		name: 'studio_render_timeline',
+		description: 'Assemble and master the project multitrack timeline into a BT.709 H.264 MP4 + AAC proxy + peaks.json.',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			customShaderPath: z.string().optional(),
+			visualizerOverlay: z.boolean().optional(),
+			runMasterQc: z.boolean().optional()
+		}),
+		run: async (args) =>
+			renderProjectTimeline(args.projectId, {
+				customShaderPath: args.customShaderPath,
+				visualizerOverlay: args.visualizerOverlay,
+				runMasterQc: args.runMasterQc
+			})
+	}),
+	defineAction({
+		name: 'studio_review_layers',
+		description: 'Run packet-exact layer-by-layer video/audio diff review between a baseline and candidate render.',
+		category: 'timeline',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			baselinePath: z.string().min(1),
+			candidatePath: z.string().min(1),
+			baselineSha256: z.string().optional(),
+			candidateSha256: z.string().optional()
+		}),
+		run: async (args) => ({
+			review: await runLayerReview({
+				baseline: { filePath: args.baselinePath, sha256: args.baselineSha256 },
+				candidate: { filePath: args.candidatePath, sha256: args.candidateSha256 }
+			})
+		})
+	}),
+	defineAction({
+		name: 'studio_allocate_splits',
+		description: 'Compute exact 10,000 basis-point Hamilton split-sheet allocations with zero rounding drift.',
+		category: 'splits',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			participants: z
+				.array(
+					z.object({
+						id: z.string().min(1),
+						label: z.string().optional(),
+						did: z.string().optional(),
+						weight: z.number().min(0)
+					})
+				)
+				.min(1)
+		}),
+		run: (args) => ({
+			totalBasisPoints: TOTAL_BASIS_POINTS,
+			allocations: allocateHamiltonBasisPoints(args.participants)
+		})
+	}),
+	defineAction({
+		name: 'studio_usb_volumes',
+		description: 'Discover mounted removable Pioneer/Rekordbox USB volumes and list saved DJ USB export plans.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({ projectId: z.string().optional() }),
+		run: async (args) => ({
+			volumes: await discoverRemovableVolumes(),
+			plans: getStudioStore().listUsbExportPlans(args.projectId)
+		})
+	}),
+	defineAction({
+		name: 'studio_usb_plan',
+		description: 'Create a volume-UUID and export.pdb SHA-256 bound Pioneer/Rekordbox USB export plan.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().min(1),
+			volumeId: z.string().min(1),
+			tracks: z.array(z.object({ id: z.string().min(1), title: z.string().min(1), sourcePath: z.string().min(1) })).min(1)
+		}),
+		run: async (args) => ({ plan: await planUsbExport(args) })
+	}),
+	defineAction({
+		name: 'studio_usb_apply',
+		description: 'Atomically stage, verify SHA-256 readback, and apply a planned DJ USB export.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({ planId: z.string().min(1) }),
+		run: async (args) => applyUsbExportPlan(args.planId)
+	}),
+	defineAction({
+		name: 'studio_gc_media',
+		description: 'Audit project media root for missing files or unreferenced orphan artifacts (dryRun defaults to true).',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			dryRun: z.boolean().default(true),
+			minAgeHours: z.number().min(0).max(8760).default(24)
+		}),
+		run: (args) => auditAndGcMediaRoot({ dryRun: args.dryRun, minAgeHours: args.minAgeHours })
+	}),
+	defineAction({
+		name: 'studio_aethr_status',
+		description: 'Check AethrMusik MCP connection status and personal Bearer key availability in OS keyring.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: async () => getAethrStatus()
+	}),
+	defineAction({
+		name: 'studio_aethr_quote',
+		description: 'Request a price/credit quote from AethrMusik MCP before generating a full vocal or instrumental song.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			prompt: z.string().min(1),
+			model: z.string().default('MusicGen v6'),
+			instrumental: z.boolean().optional(),
+			lyrics: z.string().optional()
+		}),
+		run: async (args) => quoteAethrCreation(args)
+	}),
+	defineAction({
+		name: 'studio_cubi_probe',
+		description: 'Probe a Creator Cubi v2 origin URL for Sentinel auth & MCP gateway readiness.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({ siteUrl: z.string().optional() }),
+		run: async (args) =>
+			probeCreatorCubiSite(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
+	}),
+	defineAction({
+		name: 'studio_cloud_snapshot',
+		description: 'Fetch bi-directional Creator Cubi v2 cloud collections, releases, and catalog snapshot.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({ siteUrl: z.string().optional() }),
+		run: async (args) =>
+			fetchCubiCloudSnapshot(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
+	}),
+	defineAction({
+		name: 'studio_cloud_upsert_collection',
+		description: 'Create or update a Creator Cubi v2 collection via authenticated MCP.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			title: z.string().min(1),
+			slug: z.string().optional(),
+			description: z.string().optional(),
+			collectionType: z.string().optional(),
+			visibility: z.string().optional()
+		}),
+		run: async (args) =>
+			callCubiMcpTool(
+				args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
+				'cubi_upsert_collection',
+				{
+					title: args.title,
+					slug: args.slug,
+					description: args.description,
+					collectionType: args.collectionType,
+					visibility: args.visibility
+				}
+			)
+	}),
+	defineAction({
+		name: 'studio_search_creators',
+		description: 'Search registered OCME creators for split-sheet collaboration.',
+		category: 'splits',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			query: z.string().min(1),
+			limit: z.number().min(1).max(50).optional()
+		}),
+		run: async (args) =>
+			searchOcmeCreators(args.siteUrl || getStudioStore().getLatestProjectCubiUrl(), args.query, args.limit)
+	}),
+	defineAction({
+		name: 'studio_resend_collab_invites',
+		description: 'Resend onboarding invite emails to unregistered OCME split-sheet collaborators.',
+		category: 'splits',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			contentDid: z.string().min(1),
+			emails: z.array(z.string().email()).optional()
+		}),
+		run: async (args) =>
+			resendOcmeCollabInvites({
+				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
+				contentDid: args.contentDid,
+				emails: args.emails
+			})
+	}),
+	defineAction({
+		name: 'studio_search_ocme_catalog',
+		description: 'Search federated OCME remix catalogs for remix-cleared stems, tracks, and clips.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			query: z.string().optional(),
+			cubiSiteUrl: z.string().optional(),
+			sites: z.array(z.string()).optional(),
+			mediaType: z.enum(['all', 'audio', 'video']).optional(),
+			limit: z.number().min(1).max(100).optional()
+		}),
+		run: async (args) =>
+			searchOcmeRemixCatalog({
+				query: args.query,
+				cubiSiteUrl: args.cubiSiteUrl || getStudioStore().getLatestProjectCubiUrl(),
+				sites: args.sites,
+				mediaType: args.mediaType,
+				limit: args.limit
+			})
+	}),
+	defineAction({
+		name: 'studio_import_ocme_asset',
+		description: 'Download a remix-cleared OCME asset, persist its attribution grant, merge 10,000-bps splits, and optionally add to timeline.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().optional(),
+			item: z.record(z.string(), z.unknown()),
+			addToTimeline: z.boolean().optional(),
+			targetBus: z.enum(['music', 'voice', 'sfx']).optional()
+		}),
+		run: async (args) =>
+			importOcmeRemixAsset({
+				projectId: args.projectId,
+				sceneId: args.sceneId,
+				item: args.item as unknown as OcmeRemixCatalogItem,
+				addToTimeline: args.addToTimeline,
+				targetBus: args.targetBus
+			})
+	}),
+	defineAction({
+		name: 'studio_ocme_upload_publish',
+		description: 'Upload a rendered master to OCME R2/RIC gateway, mint Content DID, and publish with split allocations.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			projectId: z.string().min(1),
+			filePath: z.string().min(1),
+			title: z.string().min(1),
+			description: z.string().optional(),
+			genre: z.string().optional(),
+			collectionSlug: z.string().optional(),
+			allocations: z.array(z.record(z.string(), z.unknown())).min(1)
+		}),
+		run: async (args) =>
+			uploadAndPublishToOcme({
+				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
+				projectId: args.projectId,
+				localFilePath: args.filePath,
+				title: args.title,
+				description: args.description,
+				genre: args.genre,
+				allocations: args.allocations as unknown as Parameters<typeof uploadAndPublishToOcme>[0]['allocations']
+			})
+	}),
+	defineAction({
+		name: 'studio_publish_showrunner',
+		description: 'Propose or publish an OCME release to a connected Showrunner channel.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			contentDid: z.string().min(1),
+			siteDid: z.string().min(1),
+			action: z.enum(['publish', 'unpublish']).default('publish'),
+			showrunnerLabel: z.string().optional(),
+			mode: z.enum(['propose', 'publish']).default('publish')
+		}),
+		run: async (args) => {
+			const origin = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			return args.mode === 'propose'
+				? proposeShowrunnerPublish(origin, {
+						contentDid: args.contentDid,
+						siteDid: args.siteDid,
+						showrunnerLabel: args.showrunnerLabel
+					})
+				: publishContentToOcmeShowrunnerTarget({
+						siteUrl: origin,
+						contentDid: args.contentDid,
+						siteDid: args.siteDid,
+						action: args.action
+					});
+		}
+	}),
+	defineAction({
+		name: 'studio_set_remix_license',
+		description: 'Update the ocme-license-v1 remix opt-in policy for a published Content DID.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			contentDid: z.string().min(1),
+			allowRemix: z.boolean().default(true),
+			minAudioPoolBps: z.number().min(0).max(10000).optional(),
+			minVisualPoolBps: z.number().min(0).max(10000).optional()
+		}),
+		run: async (args) =>
+			setOcmeRemixLicense(
+				args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
+				{
+					contentDid: args.contentDid,
+					remixEnabled: args.allowRemix,
+					allowDjSetDerivative: args.allowRemix,
+					allowMusicVideoSync: args.allowRemix,
+					minAudioPoolBps: args.minAudioPoolBps,
+					minVisualPoolBps: args.minVisualPoolBps
+				},
+				{ store: getStudioStore() }
+			)
+	}),
+	defineAction({
+		name: 'studio_sync_collection_release',
+		description: 'Bind a published Content DID to a Creator Cubi v2 collection and sync the cloud manifest.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			contentDid: z.string().min(1),
+			collectionSlug: z.string().min(1)
+		}),
+		run: async (args) => {
+			const origin = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			const bound = await bindReleaseToCubiCollection(origin, args.collectionSlug, args.contentDid);
+			const synced = await syncCubiManifest(origin);
+			return { bound, synced };
+		}
+	}),
+	defineAction({
+		name: 'studio_bulk_port_folder',
+		description: 'Scan or bulk-port a local folder of cleared media files to OCME Cloud.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			folderPath: z.string().min(1),
+			execute: z.boolean().default(false),
+			collectionSlug: z.string().optional(),
+			allocations: z.array(z.record(z.string(), z.unknown())).optional()
+		}),
+		run: async (args) => {
+			if (!args.execute) {
+				return scanLocalFolderForBulkPort(args.folderPath);
+			}
+			return bulkPortLocalFilesToOcme({
+				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
+				folderPath: args.folderPath,
+				collectionSlug: args.collectionSlug,
+				allocations: (args.allocations ?? []) as unknown as Parameters<typeof bulkPortLocalFilesToOcme>[0]['allocations']
+			});
+		}
+	})
+];

@@ -1,72 +1,135 @@
 // SPDX-License-Identifier: MIT
-import { json } from '@sveltejs/kit';
+import { z } from 'zod';
 import type { RequestHandler } from './$types';
+import { CLIP_MODELS } from '@open-creator-studio/media-generation';
+import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
 import { getStudioStore } from '$lib/server/studio-store';
 import { PALETTE_PRESETS } from '$lib/studio/types';
-import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 
-export const GET: RequestHandler = async () => {
-	const store = getStudioStore();
-	return json({
-		ok: true,
-		projects: store.listProjects(),
-		receipts: store.listRenderReceipts(),
-		palettes: PALETTE_PRESETS,
-		generationModels: CLIP_MODELS.slice(0, 14)
-	});
+const ProjectCategorySchema = z.enum([
+	'music-video',
+	'dj-set',
+	'short-film',
+	'action-sports',
+	'audio-release',
+	'channel-promo'
+]);
+
+const CreateProjectSchema = z.object({
+	title: z.string().trim().min(1, 'title_required').max(120),
+	category: ProjectCategorySchema.optional().default('music-video'),
+	bpm: z.coerce.number().min(40).max(260).optional().default(120),
+	genre: z.string().trim().max(80).optional().default('Electronic'),
+	cubiSiteUrl: z.string().trim().max(256).optional()
+});
+
+const SplitCollaboratorSchema = z.object({
+	id: z.string().min(1).max(80),
+	label: z.string().min(1).max(120),
+	role: z.string().max(120).optional().default('Collaborator'),
+	email: z.string().max(200).optional(),
+	did: z.string().max(200).optional(),
+	ocmeRole: z.enum(['primary', 'collaborator', 'featured']).optional(),
+	weight: z.coerce.number().finite().min(0).max(100_000),
+	registered: z.boolean().optional(),
+	creatorName: z.string().max(120).optional()
+});
+
+const ScenePatchSchema = z
+	.object({
+		title: z.string().trim().min(1).max(120).optional(),
+		category: ProjectCategorySchema.optional(),
+		genre: z.string().trim().max(80).optional(),
+		bpm: z.coerce.number().finite().min(40).max(260).optional(),
+		musicalKey: z.string().trim().max(16).optional(),
+		durationSeconds: z.coerce.number().finite().min(1).max(7200).optional(),
+		paletteId: z.string().trim().max(64).optional(),
+		paletteAnchors: z.array(z.string().regex(/^#[0-9a-fA-F]{3,8}$/)).min(1).max(8).optional(),
+		captionCue: z.string().max(240).optional(),
+		productionNotes: z.string().max(1000).optional(),
+		audioPrompt: z.string().max(2000).optional()
+	})
+	.strict();
+
+const ProjectMetaPatchSchema = z
+	.object({
+		title: z.string().trim().min(1).max(120).optional(),
+		subtitle: z.string().max(320).optional(),
+		targetLufs: z.coerce.number().finite().min(-36).max(-3).optional(),
+		cubiSiteUrl: z.string().trim().max(256).optional(),
+		splits: z.array(SplitCollaboratorSchema).max(64).optional()
+	})
+	.strict();
+
+const PatchRequestSchema = z.object({
+	projectId: z.string().trim().min(1),
+	sceneId: z.string().trim().min(1).optional(),
+	expectedRevision: z.coerce.number().int().min(1),
+	patch: z.record(z.string(), z.unknown())
+});
+
+export const GET: RequestHandler = async ({ locals, url }) => {
+	const store = locals?.store ?? getStudioStore();
+	const limit = Number(url.searchParams.get('limit') ?? 200);
+	const offset = Number(url.searchParams.get('offset') ?? 0);
+	return apiOk(
+		{
+			projects: store.listProjects({
+				limit: Number.isFinite(limit) ? limit : 200,
+				offset: Number.isFinite(offset) ? offset : 0
+			}),
+			receipts: store.listRenderReceipts(),
+			palettes: PALETTE_PRESETS,
+			generationModels: CLIP_MODELS.slice(0, 14)
+		},
+		{ requestId: locals?.requestId }
+	);
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	let body: Record<string, unknown>;
+export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
-		body = (await request.json()) as Record<string, unknown>;
-	} catch {
-		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
+		const body = await parseJsonBody(request, CreateProjectSchema);
+		const store = locals?.store ?? getStudioStore();
+		const project = store.createProject(body);
+		return apiOk({ project }, { status: 201, requestId: locals?.requestId });
+	} catch (err) {
+		return apiError(err, locals?.requestId);
 	}
-	const title = String(body.title ?? '').trim();
-	if (!title) return json({ ok: false, error: 'title_required' }, { status: 400 });
-	const category = (['music-video', 'dj-set', 'short-film', 'action-sports', 'audio-release', 'channel-promo'].includes(
-		String(body.category)
-	)
-		? String(body.category)
-		: 'music-video') as
-		| 'music-video'
-		| 'dj-set'
-		| 'short-film'
-		| 'action-sports'
-		| 'audio-release'
-		| 'channel-promo';
-	const project = getStudioStore().createProject({
-		title,
-		category,
-		bpm: Number(body.bpm ?? 120),
-		genre: typeof body.genre === 'string' ? body.genre : 'Electronic',
-		cubiSiteUrl: typeof body.cubiSiteUrl === 'string' ? body.cubiSiteUrl : undefined
-	});
-	return json({ ok: true, project }, { status: 201 });
 };
 
-export const PATCH: RequestHandler = async ({ request }) => {
-	let body: Record<string, unknown>;
+export const PATCH: RequestHandler = async ({ request, locals }) => {
 	try {
-		body = (await request.json()) as Record<string, unknown>;
-	} catch {
-		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
+		const body = await parseJsonBody(request, PatchRequestSchema);
+		const store = locals?.store ?? getStudioStore();
+		if (body.sceneId) {
+			const scenePatch = ScenePatchSchema.parse(body.patch);
+			const result = store.updateScene(body.projectId, body.sceneId, body.expectedRevision, scenePatch);
+			return result.ok
+				? apiOk({ project: result.project }, { requestId: locals?.requestId })
+				: new Response(
+						JSON.stringify({
+							ok: false,
+							code: result.error,
+							error: result.error,
+							...(result.currentRevision !== undefined ? { currentRevision: result.currentRevision } : {})
+						}),
+						{ status: result.status, headers: { 'content-type': 'application/json' } }
+					);
+		}
+		const metaPatch = ProjectMetaPatchSchema.parse(body.patch);
+		const result = store.updateProjectMeta(body.projectId, body.expectedRevision, metaPatch);
+		return result.ok
+			? apiOk({ project: result.project }, { requestId: locals?.requestId })
+			: new Response(
+					JSON.stringify({
+						ok: false,
+						code: result.error,
+						error: result.error,
+						...(result.currentRevision !== undefined ? { currentRevision: result.currentRevision } : {})
+					}),
+					{ status: result.status, headers: { 'content-type': 'application/json' } }
+				);
+	} catch (err) {
+		return apiError(err, locals?.requestId);
 	}
-	const projectId = typeof body.projectId === 'string' ? body.projectId : '';
-	const expectedRevision = Number(body.expectedRevision);
-	const patch =
-		body.patch && typeof body.patch === 'object' ? (body.patch as Record<string, unknown>) : null;
-	if (!projectId || !Number.isSafeInteger(expectedRevision) || !patch) {
-		return json({ ok: false, error: 'invalid_patch_payload' }, { status: 400 });
-	}
-
-	const store = getStudioStore();
-	if (typeof body.sceneId === 'string' && body.sceneId) {
-		const result = store.updateScene(projectId, body.sceneId, expectedRevision, patch);
-		return json(result, { status: result.ok ? 200 : result.status });
-	}
-
-	const result = store.updateProjectMeta(projectId, expectedRevision, patch);
-	return json(result, { status: result.ok ? 200 : result.status });
 };

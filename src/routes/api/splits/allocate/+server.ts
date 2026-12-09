@@ -1,34 +1,42 @@
 // SPDX-License-Identifier: MIT
-import { json } from '@sveltejs/kit';
+import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import {
 	allocateHamiltonBasisPoints,
 	SplitSheetError,
-	TOTAL_BASIS_POINTS,
-	type SplitParticipantWeight
+	TOTAL_BASIS_POINTS
 } from '@open-creator-studio/platform-ports';
+import { apiError, apiOk, AppError, parseJsonBody } from '$lib/server/http/api';
 
-export const POST: RequestHandler = async ({ request }) => {
-	let body: { participants?: SplitParticipantWeight[] };
+const AllocateSplitsSchema = z.object({
+	participants: z
+		.array(
+			z.object({
+				id: z.string().min(1).max(120),
+				label: z.string().max(160).optional(),
+				did: z.string().max(240).optional(),
+				weight: z.coerce.number().finite().min(0)
+			})
+		)
+		.min(1)
+		.max(100)
+});
+
+export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
-		body = (await request.json()) as { participants?: SplitParticipantWeight[] };
-	} catch {
-		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
-	}
-	if (!Array.isArray(body.participants)) {
-		return json({ ok: false, error: 'participants_array_required' }, { status: 400 });
-	}
-	try {
+		const body = await parseJsonBody(request, AllocateSplitsSchema);
 		const allocations = allocateHamiltonBasisPoints(body.participants);
-		return json({
-			ok: true,
-			totalBasisPoints: TOTAL_BASIS_POINTS,
-			allocations
-		});
+		return apiOk(
+			{
+				totalBasisPoints: TOTAL_BASIS_POINTS,
+				allocations
+			},
+			{ requestId: locals?.requestId }
+		);
 	} catch (err) {
 		if (err instanceof SplitSheetError) {
-			return json({ ok: false, code: err.code, error: err.message }, { status: 400 });
+			return apiError(new AppError(err.code, err.message, 400), locals?.requestId);
 		}
-		return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		return apiError(err, locals?.requestId);
 	}
 };

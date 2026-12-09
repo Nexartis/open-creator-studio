@@ -13,7 +13,7 @@ import {
 	setKeyringSecret,
 	type KeyringStoreKind
 } from '$lib/server/keyring';
-import type { AutonomyMode } from '../../../../packages/agent-os/src/types.ts';
+import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
 
 export type AgentProviderId = 'local-offline' | 'ollama' | 'openrouter' | 'anthropic' | 'openai' | 'gemini';
 
@@ -269,7 +269,16 @@ export function scrubSecrets(text: string, extraSecrets: string[] = []): string 
 export interface ScopedToolDescriptor {
 	name: string;
 	description: string;
-	category: 'navigation' | 'project' | 'timeline' | 'render' | 'self-dev' | 'connectors';
+	category:
+		| 'navigation'
+		| 'project'
+		| 'timeline'
+		| 'render'
+		| 'media'
+		| 'splits'
+		| 'publish'
+		| 'self-dev'
+		| 'connectors';
 	mutates: boolean;
 }
 

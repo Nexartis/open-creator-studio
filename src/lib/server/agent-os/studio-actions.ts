@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Unified Zod-validated Studio Action Registry for Agent OS Co-Drive & Streamable HTTP MCP.
+// Unified Zod-validated Studio Action Registry for Agent OS Co-Drive, Streamable HTTP MCP (`/api/mcp`),
+// and Stdio MCP (`mcp/server.ts`).
 // Enforces Observe Mode, Human Priority Law (`wheelHeldByOperator`), consent gates,
-// single-use argument-bound approvals (`operator_confirm`), and L1/L2/L3 SHA-256 receipts.
+// single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
 import { z } from 'zod';
 import { getStudioStore } from '$lib/server/studio-store';
@@ -25,53 +26,50 @@ import type {
 	AgentOsConsentStore,
 	AgentOsSessionHub,
 	ApprovalPrompt,
-	ApprovalRiskLevel,
-	ConsentCapability,
 	OaeiReceipt
-} from '../../../../packages/agent-os/src/index.ts';
-import type { ScopedToolDescriptor } from '$lib/server/agent-os/agent-backend';
+} from '@open-creator-studio/agent-os';
+import {
+	defineAction,
+	type ActionAuthorityTier,
+	type ActionRunContext,
+	type StudioActionDefinition,
+	type StudioActionSpec
+} from '$lib/server/actions/define-action';
+import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
 
-export type ActionAuthorityTier = 'observe' | 'codrive_safe' | 'operator_confirm';
-
-export interface StudioActionDefinition<T extends z.ZodTypeAny = z.ZodTypeAny> extends ScopedToolDescriptor {
-	schema: T;
-	jsonSchema: Record<string, unknown>;
-	authorityTier?: ActionAuthorityTier;
-	riskLevel: ApprovalRiskLevel;
-	requiredConsent?: ConsentCapability;
-	alwaysConfirm?: boolean;
-	spotlightTarget?: string;
-	run: (args: z.infer<T>, ctx: ActionRunContext) => Promise<unknown> | unknown;
-}
-
-export interface ActionRunContext {
-	hub: AgentOsSessionHub;
-	consent: AgentOsConsentStore;
-}
+export {
+	defineAction,
+	type ActionAuthorityTier,
+	type ActionRunContext,
+	type StudioActionDefinition,
+	type StudioActionSpec
+};
 
 export interface StudioActionResult {
 	ok: boolean;
 	actionName: string;
 	data?: unknown;
 	error?: string;
-	blockedBy?: 'human_wheel' | 'observe_mode' | 'approval_required' | 'approval_invalid' | 'consent_required' | 'validation_error';
+	blockedBy?:
+		| 'human_wheel'
+		| 'observe_mode'
+		| 'approval_required'
+		| 'approval_invalid'
+		| 'consent_required'
+		| 'validation_error';
 	approvalPrompt?: ApprovalPrompt;
 	receipt?: OaeiReceipt;
 }
 
-function defineAction<T extends z.ZodTypeAny>(def: StudioActionDefinition<T>): StudioActionDefinition<T> {
-	return def;
-}
-
-export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
+const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_list_projects',
 		description: 'List local Open Creator Studio projects, scenes, and revisions.',
 		category: 'project',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({}),
-		jsonSchema: { type: 'object', properties: {}, additionalProperties: false },
 		run: () => {
 			const projects = getStudioStore().listProjects();
 			return projects.map((p) => ({
@@ -89,13 +87,9 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Get full project details including scenes, splits, and timeline summary.',
 		category: 'project',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({ projectId: z.string().min(1) }),
-		jsonSchema: {
-			type: 'object',
-			properties: { projectId: { type: 'string' } },
-			required: ['projectId']
-		},
 		run: (args) => {
 			const store = getStudioStore();
 			const project = store.getProject(args.projectId);
@@ -106,19 +100,15 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_navigate_station',
-		description: 'Navigate the active studio workspace to a station (lab, editor, audio, splits, publish).',
+		description: 'Navigate the active studio workspace to a station (lab, editor, audio, splits, publish, or plugin station ID).',
 		category: 'navigation',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		spotlightTarget: 'station-nav',
 		schema: z.object({
-			station: z.enum(['lab', 'editor', 'audio', 'splits', 'publish'])
+			station: z.string().min(1).max(64)
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: { station: { type: 'string', enum: ['lab', 'editor', 'audio', 'splits', 'publish'] } },
-			required: ['station']
-		},
 		run: (args, { hub }) => {
 			hub.emitUiCommand('studio.navigateStation', { station: args.station });
 			return { station: args.station };
@@ -126,19 +116,15 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_switch_skin',
-		description: 'Switch the hot-reloadable studio skin (midnight-console, analog-tape, cobalt-broadcast).',
+		description: 'Switch the hot-reloadable studio skin (midnight-console, analog-tape, cobalt-broadcast, or custom skin ID).',
 		category: 'navigation',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		spotlightTarget: 'skin-picker',
 		schema: z.object({
-			skinId: z.enum(['midnight-console', 'analog-tape', 'cobalt-broadcast'])
+			skinId: z.string().min(1).max(64)
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: { skinId: { type: 'string', enum: ['midnight-console', 'analog-tape', 'cobalt-broadcast'] } },
-			required: ['skinId']
-		},
 		run: (args, { hub }) => {
 			hub.emitUiCommand('studio.setSkin', { skinId: args.skinId });
 			return { skinId: args.skinId };
@@ -149,6 +135,7 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Update a scene title, BPM, musical key, caption cue, or production notes with revision fencing.',
 		category: 'project',
 		mutates: true,
+		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
 		spotlightTarget: 'scene-inspector',
@@ -161,19 +148,10 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				bpm: z.number().min(40).max(240).optional(),
 				musicalKey: z.string().max(24).optional(),
 				captionCue: z.string().max(320).optional(),
-				productionNotes: z.string().max(1200).optional()
+				productionNotes: z.string().max(1200).optional(),
+				paletteId: z.string().max(64).optional()
 			})
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				projectId: { type: 'string' },
-				sceneId: { type: 'string' },
-				expectedRevision: { type: 'integer' },
-				patch: { type: 'object' }
-			},
-			required: ['projectId', 'sceneId', 'expectedRevision', 'patch']
-		},
 		run: (args) => {
 			const res = getStudioStore().updateScene(
 				args.projectId,
@@ -190,9 +168,9 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Inspect detected external MCP desktop/CLI clients (Claude, Codex, Gemini, Cursor, Antigravity, Windsurf, VS Code).',
 		category: 'connectors',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({}),
-		jsonSchema: { type: 'object', properties: {} },
 		run: () => listExternalConnectors()
 	}),
 	defineAction({
@@ -200,6 +178,7 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Register Open Creator Studio MCP into an external agent client config with atomic .bak backup.',
 		category: 'connectors',
 		mutates: true,
+		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
 		requiredConsent: 'external_mcp_register',
@@ -215,25 +194,6 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				'vscode'
 			])
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				connectorId: {
-					type: 'string',
-					enum: [
-						'claude-desktop',
-						'claude-code',
-						'gemini-cli',
-						'codex-cli',
-						'cursor',
-						'antigravity',
-						'windsurf',
-						'vscode'
-					]
-				}
-			},
-			required: ['connectorId']
-		},
 		run: (args) => installExternalConnector(args.connectorId as ExternalConnectorId)
 	}),
 	defineAction({
@@ -241,9 +201,9 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Inspect self-extensibility git branch, isolated worktrees, dirty files, and last verification receipt.',
 		category: 'self-dev',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({ repoRoot: z.string().optional() }),
-		jsonSchema: { type: 'object', properties: { repoRoot: { type: 'string' } } },
 		run: (args) => studioDevStatus(args.repoRoot)
 	}),
 	defineAction({
@@ -251,6 +211,7 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Search source code inside the repository or an isolated self-dev worktree.',
 		category: 'self-dev',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({
 			query: z.string().min(1).max(200),
@@ -258,16 +219,6 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			maxResults: z.number().int().min(1).max(200).optional(),
 			worktreePath: z.string().optional()
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				query: { type: 'string' },
-				pathPrefix: { type: 'string' },
-				maxResults: { type: 'integer' },
-				worktreePath: { type: 'string' }
-			},
-			required: ['query']
-		},
 		run: (args) => studioDevSearchCode(args)
 	}),
 	defineAction({
@@ -275,6 +226,7 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Read a path-contained file slice from the repo or isolated self-dev worktree.',
 		category: 'self-dev',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({
 			filePath: z.string().min(1),
@@ -282,16 +234,6 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			endLine: z.number().int().min(1).optional(),
 			worktreePath: z.string().optional()
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				filePath: { type: 'string' },
-				startLine: { type: 'integer' },
-				endLine: { type: 'integer' },
-				worktreePath: { type: 'string' }
-			},
-			required: ['filePath']
-		},
 		run: (args) => studioDevReadFile(args)
 	}),
 	defineAction({
@@ -299,9 +241,9 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Show git status and unified diff for a repo or isolated self-dev worktree.',
 		category: 'self-dev',
 		mutates: false,
+		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({ worktreePath: z.string().optional() }),
-		jsonSchema: { type: 'object', properties: { worktreePath: { type: 'string' } } },
 		run: (args) => studioDevDiff(args)
 	}),
 	defineAction({
@@ -309,17 +251,13 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Create or attach an isolated git worktree on a non-protected feature branch.',
 		category: 'self-dev',
 		mutates: true,
+		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			branchName: z.string().min(2).max(64),
 			baseRef: z.string().optional()
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: { branchName: { type: 'string' }, baseRef: { type: 'string' } },
-			required: ['branchName']
-		},
 		run: (args) => studioDevCheckoutWorkspace(args)
 	}),
 	defineAction({
@@ -327,6 +265,7 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Apply 2-stage atomically pre-validated edits with MIT SPDX and path containment gates in an isolated worktree.',
 		category: 'self-dev',
 		mutates: true,
+		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
 		requiredConsent: 'safe_local_writes',
@@ -347,14 +286,6 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				)
 				.min(1)
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				worktreePath: { type: 'string' },
-				operations: { type: 'array' }
-			},
-			required: ['worktreePath', 'operations']
-		},
 		run: (args) => studioDevApplyPatch(args)
 	}),
 	defineAction({
@@ -366,11 +297,6 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({ worktreePath: z.string().min(1) }),
-		jsonSchema: {
-			type: 'object',
-			properties: { worktreePath: { type: 'string' } },
-			required: ['worktreePath']
-		},
 		run: (args) => studioDevVerify(args)
 	}),
 	defineAction({
@@ -378,6 +304,7 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		description: 'Commit verified edits inside an isolated non-protected self-dev worktree.',
 		category: 'self-dev',
 		mutates: true,
+		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
 		requiredConsent: 'safe_local_writes',
@@ -386,29 +313,57 @@ export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			message: z.string().min(4).max(200),
 			expectedTreeSha256: z.string().length(64).optional()
 		}),
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				worktreePath: { type: 'string' },
-				message: { type: 'string' },
-				expectedTreeSha256: { type: 'string' }
-			},
-			required: ['worktreePath', 'message']
-		},
 		run: (args) => studioDevCommit(args)
 	})
 ];
 
+const dynamicPluginActions: StudioActionDefinition[] = [];
+
+export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
+	...CORE_STUDIO_ACTIONS,
+	...CREATIVE_STUDIO_ACTIONS
+];
+
+export function listAllStudioActions(): readonly StudioActionDefinition[] {
+	return [...STUDIO_ACTIONS, ...dynamicPluginActions];
+}
+
+export function registerStudioAction<T extends z.ZodTypeAny>(spec: StudioActionSpec<T>): void {
+	const idx = dynamicPluginActions.findIndex((a) => a.name === spec.name);
+	const built = defineAction(spec);
+	if (idx >= 0) dynamicPluginActions[idx] = built;
+	else dynamicPluginActions.push(built);
+}
+
+export function unregisterStudioAction(name: string): void {
+	const idx = dynamicPluginActions.findIndex((a) => a.name === name);
+	if (idx >= 0) dynamicPluginActions.splice(idx, 1);
+}
+
 export function getStudioAction(name: string): StudioActionDefinition | undefined {
-	return STUDIO_ACTIONS.find((a) => a.name === name);
+	return listAllStudioActions().find((a) => a.name === name);
 }
 
 export function listMcpToolDefinitions() {
-	return STUDIO_ACTIONS.map((a) => ({
+	return listAllStudioActions().map((a) => ({
 		name: a.name,
 		description: a.description,
 		inputSchema: a.jsonSchema
 	}));
+}
+
+function persistReceiptBestEffort(receipt: OaeiReceipt): void {
+	try {
+		getStudioStore().saveAgentReceipt({
+			id: receipt.id,
+			actionName: receipt.actionName,
+			status: receipt.ok ? 'ok' : 'failed',
+			payload: receipt,
+			createdAt: receipt.timestamp
+		});
+	} catch {
+		// Never break action execution if SQLite receipt mirror is unavailable in mocked unit tests
+	}
 }
 
 export async function executeStudioAction(
@@ -451,6 +406,7 @@ export async function executeStudioAction(
 			output: { blockedBy: 'human_wheel' },
 			durationMs: performance.now() - t0
 		});
+		persistReceiptBestEffort(receipt);
 		return {
 			ok: false,
 			actionName,
@@ -471,6 +427,7 @@ export async function executeStudioAction(
 			output: { blockedBy: 'observe_mode' },
 			durationMs: performance.now() - t0
 		});
+		persistReceiptBestEffort(receipt);
 		return {
 			ok: false,
 			actionName,
@@ -490,6 +447,7 @@ export async function executeStudioAction(
 			output: { blockedBy: 'consent_required', capability: def.requiredConsent },
 			durationMs: performance.now() - t0
 		});
+		persistReceiptBestEffort(receipt);
 		return {
 			ok: false,
 			actionName,
@@ -500,7 +458,9 @@ export async function executeStudioAction(
 	}
 
 	// 5. Single-use argument-bound approval gate (`operator_confirm`)
-	const needsApproval = def.mutates && (mode === 'codrive' || def.alwaysConfirm);
+	const needsApproval =
+		def.mutates &&
+		(mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
 	if (needsApproval) {
 		if (!options?.approvalPromptId) {
 			const prompt = hub.requestApproval({
@@ -545,8 +505,9 @@ export async function executeStudioAction(
 			input: validatedArgs,
 			output: data,
 			durationMs,
-			details: { actionName, riskLevel: def.riskLevel }
+			details: { actionName, riskLevel: def.riskLevel, authorityTier: def.authorityTier }
 		});
+		persistReceiptBestEffort(receipt);
 		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok: true, receiptId: receipt.id });
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
@@ -562,6 +523,7 @@ export async function executeStudioAction(
 			output: { error: message },
 			durationMs
 		});
+		persistReceiptBestEffort(receipt);
 		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok: false, error: message, receiptId: receipt.id });
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });

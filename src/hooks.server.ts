@@ -1,15 +1,97 @@
 // SPDX-License-Identifier: MIT
-// SvelteKit server hook enforcing strict loopback Host/Origin/CSRF protection across all local routes.
+// Composed SvelteKit server middleware pipeline:
+// 1) Request correlation ID & scoped dependency injection (`event.locals`)
+// 2) Strict loopback Host / Origin / DNS-rebinding / CSRF guard
+// 3) Hardened security response headers & Server-Timing
+// 4) Structured JSONL access logging + global `handleError` boundary
 
-import type { Handle } from '@sveltejs/kit/hooks';
+import { randomUUID } from 'node:crypto';
+import { sequence, type Handle, type HandleServerError } from '@sveltejs/kit/hooks';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { createLogger, redactLogText, studioLog } from '$lib/server/logger';
+import { getStudioStore } from '$lib/server/studio-store';
 
-export const handle: Handle = async ({ event, resolve }) => {
+const requestContextHandle: Handle = async ({ event, resolve }) => {
+	const incomingId = event.request.headers.get('x-request-id')?.trim();
+	const requestId =
+		incomingId && /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId)
+			? incomingId
+			: `req_${randomUUID().slice(0, 12)}`;
+	event.locals.requestId = requestId;
+	event.locals.startedAt = performance.now();
+	event.locals.store = getStudioStore();
+	event.locals.log = createLogger({
+		service: 'open-creator-studio',
+		requestId,
+		method: event.request.method,
+		path: event.url.pathname
+	});
+	return resolve(event);
+};
+
+const loopbackGuardHandle: Handle = async ({ event, resolve }) => {
 	const pathname = event.url.pathname;
-	const isMcp = pathname === '/api/mcp' || pathname.startsWith('/api/mcp/');
-	const blocked = guardLoopbackRequest(event.request, { pathname, isMcp });
+	const blocked = guardLoopbackRequest(event.request, {
+		pathname,
+		isMcp: pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')
+	});
 	if (blocked) {
+		event.locals.log.warn('loopback_request_blocked', { status: blocked.status });
 		return blocked;
 	}
 	return resolve(event);
+};
+
+const securityHeadersHandle: Handle = async ({ event, resolve }) => {
+	const response = await resolve(event);
+	const elapsedMs = Math.max(0, performance.now() - event.locals.startedAt).toFixed(1);
+	const headers = new Headers(response.headers);
+	headers.set('x-request-id', event.locals.requestId);
+	headers.set('x-content-type-options', 'nosniff');
+	headers.set('x-frame-options', 'DENY');
+	headers.set('referrer-policy', 'no-referrer');
+	headers.set('cross-origin-resource-policy', 'same-origin');
+	headers.set('server-timing', `app;dur=${elapsedMs}`);
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers
+	});
+};
+
+const accessLogHandle: Handle = async ({ event, resolve }) => {
+	const response = await resolve(event);
+	if (event.url.pathname.startsWith('/api/')) {
+		const durationMs = Number((performance.now() - event.locals.startedAt).toFixed(1));
+		if (response.status >= 500) {
+			event.locals.log.error('http_api_response', { status: response.status, durationMs });
+		} else if (response.status >= 400) {
+			event.locals.log.warn('http_api_response', { status: response.status, durationMs });
+		} else {
+			event.locals.log.debug('http_api_response', { status: response.status, durationMs });
+		}
+	}
+	return response;
+};
+
+export const handle: Handle = sequence(
+	requestContextHandle,
+	loopbackGuardHandle,
+	securityHeadersHandle,
+	accessLogHandle
+);
+
+export const handleError: HandleServerError = ({ error, event }) => {
+	const requestId = event.locals?.requestId ?? `err_${randomUUID().slice(0, 8)}`;
+	const safeMessage = redactLogText(error instanceof Error ? error.message : String(error));
+	studioLog.error('unhandled_server_error', {
+		requestId,
+		path: event.url.pathname,
+		error: safeMessage
+	});
+	return {
+		message: 'Internal studio server error.',
+		code: 'internal_server_error',
+		requestId
+	};
 };

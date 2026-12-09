@@ -1,30 +1,27 @@
 // SPDX-License-Identifier: MIT
-import { json } from '@sveltejs/kit';
+import { z } from 'zod';
 import type { RequestHandler } from './$types';
-import { renderSceneProof } from '$lib/server/visual-engines';
+import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
 import { getStudioStore } from '$lib/server/studio-store';
+import { renderSceneProof } from '$lib/server/visual-engines';
 
-export const GET: RequestHandler = async () => {
-	return json({ ok: true, receipts: getStudioStore().listRenderReceipts() });
+const RenderProofSchema = z.object({
+	projectId: z.string().trim().min(1).default('proj-creator-launch'),
+	sceneId: z.string().trim().min(1).default('sc-01-music-video'),
+	durationSeconds: z.coerce.number().finite().min(1).max(60).default(5)
+});
+
+export const GET: RequestHandler = async ({ locals }) => {
+	const store = locals?.store ?? getStudioStore();
+	return apiOk({ receipts: store.listRenderReceipts() }, { requestId: locals?.requestId });
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	let body: Record<string, unknown>;
+export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
-		body = (await request.json()) as Record<string, unknown>;
-	} catch {
-		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
-	}
-	const projectId = String(body.projectId ?? 'proj-creator-launch');
-	const sceneId = String(body.sceneId ?? 'sc-01-music-video');
-	const durationSeconds = Number(body.durationSeconds ?? 5);
-	try {
-		const receipt = await renderSceneProof({ projectId, sceneId, durationSeconds });
-		return json({ ok: true, receipt });
-	} catch (error) {
-		return json(
-			{ ok: false, error: error instanceof Error ? error.message : String(error) },
-			{ status: 500 }
-		);
+		const body = await parseJsonBody(request, RenderProofSchema);
+		const receipt = await renderSceneProof(body);
+		return apiOk({ receipt }, { requestId: locals?.requestId });
+	} catch (err) {
+		return apiError(err, locals?.requestId);
 	}
 };

@@ -7,7 +7,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
-import type { AutonomyMode } from '../../../../packages/agent-os/src/types.ts';
+import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
+import { STUDIO_ACTIONS } from '$lib/server/agent-os/studio-actions';
+import { STUDIO_VERSION } from '$lib/server/version';
 
 export type OsHarnessId = 'agy' | 'claude' | 'codex' | 'opencode' | 'pi';
 
@@ -87,27 +89,9 @@ const READONLY_ACP_TOOLS = new Set([
 	'grep_search'
 ]);
 
-const READONLY_STUDIO_ACP_TOOLS = new Set([
-	'studio_health',
-	'studio_toolbox_status',
-	'studio_list_projects',
-	'studio_get_project',
-	'studio_list_connectors',
-	'studio_list_models',
-	'studio_aethr_status',
-	'studio_aethr_quote',
-	'studio_cubi_probe',
-	'studio_cloud_snapshot',
-	'studio_search_creators',
-	'studio_search_ocme_catalog',
-	'studio_allocate_splits',
-	'studio_dev_status',
-	'studio_dev_search_code',
-	'studio_dev_read_file',
-	'studio_dev_diff',
-	'studio_navigate_station',
-	'studio_switch_skin'
-]);
+const READONLY_STUDIO_ACP_TOOLS = new Set<string>(
+	STUDIO_ACTIONS.filter((a) => !a.mutates).map((a) => a.name)
+);
 
 const ACP_PATH_ARG_KEYS = [
 	'path',
@@ -343,7 +327,7 @@ export async function runScopedAgyAcpTurn(options: {
 			method: 'initialize',
 			params: {
 				protocolVersion: 1,
-				clientInfo: { name: 'open-creator-studio', version: '0.1.0' }
+				clientInfo: { name: 'open-creator-studio', version: STUDIO_VERSION }
 			}
 		});
 		sendJsonRpc({

@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { assertSafePathSegment } from '@open-creator-studio/desktop-shell';
+import { assertSafeOutboundUrl } from './net-guard';
 import { getStudioStore, resolveMediaRoot } from './studio-store';
 import { streamSha256File } from './process-guard';
 import type { LocalAssetKind, LocalAssetRecord } from '../studio/types';
@@ -290,28 +292,44 @@ export async function checkAndIngestAethrJob(options: {
 	const project = store.getProject(options.projectId);
 	if (!project) return { ok: false, status, error: `project_not_found:${options.projectId}` };
 
-	const dl = await fetch(output.url, { signal: AbortSignal.timeout(60_000) });
+	const safeJobId = assertSafePathSegment(options.jobId.slice(0, 64), 'jobId');
+	const parsedOutputUrl = await assertSafeOutboundUrl(output.url, { resolveDns: true });
+	const dl = await fetch(parsedOutputUrl.toString(), {
+		redirect: 'error',
+		signal: AbortSignal.timeout(60_000)
+	});
 	if (!dl.ok) return { ok: false, status, error: `aethr_download_http_${dl.status}` };
+	const contentLen = Number(dl.headers.get('content-length') ?? '0');
+	const MAX_AETHR_BYTES = 150 * 1024 * 1024;
+	if (Number.isFinite(contentLen) && contentLen > MAX_AETHR_BYTES) {
+		return { ok: false, status, error: 'aethr_download_exceeds_limit' };
+	}
 	const bytes = Buffer.from(await dl.arrayBuffer());
+	if (bytes.byteLength > MAX_AETHR_BYTES) {
+		return { ok: false, status, error: 'aethr_download_exceeds_limit' };
+	}
 
-	const rawExt = extname(new URL(output.url).pathname).toLowerCase();
+	const rawExt = extname(parsedOutputUrl.pathname).toLowerCase();
 	const kindRaw = String(job.kind ?? output.type ?? '').toLowerCase();
+	const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov']);
+	const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+	const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.flac', '.ogg']);
 	let kind: LocalAssetKind = 'audio';
-	let ext = rawExt || '.mp3';
-	if (kindRaw.includes('video') || ['.mp4', '.webm', '.mov'].includes(rawExt)) {
+	let ext = '.mp3';
+	if (kindRaw.includes('video') || ALLOWED_VIDEO_EXTS.has(rawExt)) {
 		kind = 'video';
-		ext = rawExt || '.mp4';
-	} else if (kindRaw.includes('image') || ['.png', '.jpg', '.jpeg', '.webp'].includes(rawExt)) {
+		ext = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : '.mp4';
+	} else if (kindRaw.includes('image') || ALLOWED_IMAGE_EXTS.has(rawExt)) {
 		kind = 'image';
-		ext = rawExt || '.png';
+		ext = ALLOWED_IMAGE_EXTS.has(rawExt) ? rawExt : '.png';
 	} else {
 		kind = 'audio';
-		ext = rawExt || '.mp3';
+		ext = ALLOWED_AUDIO_EXTS.has(rawExt) ? rawExt : '.mp3';
 	}
 
 	const outDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'aethr');
 	mkdirSync(outDir, { recursive: true });
-	const outPath = join(outDir, `aethr-${options.jobId.slice(0, 12)}-${Date.now()}${ext}`);
+	const outPath = join(outDir, `aethr-${safeJobId.slice(0, 12)}-${randomUUID().slice(0, 8)}${ext}`);
 	writeFileSync(outPath, bytes);
 
 	let durationSeconds = 0;

@@ -2,7 +2,21 @@
 // Configurable local/external Media Root registry with symlink-escape refusal.
 
 import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { delimiter, isAbsolute, relative, resolve } from 'node:path';
+
+const SAFE_PATH_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+export function assertSafePathSegment(value: string, label = 'identifier'): string {
+	const trimmed = typeof value === 'string' ? value.trim() : '';
+	if (!trimmed || !SAFE_PATH_SEGMENT_RE.test(trimmed) || trimmed.includes('..')) {
+		throw new MediaRootError(
+			'media_root_path_invalid',
+			`Invalid ${label}: must match ${SAFE_PATH_SEGMENT_RE.source} without path traversal.`,
+			400
+		);
+	}
+	return trimmed;
+}
 
 export interface MediaRootEntry {
 	id: string;
@@ -26,13 +40,17 @@ export function resolveMediaRoots(
 	env: Record<string, string | undefined>,
 	fallbackRoot: string
 ): MediaRootEntry[] {
-	const raw = env.NEXARTIS_MEDIA_ROOTS?.trim();
-	const paths = raw
+	const raw = env.OPEN_CREATOR_MEDIA_ROOTS?.trim() || env.NEXARTIS_MEDIA_ROOTS?.trim();
+	const rawPaths = raw
 		? raw
-				.split(':')
+				.split(delimiter)
 				.map((s) => s.trim())
 				.filter(Boolean)
-		: [fallbackRoot];
+		: [];
+	const paths = rawPaths.length > 0 ? rawPaths : [fallbackRoot];
+	if (fallbackRoot && !paths.some((p) => resolve(p) === resolve(fallbackRoot))) {
+		paths.push(fallbackRoot);
+	}
 
 	return paths.map((entryPath, idx) => {
 		const abs = resolve(entryPath);

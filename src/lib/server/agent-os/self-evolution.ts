@@ -440,7 +440,7 @@ export function studioDevApplyPatch(options: {
 	worktreePath: string;
 	operations: PatchOperation[];
 }): { ok: true; branch: string; filesChanged: string[]; treeSha256: string } {
-	const worktreePath = assertAllowedSelfDevRoot(options.worktreePath, { allowPrimaryRepo: true });
+	const worktreePath = assertAllowedSelfDevRoot(options.worktreePath, { allowPrimaryRepo: false });
 	const branch = getCurrentBranch(worktreePath);
 	if (isProtectedBranch(branch)) {
 		throw new Error(`protected_branch_refused:${branch}`);
@@ -588,7 +588,7 @@ export function studioDevCommit(options: {
 	message: string;
 	expectedTreeSha256?: string;
 }): { ok: true; branch: string; commitSha: string; treeSha256: string } {
-	const worktreePath = assertAllowedSelfDevRoot(options.worktreePath, { allowPrimaryRepo: true });
+	const worktreePath = assertAllowedSelfDevRoot(options.worktreePath, { allowPrimaryRepo: false });
 	const branch = getCurrentBranch(worktreePath);
 	if (isProtectedBranch(branch)) {
 		throw new Error(`protected_branch_refused:${branch}`);

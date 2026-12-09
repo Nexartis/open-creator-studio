@@ -227,16 +227,27 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		await expect(modal).toHaveCount(0);
 	});
 
-	test('Federated OCME Remix Search & Bulk Port Drawer: renders Station 1 & Station 5 search UI, queries live creatorcubi.link, and scans folder with 10,000-bps split presets', async ({
+	test('Federated OCME Remix Search & Bulk Port Drawer: renders Station 1 & Station 5 search UI, queries federated catalog, and scans folder with 10,000-bps split presets', async ({
 		page,
 		request
 	}) => {
-		// 1. Verify live federated OCME remix catalog API against https://creatorcubi.link
+		const targetCatalogSite =
+			process.env.E2E_LIVE === '1'
+				? 'https://creatorcubi.link'
+				: await (async () => {
+						const projRes = await request.get('/api/projects');
+						const projJson = (await projRes.json()) as {
+							projects?: Array<{ cubiSiteUrl?: string }>;
+						};
+						return projJson.projects?.[0]?.cubiSiteUrl || 'https://creatorcubi.link';
+					})();
+
+		// 1. Verify federated OCME remix catalog API against deterministic mock (or live creatorcubi.link when E2E_LIVE=1)
 		const liveSearchRes = await request.post('/api/publish/cubi', {
 			data: {
 				action: 'search_remix_catalog',
 				query: '',
-				cubiSiteUrl: 'https://creatorcubi.link',
+				cubiSiteUrl: targetCatalogSite,
 				mediaType: 'all',
 				limit: 10
 			}
@@ -252,7 +263,7 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		expect(liveSearchJson.ok).toBe(true);
 		expect(liveSearchJson.schema).toBe('ocme-remix-catalog-v1');
 		expect(liveSearchJson.succeededSites.length).toBeGreaterThanOrEqual(1);
-		expect(liveSearchJson.succeededSites).toContain('https://creatorcubi.link');
+		expect(liveSearchJson.succeededSites).toContain(targetCatalogSite);
 
 		await page.goto('/');
 

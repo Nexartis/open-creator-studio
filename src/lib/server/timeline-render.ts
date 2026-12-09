@@ -12,6 +12,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import {
 	appendBoundedTail,
@@ -219,23 +220,12 @@ export function assertSafeMediaPath(rawPath: string, mediaRoot = resolveMediaRoo
 	if (!rawPath?.trim()) {
 		throw new Error(`media_path_not_allowed:${rawPath}`);
 	}
-	const allowedBase = resolve(mediaRoot);
-	const candidate = resolve(rawPath);
-	if (!existsSync(allowedBase) || !existsSync(candidate)) {
-		throw new Error(`media_path_not_allowed:${rawPath}`);
-	}
-	let allowedReal: string;
-	let realTarget: string;
 	try {
-		allowedReal = realpathSync(allowedBase);
-		realTarget = realpathSync(candidate);
+		const roots = resolveMediaRoots(process.env, mediaRoot);
+		return assertPathWithinMediaRoots(rawPath, roots).realPath;
 	} catch {
 		throw new Error(`media_path_not_allowed:${rawPath}`);
 	}
-	if (realTarget !== allowedReal && !realTarget.startsWith(allowedReal + sep)) {
-		throw new Error(`media_path_not_allowed:${rawPath}`);
-	}
-	return realTarget;
 }
 
 function findFontFile(): string | null {
@@ -388,10 +378,14 @@ export async function renderProjectTimeline(
 	}
 
 	const t0 = performance.now();
-	const width = timeline.width || 1280;
-	const height = timeline.height || 720;
-	const fps = timeline.fps || 30;
-	const bpm = timeline.bpm || 120;
+	const rawW = Number(timeline.width);
+	const rawH = Number(timeline.height);
+	const rawFps = Number(timeline.fps);
+	const rawBpm = Number(timeline.bpm);
+	const width = Number.isFinite(rawW) ? Math.max(320, Math.min(3840, Math.round(rawW / 2) * 2)) : 1280;
+	const height = Number.isFinite(rawH) ? Math.max(240, Math.min(2160, Math.round(rawH / 2) * 2)) : 720;
+	const fps = Number.isFinite(rawFps) ? Math.max(12, Math.min(120, Math.round(rawFps))) : 30;
+	const bpm = Number.isFinite(rawBpm) ? Math.max(40, Math.min(260, Math.round(rawBpm))) : 120;
 	const preset = resolveMasteringPreset(options?.masteringPreset, timeline.targetLufs);
 
 	const plannedSegSpecs: SegmentJoinSpec[] = timeline.videoClips.map((c, idx) => ({

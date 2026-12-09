@@ -31,6 +31,21 @@ const linuxShellSrc = join(REPO, 'scripts', 'studio-linux-shell.mjs');
 if (existsSync(linuxShellSrc)) {
 	cpSync(linuxShellSrc, join(OUT, 'studio-linux-shell.mjs'));
 }
+const shadersSrc = join(REPO, 'src', 'lib', 'server', 'shaders');
+if (existsSync(shadersSrc)) {
+	const shadersOut = join(OUT, 'shaders');
+	mkdirSync(shadersOut, { recursive: true });
+	for (const file of ['lunar-v5.glsl', 'boiler-cyber-v3.glsl', 'noir-warmth-35mm.glsl', 'vhs-16mm-skate.glsl', 'gold-cel.glsl', 'monochrome-spot.glsl']) {
+		const srcFile = join(shadersSrc, file);
+		if (existsSync(srcFile)) cpSync(srcFile, join(shadersOut, file));
+	}
+}
+const scriptsOut = join(OUT, 'scripts');
+mkdirSync(scriptsOut, { recursive: true });
+for (const scriptName of ['kokoro-tts.py', 'audio-pro-master.py']) {
+	const srcScript = join(REPO, 'scripts', scriptName);
+	if (existsSync(srcScript)) cpSync(srcScript, join(scriptsOut, scriptName));
+}
 for (const dir of ['static/fonts', 'static/assets', 'static/brand']) {
 	const src = join(REPO, dir);
 	if (existsSync(src)) cpSync(src, join(OUT, dir), { recursive: true });
@@ -100,13 +115,16 @@ if (VERIFY) {
 	const scratch = join(tmpdir(), `open-creator-verify-${process.pid}`);
 	mkdirSync(scratch, { recursive: true });
 	const origin = `http://127.0.0.1:${port}`;
-	const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
+	const stagedNode = join(OUT, process.platform === 'win32' ? 'node.exe' : 'node');
+	const verifyNode = existsSync(stagedNode) ? stagedNode : process.execPath;
+	const child = spawn(verifyNode, [join(OUT, 'build', 'index.js')], {
 		cwd: scratch,
 		env: {
 			...process.env,
 			PORT: String(port),
 			HOST: '127.0.0.1',
 			ORIGIN: origin,
+			OPEN_CREATOR_RUNTIME_ROOT: OUT,
 			OPEN_CREATOR_DATA_DIR: scratch,
 			OPEN_CREATOR_MEDIA_ROOT: join(scratch, 'media')
 		},
@@ -118,16 +136,23 @@ if (VERIFY) {
 			try {
 				const h = await fetch(`${origin}/api/health`);
 				const p = await fetch(`${origin}/api/projects`);
-				if (h.ok && p.ok) {
+				const s = await fetch(`${origin}/api/shaders`);
+				if (h.ok && p.ok && s.ok) {
 					const health = await h.json();
 					const projects = await p.json();
+					const shaders = await s.json();
+					const availableShaders = (shaders.shaders ?? []).filter((sh) => sh.available).length;
+					if (availableShaders < 6) {
+						throw new Error(`packaged_shaders_missing: expected 6, got ${availableShaders}`);
+					}
 					console.log(
-						`verified: ${origin} healthy (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length})`
+						`verified: ${origin} healthy (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length}, shaders=${availableShaders}/6)`
 					);
 					ok = true;
 					break;
 				}
-			} catch {
+			} catch (err) {
+				if (err instanceof Error && err.message.startsWith('packaged_shaders_missing')) throw err;
 				// wait
 			}
 			await setTimeout(250);

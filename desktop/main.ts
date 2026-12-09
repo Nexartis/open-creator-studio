@@ -3,6 +3,7 @@
 // Uses Deno.serve loopback gateway + Deno.BrowserWindow.navigate so `deno desktop --backend webview`
 // always attaches cleanly with zero "Server not ready" / Connection refused states.
 import { dirname, join } from 'node:path';
+import { probeHttpOrigin } from './src/attach.ts';
 
 export const WINDOW_CONFIG = {
 	title: 'Open Creator Studio',
@@ -14,6 +15,59 @@ export const DESKTOP_GATEWAY_PORT = 5186;
 export const BUNDLED_RUNTIME_PORT = 5195;
 export const DEV_RUNTIME_PORT = 5185;
 
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
+const LOOPBACK_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const MAX_GATEWAY_BODY_BYTES = 32 * 1024 * 1024;
+
+function isValidPort(raw: string | undefined): boolean {
+	if (raw === undefined) return true;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+export function validateGatewayRequest(req: Request): { ok: true; host: string } | { ok: false; status: 403; error: string } {
+	const rawHost = req.headers.has('host')
+		? (req.headers.get('host') ?? '').trim()
+		: (() => {
+				try {
+					return new URL(req.url).host.trim();
+				} catch {
+					return '';
+				}
+			})();
+	const hostMatch = LOOPBACK_HOST_RE.exec(rawHost);
+	if (!hostMatch || !isValidPort(hostMatch[2])) {
+		return { ok: false, status: 403, error: 'non_loopback_host_refused' };
+	}
+
+	const method = (req.method || 'GET').toUpperCase();
+	const isMutating = MUTATING_METHODS.has(method);
+	const secFetchSite = req.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? '';
+	if (isMutating && secFetchSite === 'cross-site') {
+		return { ok: false, status: 403, error: 'cross_site_mutation_refused' };
+	}
+
+	const origin = req.headers.get('origin');
+	if (origin !== null) {
+		const trimmed = origin.trim();
+		const originMatch = LOOPBACK_ORIGIN_RE.exec(trimmed);
+		if (!originMatch || !isValidPort(originMatch[2])) {
+			return { ok: false, status: 403, error: 'non_loopback_origin_refused' };
+		}
+		try {
+			const originHost = new URL(trimmed).host.toLowerCase();
+			if (originHost !== rawHost.toLowerCase()) {
+				return { ok: false, status: 403, error: 'cross_origin_host_mismatch' };
+			}
+		} catch {
+			return { ok: false, status: 403, error: 'invalid_origin_refused' };
+		}
+	}
+
+	return { ok: true, host: rawHost };
+}
+
 function exists(path: string): boolean {
 	try {
 		Deno.statSync(path);
@@ -23,25 +77,16 @@ function exists(path: string): boolean {
 	}
 }
 
-async function probe(origin: string, timeoutMs = 800): Promise<boolean> {
-	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-	try {
-		const res = await fetch(`${origin}/api/health`, { signal: ctrl.signal });
-		return res.ok;
-	} catch {
-		return false;
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
 export function resolveDataDir(): string {
 	const explicit = Deno.env.get('OPEN_CREATOR_DATA_DIR')?.trim();
 	if (explicit) return explicit;
-	const home = Deno.env.get('HOME') ?? Deno.cwd();
+	const home = Deno.env.get('HOME') ?? Deno.env.get('USERPROFILE') ?? Deno.cwd();
 	if (Deno.build.os === 'darwin') {
 		return join(home, 'Library', 'Application Support', 'Open Creator Studio');
+	}
+	if (Deno.build.os === 'windows') {
+		const appData = Deno.env.get('LOCALAPPDATA')?.trim() || Deno.env.get('APPDATA')?.trim() || join(home, 'AppData', 'Local');
+		return join(appData, 'Open Creator Studio', 'data');
 	}
 	const xdg = Deno.env.get('XDG_DATA_HOME')?.trim();
 	return join(
@@ -56,6 +101,7 @@ function findBundledRuntime(): { runtimeRoot: string; nodePath: string; entryPat
 	const execDir = dirname(execPath);
 	const parentDir = dirname(execDir);
 	const explicit = Deno.env.get('OPEN_CREATOR_RUNTIME_ROOT')?.trim();
+	const nodeBin = Deno.build.os === 'windows' ? 'node.exe' : 'node';
 	const candidates = [
 		...(explicit ? [explicit] : []),
 		join(parentDir, 'Resources', 'StudioRuntime'),
@@ -63,7 +109,7 @@ function findBundledRuntime(): { runtimeRoot: string; nodePath: string; entryPat
 		join(parentDir, 'StudioRuntime')
 	];
 	for (const runtimeRoot of candidates) {
-		const nodePath = join(runtimeRoot, 'node');
+		const nodePath = join(runtimeRoot, nodeBin);
 		const entryPath = join(runtimeRoot, 'build', 'index.js');
 		if (exists(nodePath) && exists(entryPath)) {
 			return { runtimeRoot, nodePath, entryPath };
@@ -74,13 +120,13 @@ function findBundledRuntime(): { runtimeRoot: string; nodePath: string; entryPat
 
 async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 	const devOrigin = `http://127.0.0.1:${DEV_RUNTIME_PORT}`;
-	if (await probe(devOrigin, 400)) {
+	if (await probeHttpOrigin(devOrigin, 400)) {
 		console.log(`[open-creator-desktop] attached to dev runtime at ${devOrigin}`);
 		return { origin: devOrigin, stop: () => {} };
 	}
 
 	const bundledOrigin = `http://127.0.0.1:${BUNDLED_RUNTIME_PORT}`;
-	if (await probe(bundledOrigin, 400)) {
+	if (await probeHttpOrigin(bundledOrigin, 400)) {
 		console.log(`[open-creator-desktop] attached to running bundled runtime at ${bundledOrigin}`);
 		return { origin: bundledOrigin, stop: () => {} };
 	}
@@ -92,7 +138,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 
 	const dataDir = resolveDataDir();
 	Deno.mkdirSync(dataDir, { recursive: true });
-	const home = Deno.env.get('HOME') ?? dataDir;
+	const home = Deno.env.get('HOME') ?? Deno.env.get('USERPROFILE') ?? dataDir;
 
 	const envFilePath = join(
 		Deno.env.get('XDG_CONFIG_HOME')?.trim() || join(home, '.config'),
@@ -120,7 +166,30 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		// env file optional
 	}
 
-	const cubiUrl = Deno.env.get('OPEN_CREATOR_STUDIO_CUBI_URL')?.trim() || fileEnv.OPEN_CREATOR_STUDIO_CUBI_URL;
+	const passthroughEnvKeys = [
+		'DBUS_SESSION_BUS_ADDRESS',
+		'XDG_DATA_HOME',
+		'XDG_CONFIG_HOME',
+		'XDG_CACHE_HOME',
+		'XDG_RUNTIME_DIR',
+		'DISPLAY',
+		'WAYLAND_DISPLAY',
+		'OPEN_CREATOR_TOOLBOX_DIR',
+		'OPEN_CREATOR_MODELS_ROOT',
+		'OPEN_CREATOR_MEDIA_ROOTS',
+		'NEXARTIS_MEDIA_ROOTS',
+		'OPEN_CREATOR_FFMPEG_PATH',
+		'OPEN_CREATOR_VAAPI_DEVICE',
+		'OPEN_CREATOR_LOG_LEVEL',
+		'OLLAMA_HOST',
+		'COMFYUI_URL',
+		'USERPROFILE',
+		'APPDATA',
+		'LOCALAPPDATA',
+		'SystemRoot',
+		'PATHEXT'
+	];
+
 	const childEnv: Record<string, string> = {
 		HOME: home,
 		PATH: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
@@ -129,9 +198,15 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		ORIGIN: bundledOrigin,
 		BODY_SIZE_LIMIT: '32M',
 		OPEN_CREATOR_DATA_DIR: dataDir,
+		OPEN_CREATOR_RUNTIME_ROOT: plan.runtimeRoot,
 		OPEN_CREATOR_MEDIA_ROOT:
 			Deno.env.get('OPEN_CREATOR_MEDIA_ROOT') ?? join(home, 'Media', 'open-creator-studio')
 	};
+	for (const key of passthroughEnvKeys) {
+		const val = Deno.env.get(key) ?? fileEnv[key];
+		if (val) childEnv[key] = val;
+	}
+	const cubiUrl = Deno.env.get('OPEN_CREATOR_STUDIO_CUBI_URL')?.trim() || fileEnv.OPEN_CREATOR_STUDIO_CUBI_URL;
 	if (cubiUrl) {
 		childEnv.OPEN_CREATOR_STUDIO_CUBI_URL = cubiUrl;
 	}
@@ -146,7 +221,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 
 	const started = Date.now();
 	while (Date.now() - started < 30_000) {
-		if (await probe(bundledOrigin, 800)) {
+		if (await probeHttpOrigin(bundledOrigin, 800)) {
 			console.log(`[open-creator-desktop] bundled runtime ready at ${bundledOrigin}`);
 			return {
 				origin: bundledOrigin,
@@ -171,6 +246,11 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 
 export function createGatewayHandler(targetOrigin: string): (req: Request) => Promise<Response> {
 	return async (req: Request): Promise<Response> => {
+		const guard = validateGatewayRequest(req);
+		if (!guard.ok) {
+			return Response.json({ ok: false, error: guard.error }, { status: guard.status });
+		}
+
 		const url = new URL(req.url);
 		if (url.pathname === '/health') {
 			return Response.json({
@@ -182,20 +262,27 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 			});
 		}
 
+		const contentLength = Number(req.headers.get('content-length') ?? '0');
+		if (Number.isFinite(contentLength) && contentLength > MAX_GATEWAY_BODY_BYTES) {
+			return Response.json({ ok: false, error: 'payload_too_large' }, { status: 413 });
+		}
+
 		const upstreamUrl = new URL(`${url.pathname}${url.search}`, targetOrigin);
 		const headers = new Headers(req.headers);
+		// Safe to rewrite Host/Origin ONLY AFTER validateGatewayRequest verified loopback Host + matching Origin.
 		headers.set('host', new URL(targetOrigin).host);
-		headers.set('origin', targetOrigin);
+		if (req.headers.has('origin')) {
+			headers.set('origin', targetOrigin);
+		}
 		headers.delete('accept-encoding');
 
 		const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-		const body = hasBody ? await req.arrayBuffer() : undefined;
 
 		try {
 			const res = await fetch(upstreamUrl, {
 				method: req.method,
 				headers,
-				body,
+				body: hasBody ? req.body : undefined,
 				redirect: 'manual'
 			});
 			const outHeaders = new Headers(res.headers);

@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, describe, expect, it } from 'vitest';
+import { assertSafePathSegment } from '@open-creator-studio/desktop-shell';
+import { validateLoopbackRequest } from '$lib/server/loopback-guard';
+import {
+	assertSafeLocalServiceUrl,
+	assertSafeOutboundUrl,
+	escapeXml,
+	sanitizeHexColor
+} from '$lib/server/net-guard';
+import { callCubiMcpTool, refreshSentinelToken } from '$lib/server/creator-cubi-client';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
@@ -289,6 +298,83 @@ describe('Phase 3.1 security, CodeQL, split-sheet & config hardening', () => {
 
 			setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://custom.cubicube.com');
 			expect(resolveDefaultCubiSiteUrl()).toBe('https://custom.cubicube.com');
+		});
+	});
+
+	describe('Phase 1 P0 Hardening: Path Segments, SSRF/XML Guards, Token Origin Binding & MCP Origin Host Match', () => {
+		it('rejects path traversal and slashes in assertSafePathSegment', () => {
+			expect(assertSafePathSegment('sc-01-opener', 'sceneId')).toBe('sc-01-opener');
+			expect(() => assertSafePathSegment('../../etc/passwd', 'sceneId')).toThrow();
+			expect(() => assertSafePathSegment('foo/bar', 'sceneId')).toThrow();
+			expect(() => assertSafePathSegment('', 'sceneId')).toThrow();
+		});
+
+		it('blocks private/metadata/credentialed URLs in assertSafeOutboundUrl and remote hosts in assertSafeLocalServiceUrl', async () => {
+			await expect(assertSafeOutboundUrl('https://169.254.169.254/latest/meta-data')).rejects.toThrow(
+				/private_host/
+			);
+			await expect(assertSafeOutboundUrl('https://user:pass@example.com/a.mp3')).rejects.toThrow(
+				/credentials/
+			);
+			await expect(assertSafeOutboundUrl('http://127.0.0.1:9999/secret')).rejects.toThrow(
+				/loopback/
+			);
+			const okUrl = await assertSafeOutboundUrl('https://cdn.example.com/track.wav');
+			expect(okUrl.hostname).toBe('cdn.example.com');
+
+			expect(assertSafeLocalServiceUrl('http://127.0.0.1:11434', 'ollama').origin).toBe(
+				'http://127.0.0.1:11434'
+			);
+			expect(() => assertSafeLocalServiceUrl('https://169.254.169.254', 'ollama')).toThrow(
+				/non_loopback/
+			);
+		});
+
+		it('escapes XML/SVG text and sanitizes palette hex colors', () => {
+			expect(escapeXml('<script>"&\'</script>')).toBe('&lt;script&gt;&quot;&amp;&apos;&lt;/script&gt;');
+			expect(sanitizeHexColor('#468be8', '#000000')).toBe('#468be8');
+			expect(sanitizeHexColor('red"/><script>', '#000000')).toBe('#000000');
+		});
+
+		it('refuses to send stored Sentinel Bearer/refresh tokens to untrusted origins', async () => {
+			setTempEnv('CUBI_BEARER_TOKEN', 'secret-bearer-token-1234567890');
+			setTempEnv('CUBI_REFRESH_TOKEN', 'secret-refresh-token-1234567890');
+			const refreshRes = await refreshSentinelToken('https://attacker.example', {
+				fetchImpl: async () => {
+					throw new Error('must_not_fetch_untrusted_origin');
+				}
+			});
+			expect(refreshRes.ok).toBe(false);
+			expect(refreshRes.error).toBe('untrusted_cubi_token_origin');
+
+			const mcpRes = await callCubiMcpTool('https://attacker.example', 'studio_health', {}, {
+				fetchImpl: async () => {
+					throw new Error('must_not_fetch_untrusted_origin');
+				}
+			});
+			expect(mcpRes.ok).toBe(false);
+			expect(mcpRes.status).toBe(403);
+			expect(mcpRes.error).toBe('untrusted_cubi_token_origin');
+		});
+
+		it('requires Origin host to match Host header on /api/mcp when Origin is present', () => {
+			const crossPort = validateLoopbackRequest(
+				new Request('http://127.0.0.1:5195/api/mcp', {
+					method: 'POST',
+					headers: { host: '127.0.0.1:5195', origin: 'http://127.0.0.1:3000' }
+				}),
+				{ pathname: '/api/mcp', isMcp: true }
+			);
+			expect(crossPort.ok).toBe(false);
+
+			const noOriginCli = validateLoopbackRequest(
+				new Request('http://127.0.0.1:5195/api/mcp', {
+					method: 'POST',
+					headers: { host: '127.0.0.1:5195' }
+				}),
+				{ pathname: '/api/mcp', isMcp: true }
+			);
+			expect(noOriginCli.ok).toBe(true);
 		});
 	});
 });

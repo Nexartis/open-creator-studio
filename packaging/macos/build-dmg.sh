@@ -58,7 +58,7 @@ echo "== 2. Building macOS desktop binary (Deno Desktop WebView) =="
 rm -rf "${DIST_DIR}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
-if command -v deno >/dev/null 2>&1; then
+if command -v deno >/dev/null 2>&1 && deno desktop --help >/dev/null 2>&1; then
   (
     cd "${REPO_ROOT}/desktop"
     deno desktop --backend webview --no-check \
@@ -89,6 +89,7 @@ RUNTIME="${APP_DIR}/Resources/StudioRuntime"
 export HOST="127.0.0.1"
 export PORT="${PORT:-5195}"
 export ORIGIN="http://127.0.0.1:${PORT}"
+export OPEN_CREATOR_RUNTIME_ROOT="${RUNTIME}"
 "${RUNTIME}/node" "${RUNTIME}/build/index.js" &
 SERVER_PID=$!
 trap 'kill "${SERVER_PID}" 2>/dev/null || true' EXIT
@@ -158,8 +159,16 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 PLIST
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" && "${SKIP_CODESIGN:-0}" != "1" ]]; then
-  echo "== 5. Signing macOS app bundle =="
-  codesign --force --deep --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}"
+  echo "== 5. Signing macOS app bundle (inside-out with Hardened Runtime entitlements) =="
+  ENTITLEMENTS="${REPO_ROOT}/packaging/macos/entitlements.plist"
+  # Sign nested native addons (.node, .dylib) first, then bundled Node binary, then main bundle.
+  find "${APP_BUNDLE}/Contents/Resources/StudioRuntime" -type f \( -name '*.node' -o -name '*.dylib' \) -print0 | \
+    while IFS= read -r -d '' bin; do
+      codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${bin}"
+    done
+  codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}/Contents/Resources/StudioRuntime/node"
+  codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}/Contents/MacOS/Open-Creator-Studio"
+  codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}"
   codesign --verify --deep --strict "${APP_BUNDLE}"
 else
   echo "== 5. Skipping Apple codesign (set APPLE_SIGNING_IDENTITY for signed release) =="

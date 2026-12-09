@@ -43,7 +43,16 @@ try {
 		try {
 			process.kill(-child.pid, 'SIGTERM');
 		} catch {
-			spawnSync('pkill', ['-f', 'open-creator-studio']);
+			if (existsSync(STATE_FILE)) {
+				try {
+					const st = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+					if (typeof st.pid === 'number' && st.pid > 1) {
+						process.kill(st.pid, 'SIGTERM');
+					}
+				} catch {
+					// already exited
+				}
+			}
 		}
 	}
 }

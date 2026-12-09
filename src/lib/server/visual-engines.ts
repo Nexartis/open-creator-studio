@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
+import { buildMemoryCappedSpawn, streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import type { CreatorProject, RenderReceipt, StudioScene } from '$lib/studio/types';
 
@@ -180,27 +182,34 @@ function buildBeatVisualizerSvg(options: {
 	const coreR = 72 + beatPulse * 12;
 	const haloR = 165 + beatPulse * 34;
 
+	const safeBg0 = sanitizeHexColor(bg0, '#09090b');
+	const safeBg1 = sanitizeHexColor(bg1, '#141418');
+	const safeAccent = sanitizeHexColor(accent, '#468be8');
+	const safeGlow = sanitizeHexColor(glow, '#9ec5ff');
+	const safeGenre = escapeXml(String(scene.genre ?? 'STUDIO').toUpperCase().slice(0, 64));
+	const safeBpm = Math.max(40, Math.min(260, Math.round(Number(scene.bpm) || 120)));
+
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <defs>
     <radialGradient id="studioBg" cx="50%" cy="48%" r="68%">
-      <stop offset="0%" stop-color="${bg1}" stop-opacity="0.82" />
-      <stop offset="58%" stop-color="${bg0}" stop-opacity="0.96" />
+      <stop offset="0%" stop-color="${safeBg1}" stop-opacity="0.82" />
+      <stop offset="58%" stop-color="${safeBg0}" stop-opacity="0.96" />
       <stop offset="100%" stop-color="#050507" stop-opacity="1" />
     </radialGradient>
     <radialGradient id="pulseHalo" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="${glow}" stop-opacity="${(0.35 + beatPulse * 0.25).toFixed(2)}" />
-      <stop offset="55%" stop-color="${accent}" stop-opacity="${(0.22 + beatPulse * 0.22).toFixed(2)}" />
-      <stop offset="100%" stop-color="${bg0}" stop-opacity="0" />
+      <stop offset="0%" stop-color="${safeGlow}" stop-opacity="${(0.35 + beatPulse * 0.25).toFixed(2)}" />
+      <stop offset="55%" stop-color="${safeAccent}" stop-opacity="${(0.22 + beatPulse * 0.22).toFixed(2)}" />
+      <stop offset="100%" stop-color="${safeBg0}" stop-opacity="0" />
     </radialGradient>
   </defs>
   <rect width="${width}" height="${height}" fill="url(#studioBg)" />
   <g>${particles.join('')}</g>
   <circle cx="${cx}" cy="${cy - 28}" r="${haloR.toFixed(1)}" fill="url(#pulseHalo)" />
-  <circle cx="${cx}" cy="${cy - 28}" r="${coreR.toFixed(1)}" fill="#09090B" stroke="${accent}" stroke-opacity="${(0.55 + beatPulse * 0.4).toFixed(2)}" stroke-width="2" />
-  <circle cx="${cx}" cy="${cy - 28}" r="${(coreR * 1.45).toFixed(1)}" fill="none" stroke="${glow}" stroke-opacity="0.22" stroke-dasharray="5 10" stroke-width="1.2" />
+  <circle cx="${cx}" cy="${cy - 28}" r="${coreR.toFixed(1)}" fill="#09090B" stroke="${safeAccent}" stroke-opacity="${(0.55 + beatPulse * 0.4).toFixed(2)}" stroke-width="2" />
+  <circle cx="${cx}" cy="${cy - 28}" r="${(coreR * 1.45).toFixed(1)}" fill="none" stroke="${safeGlow}" stroke-opacity="0.22" stroke-dasharray="5 10" stroke-width="1.2" />
   <g>${bars.join('')}</g>
   <text x="${width - 72}" y="76" text-anchor="end" fill="#F4F4F5" fill-opacity="0.76" font-family="Inter, sans-serif" font-size="18" letter-spacing="2.4">OPEN CREATOR STUDIO · BT.709</text>
-  <text x="${width - 72}" y="104" text-anchor="end" fill="${accent}" fill-opacity="0.82" font-family="Inter, sans-serif" font-size="15" letter-spacing="2">${scene.genre.toUpperCase()} · ${scene.bpm} BPM · T+${timeSec.toFixed(2)}S</text>
+  <text x="${width - 72}" y="104" text-anchor="end" fill="${safeAccent}" fill-opacity="0.82" font-family="Inter, sans-serif" font-size="15" letter-spacing="2">${safeGenre} · ${safeBpm} BPM · T+${timeSec.toFixed(2)}S</text>
 </svg>`;
 }
 
@@ -313,11 +322,23 @@ export async function renderSceneProof(options: {
 	];
 
 	await new Promise<void>((resolvePromise, rejectPromise) => {
-		const child = spawn(ffmpegPath, ffArgs, { stdio: ['pipe', 'ignore', 'pipe'] });
+		const spec = buildMemoryCappedSpawn(ffmpegPath, ffArgs, { memoryMaxMb: 4096 });
+		const child = spawn(spec.cmd, spec.args, { stdio: ['pipe', 'ignore', 'pipe'] });
 		let stderr = '';
-		child.stderr.on('data', (c) => (stderr += c));
-		child.on('error', rejectPromise);
+		const timeout = setTimeout(() => {
+			child.kill('SIGTERM');
+			setTimeout(() => child.kill('SIGKILL'), 5_000).unref();
+			rejectPromise(new Error('ffmpeg_proof_timeout'));
+		}, 120_000);
+		child.stderr.on('data', (c) => {
+			if (stderr.length < 16_384) stderr += c.toString();
+		});
+		child.on('error', (err) => {
+			clearTimeout(timeout);
+			rejectPromise(err);
+		});
 		child.on('close', (code) => {
+			clearTimeout(timeout);
 			if (code !== 0) rejectPromise(new Error(`ffmpeg_failed(${code}): ${stderr.slice(-500)}`));
 			else resolvePromise();
 		});
@@ -338,6 +359,7 @@ export async function renderSceneProof(options: {
 				}
 				child.stdin.end();
 			} catch (err) {
+				clearTimeout(timeout);
 				child.kill('SIGTERM');
 				rejectPromise(err);
 			}
@@ -364,7 +386,7 @@ export async function renderSceneProof(options: {
 			'+faststart',
 			outM4a
 		],
-		{ encoding: 'utf8' }
+		{ encoding: 'utf8', timeout: 60_000 }
 	);
 	const audioProxyPath = audioProxy.status === 0 && existsSync(outM4a) ? outM4a : null;
 
@@ -385,7 +407,7 @@ export async function renderSceneProof(options: {
 			'json',
 			outMp4
 		],
-		{ encoding: 'utf8' }
+		{ encoding: 'utf8', timeout: 15_000 }
 	);
 	let colorMeta = 'bt709';
 	if (probe.status === 0) {
@@ -398,7 +420,7 @@ export async function renderSceneProof(options: {
 		}
 	}
 
-	const sha256 = createHash('sha256').update(readFileSync(outMp4)).digest('hex');
+	const sha256 = await streamSha256File(outMp4);
 	const receipt: RenderReceipt = {
 		id: randomUUID(),
 		projectId: project.id,

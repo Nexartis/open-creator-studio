@@ -4,12 +4,20 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
+import {
+	assertPathWithinMediaRoots,
+	assertSafePathSegment,
+	MediaRootError,
+	resolveMediaRoots,
+	type MediaRootEntry
+} from '@open-creator-studio/desktop-shell';
 import type { UsbExportPlanRecord } from '$lib/studio/types';
-import { getStudioStore } from '$lib/server/studio-store';
+import { streamSha256File } from '$lib/server/process-guard';
+import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 
 const exec = promisify(execFile);
 
@@ -40,13 +48,7 @@ export interface UsbTrackInput {
 }
 
 async function sha256File(filePath: string): Promise<string> {
-	return new Promise((resolveHash, rejectHash) => {
-		const hash = createHash('sha256');
-		const s = createReadStream(filePath);
-		s.on('data', (chunk) => hash.update(chunk));
-		s.on('end', () => resolveHash(hash.digest('hex')));
-		s.on('error', rejectHash);
-	});
+	return streamSha256File(filePath);
 }
 
 async function hashOptionalPdb(mountPath: string): Promise<string | null> {
@@ -112,6 +114,43 @@ export async function discoverRemovableVolumes(): Promise<RemovableVolumeInfo[]>
 		}
 	}
 
+	if (process.platform === 'win32') {
+		try {
+			const { stdout } = await exec(
+				'powershell.exe',
+				[
+					'-NoProfile',
+					'-NonInteractive',
+					'-Command',
+					'Get-Volume | Where-Object { $_.DriveType -eq "Removable" -and $_.DriveLetter } | Select-Object DriveLetter,FileSystemLabel,FileSystem,UniqueId | ConvertTo-Json -Compress'
+				],
+				{ timeout: 5000 }
+			);
+			const trimmed = stdout.trim();
+			if (!trimmed) return [];
+			const raw = JSON.parse(trimmed) as Record<string, unknown> | Array<Record<string, unknown>>;
+			const list = Array.isArray(raw) ? raw : [raw];
+			const out: RemovableVolumeInfo[] = [];
+			for (const entry of list) {
+				const letter = String(entry.DriveLetter ?? '').trim();
+				if (!/^[A-Za-z]$/.test(letter)) continue;
+				const mp = `${letter}:\\`;
+				if (!existsSync(mp)) continue;
+				out.push({
+					id: String(entry.UniqueId || `WIN-${letter}`),
+					name: String(entry.FileSystemLabel || `Removable (${letter}:)`),
+					mountPath: mp,
+					filesystem: String(entry.FileSystem || 'unknown'),
+					deviceNode: mp,
+					readOnly: false
+				});
+			}
+			return out;
+		} catch {
+			return [];
+		}
+	}
+
 	return [];
 }
 
@@ -128,9 +167,22 @@ export async function planUsbExport(
 	options: {
 		listVolumes?: () => Promise<RemovableVolumeInfo[]>;
 		store?: ReturnType<typeof getStudioStore>;
+		mediaRoots?: ReadonlyArray<MediaRootEntry>;
 	} = {}
 ): Promise<UsbExportPlanRecord> {
+	const safeProjectId = (() => {
+		try {
+			return assertSafePathSegment(input.projectId, 'projectId');
+		} catch (err) {
+			throw new UsbExportError(
+				'usb_invalid_project_id',
+				err instanceof Error ? err.message : 'Invalid projectId for USB export.',
+				400
+			);
+		}
+	})();
 	const store = options.store ?? getStudioStore();
+	const mediaRoots = options.mediaRoots ?? resolveMediaRoots(process.env, resolveMediaRoot());
 	const volumes = await (options.listVolumes ?? discoverRemovableVolumes)();
 	const volume = volumes.find((v) => v.id === input.volumeId);
 	if (!volume) {
@@ -145,15 +197,24 @@ export async function planUsbExport(
 
 	const boundTracks: UsbExportPlanRecord['tracks'] = [];
 	for (const track of input.tracks) {
-		const info = await stat(track.sourcePath).catch(() => null);
+		let confinedPath: string;
+		try {
+			confinedPath = assertPathWithinMediaRoots(track.sourcePath, mediaRoots).realPath;
+		} catch (err) {
+			if (err instanceof MediaRootError) {
+				throw new UsbExportError(err.code, err.message, err.httpStatus);
+			}
+			throw new UsbExportError('usb_source_refused', 'Track source path is outside allowed media roots.', 403);
+		}
+		const info = await stat(confinedPath).catch(() => null);
 		if (!info || !info.isFile() || info.size <= 0) {
-			throw new UsbExportError('usb_source_missing', `Track source missing or empty: ${track.sourcePath}`, 404);
+			throw new UsbExportError('usb_source_missing', `Track source missing or empty: ${confinedPath}`, 404);
 		}
 		boundTracks.push({
 			id: track.id,
 			title: track.title,
-			sourcePath: track.sourcePath,
-			sha256: await sha256File(track.sourcePath),
+			sourcePath: confinedPath,
+			sha256: await sha256File(confinedPath),
 			byteLength: info.size
 		});
 	}
@@ -161,7 +222,7 @@ export async function planUsbExport(
 	const expectedPdbSha256 = await hashOptionalPdb(volume.mountPath);
 	const now = new Date().toISOString();
 	const body = {
-		projectId: input.projectId,
+		projectId: safeProjectId,
 		volumeId: volume.id,
 		volumeName: volume.name,
 		mountPath: volume.mountPath,
@@ -239,7 +300,17 @@ export async function applyUsbExportPlan(
 		}
 	}
 
-	const targetDir = join(byUuid.mountPath, 'Contents', 'Open-Creator-Studio', plan.projectId);
+	let safeProjectId: string;
+	try {
+		safeProjectId = assertSafePathSegment(plan.projectId, 'projectId');
+	} catch (err) {
+		throw new UsbExportError(
+			'usb_invalid_project_id',
+			err instanceof Error ? err.message : 'Invalid projectId in stored USB plan.',
+			400
+		);
+	}
+	const targetDir = join(byUuid.mountPath, 'Contents', 'Open-Creator-Studio', safeProjectId);
 	const receiptDir = join(byUuid.mountPath, 'PIONEER', 'rekordbox');
 	await mkdir(targetDir, { recursive: true });
 	await mkdir(receiptDir, { recursive: true });

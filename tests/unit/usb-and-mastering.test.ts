@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { createIsolatedStudioStore } from '$lib/server/studio-store';
 import { resolveMasteringProfile } from '$lib/server/audio-mastering-service';
 import {
@@ -58,15 +59,47 @@ describe('PR 1: Project modes, mastering profiles & Pioneer/Rekordbox USB safety
 				readOnly: false
 			};
 
+			const mediaRoots = resolveMediaRoots({}, dir);
 			const plan = await planUsbExport(
 				{
 					projectId: 'proj-dj-1',
 					volumeId: 'UUID-1111',
 					tracks: [{ id: 't1', title: 'Track 1', sourcePath: srcTrack }]
 				},
-				{ listVolumes: async () => [vol], store }
+				{ listVolumes: async () => [vol], store, mediaRoots }
 			);
 			expect(plan.status).toBe('planned');
+
+			// Path outside configured media roots must be refused with 403
+			const outsideDir = mkdtempSync(join(tmpdir(), 'ocs-pr1-outside-'));
+			try {
+				const outsideFile = join(outsideDir, 'secret.wav');
+				writeFileSync(outsideFile, 'not-allowed');
+				await expect(
+					planUsbExport(
+						{
+							projectId: 'proj-dj-1',
+							volumeId: 'UUID-1111',
+							tracks: [{ id: 't2', title: 'Secret', sourcePath: outsideFile }]
+						},
+						{ listVolumes: async () => [vol], store, mediaRoots }
+					)
+				).rejects.toMatchObject({ code: 'media_root_escape_refused', httpStatus: 403 });
+			} finally {
+				rmSync(outsideDir, { recursive: true, force: true });
+			}
+
+			// Path traversal in projectId must be refused with 400
+			await expect(
+				planUsbExport(
+					{
+						projectId: '../../outside',
+						volumeId: 'UUID-1111',
+						tracks: [{ id: 't1', title: 'Track 1', sourcePath: srcTrack }]
+					},
+					{ listVolumes: async () => [vol], store, mediaRoots }
+				)
+			).rejects.toMatchObject({ code: 'usb_invalid_project_id', httpStatus: 400 });
 
 			// Wrong device UUID must fail closed with 409
 			await expect(

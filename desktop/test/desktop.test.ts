@@ -35,3 +35,30 @@ Deno.test('probeHttpOrigin rejects non-loopback origins', async () => {
 	const ok = await probeHttpOrigin('https://example.com');
 	assert(ok === false, 'remote origin must be rejected');
 });
+
+Deno.test('gateway handler blocks DNS-rebinding Host, cross-origin Origin, and cross-site mutations', async () => {
+	const handler = createGatewayHandler('http://127.0.0.1:59999');
+
+	const rebindRes = await handler(
+		new Request('http://127.0.0.1:5186/api/projects', {
+			headers: { host: 'attacker.example:5186' }
+		})
+	);
+	assert(rebindRes.status === 403, `expected 403 for non-loopback Host, got ${rebindRes.status}`);
+
+	const crossOriginRes = await handler(
+		new Request('http://127.0.0.1:5186/api/projects', {
+			method: 'POST',
+			headers: { host: '127.0.0.1:5186', origin: 'http://127.0.0.1:3000' }
+		})
+	);
+	assert(crossOriginRes.status === 403, `expected 403 for cross-port Origin, got ${crossOriginRes.status}`);
+
+	const crossSiteRes = await handler(
+		new Request('http://127.0.0.1:5186/api/projects', {
+			method: 'POST',
+			headers: { host: '127.0.0.1:5186', 'sec-fetch-site': 'cross-site' }
+		})
+	);
+	assert(crossSiteRes.status === 403, `expected 403 for cross-site POST, got ${crossSiteRes.status}`);
+});

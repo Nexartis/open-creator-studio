@@ -93,6 +93,15 @@ export function validateLoopbackRequest(
 			if (!isLoopbackOriginHeader(originHeader)) {
 				return { ok: false, status: 403, error: 'non_loopback_origin_refused' };
 			}
+			let originHost = '';
+			try {
+				originHost = new URL(originHeader.trim()).host;
+			} catch {
+				return { ok: false, status: 403, error: 'invalid_origin_refused' };
+			}
+			if (normalizeHostForCompare(originHost) !== normalizeHostForCompare(host)) {
+				return { ok: false, status: 403, error: 'cross_origin_host_mismatch' };
+			}
 		}
 		return { ok: true, host };
 	}

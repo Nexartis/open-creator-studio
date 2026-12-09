@@ -2,10 +2,23 @@
 // Registry of built-in Vulkan / libplacebo GLSL shaders shipped with Open Creator Studio.
 
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SHADERS_DIR = dirname(fileURLToPath(import.meta.url));
+function resolveShadersDir(): string {
+	const runtimeRoot = process.env.OPEN_CREATOR_RUNTIME_ROOT?.trim();
+	const moduleDir = dirname(fileURLToPath(import.meta.url));
+	const candidates = [
+		...(runtimeRoot ? [join(runtimeRoot, 'shaders')] : []),
+		moduleDir,
+		resolve(moduleDir, '..', '..', '..', 'src', 'lib', 'server', 'shaders'),
+		resolve(process.cwd(), 'src', 'lib', 'server', 'shaders')
+	];
+	for (const dir of candidates) {
+		if (existsSync(join(dir, 'lunar-v5.glsl'))) return dir;
+	}
+	return moduleDir;
+}
 
 export interface ShaderPresetInfo {
 	id:
@@ -62,13 +75,14 @@ export const SHADER_PRESETS: readonly ShaderPresetInfo[] = Object.freeze([
 export function resolveShaderPresetPath(presetId: string): string | null {
 	const entry = SHADER_PRESETS.find((p) => p.id === presetId);
 	if (!entry) return null;
-	const fullPath = join(SHADERS_DIR, entry.fileName);
+	const fullPath = join(resolveShadersDir(), entry.fileName);
 	return existsSync(fullPath) ? fullPath : null;
 }
 
 export function listAvailableShaders(): Array<ShaderPresetInfo & { path: string; available: boolean }> {
+	const dir = resolveShadersDir();
 	return SHADER_PRESETS.map((preset) => {
-		const fullPath = join(SHADERS_DIR, preset.fileName);
+		const fullPath = join(dir, preset.fileName);
 		return {
 			...preset,
 			path: fullPath,

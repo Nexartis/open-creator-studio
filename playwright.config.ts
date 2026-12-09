@@ -22,10 +22,10 @@ export default defineConfig({
 		? {}
 		: {
 				webServer: {
-					command: `HOST=127.0.0.1 PORT=${port} ORIGIN=${baseURL} node desktop/package/runtime/build/index.js`,
+					command: `HOST=127.0.0.1 PORT=${port} ORIGIN=${baseURL} node scripts/e2e-webserver.mjs`,
 					url: `${baseURL}/api/health`,
-					reuseExistingServer: true,
-					timeout: 20_000
+					reuseExistingServer: !process.env.CI,
+					timeout: 25_000
 				}
 			}),
 	use: {

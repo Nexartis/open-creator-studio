@@ -19,7 +19,12 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
+import {
+	assertPathWithinMediaRoots,
+	assertSafePathSegment,
+	resolveMediaRoots
+} from '@open-creator-studio/desktop-shell';
+import { assertSafeLocalServiceUrl, escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import {
 	appendBoundedTail,
@@ -80,8 +85,36 @@ function hasFile(path: string, minBytes = 1024): boolean {
 }
 
 function whichBin(name: string): string | null {
-	const res = spawnSync('which', [name], { encoding: 'utf8', timeout: 1200 });
-	return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
+	const locator = process.platform === 'win32' ? 'where.exe' : 'which';
+	const res = spawnSync(locator, [name], { encoding: 'utf8', timeout: 1200 });
+	if (res.status !== 0 || !res.stdout.trim()) return null;
+	const firstLine = res.stdout
+		.split(/\r?\n/u)
+		.map((s) => s.trim())
+		.find(Boolean);
+	return firstLine ?? null;
+}
+
+function resolveVulkanBinary(toolboxRoot: string, name: 'rife-ncnn-vulkan' | 'realesrgan-ncnn-vulkan'): string | null {
+	const exe = process.platform === 'win32' ? `${name}.exe` : name;
+	return (
+		[
+			join(toolboxRoot, 'ncnn-vulkan', exe),
+			join(toolboxRoot, name, exe),
+			whichBin(name)
+		].find((p): p is string => Boolean(p && existsSync(p))) ?? null
+	);
+}
+
+function resolveBundledScript(scriptName: string): string | null {
+	const runtimeRoot = process.env.OPEN_CREATOR_RUNTIME_ROOT?.trim();
+	const scriptDir = dirname(fileURLToPath(import.meta.url));
+	const candidates = [
+		...(runtimeRoot ? [join(runtimeRoot, 'scripts', scriptName)] : []),
+		resolve(scriptDir, '..', '..', '..', 'scripts', scriptName),
+		resolve(process.cwd(), 'scripts', scriptName)
+	];
+	return candidates.find((p) => existsSync(p)) ?? null;
 }
 
 function runCommand(
@@ -105,6 +138,13 @@ function runCommand(
 					if (!settled) {
 						settled = true;
 						child.kill('SIGTERM');
+						setTimeout(() => {
+							try {
+								child.kill('SIGKILL');
+							} catch {
+								// already exited
+							}
+						}, 5_000).unref();
 						rejectPromise(new Error(`command_timeout:${cmd}`));
 					}
 				}, options.timeoutMs)
@@ -150,10 +190,16 @@ function probeDurationSeconds(filePath: string): number {
 }
 
 async function probeLoopbackJson(url: string, timeoutMs = 400): Promise<Record<string, unknown> | null> {
+	let parsed: URL;
+	try {
+		parsed = assertSafeLocalServiceUrl(url, 'toolbox_probe');
+	} catch {
+		return null;
+	}
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
-		const res = await fetch(url, { signal: ctrl.signal });
+		const res = await fetch(parsed.toString(), { redirect: 'error', signal: ctrl.signal });
 		if (!res.ok) return null;
 		return (await res.json()) as Record<string, unknown>;
 	} catch {
@@ -198,15 +244,8 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 	const kokoroBinOk = existsSync(kokoroPython);
 	const kokoroModelsOk = hasFile(kokoroModel, 10_000_000);
 
-	const rifeBin =
-		[join(toolboxRoot, 'ncnn-vulkan', 'rife-ncnn-vulkan'), whichBin('rife-ncnn-vulkan')].find(
-			(p): p is string => Boolean(p && existsSync(p))
-		) ?? null;
-	const esrganBin =
-		[
-			join(toolboxRoot, 'ncnn-vulkan', 'realesrgan-ncnn-vulkan'),
-			whichBin('realesrgan-ncnn-vulkan')
-		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
+	const rifeBin = resolveVulkanBinary(toolboxRoot, 'rife-ncnn-vulkan');
+	const esrganBin = resolveVulkanBinary(toolboxRoot, 'realesrgan-ncnn-vulkan');
 
 	const ollamaUrl = process.env.OLLAMA_HOST?.trim() || 'http://127.0.0.1:11434';
 	const comfyUrl = process.env.COMFYUI_URL?.trim() || 'http://127.0.0.1:8188';
@@ -430,8 +469,15 @@ export async function generateOpenImage(options: {
 		);
 	} else {
 		// Deterministic studio keyframe artwork (1280x720 PNG) matching scene palette
-		const pal = scene?.paletteAnchors ?? ['#09090B', '#1C1917', '#468BE8', '#22C55E'];
-		const safeTitle = options.prompt.replace(/[<>&"']/g, '').slice(0, 42) || scene?.title || 'Open Creator Studio';
+		const rawPal = scene?.paletteAnchors ?? ['#09090B', '#1C1917', '#468BE8', '#22C55E'];
+		const pal = [
+			sanitizeHexColor(rawPal[0], '#09090B'),
+			sanitizeHexColor(rawPal[1], '#1C1917'),
+			sanitizeHexColor(rawPal[2], '#468BE8'),
+			sanitizeHexColor(rawPal[3], '#22C55E')
+		];
+		const safeTitle = escapeXml((options.prompt || scene?.title || 'Open Creator Studio').trim().slice(0, 42));
+		const safeBpm = Math.max(40, Math.min(260, Math.round(Number(scene?.bpm) || 120)));
 		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
   <defs>
     <radialGradient id="g1" cx="38%" cy="42%" r="72%">
@@ -450,7 +496,7 @@ export async function generateOpenImage(options: {
   <circle cx="640" cy="340" r="248" fill="none" stroke="${pal[2]}" stroke-width="1" stroke-dasharray="6 14" stroke-opacity="0.4" />
   <line x1="96" y1="596" x2="1184" y2="596" stroke="${pal[2]}" stroke-opacity="0.28" stroke-width="1" />
   <text x="96" y="640" fill="#EEEEEE" font-family="Inter, sans-serif" font-size="24" font-weight="600" letter-spacing="1.5">${safeTitle}</text>
-  <text x="1184" y="640" text-anchor="end" fill="${pal[2]}" font-family="Inter, sans-serif" font-size="16" letter-spacing="2.2">OPEN CREATOR STUDIO · ${scene?.bpm ?? 120} BPM</text>
+  <text x="1184" y="640" text-anchor="end" fill="${pal[2]}" font-family="Inter, sans-serif" font-size="16" letter-spacing="2.2">OPEN CREATOR STUDIO · ${safeBpm} BPM</text>
 </svg>`;
 		await sharp(Buffer.from(svg)).png().toFile(outPath);
 	}
@@ -490,18 +536,16 @@ export async function animateStillToMotion(options: {
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
-	const allowedRoot = resolveMediaRoot();
-	const resolvedImg = resolve(options.imagePath);
-	if (!existsSync(resolvedImg) || !resolvedImg.startsWith(allowedRoot)) {
-		throw new Error('image_outside_media_root_or_missing');
-	}
+	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
+	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+	const resolvedImg = assertPathWithinMediaRoots(options.imagePath, roots).realPath;
 
 	const duration = Math.max(2, Math.min(12, options.durationSeconds ?? 4));
 	const fps = options.fps ?? 30;
 	const frames = Math.round(duration * fps);
 	const zoomEnd = Math.max(1.02, Math.min(1.35, options.zoomEnd ?? 1.14));
 	const outDir = ensureAssetDir(project.slug, 'video');
-	const outMp4 = join(outDir, `${options.sceneId}-motion-${Date.now()}.mp4`);
+	const outMp4 = join(outDir, `${safeSceneId}-motion-${randomUUID().slice(0, 8)}.mp4`);
 	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 
 	const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
@@ -587,9 +631,10 @@ export async function generateOpenAudioLoop(options: {
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
+	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const duration = Math.max(2, Math.min(20, options.durationSeconds ?? 6));
 	const outDir = ensureAssetDir(project.slug, 'audio');
-	const outWav = join(outDir, `${options.sceneId}-audio-${Date.now()}.wav`);
+	const outWav = join(outDir, `${safeSceneId}-audio-${randomUUID().slice(0, 8)}.wav`);
 
 	const toolboxRoot = resolveToolboxRoot();
 	const modelsRoot = resolveModelsRoot();
@@ -709,9 +754,10 @@ export async function generateAceStepSong(options: {
 		throw new Error('acestep_not_installed: install acestep.cpp binaries & GGUF weights, or use AethrMusik / built-in synth.');
 	}
 
+	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const duration = Math.max(15, Math.min(180, options.durationSeconds ?? 45));
 	const outDir = ensureAssetDir(project.slug, 'audio');
-	const outWav = join(outDir, `${options.sceneId}-acestep-${Date.now()}.wav`);
+	const outWav = join(outDir, `${safeSceneId}-acestep-${randomUUID().slice(0, 8)}.wav`);
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH ? `${aceDir}:${process.env.LD_LIBRARY_PATH}` : aceDir
@@ -768,7 +814,10 @@ export async function refinePromptWithOllama(options: {
 	prompt: string;
 	goal: 'video' | 'music' | 'caption';
 }): Promise<{ ok: boolean; refined?: string; model?: string; error?: string }> {
-	const ollamaUrl = process.env.OLLAMA_HOST?.trim() || 'http://127.0.0.1:11434';
+	const ollamaUrl = assertSafeLocalServiceUrl(
+		process.env.OLLAMA_HOST?.trim() || 'http://127.0.0.1:11434',
+		'ollama'
+	).origin;
 	const tags = await probeLoopbackJson(`${ollamaUrl}/api/tags`, 1000);
 	const models = Array.isArray(tags?.models) ? (tags.models as Array<{ name?: string }>) : [];
 	const model = models[0]?.name;
@@ -788,6 +837,7 @@ export async function refinePromptWithOllama(options: {
 	try {
 		const res = await fetch(`${ollamaUrl}/api/generate`, {
 			method: 'POST',
+			redirect: 'error',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
 				model,
@@ -825,15 +875,14 @@ export async function generateLocalVoice(options: {
 	const text = options.text.trim();
 	if (!text) throw new Error('voice_text_required');
 
+	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const toolboxRoot = resolveToolboxRoot();
 	const modelsRoot = resolveModelsRoot();
-	const scriptDir = dirname(fileURLToPath(import.meta.url));
-	const repoScript = resolve(scriptDir, '..', '..', '..', 'scripts', 'kokoro-tts.py');
+	const repoScript = resolveBundledScript('kokoro-tts.py');
 
 	const pyCandidates = [
-		join(toolboxRoot, 'kokoro', '.venv', 'bin', 'python'),
-		join(homedir(), 'Projects', 'toolbox', 'kokoro', '.venv', 'bin', 'python'),
-		'python3'
+		join(toolboxRoot, 'kokoro', '.venv', process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python'),
+		whichBin(process.platform === 'win32' ? 'python' : 'python3') ?? 'python3'
 	];
 	const pythonBin = pyCandidates.find((p) => p === 'python3' || existsSync(p)) ?? 'python3';
 
@@ -843,14 +892,14 @@ export async function generateLocalVoice(options: {
 	].find((p) => existsSync(p));
 	const voicesPath = join(modelsRoot, 'kokoro', 'voices-v1.0.bin');
 
-	if (!existsSync(repoScript) || !modelPath || !existsSync(voicesPath)) {
+	if (!repoScript || !modelPath || !existsSync(voicesPath)) {
 		throw new Error(
 			'kokoro_not_installed: install kokoro-onnx model & voices-v1.0.bin under your Open Creator models/kokoro directory.'
 		);
 	}
 
 	const outDir = ensureAssetDir(project.slug, 'voice');
-	const outWav = join(outDir, `${options.sceneId}-voice-${Date.now()}.wav`);
+	const outWav = join(outDir, `${safeSceneId}-voice-${randomUUID().slice(0, 8)}.wav`);
 	const voice = options.voice?.trim() || 'af_sky:0.55,af_nova:0.45';
 	const speed = Number.isFinite(Number(options.speed))
 		? Math.max(0.6, Math.min(1.6, Number(options.speed)))
@@ -872,7 +921,7 @@ export async function generateLocalVoice(options: {
 		outWav
 	];
 	if (typeof options.pitchSemitones === 'number' && Number.isFinite(options.pitchSemitones)) {
-		args.push('--pitch', String(options.pitchSemitones));
+		args.push('--pitch-semitones', String(options.pitchSemitones));
 	}
 
 	const { elapsedSeconds } = await runCommand(pythonBin, args, {
@@ -917,6 +966,7 @@ export async function enhanceVideoVulkan(options: {
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
+	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
 	const checked = assertPathWithinMediaRoots(options.inputVideoPath, roots);
 	if (!existsSync(checked.realPath)) {
@@ -924,11 +974,7 @@ export async function enhanceVideoVulkan(options: {
 	}
 
 	const toolboxRoot = resolveToolboxRoot();
-	const rifeBin = [
-		join(toolboxRoot, 'rife-ncnn-vulkan', 'rife-ncnn-vulkan'),
-		join(homedir(), 'Projects', 'toolbox', 'rife-ncnn-vulkan', 'rife-ncnn-vulkan'),
-		'/usr/bin/rife-ncnn-vulkan'
-	].find((p) => existsSync(p));
+	const rifeBin = resolveVulkanBinary(toolboxRoot, 'rife-ncnn-vulkan');
 	if (!rifeBin) {
 		throw new Error('rife_ncnn_vulkan_not_installed: install rife-ncnn-vulkan under your toolbox directory.');
 	}
@@ -939,7 +985,7 @@ export async function enhanceVideoVulkan(options: {
 	const ffmpegBin = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 
 	const outDir = ensureAssetDir(project.slug, 'video');
-	const outMp4 = join(outDir, `${options.sceneId}-rife-${targetFps}fps-${Date.now()}.mp4`);
+	const outMp4 = join(outDir, `${safeSceneId}-rife-${targetFps}fps-${randomUUID().slice(0, 8)}.mp4`);
 	const workDir = mkdtempSync(join(tmpdir(), 'ocs-rife-'));
 	const rawFramesDir = join(workDir, 'raw');
 	const interpFramesDir = join(workDir, 'interp');
@@ -967,10 +1013,7 @@ export async function enhanceVideoVulkan(options: {
 
 		let encodeDir = interpFramesDir;
 		if (options.upscale2x) {
-			const esrganBin = [
-				join(toolboxRoot, 'realesrgan-ncnn-vulkan', 'realesrgan-ncnn-vulkan'),
-				join(homedir(), 'Projects', 'toolbox', 'realesrgan-ncnn-vulkan', 'realesrgan-ncnn-vulkan')
-			].find((p) => existsSync(p));
+			const esrganBin = resolveVulkanBinary(toolboxRoot, 'realesrgan-ncnn-vulkan');
 			if (esrganBin) {
 				const upDir = join(workDir, 'up');
 				mkdirSync(upDir, { recursive: true });

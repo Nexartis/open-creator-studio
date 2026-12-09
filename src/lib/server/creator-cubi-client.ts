@@ -213,6 +213,9 @@ function readKeyringRefreshToken(): string | null {
 }
 
 export function resolveCubiRefreshToken(siteUrl?: string): string | null {
+	if (siteUrl && !isTrustedCubiTokenOrigin(siteUrl)) {
+		return null;
+	}
 	const envRef = process.env.CUBI_REFRESH_TOKEN?.trim();
 	if (envRef) return envRef;
 	const keyringRef = readKeyringRefreshToken();
@@ -222,6 +225,9 @@ export function resolveCubiRefreshToken(siteUrl?: string): string | null {
 }
 
 export function resolveCubiBearerToken(siteUrl?: string): { token: string | null; status: CubiAuthStatus } {
+	if (siteUrl && !isTrustedCubiTokenOrigin(siteUrl)) {
+		return { token: null, status: { configured: false, source: 'none', hasRefreshToken: false } };
+	}
 	const hasRefreshToken = Boolean(resolveCubiRefreshToken(siteUrl));
 	const envTok = process.env.CUBI_BEARER_TOKEN?.trim();
 	if (envTok) {
@@ -704,6 +710,9 @@ export async function refreshSentinelToken(
 	error?: string;
 }> {
 	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	if (!isTrustedCubiTokenOrigin(origin)) {
+		return { ok: false, refreshed: false, origin, error: 'untrusted_cubi_token_origin' };
+	}
 	const refreshToken = options?.refreshToken?.trim() || resolveCubiRefreshToken(origin);
 	const currentAccess = options?.currentAccessToken?.trim() || resolveCubiBearerToken(origin).token;
 	if (!refreshToken) {
@@ -790,6 +799,9 @@ export async function callCubiMcpTool(
 	options?: { token?: string; fetchImpl?: typeof fetch; allowRefreshRetry?: boolean }
 ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string; tokenRefreshed?: boolean }> {
 	const origin = normalizeCubiOrigin(siteUrl);
+	if (!options?.token && !isTrustedCubiTokenOrigin(origin)) {
+		return { ok: false, status: 403, error: 'untrusted_cubi_token_origin' };
+	}
 	let token = options?.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) {
 		return { ok: false, status: 401, error: 'missing_cubi_bearer_token' };
@@ -2737,18 +2749,21 @@ export async function uploadAndPublishToOcme(options: {
 								return { ok: false, error: `r2_chunk_${part.partNumber}_invalid_url` };
 							}
 							const gatewayOrigin = new URL(gateway).origin;
+							const hasCredentials = Boolean(parsedPartUrl.username || parsedPartUrl.password);
 							const isSafePartUrl =
-								parsedPartUrl.protocol === 'https:' ||
-								(parsedPartUrl.protocol === 'http:' &&
-									parsedPartUrl.origin === gatewayOrigin &&
-									isLoopbackHostname(parsedPartUrl.hostname));
+								!hasCredentials &&
+								((parsedPartUrl.protocol === 'https:' && !isPrivateOrMetadataHostname(parsedPartUrl.hostname)) ||
+									(parsedPartUrl.protocol === 'http:' &&
+										parsedPartUrl.origin === gatewayOrigin &&
+										isLoopbackHostname(parsedPartUrl.hostname)));
 							if (!isSafePartUrl) {
 								return { ok: false, error: `r2_chunk_${part.partNumber}_unsafe_url` };
 							}
 							const putRes = await fetchImpl(parsedPartUrl.toString(), {
 								method: 'PUT',
 								redirect: 'error',
-								body: buf
+								body: buf,
+								signal: AbortSignal.timeout(120_000)
 							});
 							if (!putRes.ok) {
 								return { ok: false, error: `r2_chunk_${part.partNumber}_http_${putRes.status}` };

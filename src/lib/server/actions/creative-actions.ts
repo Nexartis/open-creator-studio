@@ -50,6 +50,8 @@ import {
 	separateAudioStems,
 	upscaleAudioFlashSr
 } from '$lib/server/audio-ai-suite';
+import { listDirectorPresets } from '$lib/server/director-presets';
+import { renderDirectorCut } from '$lib/server/compositor-service';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -1181,5 +1183,92 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			upscale48k: z.boolean().optional()
 		}),
 		run: (args) => generateDiaDialogue(args)
+	}),
+	defineAction({
+		name: 'studio_list_director_presets',
+		description:
+			'List all 10 multi-genre Video Director Presets (cyber, noir, vhs, monochrome, goldcel, swiss, brutalist, miniature, imax, beatgrid) with their shaders, HUD palettes, and mastering targets.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => listDirectorPresets()
+	}),
+	defineAction({
+		name: 'studio_render_director_cut',
+		description:
+			'Render a 1080p V5 Kinetic Typography, Keycap HUD & Vulkan GLSL Shader Director Cut with dual archival/social exports, 3x3 QA contact sheet, and Master QC.',
+		category: 'render',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		schema: z.object({
+			projectId: z.string().min(1),
+			styleTheme: z.enum([
+				'goldcel',
+				'noir',
+				'swiss',
+				'cyber',
+				'vhs',
+				'miniature',
+				'monochrome',
+				'imax',
+				'beatgrid',
+				'brutalist'
+			]),
+			title: z.string().optional(),
+			bpm: z.number().min(50).max(220).optional(),
+			durationSeconds: z.number().min(2).max(180),
+			width: z.number().int().min(640).max(3840).optional(),
+			height: z.number().int().min(360).max(2160).optional(),
+			fps: z.number().int().min(24).max(60).optional(),
+			overlayFps: z.number().int().min(15).max(60).optional(),
+			musicPath: z.string().min(1),
+			musicGainDb: z.number().min(-24).max(12).optional(),
+			cuts: z
+				.array(
+					z.object({
+						file: z.string().min(1),
+						duration: z.number().positive(),
+						trimStart: z.number().min(0).optional(),
+						mode: z.enum(['full', 'zoom', 'stage3d', 'stage3dR']).optional(),
+						transition: z.enum(['cut', 'fade', 'dissolve', 'wipeleft', 'wiperight', 'slideright']).optional(),
+						transitionDuration: z.number().min(0).max(3).optional()
+					})
+				)
+				.min(1),
+			voiceCues: z
+				.array(z.object({ name: z.string(), file: z.string().min(1), start: z.number().min(0) }))
+				.optional(),
+			sfxCues: z
+				.array(
+					z.object({
+						file: z.string().min(1),
+						start: z.number().min(0),
+						duration: z.number().positive().optional(),
+						gainDb: z.number().min(-30).max(12).optional()
+					})
+				)
+				.optional(),
+			captions: z
+				.array(
+					z.object({
+						start: z.number().min(0),
+						end: z.number().positive(),
+						text: z.string().min(1),
+						subtext: z.string().optional(),
+						style: z.enum(['massive', 'split', 'keycap', 'hud', 'invert', 'lyric']).optional()
+					})
+				)
+				.optional(),
+			shaderPreset: z.string().optional(),
+			hudTopRight: z.string().optional(),
+			hudBottomLeft: z.string().optional(),
+			hudTopLeftLabel: z.string().optional(),
+			outputSlug: z.string().optional(),
+			runMasterQc: z.boolean().optional()
+		}),
+		run: (args) => renderDirectorCut(args)
 	})
 ];

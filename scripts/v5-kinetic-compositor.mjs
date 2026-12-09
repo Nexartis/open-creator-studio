@@ -59,7 +59,12 @@ const DROP_SEC = manifest.dropSeconds ?? 3.75;
 const FONTS_DIR = manifest.fontsDir ?? join(homedir(), '.local/share/fonts/open-creator-studio');
 const AUDIO_PRO_PY = manifest.audioProPython ?? join(homedir(), 'Projects/toolbox/audio-pro/.venv/bin/python');
 const AUDIO_PRO_SCRIPT = join(STUDIO_ROOT, 'scripts', 'audio-pro-master.py');
-const SQUIRCLE_BIN = manifest.squircleBin ?? join(homedir(), 'Projects/squircle/build/squircle');
+const SQUIRCLE_BIN =
+	manifest.squircleBin ??
+	[join(homedir(), 'Projects/squircle/build/squircle'), join(homedir(), '.local/bin/squircle')].find(
+		(p) => existsSync(p)
+	) ??
+	join(homedir(), '.local/bin/squircle');
 const MASTER_ENGINE = manifest.masterEngine ?? (existsSync(SQUIRCLE_BIN) ? 'squircle-native' : 'pedalboard');
 const SHADERS_DIR = join(STUDIO_ROOT, 'src/lib/server/shaders');
 const SHADER_PRESETS = {
@@ -190,8 +195,8 @@ const activeTheme = activeThemeKey
 	? STYLE_THEMES[activeThemeKey]
 	: { hudAccent: '#00f6ff', hudSecondary: '#d9ff00', regMarkColor: 'rgba(255,255,255,0.24)', hudFrameStyle: 'default', scanlines: 0, vignette: 0, beatgridBar: false };
 
-const hudTopRight = manifest.hudTopRight ?? 'OMARCHY 4.6 · M5 PRO VULKAN 1.4 · $0 LOCAL';
-const hudBottomLeft = manifest.hudBottomLeft ?? 'DJ SQUIRCLE STUDIO // V5.3 ENGINE';
+const hudTopRight = manifest.hudTopRight ?? 'OPEN CREATOR STUDIO · VULKAN 1.4 · $0 LOCAL';
+const hudBottomLeft = manifest.hudBottomLeft ?? 'OPEN CREATOR STUDIO // V5 ENGINE';
 const hudTopLeftLabel = manifest.hudTopLeftLabel ?? 'ON AIR';
 const hudAccent = manifest.hudAccent ?? activeTheme.hudAccent;
 const hudSecondary = manifest.hudSecondary ?? activeTheme.hudSecondary;
@@ -207,22 +212,32 @@ mkdirSync(dirname(OUT_MASTER), { recursive: true });
 const SCRATCH = join(tmpdir(), `dj-v5-${Date.now()}`);
 mkdirSync(SCRATCH, { recursive: true });
 
+const HAS_SYSTEMD_RUN =
+	process.platform === 'linux' &&
+	process.env.OPEN_CREATOR_DISABLE_CGROUP_CAP !== '1' &&
+	spawnSync('systemd-run', ['--user', '--scope', '--quiet', '-p', 'MemoryMax=128M', '--', 'true'], {
+		stdio: 'ignore',
+		timeout: 2500
+	}).status === 0;
+
 function runCapped(cmd, cmdArgs, label, memMax = '4G') {
 	const t0 = performance.now();
 	console.log(`[v5] ${label}...`);
-	const res = spawnSync(
-		'systemd-run',
-		[
-			'--user', '--scope', '--quiet',
-			'-p', `MemoryHigh=${memMax === '4G' ? '3G' : memMax}`,
-			'-p', `MemoryMax=${memMax}`,
-			'-p', 'MemorySwapMax=0',
-			'-p', 'OOMPolicy=kill',
-			'--',
-			cmd, ...cmdArgs
-		],
-		{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
-	);
+	const res = HAS_SYSTEMD_RUN
+		? spawnSync(
+				'systemd-run',
+				[
+					'--user', '--scope', '--quiet',
+					'-p', `MemoryHigh=${memMax === '4G' ? '3G' : memMax}`,
+					'-p', `MemoryMax=${memMax}`,
+					'-p', 'MemorySwapMax=0',
+					'-p', 'OOMPolicy=kill',
+					'--',
+					cmd, ...cmdArgs
+				],
+				{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
+			)
+		: spawnSync(cmd, cmdArgs, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 	const dt = ((performance.now() - t0) / 1000).toFixed(2);
 	if (res.status !== 0) {
 		console.error(`[v5] FAILED (${label}):\n${(res.stderr || res.stdout || '').slice(-1400)}`);
@@ -412,12 +427,32 @@ try {
 	// 2. EXTRACT MULTI-BAND STEM ENVELOPES & WAVEFORMS (MATCHING OVERLAY_FPS)
 	// -----------------------------------------------------------------------
 	const telemetryPath = join(SCRATCH, 'stem-telemetry.json');
-	runCapped(
-		AUDIO_PRO_PY,
-		[AUDIO_PRO_SCRIPT, 'analyze', '--input', OUT_AUDIO_MASTER, '--output', telemetryPath, '--fps', String(OVERLAY_FPS)],
-		`Extracting ${OVERLAY_FPS}fps 4-band stem telemetry (sub/kick/punch/mid/air + waveform)`
-	);
-	const telemetry = JSON.parse(readFileSync(telemetryPath, 'utf8'));
+	let telemetry;
+	if (existsSync(AUDIO_PRO_PY) && existsSync(AUDIO_PRO_SCRIPT)) {
+		runCapped(
+			AUDIO_PRO_PY,
+			[AUDIO_PRO_SCRIPT, 'analyze', '--input', OUT_AUDIO_MASTER, '--output', telemetryPath, '--fps', String(OVERLAY_FPS)],
+			`Extracting ${OVERLAY_FPS}fps 4-band stem telemetry (sub/kick/punch/mid/air + waveform)`
+		);
+		telemetry = JSON.parse(readFileSync(telemetryPath, 'utf8'));
+	} else {
+		const frames = Array.from({ length: TOTAL_FRAMES }, (_, i) => {
+			const t = i / OVERLAY_FPS;
+			const phase = ((t * BPM) / 60) % 1;
+			const pulse = Math.pow(Math.max(0, 1 - phase * 2.2), 2);
+			return {
+				t,
+				sub: 0.25 + 0.65 * pulse,
+				punch: 0.2 + 0.7 * pulse,
+				mid: 0.35 + 0.3 * Math.abs(Math.sin(t * 2.1)),
+				air: 0.25 + 0.35 * Math.abs(Math.cos(t * 3.7)),
+				kick: pulse,
+				rms: 0.3 + 0.5 * pulse,
+				wave: Array.from({ length: 64 }, (_, k) => Math.sin(t * 8 + k * 0.35) * (0.25 + 0.65 * pulse))
+			};
+		});
+		telemetry = { fps: OVERLAY_FPS, bpm: BPM, frames };
+	}
 
 	// -----------------------------------------------------------------------
 	// 3. ASSEMBLE BEAT-LOCKED MULTITRACK VIDEO (V1 + XFADE TRANSITIONS + V2 PIP) + VULKAN SHADER

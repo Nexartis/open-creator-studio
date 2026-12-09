@@ -29,6 +29,7 @@ import {
 	findInToolbox,
 	findModelsSubdir,
 	isLowVramHost,
+	readHostAvailableMemoryGb,
 	resolveModelsRoots,
 	resolveToolboxRoots
 } from '$lib/server/model-registry';
@@ -589,8 +590,16 @@ export async function generateOpenVideo(options: {
 	const neg =
 		options.negativePrompt?.trim() ||
 		'overexposed, blurry, text, watermark, subtitles, static frame, low quality, jpeg artifacts, chaotic clutter';
-	// Never pass --offload-to-cpu on >=16 GiB hosts to avoid horizontal scanline artifacts
-	const vramArgs = isLowVramHost() ? ['--max-vram', '2.8', '--offload-to-cpu', '--vae-tiling'] : [];
+	// Always enable spatial+temporal VAE tiling on vid_gen to prevent UMA OOM spikes;
+	// keep text encoder on CPU when host MemAvailable < 22 GiB (avoids --offload-to-cpu scanline artifacts).
+	const availGb = readHostAvailableMemoryGb();
+	const vramArgs: string[] = ['--vae-tiling', '--temporal-tiling'];
+	if (availGb < 22) {
+		vramArgs.push('--backend', 'te=cpu');
+	}
+	if (isLowVramHost()) {
+		vramArgs.push('--max-vram', '2.8', '--offload-to-cpu');
+	}
 
 	const { elapsedSeconds } = await withGpuLock(() =>
 		runCommand(

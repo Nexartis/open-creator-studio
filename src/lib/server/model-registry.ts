@@ -244,6 +244,19 @@ export function findModelsSubdir(subDir: string, requiredFile?: string, minBytes
 	return null;
 }
 
+export function readHostAvailableMemoryGb(): number {
+	if (process.platform === 'linux') {
+		try {
+			const meminfo = readFileSync('/proc/meminfo', 'utf8');
+			const match = /^MemAvailable:\s+(\d+)\s+kB$/mu.exec(meminfo);
+			if (match) return Number(match[1]) / (1024 * 1024);
+		} catch {
+			// Fall back to totalmem estimate
+		}
+	}
+	return totalmem() / 1024 ** 3;
+}
+
 export function isLowVramHost(): boolean {
 	if (process.env.OPEN_CREATOR_LOW_VRAM === '1') return true;
 	return totalmem() < 16 * 1024 ** 3;

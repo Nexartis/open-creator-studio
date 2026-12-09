@@ -52,6 +52,8 @@ import {
 } from '$lib/server/audio-ai-suite';
 import { listDirectorPresets } from '$lib/server/director-presets';
 import { renderDirectorCut } from '$lib/server/compositor-service';
+import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
+import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -1270,5 +1272,38 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			runMasterQc: z.boolean().optional()
 		}),
 		run: (args) => renderDirectorCut(args)
+	}),
+	defineAction({
+		name: 'studio_run_engine_plugin',
+		description:
+			'Execute any installed declarative engines.d/*.json plugin (ocs.engine.v1 / squircle.engine.v1) safely with GPU lock & memory cgroup caps.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		schema: z.object({
+			engineId: z.string().min(1),
+			params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+			extraArgs: z.array(z.string()).optional(),
+			timeoutMs: z.number().int().min(1000).max(600_000).optional()
+		}),
+		run: (args) => runDeclarativeEnginePlugin(args)
+	}),
+	defineAction({
+		name: 'studio_verify_master_pack',
+		description:
+			'Run full broadcast Master QC (-xerror decode, BT.709 color, PTS/A-V sync, EBU R128 loudness) and emit a 3x3 visual contact sheet + SHA-256 provenance digest.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			videoPath: z.string().min(1),
+			targetLufs: z.number().min(-30).max(-5).optional(),
+			requireBt709: z.boolean().optional(),
+			generateContactSheet: z.boolean().optional(),
+			contactSheetPath: z.string().optional()
+		}),
+		run: (args) => verifyMasterPack(args)
 	})
 ];

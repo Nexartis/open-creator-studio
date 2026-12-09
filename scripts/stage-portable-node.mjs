@@ -59,12 +59,15 @@ function nodeDistArch(arch = process.arch) {
 function nodeDistOs(plat = process.platform) {
 	if (plat === 'darwin') return 'darwin';
 	if (plat === 'linux') return 'linux';
+	if (plat === 'win32') return 'win';
 	throw new Error(`Unsupported platform for portable Node staging: ${plat}`);
 }
 
 async function fetchOfficialStandaloneNode(version, osName, archName) {
+	const isWin = osName === 'win';
+	const binName = isWin ? 'node.exe' : 'node';
 	const cacheBase = join(homedir(), '.cache', 'open-creator-studio', 'node');
-	const cachedBin = join(cacheBase, `${version}-${osName}-${archName}`, 'node');
+	const cachedBin = join(cacheBase, `${version}-${osName}-${archName}`, binName);
 	if (existsSync(cachedBin)) {
 		const check = isPortableNodeBinary(cachedBin);
 		if (check.portable) return cachedBin;
@@ -72,7 +75,7 @@ async function fetchOfficialStandaloneNode(version, osName, archName) {
 	}
 
 	const baseName = `node-${version}-${osName}-${archName}`;
-	const archiveName = `${baseName}.tar.gz`;
+	const archiveName = isWin ? `${baseName}.zip` : `${baseName}.tar.gz`;
 	const distBase = `https://nodejs.org/dist/${version}`;
 	console.log(`[stage-portable-node] Fetching official standalone Node ${version} (${osName}-${archName})...`);
 
@@ -105,24 +108,45 @@ async function fetchOfficialStandaloneNode(version, osName, archName) {
 	const scratch = join(tmpdir(), `portable-node-${process.pid}-${Date.now()}`);
 	mkdirSync(scratch, { recursive: true });
 	try {
-		const tarPath = join(scratch, archiveName);
-		writeFileSync(tarPath, bytes);
-		const extracted = spawnSync(
-			'tar',
-			['-xzf', tarPath, '-C', scratch, `${baseName}/bin/node`],
-			{ stdio: 'inherit' }
-		);
-		if (extracted.status !== 0) {
-			throw new Error(`tar extraction failed for ${archiveName}`);
+		const archivePath = join(scratch, archiveName);
+		writeFileSync(archivePath, bytes);
+		let extractedBin;
+		if (isWin) {
+			const psRes = spawnSync(
+				'powershell.exe',
+				[
+					'-NoProfile',
+					'-NonInteractive',
+					'-Command',
+					`Expand-Archive -LiteralPath '${archivePath.replace(/'/gu, "''")}' -DestinationPath '${scratch.replace(/'/gu, "''")}' -Force`
+				],
+				{ stdio: 'inherit' }
+			);
+			if (psRes.status !== 0) {
+				const tarFallback = spawnSync('tar', ['-xf', archivePath, '-C', scratch], { stdio: 'inherit' });
+				if (tarFallback.status !== 0) {
+					throw new Error(`zip extraction failed for ${archiveName}`);
+				}
+			}
+			extractedBin = join(scratch, baseName, 'node.exe');
+		} else {
+			const extracted = spawnSync(
+				'tar',
+				['-xzf', archivePath, '-C', scratch, `${baseName}/bin/node`],
+				{ stdio: 'inherit' }
+			);
+			if (extracted.status !== 0) {
+				throw new Error(`tar extraction failed for ${archiveName}`);
+			}
+			extractedBin = join(scratch, baseName, 'bin', 'node');
 		}
-		const extractedBin = join(scratch, baseName, 'bin', 'node');
 		const check = isPortableNodeBinary(extractedBin);
 		if (!check.portable) {
 			throw new Error(`Downloaded Node binary failed portability check: ${check.reason}`);
 		}
 		mkdirSync(dirname(cachedBin), { recursive: true });
 		copyFileSync(extractedBin, cachedBin);
-		chmodSync(cachedBin, 0o755);
+		if (!isWin) chmodSync(cachedBin, 0o755);
 		console.log(`[stage-portable-node] Verified SHA-256 & cached standalone Node at ${cachedBin}`);
 		return cachedBin;
 	} finally {

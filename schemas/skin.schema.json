@@ -1,0 +1,25 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/Nexartis/open-creator-studio/main/schemas/skin.schema.json",
+	"title": "Open Creator Studio Skin Definition",
+	"type": "object",
+	"required": ["id", "name", "accentHex", "surfacePreview", "cssVars"],
+	"properties": {
+		"id": { "type": "string", "pattern": "^[a-z0-9-]+$", "minLength": 2, "maxLength": 64 },
+		"name": { "type": "string", "minLength": 2, "maxLength": 80 },
+		"tagline": { "type": "string", "maxLength": 200 },
+		"accentHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+		"surfacePreview": {
+			"type": "array",
+			"minItems": 3,
+			"maxItems": 3,
+			"items": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+		},
+		"defaultShader": { "type": ["string", "null"] },
+		"cssVars": {
+			"type": "object",
+			"propertyNames": { "pattern": "^--[a-z0-9-]+$" },
+			"additionalProperties": { "type": "string", "minLength": 1, "maxLength": 200 }
+		}
+	}
+}

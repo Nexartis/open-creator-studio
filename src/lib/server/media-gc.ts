@@ -2,7 +2,7 @@
 // Reference-counted media integrity audit & safe orphan garbage collector.
 // Never deletes any file referenced by projects, scenes, timelines, local_assets, or render_receipts.
 
-import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, unlinkSync, type Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from './studio-store';
 
@@ -17,7 +17,7 @@ export interface MediaAuditReport {
 
 function collectFilesRecursive(dir: string, out: string[] = []): string[] {
 	if (!existsSync(dir)) return out;
-	let entries;
+	let entries: Dirent[] = [];
 	try {
 		entries = readdirSync(dir, { withFileTypes: true });
 	} catch {

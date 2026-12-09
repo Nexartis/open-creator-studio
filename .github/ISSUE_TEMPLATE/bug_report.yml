@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+name: Bug Report
+description: Report a bug in Open Creator Studio (macOS, Linux/Omarchy, or Windows 11)
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - Linux / Omarchy (ARM64)
+        - Linux (x86_64)
+        - Windows 11 (x64 / ARM64)
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `pnpm run doctor -- --json`
+      description: Paste the scrubbed diagnostic report (contains no secrets).
+      render: json
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps
+      placeholder: |
+        1. Launch Open Creator Studio
+        2. Go to Station ...
+        3. Observe ...
+    validations:
+      required: true

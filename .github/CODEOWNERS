@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Default code owners for Open Creator Studio
+* @Nexartis/maintainers
+/.github/ @Nexartis/maintainers
+/packages/plugin-sdk/ @Nexartis/maintainers
+/src/lib/server/db/ @Nexartis/maintainers
+/src/hooks.server.ts @Nexartis/maintainers
+/desktop/ @Nexartis/maintainers

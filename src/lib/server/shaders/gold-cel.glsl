@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //!HOOK MAIN
 //!BIND HOOKED
 //!DESC Open Creator Studio — Astrolabe Gold & Lapis Painted Cel Atmosphere

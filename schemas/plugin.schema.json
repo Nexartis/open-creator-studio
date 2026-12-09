@@ -1,0 +1,53 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/Nexartis/open-creator-studio/main/schemas/plugin.schema.json",
+	"title": "Open Creator Studio Plugin Manifest (v1.0)",
+	"type": "object",
+	"required": ["id", "name", "version"],
+	"properties": {
+		"id": {
+			"type": "string",
+			"pattern": "^[a-z0-9][a-z0-9._-]*$",
+			"minLength": 2,
+			"maxLength": 64
+		},
+		"name": { "type": "string", "minLength": 2, "maxLength": 120 },
+		"version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-z0-9.]+)?$" },
+		"apiVersion": { "const": "1.0" },
+		"license": { "type": "string", "default": "MIT" },
+		"description": { "type": "string", "maxLength": 400 },
+		"author": { "type": "string", "maxLength": 120 },
+		"homepage": { "type": "string", "format": "uri" },
+		"entry": { "type": "string", "maxLength": 160 },
+		"capabilities": {
+			"type": "array",
+			"items": {
+				"enum": [
+					"media:read",
+					"media:write",
+					"network:domain",
+					"ui:station",
+					"mcp:tool",
+					"engine:register",
+					"shader:register",
+					"video_fx:register",
+					"mastering:register",
+					"exporter:register",
+					"skin:register"
+				]
+			}
+		},
+		"allowedDomains": { "type": "array", "items": { "type": "string" } },
+		"contributes": {
+			"type": "object",
+			"properties": {
+				"engines": { "type": "array", "items": { "type": "string" } },
+				"shaders": { "type": "array", "items": { "type": "string" } },
+				"skins": { "type": "array", "items": { "type": "string" } },
+				"exporters": { "type": "array", "items": { "type": "string" } },
+				"stations": { "type": "array", "items": { "type": "string" } },
+				"mcpTools": { "type": "array", "items": { "type": "string" } }
+			}
+		}
+	}
+}

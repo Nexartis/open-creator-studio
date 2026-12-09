@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Shared OS keychain helper for Open Creator Studio.
 // Uses macOS Keychain (`security -i` over stdin so secrets never appear in argv),
-// Linux Secret Service (`secret-tool` over stdin), and an explicit 0600 local fallback file.
+// Linux Secret Service (`secret-tool` over stdin), Windows DPAPI (`ProtectedData` over stdin),
+// and an explicit 0600 local fallback file.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveStudioDataDir } from '$lib/server/studio-store';
 
@@ -57,6 +59,26 @@ function sanitizeSegment(value: string): string {
 	return trimmed;
 }
 
+function windowsDpapiPath(service: string, account: string): string {
+	const digest = createHash('sha256').update(compositeKey(service, account)).digest('hex').slice(0, 32);
+	return join(resolveStudioDataDir(), 'dpapi', `${digest}.bin`);
+}
+
+function runWindowsDpapi(mode: 'protect' | 'unprotect', inputText: string): string | null {
+	const script =
+		mode === 'protect'
+			? "Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd(); $b=[Text.Encoding]::UTF8.GetBytes($raw); $enc=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($enc))"
+			: "Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($raw); $dec=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Text.Encoding]::UTF8.GetString($dec))";
+	const res = spawnSync(
+		'powershell.exe',
+		['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+		{ input: inputText, encoding: 'utf8', timeout: 3000 }
+	);
+	if (res.status !== 0) return null;
+	const out = (res.stdout || '').trim();
+	return out.length > 0 ? out : null;
+}
+
 export function getKeyringSecret(
 	service: string,
 	account: string,
@@ -86,6 +108,15 @@ export function getKeyringSecret(
 				const val = (res.stdout || '').trim();
 				if (res.status === 0 && val) {
 					return { secret: val, store: 'linux-secret-tool' };
+				}
+			} else if (process.platform === 'win32') {
+				const blobPath = windowsDpapiPath(safeService, safeAccount);
+				if (existsSync(blobPath)) {
+					const cipher = readFileSync(blobPath, 'utf8').trim();
+					const plain = runWindowsDpapi('unprotect', cipher);
+					if (plain) {
+						return { secret: plain, store: 'windows-dpapi' };
+					}
 				}
 			}
 		} catch {
@@ -141,6 +172,14 @@ export function setKeyringSecret(
 				if (res.status === 0) {
 					return { ok: true, store: 'linux-secret-tool' };
 				}
+			} else if (process.platform === 'win32') {
+				const cipher = runWindowsDpapi('protect', cleaned);
+				if (cipher) {
+					const blobPath = windowsDpapiPath(safeService, safeAccount);
+					mkdirSync(join(resolveStudioDataDir(), 'dpapi'), { recursive: true, mode: 0o700 });
+					writeFileAtomic(blobPath, `${cipher}\n`, { mode: 0o600 });
+					return { ok: true, store: 'windows-dpapi' };
+				}
 			}
 		} catch {
 			// Fall through to 0600 local fallback
@@ -183,6 +222,11 @@ export function deleteKeyringSecret(
 					encoding: 'utf8',
 					timeout: 1500
 				});
+			} else if (process.platform === 'win32') {
+				const blobPath = windowsDpapiPath(safeService, safeAccount);
+				if (existsSync(blobPath)) {
+					unlinkSync(blobPath);
+				}
 			}
 		} catch {
 			// ignore OS keyring clear errors

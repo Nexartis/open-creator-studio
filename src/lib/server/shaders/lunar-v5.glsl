@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //!HOOK MAIN
 //!BIND HOOKED
 //!DESC Open Creator Studio — Lunar Gold Real-Time Borealis Vulkan Shader (128 BPM)

@@ -1,0 +1,23 @@
+{
+	"$schema": "https://unpkg.com/knip@6/schema.json",
+	"entry": [
+		"src/hooks.server.ts",
+		"src/routes/**/+*.{ts,svelte}",
+		"mcp/server.ts",
+		"scripts/*.mjs",
+		"tests/**/*.ts",
+		"e2e/**/*.ts"
+	],
+	"project": ["src/**/*.{ts,svelte}", "packages/*/src/**/*.ts", "mcp/**/*.ts"],
+	"ignore": ["desktop/**", "drizzle/**", "examples/**", "packaging/**"],
+	"ignoreDependencies": [
+		"@sveltejs/adapter-node",
+		"@tailwindcss/vite",
+		"tailwindcss",
+		"drizzle-kit",
+		"tsx",
+		"@playwright/test",
+		"svelte-check",
+		"typescript"
+	]
+}

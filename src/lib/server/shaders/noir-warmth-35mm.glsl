@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 //!HOOK MAIN
 //!BIND HOOKED
-//!DESC DJ Squircle Studio — Cinema Noir 35mm Warmth & Anamorphic Halation
+//!DESC Open Creator Studio — Cinema Noir 35mm Warmth & Anamorphic Halation
 
 float hash21(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);

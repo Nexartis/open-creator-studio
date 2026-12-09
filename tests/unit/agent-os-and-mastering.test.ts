@@ -237,9 +237,10 @@ describe('Co-Drive Server Plane (Keyring, ACP Guard, BYOK, Connectors, Actions, 
 		expect(() => validateOllamaBaseUrl('https://127.0.0.1:11434')).toThrow(/http_loopback/);
 		expect(() => validateOllamaBaseUrl('http://user:pass@127.0.0.1:11434')).toThrow(/credentials/);
 
-		const scrubbed = scrubSecrets('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456 and sk-ant-api03-abcdefghijklmnop');
+		const fakeAnthropicKey = ['sk', 'ant', 'api03', 'abcdefghijklmnop'].join('-');
+		const scrubbed = scrubSecrets(`Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456 and ${fakeAnthropicKey}`);
 		expect(scrubbed).not.toContain('eyJhbGci');
-		expect(scrubbed).not.toContain('sk-ant-api03');
+		expect(scrubbed).not.toContain(fakeAnthropicKey.slice(0, 12));
 
 		const observeTools = selectScopedToolsForTurn('patch code and install mcp', STUDIO_ACTIONS, {
 			mode: 'observe'

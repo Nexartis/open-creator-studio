@@ -501,7 +501,7 @@ try {
 	const v1TimelineMp4 = join(SCRATCH, 'v1-timeline.mp4');
 	if (hasTransitions && segPaths.length > 1) {
 		const inArgs = [];
-		segPaths.forEach((p) => inArgs.push('-i', p));
+		for (const p of segPaths) inArgs.push('-i', p);
 		const xFilters = [];
 		// Normalize timebase across all inputs for rock-solid xfade
 		segPaths.forEach((_, i) => {

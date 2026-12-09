@@ -1,6 +1,6 @@
 # Open Creator Studio
 
-**Open Creator Studio** is a free, MIT-licensed, cross-platform desktop media studio for **macOS (Apple Silicon)** and **Linux / Omarchy (ARM64 & x86_64)** — shipped alongside **Creator Cubi v2** with its complete source code and self-contained release binaries.
+**Open Creator Studio** is a free, MIT-licensed, cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — shipped alongside **Creator Cubi v2** with its complete source code, plugin SDK, and self-contained release binaries.
 
 Generate your own media locally with **open-source AI models and built-in `$0` engines**, co-drive sessions with **MIT Agent-OS**, discover & license remix-cleared works via **Federated OCME Remix Search**, assemble & master clips on a **multitrack NLE timeline** with 2-pass EBU R128 loudness mastering + C2PA 2.4 claims, compute exact **10,000-bps Hamilton split sheets**, and publish or bulk-port directly to **Creator Cubi v2**.
 
@@ -13,8 +13,12 @@ Generate your own media locally with **open-source AI models and built-in `$0` e
 - **MIT Agent-OS Co-Drive (`@open-creator-studio/agent-os`):**
   - Live **Observe / Co-Drive / Autopilot** rail with **Human Priority Law** (instant human yield), single-use SHA-256 approvals, L1/L2/L3 execution receipts, and loopback-guarded Streamable HTTP `/api/mcp` (`2025-06-18`).
   - 1-click IDE & agent MCP connectors (Antigravity, Claude Code, Codex, Cursor, Windsurf, Omarchy Agent OS), isolated git-worktree self-evolution (`studio_dev_*`) with mandatory verification digest & MIT SPDX gate, plus hot-reloadable **Skins** & custom **GLSL shaders**.
-- **27-Tool MCP Server (`pnpm run mcp` & `/api/mcp`):**
-  - Exposes **27 MCP tools** covering local open-model generation, AethrMusik MCP, ACE-Step 1.5, multitrack timeline mastering, 10,000-bps Hamilton split sheets, federated OCME Remix Catalog search & import, Creator Cubi v2 cloud collections, collaborator onboarding invites, and OCME publishing.
+- **Unified 49-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
+  - One Zod-typed action registry (`defineAction`) powers both stdio MCP and Streamable HTTP `/api/mcp` with automatic JSON Schema generation, covering local open-model generation, AethrMusik MCP, ACE-Step 1.5, multitrack timeline mastering, OpenTimelineIO (`.otio`) interchange, 10,000-bps Hamilton split sheets, federated OCME Remix Catalog search & import, Creator Cubi v2 cloud collections, collaborator onboarding invites, and isolated self-dev worktrees.
+- **Open Extension SDK (`@open-creator-studio/plugin-sdk`):**
+  - 7 runtime-extensible registries (**Engines**, **Shaders**, **Video FX**, **Mastering Profiles**, **Export Targets**, **Skins**, **Stations**) with Zod-validated `plugin.json` manifests, explicit capability permissions, JSON Schemas (`schemas/*.schema.json`), and 1-command scaffolding (`pnpm run new:engine`, `new:shader`, `new:skin`, `new:exporter`).
+- **Drizzle ORM + SQLite WAL Persistence:**
+  - 15 relational tables with versioned migrations (`drizzle/`), optimistic concurrency revisions (CAS), persistent SQLite-backed Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`), bounded async job queues (`gpu=1`, `ffmpeg=2`), and safe orphan media GC.
 - **Federated OCME Remix Search (`ocme-remix-catalog-v1` / `ocme-license-v1`):**
   - Search remix-cleared audio & video works across federated Creator Cubi v2 catalogs, stream-import with SSRF & byte-cap safety + SHA-256 / `ffprobe` verification, auto-merge upstream 10,000-bps remix splits, drop straight to Timeline (**Import + Timeline**), and emit automatic `derivations[]` / `attributionSegments[]` provenance.
 - **Multitrack NLE Timeline & OOM-Safe Mastering (`Alt+2` & `Alt+3`):**
@@ -23,15 +27,16 @@ Generate your own media locally with **open-source AI models and built-in `$0` e
   - Exact **10,000-bps Hamilton integer split-sheet allocator** (fail-closed validation, zero rounding drift for Stripe payouts & Showrunner settlement), live OCME creator search, and collaborator onboarding invites.
   - **Bulk Port Drawer** for batch catalog porting, live Showrunner Target / HITL distribution, per-release Remix License toggles, searchable Collections & Releases, in-app Sentinel magic-code auth, native **RIC Gateway v4.2** direct-to-R2 multipart upload, and out-of-band rendition upload (`PUT /api/workspace/renditions`).
 - **Monolithic Pro-Studio UI & UX:**
-  - `44px` single-line header built for macOS widescreen and Omarchy Hyprland tiling, Prev/Next station steppers (`Alt+Left/Right`), **`⌘K` / `Ctrl+K` Command Palette**, **Focus Stage (`F`)**, and two built-in themes (**Studio Obsidian** & **Warm Analog**).
+  - `44px` single-line header built for macOS widescreen, Omarchy Hyprland tiling, and Windows 11, resizable collapsible side rails, **`⌘K` / `Ctrl+K` Command Palette**, **Focus Stage (`F`)**, **3 built-in hot-reloadable skins** (**Midnight Console**, **Analog Tape**, **Cobalt Broadcast**) plus drop-in custom JSON skins (`<mediaRoot>/skins/*.json`).
 
-## Binary Downloads (Linux / Omarchy & macOS)
+## Binary Downloads (macOS, Linux / Omarchy & Windows 11)
 
 Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](https://github.com/Nexartis/open-creator-studio/releases/latest) — no Node.js or pnpm required for the binary bundles:
 
 | Platform | Asset | Install |
 |---|---|---|
 | **macOS (Apple Silicon)** | `open-creator-studio-macos-arm64.dmg` | Open `.dmg` and drag **Open Creator Studio** to `/Applications` |
+| **Windows 11 (x64)** | `open-creator-studio-win32-x64.zip` | Unzip & run `Open-Creator-Studio.cmd` or `.\install.ps1` (portable `node.exe` included) |
 | **Linux / Omarchy (ARM64)** | `open-creator-studio-linux-arm64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
 | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
 | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
@@ -70,19 +75,24 @@ pnpm run dev
 # Opens at http://127.0.0.1:5185
 ```
 
-### Packaging
+### Packaging & Diagnostics
+- **Environment Doctor:** `pnpm run doctor` (`--json` / `--bundle <path>`)
 - **Reproducible source ZIP:** `pnpm run package:source-zip` → `dist/open-creator-studio-source.zip` (+ `.sha256`)
 - **Self-contained Linux / Omarchy bundle:** `pnpm run package:linux` → `dist/linux/open-creator-studio-linux-<arch>.tar.gz` (+ `.sha256`)
 - **macOS Apple Silicon `.dmg`:** `pnpm run package:macos` → `dist/macos/open-creator-studio-macos-arm64.dmg` (+ `.sha256`)
+- **Windows 11 self-contained `.zip`:** `pnpm run package:windows` → `dist/windows/open-creator-studio-win32-<arch>.zip` (+ `.sha256`)
 - **Arch / Omarchy package:** `cd packaging/arch && makepkg -si`
-- **Local Linux/Omarchy desktop entry:** `pnpm run desktop:install`
+- **Local desktop install:** `pnpm run desktop:install`
 
-## Verification
+## Verification & Architecture Docs
+
+See [`AGENTS.md`](./AGENTS.md) for AI agent / vibe-coder rules and [`ARCHITECTURE.md`](./ARCHITECTURE.md) for diagrams and hexagonal boundaries.
 
 ```bash
-pnpm run validate         # OSS audit + svelte-check + Vitest + Deno desktop tests
-pnpm run desktop:runtime  # Builds & verifies self-contained StudioRuntime
-pnpm run test:e2e         # Playwright Chromium full UI + open-model + timeline E2E
+pnpm run doctor           # Check Node, FFmpeg HW encoders, OS keyring, disk & StudioRuntime
+pnpm run validate         # SPDX audit + Biome lint + boundary check + svelte-check + Vitest + Deno
+pnpm run desktop:runtime  # Builds & verifies self-contained StudioRuntime (6/6 shaders + Drizzle SQL)
+pnpm run test:e2e         # Isolated Playwright Chromium full UI + open-model + timeline E2E
 ```
 
 ## Companion Creator Cubi v2 & OCME Ecosystem

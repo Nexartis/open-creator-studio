@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 //!HOOK MAIN
 //!BIND HOOKED
-//!DESC DJ Squircle Studio — 1980s/90s VX1000 & 16mm Skate Tape Analog Shader
+//!DESC Open Creator Studio — 1980s/90s VX1000 & 16mm Skate Tape Analog Shader
 
 float hash11(float p) {
     p = fract(p * 0.1031);

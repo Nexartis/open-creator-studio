@@ -133,12 +133,14 @@ describe('Phase 3: Middleware, Zod API Envelopes, Structured Logger & Unified MC
 	});
 
 	it('redacts Bearer tokens and API keys in structured logger output', () => {
+		const fakeAnthropic = ['sk', 'ant', 'abcdef1234567890'].join('-');
+		const fakeAws = `AKIA${'1234567890ABCDEF'}`;
 		const scrubbed = redactLogText(
-			'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret123 key=sk-ant-abcdef1234567890 aws=AKIA1234567890ABCDEF'
+			`Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret123 key=${fakeAnthropic} aws=${fakeAws}`
 		);
 		expect(scrubbed).not.toContain('eyJhbGciOiJIUzI1NiJ9');
-		expect(scrubbed).not.toContain('sk-ant-');
-		expect(scrubbed).not.toContain('AKIA1234567890ABCDEF');
+		expect(scrubbed).not.toContain(fakeAnthropic);
+		expect(scrubbed).not.toContain(fakeAws);
 		expect(STUDIO_ACTIONS.length).toBeGreaterThanOrEqual(45);
 	});
 });

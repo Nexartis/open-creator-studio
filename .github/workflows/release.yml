@@ -8,16 +8,57 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.1.0); leave blank to run artifact build without publishing'
+        description: 'Release tag to publish (e.g. v0.2.0); leave blank to run artifact build without publishing'
         required: false
         type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Pre-Release Validation & E2E
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Full validation gate (SPDX, Biome, Boundaries, Check, Unit, Desktop)
+        run: pnpm run validate
+
+      - name: Build StudioRuntime & run Playwright E2E
+        run: pnpm run desktop:runtime && pnpm run test:e2e
+
   source-zip:
     name: Source Archive (.zip)
+    needs: [verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -55,6 +96,7 @@ jobs:
 
   linux-bundle:
     name: Linux / Omarchy Bundle (${{ matrix.arch }})
+    needs: [verify]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -100,6 +142,7 @@ jobs:
 
   macos-dmg:
     name: macOS Apple Silicon (.dmg)
+    needs: [verify]
     runs-on: macos-15
     permissions:
       contents: read
@@ -129,6 +172,9 @@ jobs:
         run: pnpm run audit:oss
 
       - name: Build macOS Apple Silicon DMG
+        env:
+          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
         run: pnpm run package:macos
 
       - name: Upload macOS DMG artifacts
@@ -142,13 +188,54 @@ jobs:
             dist/macos/open-creator-studio-macos-arm64.dmg.sha256
           if-no-files-found: error
 
+  windows-bundle:
+    name: Windows 11 Bundle (.zip)
+    needs: [verify]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install FFmpeg
+        shell: pwsh
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Package self-contained Windows 11 bundle
+        run: pnpm run package:windows
+
+      - name: Upload Windows bundle artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x64
+          path: |
+            dist/windows/open-creator-studio-*-win32-x64.zip
+            dist/windows/open-creator-studio-*-win32-x64.zip.sha256
+            dist/windows/open-creator-studio-win32-x64.zip
+            dist/windows/open-creator-studio-win32-x64.zip.sha256
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [source-zip, linux-bundle, macos-dmg]
+    needs: [source-zip, linux-bundle, macos-dmg, windows-bundle]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -158,18 +245,23 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Assemble PKGBUILD, SHA256SUMS.txt, and release notes
+      - name: Sync PKGBUILD, compute SHA256SUMS.txt, and assemble release notes
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          PKGVER="${RELEASE_TAG#v}"
           cp packaging/arch/PKGBUILD release-assets/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" release-assets/PKGBUILD
+          SRC_SHA=$(sha256sum release-assets/open-creator-studio-source.zip | awk '{print $1}')
+          sed -i "s/^sha256sums=.*/sha256sums=('${SRC_SHA}')/" release-assets/PKGBUILD
 
           for required in \
             open-creator-studio-source.zip \
             open-creator-studio-linux-arm64.tar.gz \
             open-creator-studio-linux-x64.tar.gz \
             open-creator-studio-macos-arm64.dmg \
+            open-creator-studio-win32-x64.zip \
             PKGBUILD; do
             if [[ ! -f "release-assets/${required}" ]]; then
               echo "Error: Missing expected release asset release-assets/${required}" >&2
@@ -187,37 +279,50 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## Open Creator Studio
 
-          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)** and **Linux / Omarchy (ARM64 & x86_64)** — built for **Creator Cubi v2** with 27 MCP tools, MIT Agent-OS Co-Drive, federated OCME Remix Search, and the Bulk Port Drawer.
+          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Creator Cubi v2** with a unified **49-tool MCP registry**, **Drizzle ORM SQLite WAL persistence**, **`@open-creator-studio/plugin-sdk` (7 open registries)**, **OpenTimelineIO (`.otio`) interchange**, **persistent Undo/Redo**, **MIT Agent-OS Co-Drive**, and **federated OCME Remix Search**.
 
           ### Direct Downloads
 
           | Platform | Download | Notes |
           |---|---|---|
           | **macOS (Apple Silicon)** | `open-creator-studio-macos-arm64.dmg` | Drag **Open Creator Studio** into `/Applications` |
+          | **Windows 11 (x64)** | `open-creator-studio-win32-x64.zip` | Unzip & run `Open-Creator-Studio.cmd` or `.\install.ps1` (portable `node.exe` included) |
           | **Linux / Omarchy (ARM64)** | `open-creator-studio-linux-arm64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
           | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
           | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
           | **Complete Source Code** | `open-creator-studio-source.zip` | Reproducible MIT-audited source snapshot |
           | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt` |
 
-          ### Quick Install (Linux / Omarchy Binary Bundle — No Node.js Required)
+          ### Quick Install
 
+          **Linux / Omarchy:**
           ```bash
           tar -xzf open-creator-studio-linux-arm64.tar.gz   # or linux-x64
           cd open-creator-studio-*-linux-*
           ./install.sh --cubi-url https://your-cubi-domain.example
           ```
 
-          Then launch **Open Creator Studio** from your Omarchy / Linux app launcher (or run `~/.local/bin/open-creator-studio`).
+          **Windows 11 (PowerShell):**
+          ```powershell
+          Expand-Archive open-creator-studio-win32-x64.zip -DestinationPath .\open-creator-studio
+          cd .\open-creator-studio\open-creator-studio-*
+          .\install.ps1 -CubiUrl https://your-cubi-domain.example
+          ```
 
-          ### Want Your AI Agent to Install or Build From Source?
+          ### Want Your AI Agent to Install or Extend Open Creator Studio?
 
-          Paste this into **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS**:
-
-          > Install Open Creator Studio from `https://github.com/Nexartis/open-creator-studio` for my OS and architecture. Pair it with my Creator Cubi v2 URL `https://YOUR-CUBI-URL` using `--cubi-url`, verify the installation passes health checks, and tell me how to launch it (and optionally connect its 27-tool MCP server).
-
-          Full step-by-step AI prompt: [`docs/AI_AGENT_INSTALL_PROMPT.md`](https://github.com/Nexartis/open-creator-studio/blob/main/docs/AI_AGENT_INSTALL_PROMPT.md)
+          See [`AGENTS.md`](https://github.com/Nexartis/open-creator-studio/blob/main/AGENTS.md), [`ARCHITECTURE.md`](https://github.com/Nexartis/open-creator-studio/blob/main/ARCHITECTURE.md), and [`docs/AI_AGENT_INSTALL_PROMPT.md`](https://github.com/Nexartis/open-creator-studio/blob/main/docs/AI_AGENT_INSTALL_PROMPT.md).
           NOTES
+
+      - name: Attest build provenance for release bundles
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v3.0.0
+        with:
+          subject-path: |
+            release-assets/open-creator-studio-source.zip
+            release-assets/open-creator-studio-linux-arm64.tar.gz
+            release-assets/open-creator-studio-linux-x64.tar.gz
+            release-assets/open-creator-studio-macos-arm64.dmg
+            release-assets/open-creator-studio-win32-x64.zip
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -227,6 +332,7 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Open Creator Studio ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
+          generate_release_notes: true
           files: release-assets/*
           overwrite_files: true
           fail_on_unmatched_files: true

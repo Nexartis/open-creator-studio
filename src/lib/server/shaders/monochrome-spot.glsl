@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 //!HOOK MAIN
 //!BIND HOOKED
-//!DESC DJ Squircle Studio — High-Contrast Silver-Gelatin Monochrome + Selective Spot Accent
+//!DESC Open Creator Studio — High-Contrast Silver-Gelatin Monochrome + Selective Spot Accent
 
 float hash21(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);

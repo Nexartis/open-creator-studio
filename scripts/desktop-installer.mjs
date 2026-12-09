@@ -84,6 +84,24 @@ if (currentPlatform === 'darwin') {
 	process.exit(0);
 }
 
+if (currentPlatform === 'win32') {
+	console.log('=== Installing Open Creator Studio (Windows 11) ===');
+	if (cubiUrlArg) {
+		const validUrl = validateCubiUrl(cubiUrlArg);
+		const localAppData = process.env.LOCALAPPDATA?.trim() || join(homedir(), 'AppData', 'Local');
+		const cfgDir = join(localAppData, 'Open Creator Studio');
+		mkdirSync(cfgDir, { recursive: true });
+		writeFileSync(join(cfgDir, 'env'), `OPEN_CREATOR_STUDIO_CUBI_URL="${validUrl}"\n`, 'utf8');
+		console.log(`✓ Saved Creator Cubi v2 URL to ${join(cfgDir, 'env')}`);
+	}
+	run(process.execPath, [join(REPO, 'scripts/desktop-runtime.mjs'), '--verify']);
+	const localAppData = process.env.LOCALAPPDATA?.trim() || join(homedir(), 'AppData', 'Local');
+	const winInstallDir = join(localAppData, 'Programs', 'Open Creator Studio');
+	mkdirSync(winInstallDir, { recursive: true });
+	console.log(`✓ Staged Windows StudioRuntime. Run 'pnpm run package:windows' or launch packaging/windows/open-creator-studio.ps1`);
+	process.exit(0);
+}
+
 if (currentPlatform !== 'linux') {
 	console.log(`[open-creator-installer] Platform ${currentPlatform}: run 'pnpm run dev' or 'pnpm run build'.`);
 	process.exit(0);

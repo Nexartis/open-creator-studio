@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+name: Feature Request
+description: Propose a new station capability, engine adapter, shader, or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Creative Workflow Need
+      description: What creative task or studio workflow would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Can this live as a plugin via `@open-creator-studio/plugin-sdk`, or does it need core support?
+    validations:
+      required: true

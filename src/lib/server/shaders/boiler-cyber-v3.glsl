@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 //!HOOK MAIN
 //!BIND HOOKED
-//!DESC DJ Squircle V3 — Boiler Room x Cyber Underground Real-Time Borealis Vulkan Shader
+//!DESC Open Creator Studio V3 — Boiler Room x Cyber Underground Real-Time Borealis Vulkan Shader
 
 // Fast deterministic hash for per-frame organic grain & glitch band slicing
 float hash11(float p) {

@@ -226,13 +226,26 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (action === 'set_visibility') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const contentDid = String(body.contentDid ?? '').trim();
-		const visibility = String(body.visibility ?? 'public');
+		const fileHash = String(body.fileHash ?? '').trim().toLowerCase();
+		const isPublic =
+			typeof body.isPublic === 'boolean'
+				? body.isPublic
+				: String(body.visibility ?? 'public').trim().toLowerCase() === 'public';
+		const isFeatured = typeof body.isFeatured === 'boolean' ? body.isFeatured : undefined;
 		if (!siteUrl || !contentDid) {
 			return json({ ok: false, error: 'siteUrl and contentDid are required' }, { status: 400 });
 		}
+		if (!/^[a-f0-9]{64}$/.test(fileHash)) {
+			return json(
+				{ ok: false, error: 'fileHash (64-character lowercase SHA-256 hex) is required' },
+				{ status: 400 }
+			);
+		}
 		const res = await callCubiMcpTool(siteUrl, 'cubi_set_content_visibility', {
 			contentDid,
-			visibility
+			fileHash,
+			isPublic,
+			...(isFeatured !== undefined ? { isFeatured } : {})
 		});
 		return json(res, { status: res.ok ? 200 : res.status });
 	}

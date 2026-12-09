@@ -4,6 +4,7 @@
 // Enforces Observe Mode, Human Priority Law (`wheelHeldByOperator`), consent gates,
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { getStudioStore } from '$lib/server/studio-store';
 import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
@@ -344,12 +345,79 @@ export function getStudioAction(name: string): StudioActionDefinition | undefine
 	return listAllStudioActions().find((a) => a.name === name);
 }
 
-export function listMcpToolDefinitions() {
+export interface StudioMcpToolAnnotations {
+	readOnlyHint: boolean;
+	destructiveHint: boolean;
+	idempotentHint: boolean;
+	openWorldHint: boolean;
+}
+
+export interface StudioMcpToolDefinition {
+	name: string;
+	description: string;
+	inputSchema: Record<string, unknown>;
+	annotations: StudioMcpToolAnnotations;
+}
+
+export interface StudioToolSurfaceFingerprint {
+	spec: 'ozzydev-tool-fingerprint/v1';
+	toolCount: number;
+	surfaceSha256: string;
+	tools: Record<string, string>;
+}
+
+function canonicalJson(value: unknown): string {
+	if (value === null || typeof value !== 'object') {
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) {
+		return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+	}
+	const obj = value as Record<string, unknown>;
+	const keys = Object.keys(obj)
+		.filter((k) => obj[k] !== undefined)
+		.sort();
+	return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+function sha256Hex(input: string): string {
+	return createHash('sha256').update(input, 'utf8').digest('hex');
+}
+
+export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
 	return listAllStudioActions().map((a) => ({
 		name: a.name,
 		description: a.description,
-		inputSchema: a.jsonSchema
+		inputSchema: a.jsonSchema,
+		annotations: {
+			readOnlyHint: !a.mutates,
+			destructiveHint: a.riskLevel === 'high',
+			idempotentHint: !a.mutates,
+			openWorldHint: a.category === 'publish' || a.category === 'connectors'
+		}
 	}));
+}
+
+export function computeStudioToolSurfaceFingerprint(
+	definitions: readonly StudioMcpToolDefinition[] = listMcpToolDefinitions()
+): StudioToolSurfaceFingerprint {
+	const sorted = [...definitions].sort((a, b) => a.name.localeCompare(b.name));
+	const tools: Record<string, string> = {};
+	for (const d of sorted) {
+		tools[d.name] = sha256Hex(
+			canonicalJson({
+				name: d.name,
+				description: d.description,
+				inputSchema: d.inputSchema
+			})
+		);
+	}
+	return {
+		spec: 'ozzydev-tool-fingerprint/v1',
+		toolCount: sorted.length,
+		surfaceSha256: sha256Hex(canonicalJson(tools)),
+		tools
+	};
 }
 
 function persistReceiptBestEffort(receipt: OaeiReceipt): void {

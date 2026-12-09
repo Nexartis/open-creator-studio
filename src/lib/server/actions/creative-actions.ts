@@ -49,7 +49,44 @@ import {
 } from '$lib/server/usb-export-service';
 import { STUDIO_VERSION } from '$lib/server/version';
 import { renderSceneProof } from '$lib/server/visual-engines';
+import {
+	validateExplicitOcmeAllocations,
+	type RawExplicitOcmeAllocation
+} from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+
+const CUBI_COLLECTION_KINDS = [
+	'album',
+	'ep',
+	'single',
+	'mix',
+	'podcast_show',
+	'video_series',
+	'gallery',
+	'playlist'
+] as const;
+
+type CubiCollectionKind = (typeof CUBI_COLLECTION_KINDS)[number];
+
+function slugifyCollectionTitle(raw: string): string {
+	const slug = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.slice(0, 64);
+	return slug || `collection-${Date.now()}`;
+}
+
+function normalizeCollectionKind(kind?: string, legacyType?: string): CubiCollectionKind {
+	const candidate = (kind ?? legacyType ?? 'album').trim().toLowerCase();
+	if ((CUBI_COLLECTION_KINDS as readonly string[]).includes(candidate)) {
+		return candidate as CubiCollectionKind;
+	}
+	if (candidate === 'video' || candidate === 'series') return 'video_series';
+	if (candidate === 'podcast') return 'podcast_show';
+	return 'album';
+}
 
 export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
@@ -435,21 +472,27 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			title: z.string().min(1),
 			slug: z.string().optional(),
 			description: z.string().optional(),
+			kind: z.enum(CUBI_COLLECTION_KINDS).optional(),
 			collectionType: z.string().optional(),
-			visibility: z.string().optional()
+			visibility: z.enum(['draft', 'scheduled', 'public', 'unlisted', 'fans_only']).optional()
 		}),
-		run: async (args) =>
-			callCubiMcpTool(
+		run: async (args) => {
+			const slug = args.slug?.trim()
+				? slugifyCollectionTitle(args.slug)
+				: slugifyCollectionTitle(args.title);
+			const kind = normalizeCollectionKind(args.kind, args.collectionType);
+			return callCubiMcpTool(
 				args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				'cubi_upsert_collection',
 				{
 					title: args.title,
-					slug: args.slug,
+					slug,
+					kind,
 					description: args.description,
-					collectionType: args.collectionType,
 					visibility: args.visibility
 				}
-			)
+			);
+		}
 	}),
 	defineAction({
 		name: 'studio_search_creators',
@@ -551,16 +594,24 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			collectionSlug: z.string().optional(),
 			allocations: z.array(z.record(z.string(), z.unknown())).min(1)
 		}),
-		run: async (args) =>
-			uploadAndPublishToOcme({
+		run: async (args) => {
+			const validatedSplits = validateExplicitOcmeAllocations(
+				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
+			return uploadAndPublishToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				projectId: args.projectId,
 				localFilePath: args.filePath,
 				title: args.title,
 				description: args.description,
 				genre: args.genre,
-				allocations: args.allocations as unknown as Parameters<typeof uploadAndPublishToOcme>[0]['allocations']
-			})
+				collectionSlug: args.collectionSlug,
+				allocations: validatedSplits.allocations
+			});
+		}
 	}),
 	defineAction({
 		name: 'studio_publish_showrunner',

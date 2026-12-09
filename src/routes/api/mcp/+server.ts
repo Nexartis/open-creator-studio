@@ -5,7 +5,11 @@
 import { randomUUID } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { executeStudioAction, listMcpToolDefinitions } from '$lib/server/agent-os/studio-actions';
+import {
+	computeStudioToolSurfaceFingerprint,
+	executeStudioAction,
+	listMcpToolDefinitions
+} from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { STUDIO_VERSION } from '$lib/server/version';
 
@@ -95,6 +99,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	if (method === 'initialize') {
+		const fingerprint = computeStudioToolSurfaceFingerprint();
 		return rpcResult(
 			id,
 			{
@@ -104,7 +109,8 @@ export const POST: RequestHandler = async ({ request }) => {
 				},
 				serverInfo: {
 					name: 'open-creator-studio',
-					version: '0.1.0'
+					version: STUDIO_VERSION,
+					toolSurfaceFingerprint: fingerprint
 				}
 			},
 			sessionId
@@ -116,7 +122,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	if (method === 'tools/list') {
-		return rpcResult(id, { tools: listMcpToolDefinitions() }, sessionId);
+		const tools = listMcpToolDefinitions();
+		const fingerprint = computeStudioToolSurfaceFingerprint(tools);
+		return rpcResult(id, { tools, _meta: { fingerprint } }, sessionId);
 	}
 
 	if (method === 'tools/call') {

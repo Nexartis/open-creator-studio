@@ -1298,7 +1298,16 @@ export async function enhanceVideoVulkan(options: {
 
 		const modelChoice = options.rifeModel ?? 'rife-v4.6';
 		const rifeModelDir = join(dirname(rifeBin), modelChoice);
-		const rifeArgs = ['-i', rawFramesDir, '-o', interpFramesDir, '-n', String(totalFrames), '-j', '2:2:2'];
+		const supportsCustomFrames = modelChoice.startsWith('rife-v4');
+		const rifeArgs = [
+			'-i',
+			rawFramesDir,
+			'-o',
+			interpFramesDir,
+			...(supportsCustomFrames ? ['-n', String(totalFrames)] : []),
+			'-j',
+			'2:2:2'
+		];
 		if (existsSync(rifeModelDir)) rifeArgs.push('-m', rifeModelDir);
 
 		await withGpuLock(() =>

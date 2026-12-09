@@ -577,8 +577,8 @@ export async function installLocalPluginPackage(
 
 	const userPluginsDir = resolveUserPluginsDir();
 	mkdirSync(userPluginsDir, { recursive: true });
-	const destDir = resolve(userPluginsDir, manifest.id);
 	const realPluginsRoot = realpathSync(userPluginsDir);
+	const destDir = resolve(realPluginsRoot, manifest.id);
 	if (!destDir.startsWith(`${realPluginsRoot}${sep}`)) {
 		return { ok: false, error: 'invalid_plugin_destination' };
 	}
@@ -610,9 +610,9 @@ export async function uninstallPluginPackage(
 	await deactivatePlugin(pluginId, { persist: false, silent: true });
 
 	const userPluginsDir = resolveUserPluginsDir();
-	const targetDir = resolve(userPluginsDir, pluginId);
 	if (existsSync(userPluginsDir)) {
 		const realRoot = realpathSync(userPluginsDir);
+		const targetDir = resolve(realRoot, pluginId);
 		if (targetDir.startsWith(`${realRoot}${sep}`) && existsSync(targetDir)) {
 			rmSync(targetDir, { recursive: true, force: true });
 		}

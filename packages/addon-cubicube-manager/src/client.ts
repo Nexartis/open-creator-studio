@@ -715,11 +715,12 @@ export async function deployFullStackCubiCube(
 	let domainName = payload.domainName?.trim() || undefined;
 
 	if (payload.subdomainName?.trim() && !domainId) {
-		const cleanSub = payload.subdomainName
+		let cleanSub = payload.subdomainName
 			.trim()
 			.toLowerCase()
-			.replace(/[^a-z0-9-]+/g, '-')
-			.replace(/^-+|-+$/g, '');
+			.replace(/[^a-z0-9-]+/g, '-');
+		while (cleanSub.startsWith('-')) cleanSub = cleanSub.slice(1);
+		while (cleanSub.endsWith('-')) cleanSub = cleanSub.slice(0, -1);
 		if (!cleanSub) {
 			return { ok: false, error: 'invalid_subdomain_name' };
 		}

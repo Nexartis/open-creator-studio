@@ -87,7 +87,7 @@ fi
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME="${APP_DIR}/Resources/StudioRuntime"
 export HOST="127.0.0.1"
-export PORT="${PORT:-5195}"
+export PORT="${PORT:-5185}"
 export ORIGIN="http://127.0.0.1:${PORT}"
 export OPEN_CREATOR_RUNTIME_ROOT="${RUNTIME}"
 "${RUNTIME}/node" "${RUNTIME}/build/index.js" &

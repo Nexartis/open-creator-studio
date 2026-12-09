@@ -16,6 +16,9 @@
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
 	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import CubiPairingModal, {
+		type PendingCubiPairing
+	} from '$lib/components/CubiPairingModal.svelte';
 	import { getStudioSkinStore } from '$lib/skins/store.svelte';
 	import type { HotSkinId } from '$lib/skins/types';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
@@ -63,6 +66,9 @@
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
+	let pendingPairing = $state<PendingCubiPairing | null>(null);
+	let pairingBusy = $state(false);
+	let pairingError = $state<string | null>(null);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
 	let agentStreamConnected = $state(false);
 	let selfDevBranch = $state<string | null>(null);
@@ -249,6 +255,8 @@
 		}
 	}
 
+	let lastUiCommandSeq = 0;
+
 	function applyAgentOsEvent(evt: AgentOsEvent) {
 		const evtType = String(evt.type ?? '');
 		if ((evtType === 'SNAPSHOT' || evtType === 'STATE_SNAPSHOT') && evt.payload.snapshot) {
@@ -256,6 +264,9 @@
 			return;
 		}
 		if (evtType === 'UI_COMMAND') {
+			const seq = typeof evt.seq === 'number' ? evt.seq : 0;
+			if (seq > 0 && seq <= lastUiCommandSeq) return;
+			if (seq > 0) lastUiCommandSeq = seq;
 			handleAgentUiCommand(
 				String(evt.payload.command ?? ''),
 				(evt.payload.args as Record<string, unknown>) ?? {}
@@ -480,8 +491,8 @@
 			if (!genPrompt.trim()) genPrompt = activeScene.audioPrompt;
 			if (activeScene.peaksPath) {
 				void loadPeaks(activeScene.peaksPath);
-			} else if (receipts[0]?.peaksPath) {
-				void loadPeaks(receipts[0].peaksPath);
+			} else if (projectReceipts[0]?.peaksPath) {
+				void loadPeaks(projectReceipts[0].peaksPath);
 			} else {
 				peaksPreview = [];
 			}
@@ -754,13 +765,30 @@
 	}
 
 	async function saveTimeline(next: StudioTimeline) {
+		const previous = timeline;
 		timeline = next;
-		const res = await fetch('/api/timeline', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ timeline: next })
-		}).then((r) => r.json());
-		if (res.ok && res.timeline) timeline = res.timeline;
+		try {
+			const res = await fetch('/api/timeline', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ timeline: next })
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				timeline?: StudioTimeline;
+				error?: string;
+				message?: string;
+			};
+			if (res.ok && data.ok && data.timeline) {
+				timeline = data.timeline;
+			} else {
+				timeline = previous;
+				showToast(`Timeline save failed: ${data.message || data.error || `HTTP ${res.status}`}`);
+			}
+		} catch {
+			timeline = previous;
+			showToast('Unable to save timeline changes.');
+		}
 	}
 
 	async function addAssetToTimeline(asset: LocalAssetRecord) {
@@ -990,6 +1018,13 @@
 				return;
 			}
 		}
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !typing && e.key.toLowerCase() === 'y') {
+			if (activeStation === 'editor' && activeProject) {
+				e.preventDefault();
+				void redoTimeline();
+				return;
+			}
+		}
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'b') {
 			e.preventDefault();
 			setLeftRailOpen(!leftRailOpen);
@@ -1055,7 +1090,129 @@
 		}
 	}
 
+	async function exportTimelineOtio() {
+		if (!activeProject) return;
+		try {
+			const res = await fetch(`/api/timeline/otio?projectId=${encodeURIComponent(activeProject.id)}`);
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				otio?: unknown;
+				error?: string;
+			};
+			if (!res.ok || !data.ok || !data.otio) {
+				showToast(`OTIO export failed: ${data.error || `HTTP ${res.status}`}`);
+				return;
+			}
+			const blob = new Blob([JSON.stringify(data.otio, null, 2)], { type: 'application/json' });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = `${activeProject.slug || activeProject.id}.otio`;
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			URL.revokeObjectURL(url);
+			showToast(`Exported ${activeProject.slug || activeProject.id}.otio`);
+		} catch {
+			showToast('Unable to export OpenTimelineIO file.');
+		}
+	}
+
+	async function importTimelineOtio(file: File) {
+		if (!activeProject) return;
+		try {
+			const text = await file.text();
+			const parsed = JSON.parse(text) as Record<string, unknown>;
+			const res = await fetch('/api/timeline/otio', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ projectId: activeProject.id, otio: parsed })
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				timeline?: StudioTimeline;
+				error?: string;
+				message?: string;
+			};
+			if (!res.ok || !data.ok || !data.timeline) {
+				showToast(`OTIO import failed: ${data.message || data.error || `HTTP ${res.status}`}`);
+				return;
+			}
+			timeline = data.timeline;
+			showToast(`Imported OpenTimelineIO cut from ${file.name}`);
+		} catch (err) {
+			showToast(`Invalid .otio JSON: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	function isSafePairingSiteUrl(raw: string): boolean {
+		try {
+			const parsed = new URL(raw);
+			if (parsed.username || parsed.password) return false;
+			if (parsed.protocol === 'https:') return true;
+			const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+			return parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+		} catch {
+			return false;
+		}
+	}
+
+	async function approveCubiPairing(opts?: { allowCustomOrigin?: boolean }) {
+		if (!pendingPairing || pairingBusy) return;
+		pairingBusy = true;
+		pairingError = null;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'complete_pairing',
+					siteUrl: pendingPairing.siteUrl,
+					pairCode: pendingPairing.pairCode,
+					ephemeralKey: pendingPairing.ephemeralKey,
+					allowCustomOrigin: Boolean(opts?.allowCustomOrigin),
+					projectId: activeProject?.id ?? undefined
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				siteUrl?: string;
+				error?: string;
+			};
+			if (!res.ok || !data.ok) {
+				pairingError = data.error || 'Pairing failed. Click 1-Click Pair in your Cubi again.';
+				return;
+			}
+			const pairedSite = data.siteUrl || pendingPairing.siteUrl;
+			pendingPairing = null;
+			await loadAll();
+			activeStation = 'publish';
+			showToast(`Paired with ${pairedSite} (saved to OS Keyring)`);
+		} catch (err) {
+			pairingError = err instanceof Error ? err.message : 'Network error completing pairing';
+		} finally {
+			pairingBusy = false;
+		}
+	}
+
 	onMount(() => {
+		// Detect 1-click Browser -> Open Creator Studio pairing handoff (`/?pair=1#site=...&code=...&k=...`)
+		// Immediately scrub URL #fragment so the ephemeral key never stays in browser history.
+		try {
+			const currentUrl = new URL(window.location.href);
+			if (currentUrl.searchParams.get('pair') === '1' && currentUrl.hash.length > 1) {
+				const frag = new URLSearchParams(currentUrl.hash.slice(1));
+				const siteUrl = frag.get('site')?.trim() ?? '';
+				const pairCode = frag.get('code')?.trim() ?? '';
+				const ephemeralKey = frag.get('k')?.trim() ?? '';
+				window.history.replaceState(null, '', currentUrl.pathname);
+				if (siteUrl && pairCode && ephemeralKey && isSafePairingSiteUrl(siteUrl)) {
+					pendingPairing = { siteUrl, pairCode, ephemeralKey };
+				}
+			}
+		} catch {
+			// Ignore malformed pairing hash
+		}
 		viewportWidth = window.innerWidth;
 		try {
 			const savedHot = localStorage.getItem('ocs.hot-skin.v1');
@@ -1129,6 +1286,18 @@
 					{activeProject.title}
 				</span>
 			{/if}
+			{#if pendingApprovalsCount > 0}
+				<button
+					type="button"
+					onclick={() => {
+						focusMode = false;
+						coDriveOpen = true;
+					}}
+					class="rounded-full border border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-warn-ink)]"
+				>
+					{pendingApprovalsCount} Approval{pendingApprovalsCount === 1 ? '' : 's'} Pending
+				</button>
+			{/if}
 			<button
 				type="button"
 				onclick={() => (focusMode = false)}
@@ -1171,6 +1340,19 @@
 		open={connectAgentOpen}
 		onClose={() => (connectAgentOpen = false)}
 	/>
+
+	{#if pendingPairing}
+		<CubiPairingModal
+			pending={pendingPairing}
+			busy={pairingBusy}
+			error={pairingError}
+			onApprove={approveCubiPairing}
+			onCancel={() => {
+				pendingPairing = null;
+				pairingError = null;
+			}}
+		/>
+	{/if}
 
 	<AgentPresenceOverlay presence={agentSnapshot?.presence ?? null} />
 
@@ -1319,11 +1501,15 @@
 								rendering={renderingTimeline}
 								onSaveTimeline={saveTimeline}
 								onRenderTimeline={renderTimelineMaster}
+								onUndo={undoTimeline}
+								onRedo={redoTimeline}
+								onExportOtio={exportTimelineOtio}
+								onImportOtio={importTimelineOtio}
 							/>
 						</div>
 
 						<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
-						<ScreeningRoomReview {receipts} />
+						<ScreeningRoomReview receipts={projectReceipts} />
 
 						<!-- Live Beat Stage & Active Scene Deck (Collapsible for Focus) -->
 						<div class="studio-panel">
@@ -1368,8 +1554,8 @@
 					<StationAudioMastering
 						{activeProject}
 						{activeScene}
-						{assets}
-						{receipts}
+						assets={projectAssets}
+						receipts={projectReceipts}
 						{peaksPreview}
 						onAssetsChanged={() => void loadAll()}
 					/>

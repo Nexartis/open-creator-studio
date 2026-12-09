@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export function isPortableNodeBinary(binaryPath, currentPlatform = process.platform) {
 	if (!existsSync(binaryPath)) return { portable: false, reason: 'binary_missing' };
@@ -188,7 +189,7 @@ export async function stagePortableNode(destPath) {
 	return resolvedDest;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
 	const dest = process.argv[2];
 	if (!dest) {
 		console.error('Usage: node scripts/stage-portable-node.mjs <dest-path>');

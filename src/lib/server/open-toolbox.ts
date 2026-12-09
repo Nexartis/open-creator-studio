@@ -1140,7 +1140,8 @@ export async function scanProjectMediaAssets(options: {
 		if (info.size <= 0) continue;
 		const ext = extname(filePath).toLowerCase();
 		let kind = SCAN_EXTENSIONS[ext];
-		if (kind === 'audio' && filePath.includes('/voice/')) kind = 'voice';
+		const normalizedPath = filePath.replace(/\\/g, '/');
+		if (kind === 'audio' && normalizedPath.includes('/voice/')) kind = 'voice';
 		const dur = kind === 'image' ? 0 : probeDurationSeconds(filePath) || 0;
 		const asset: LocalAssetRecord = {
 			id: randomUUID(),
@@ -1148,7 +1149,7 @@ export async function scanProjectMediaAssets(options: {
 			sceneId: options.sceneId ?? project.scenes[0]?.id ?? null,
 			engine: 'folder-scan',
 			kind,
-			prompt: filePath.split('/').pop() ?? filePath,
+			prompt: normalizedPath.split('/').pop() ?? filePath,
 			outputPath: filePath,
 			sha256: await streamSha256File(filePath),
 			durationSeconds: dur,

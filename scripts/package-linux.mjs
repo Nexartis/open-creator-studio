@@ -204,7 +204,7 @@ if [[ "\${SHELL_MODE}" != "webkit" ]] && [[ -f "\${RUNTIME_ROOT}/studio-linux-sh
 fi
 
 export HOST="\${HOST:-127.0.0.1}"
-export PORT="\${PORT:-5195}"
+export PORT="\${PORT:-5185}"
 export ORIGIN="\${ORIGIN:-http://\${HOST}:\${PORT}}"
 echo "Open Creator Studio running at \${ORIGIN} (install chromium for a standalone desktop app window)"
 exec "\${NODE_BIN}" "\${RUNTIME_ROOT}/build/index.js" "$@"

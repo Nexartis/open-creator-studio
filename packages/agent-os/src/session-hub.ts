@@ -331,6 +331,7 @@ export class AgentOsSessionHub {
 		summary: string;
 		args: Record<string, unknown>;
 		riskLevel?: ApprovalRiskLevel;
+		source?: 'ui' | 'mcp';
 		ttlMs?: number;
 	}): ApprovalPrompt {
 		const nowMs = Date.now();
@@ -342,6 +343,7 @@ export class AgentOsSessionHub {
 			argsDigest: sha256Digest(input.args),
 			argsPreview: input.args,
 			riskLevel: input.riskLevel ?? 'medium',
+			source: input.source ?? 'ui',
 			status: 'pending',
 			createdAt: new Date(nowMs).toISOString(),
 			expiresAt: new Date(nowMs + ttlMs).toISOString(),

@@ -2,6 +2,7 @@
 // Creative, Media Generation, Timeline, Mastering, USB, Shaders & OCME Cloud Studio Actions.
 // Shared single source of truth mounted by both Streamable HTTP `/api/mcp` and Stdio `mcp/server.ts`.
 
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
@@ -49,7 +50,78 @@ import {
 } from '$lib/server/usb-export-service';
 import { STUDIO_VERSION } from '$lib/server/version';
 import { renderSceneProof } from '$lib/server/visual-engines';
+import {
+	validateExplicitOcmeAllocations,
+	type RawExplicitOcmeAllocation
+} from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+
+function resolveRenderRenditions(
+	projectId: string,
+	filePath: string,
+	explicitAudioProxyPath?: string,
+	explicitPeaksPath?: string
+): { audioProxyPath?: string; peaksPath?: string; renderReceiptId?: string } {
+	let audioProxyPath = explicitAudioProxyPath?.trim() || undefined;
+	let peaksPath = explicitPeaksPath?.trim() || undefined;
+	let renderReceiptId: string | undefined;
+
+	try {
+		const targetResolved = resolve(filePath);
+		const receipts = getStudioStore().listRenderReceipts(projectId);
+		const match = receipts.find((r) => {
+			if (!r.outputPath) return false;
+			if (r.outputPath === filePath) return true;
+			try {
+				return resolve(r.outputPath) === targetResolved;
+			} catch {
+				return false;
+			}
+		});
+		if (match) {
+			renderReceiptId = match.id;
+			if (!audioProxyPath && match.audioProxyPath) audioProxyPath = match.audioProxyPath;
+			if (!peaksPath && match.peaksPath) peaksPath = match.peaksPath;
+		}
+	} catch {
+		// Best-effort lookup; explicit paths still apply
+	}
+
+	return { audioProxyPath, peaksPath, renderReceiptId };
+}
+
+const CUBI_COLLECTION_KINDS = [
+	'album',
+	'ep',
+	'single',
+	'mix',
+	'podcast_show',
+	'video_series',
+	'gallery',
+	'playlist'
+] as const;
+
+type CubiCollectionKind = (typeof CUBI_COLLECTION_KINDS)[number];
+
+function slugifyCollectionTitle(raw: string): string {
+	const slug = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.slice(0, 64);
+	return slug || `collection-${Date.now()}`;
+}
+
+function normalizeCollectionKind(kind?: string, legacyType?: string): CubiCollectionKind {
+	const candidate = (kind ?? legacyType ?? 'album').trim().toLowerCase();
+	if ((CUBI_COLLECTION_KINDS as readonly string[]).includes(candidate)) {
+		return candidate as CubiCollectionKind;
+	}
+	if (candidate === 'video' || candidate === 'series') return 'video_series';
+	if (candidate === 'podcast') return 'podcast_show';
+	return 'album';
+}
 
 export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
@@ -435,21 +507,27 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			title: z.string().min(1),
 			slug: z.string().optional(),
 			description: z.string().optional(),
+			kind: z.enum(CUBI_COLLECTION_KINDS).optional(),
 			collectionType: z.string().optional(),
-			visibility: z.string().optional()
+			visibility: z.enum(['draft', 'scheduled', 'public', 'unlisted', 'fans_only']).optional()
 		}),
-		run: async (args) =>
-			callCubiMcpTool(
+		run: async (args) => {
+			const slug = args.slug?.trim()
+				? slugifyCollectionTitle(args.slug)
+				: slugifyCollectionTitle(args.title);
+			const kind = normalizeCollectionKind(args.kind, args.collectionType);
+			return callCubiMcpTool(
 				args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				'cubi_upsert_collection',
 				{
 					title: args.title,
-					slug: args.slug,
+					slug,
+					kind,
 					description: args.description,
-					collectionType: args.collectionType,
 					visibility: args.visibility
 				}
-			)
+			);
+		}
 	}),
 	defineAction({
 		name: 'studio_search_creators',
@@ -498,6 +576,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			cubiSiteUrl: z.string().optional(),
 			sites: z.array(z.string()).optional(),
 			mediaType: z.enum(['all', 'audio', 'video']).optional(),
+			purpose: z.enum(['any', 'dj_set', 'music_video', 'broadcast']).optional(),
+			genre: z.string().optional(),
+			bpmMin: z.number().min(20).max(300).optional(),
+			bpmMax: z.number().min(20).max(300).optional(),
+			musicalKey: z.string().optional(),
+			revShareMode: z.enum(['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated']).optional(),
 			limit: z.number().min(1).max(100).optional()
 		}),
 		run: async (args) =>
@@ -506,6 +590,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				cubiSiteUrl: args.cubiSiteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				sites: args.sites,
 				mediaType: args.mediaType,
+				purpose: args.purpose,
+				genre: args.genre,
+				bpmMin: args.bpmMin,
+				bpmMax: args.bpmMax,
+				musicalKey: args.musicalKey,
+				revShareMode: args.revShareMode,
 				limit: args.limit
 			})
 	}),
@@ -545,22 +635,212 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			siteUrl: z.string().optional(),
 			projectId: z.string().min(1),
 			filePath: z.string().min(1),
+			audioProxyPath: z.string().optional(),
+			peaksPath: z.string().optional(),
 			title: z.string().min(1),
 			description: z.string().optional(),
 			genre: z.string().optional(),
 			collectionSlug: z.string().optional(),
 			allocations: z.array(z.record(z.string(), z.unknown())).min(1)
 		}),
-		run: async (args) =>
-			uploadAndPublishToOcme({
+		run: async (args) => {
+			const validatedSplits = validateExplicitOcmeAllocations(
+				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
+			const renditions = resolveRenderRenditions(
+				args.projectId,
+				args.filePath,
+				args.audioProxyPath,
+				args.peaksPath
+			);
+			return uploadAndPublishToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				projectId: args.projectId,
+				renderReceiptId: renditions.renderReceiptId,
 				localFilePath: args.filePath,
+				audioProxyPath: renditions.audioProxyPath,
+				peaksPath: renditions.peaksPath,
 				title: args.title,
 				description: args.description,
 				genre: args.genre,
-				allocations: args.allocations as unknown as Parameters<typeof uploadAndPublishToOcme>[0]['allocations']
-			})
+				collectionSlug: args.collectionSlug,
+				allocations: validatedSplits.allocations
+			});
+		}
+	}),
+	defineAction({
+		name: 'studio_publish_release_pipeline',
+		description:
+			'1-intent end-to-end release pipeline: validate 10,000-bps splits, upload & mint OCME Content DID, attach proxy/peaks, sync Cubi manifest, safely append to collection, optionally enable remix licensing, and optionally stage a 2-phase Showrunner proposal — returning a linked OAEI ho-resumable/v1 receipt chain.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			projectId: z.string().min(1),
+			filePath: z.string().min(1),
+			audioProxyPath: z.string().optional(),
+			peaksPath: z.string().optional(),
+			title: z.string().min(1),
+			description: z.string().optional(),
+			genre: z.string().optional(),
+			collectionSlug: z.string().optional(),
+			collectionTitle: z.string().optional(),
+			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
+			remixLicense: z
+				.object({
+					enabled: z.boolean().default(true),
+					allowDjSetDerivative: z.boolean().default(true),
+					allowMusicVideoSync: z.boolean().default(true),
+					allowOcmeBroadcast: z.boolean().default(true),
+					revShareMode: z
+						.enum(['pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated'])
+						.default('pro_rata_audible'),
+					minAudioPoolBps: z.number().int().min(0).max(10000).optional(),
+					minVisualPoolBps: z.number().int().min(0).max(10000).optional()
+				})
+				.optional(),
+			showrunnerTarget: z
+				.object({
+					siteDid: z.string().min(1),
+					showrunnerLabel: z.string().optional()
+				})
+				.optional()
+		}),
+		run: async (args) => {
+			const siteUrl = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			const validatedSplits = validateExplicitOcmeAllocations(
+				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
+
+			const renditions = resolveRenderRenditions(
+				args.projectId,
+				args.filePath,
+				args.audioProxyPath,
+				args.peaksPath
+			);
+			const publishRes = await uploadAndPublishToOcme({
+				siteUrl,
+				projectId: args.projectId,
+				renderReceiptId: renditions.renderReceiptId,
+				localFilePath: args.filePath,
+				audioProxyPath: renditions.audioProxyPath,
+				peaksPath: renditions.peaksPath,
+				title: args.title,
+				description: args.description,
+				genre: args.genre,
+				collectionSlug: args.collectionSlug,
+				collectionTitle: args.collectionTitle,
+				remixLicense: args.remixLicense
+					? {
+							...args.remixLicense,
+							remixEnabled: args.remixLicense.enabled
+						}
+					: undefined,
+				syncManifest: true,
+				attachRenditions: true,
+				allocations: validatedSplits.allocations
+			});
+
+			const tasks: Array<{
+				step: string;
+				state: 'verified' | 'awaiting-approval' | 'skipped' | 'failed';
+				detail?: string;
+			}> = [
+				{
+					step: 'split_sheet_10k_bps',
+					state: 'verified',
+					detail: `${validatedSplits.allocations.length} collaborator(s), 10000 bps`
+				},
+				{
+					step: 'ric_upload_and_mint',
+					state: publishRes.ok ? 'verified' : 'failed',
+					detail: publishRes.contentDid || publishRes.error
+				},
+				{
+					step: 'renditions_attach',
+					state: publishRes.ok
+						? (publishRes.renditionsAttached?.length ?? 0) > 0
+							? 'verified'
+							: 'skipped'
+						: 'skipped',
+					detail: publishRes.renditionsAttached?.join(', ') || undefined
+				},
+				{
+					step: 'remix_license',
+					state: args.remixLicense
+						? publishRes.remixLicenseApplied
+							? 'verified'
+							: publishRes.ok
+								? 'failed'
+								: 'skipped'
+						: 'skipped'
+				},
+				{
+					step: 'cubi_manifest_sync',
+					state: publishRes.manifestSynced ? 'verified' : 'skipped'
+				},
+				{
+					step: 'collection_bind',
+					state: args.collectionSlug
+						? publishRes.collectionBound
+							? 'verified'
+							: 'failed'
+						: 'skipped',
+					detail: args.collectionSlug
+				}
+			];
+
+			let showrunnerProposal: unknown = null;
+			const nextActions: Array<{ label: string; url?: string; tool?: string }> = [];
+
+			if (publishRes.ok && publishRes.contentDid) {
+				nextActions.push({
+					label: 'View release in Creator Cubi workspace',
+					url: `${siteUrl.replace(/\/+$/, '')}/workspace`
+				});
+			}
+
+			if (publishRes.ok && publishRes.contentDid && args.showrunnerTarget) {
+				const prop = await proposeShowrunnerPublish(siteUrl, {
+					contentDid: publishRes.contentDid,
+					siteDid: args.showrunnerTarget.siteDid,
+					showrunnerLabel: args.showrunnerTarget.showrunnerLabel
+				});
+				showrunnerProposal = prop;
+				tasks.push({
+					step: 'showrunner_proposal',
+					state: prop.ok ? 'awaiting-approval' : 'failed',
+					detail: prop.approvalUrl || prop.error
+				});
+				if (prop.ok && prop.approvalUrl) {
+					nextActions.push({
+						label: 'Approve Showrunner distribution in browser',
+						url: prop.approvalUrl,
+						tool: 'cubi_get_proposal_status'
+					});
+				}
+			}
+
+			return {
+				ok: publishRes.ok,
+				schemaVersion: 'ho-resumable/v1',
+				siteUrl,
+				contentDid: publishRes.contentDid,
+				publish: publishRes,
+				showrunnerProposal,
+				tasks,
+				next: nextActions
+			};
+		}
 	}),
 	defineAction({
 		name: 'studio_publish_showrunner',
@@ -662,11 +942,17 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			if (!args.execute) {
 				return scanLocalFolderForBulkPort(args.folderPath);
 			}
+			const validatedSplits = validateExplicitOcmeAllocations(
+				(args.allocations ?? []) as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
 			return bulkPortLocalFilesToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				folderPath: args.folderPath,
 				collectionSlug: args.collectionSlug,
-				allocations: (args.allocations ?? []) as unknown as Parameters<typeof bulkPortLocalFilesToOcme>[0]['allocations']
+				allocations: validatedSplits.allocations
 			});
 		}
 	})

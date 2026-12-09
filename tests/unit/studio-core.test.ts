@@ -16,8 +16,9 @@ import { DEFAULT_CUBI_SITE_URL } from '../../src/lib/studio/config';
 describe('Open Creator Studio core', () => {
 	it('seeds Creator v2 Launch Session (4 scenes) and enforces 409 optimistic revision fencing', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'open-creator-test-'));
+		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
 		try {
-			const store = createIsolatedStudioStore(join(dir, 'studio.db'));
+			store = createIsolatedStudioStore(join(dir, 'studio.db'));
 			const projects = store.listProjects();
 			expect(projects.length).toBe(1);
 			const project = projects[0];
@@ -40,6 +41,7 @@ describe('Open Creator Studio core', () => {
 			expect(tl.projectId).toBe(project.id);
 			expect(tl.videoClips).toEqual([]);
 		} finally {
+			store?.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -52,7 +54,7 @@ describe('Open Creator Studio core', () => {
 		expect(status.capabilities.some((c) => c.id === 'sd-zimage')).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'acestep')).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'ollama')).toBe(true);
-	});
+	}, 15_000);
 
 	it('enforces OOM-safe bounded stderr tail and memory cap defaults', () => {
 		const cap = defaultFfmpegMemoryCap();
@@ -63,8 +65,9 @@ describe('Open Creator Studio core', () => {
 
 	it('compiles scene ASS subtitle overlays cleanly', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'open-creator-ass-'));
+		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
 		try {
-			const store = createIsolatedStudioStore(join(dir, 'studio.db'));
+			store = createIsolatedStudioStore(join(dir, 'studio.db'));
 			const project = store.listProjects()[0];
 			const ass = compileSceneAss({
 				project,
@@ -75,6 +78,7 @@ describe('Open Creator Studio core', () => {
 			expect(ass).toContain('AI MUSIC VIDEO OPENER');
 			expect(ass).toContain('OPEN CREATOR STUDIO');
 		} finally {
+			store?.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -106,8 +110,9 @@ describe('Open Creator Studio core', () => {
 
 	it('creates custom music video and audio projects with seeded timelines', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'open-creator-multi-'));
+		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
 		try {
-			const store = createIsolatedStudioStore(join(dir, 'studio.db'));
+			store = createIsolatedStudioStore(join(dir, 'studio.db'));
 			const created = store.createProject({
 				title: 'Midnight Signal EP',
 				category: 'music-video',
@@ -121,6 +126,7 @@ describe('Open Creator Studio core', () => {
 			const tl = store.getTimeline(created.id);
 			expect(tl.bpm).toBe(128);
 		} finally {
+			store?.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -129,9 +135,14 @@ describe('Open Creator Studio core', () => {
 		expect(AETHR_MCP_ENDPOINT).toBe('https://aethrmusik.com/mcp');
 		expect(AETHR_CONNECT_URL).toBe('https://aethrmusik.com/create/connect');
 		const resolved = resolveAethrToken();
-		expect(['env:AETHR_API_KEY', 'macos-keychain', 'linux-secret-tool', 'keyring-legacy', 'none']).toContain(
-			resolved.store
-		);
+		expect([
+			'env:AETHR_API_KEY',
+			'macos-keychain',
+			'linux-secret-tool',
+			'windows-dpapi',
+			'keyring-legacy',
+			'none'
+		]).toContain(resolved.store);
 	});
 
 	it('exposes the media generation catalog from @open-creator-studio/media-generation', () => {

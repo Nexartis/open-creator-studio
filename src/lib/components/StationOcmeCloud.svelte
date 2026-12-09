@@ -211,11 +211,15 @@
 	let safeShowrunnerApprovalUrl = $derived(safeExternalUrl(showrunnerDispatchResult?.approvalUrl));
 
 	let seededAuthEmail = $state(false);
+	let lastSyncedProjectSiteUrl = $state<string | null>(null);
+	let autoSyncedCloudKey = $state<string | null>(null);
 	$effect(() => {
 		const nextPid = activeProject?.id ?? null;
+		const nextProjectSiteUrl = activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL;
 		if (nextPid !== lastProjectId) {
 			lastProjectId = nextPid;
-			cubiSiteUrl = activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL;
+			lastSyncedProjectSiteUrl = nextProjectSiteUrl;
+			cubiSiteUrl = nextProjectSiteUrl;
 			selectedReceiptId = receipts[0]?.id ?? '';
 			uploadTitle = activeProject?.title ?? '';
 			uploadDescription = '';
@@ -225,6 +229,9 @@
 			showrunnerContentDid = '';
 			remixEnabledOverrides = {};
 			void loadLocalPublishedHistory();
+		} else if (nextProjectSiteUrl !== lastSyncedProjectSiteUrl) {
+			lastSyncedProjectSiteUrl = nextProjectSiteUrl;
+			cubiSiteUrl = nextProjectSiteUrl;
 		}
 		if (!seededAuthEmail && authStatus?.email) {
 			seededAuthEmail = true;
@@ -234,11 +241,20 @@
 		if (!selectedReceiptId && receipts.length > 0) {
 			selectedReceiptId = receipts[0].id;
 		}
+		if (authStatus?.configured && authDrawerOpen && !sentinelLoginSessionId) {
+			authDrawerOpen = false;
+		}
 		if (!didAutoOpenAuth && authStatus !== null) {
 			didAutoOpenAuth = true;
 			if (!authStatus.configured && !sentinelLoginSessionId) {
 				authDrawerOpen = true;
 			}
+		}
+		const cleanSite = cubiSiteUrl.trim();
+		const syncKey = `${nextPid ?? 'global'}::${cleanSite}`;
+		if (authStatus?.configured && cleanSite && autoSyncedCloudKey !== syncKey && !syncing) {
+			autoSyncedCloudKey = syncKey;
+			void connectAndSyncCloud();
 		}
 		if (!selectedShowrunnerSiteDid && cloudSnapshot?.showrunners?.length) {
 			selectedShowrunnerSiteDid = cloudSnapshot.showrunners[0].siteDid;
@@ -619,7 +635,7 @@
 		}
 	}
 
-	async function setReleaseVisibility(contentDid: string, visibility: string) {
+	async function setReleaseVisibility(contentDid: string, visibility: string, fileHash?: string) {
 		const res = await fetch('/api/publish/cubi', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -627,6 +643,8 @@
 				action: 'set_visibility',
 				siteUrl: cubiSiteUrl.trim(),
 				contentDid,
+				...(fileHash ? { fileHash } : {}),
+				isPublic: visibility === 'public',
 				visibility
 			})
 		}).then((r) => r.json());
@@ -1337,6 +1355,7 @@
 						<div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
 							{#each filteredReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
 								{@const did = String(rel.contentDid ?? rel.did ?? '')}
+								{@const fileHash = String(rel.fileHash ?? rel.file_hash ?? rel.sha256 ?? '').trim().toLowerCase()}
 								{@const isPublic = rel.visibility === 'public' || rel.isPublic === true}
 								{@const remixOn =
 									did in remixEnabledOverrides
@@ -1364,7 +1383,7 @@
 											</button>
 											<button
 												type="button"
-												onclick={() => setReleaseVisibility(did, isPublic ? 'unlisted' : 'public')}
+												onclick={() => setReleaseVisibility(did, isPublic ? 'unlisted' : 'public', fileHash)}
 												class="studio-btn studio-btn-sm"
 											>
 												{isPublic ? 'Set Unlisted' : 'Make Public'}

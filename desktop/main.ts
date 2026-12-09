@@ -11,7 +11,8 @@ export const WINDOW_CONFIG = {
 	height: 920
 };
 
-export const DESKTOP_GATEWAY_PORT = 5186;
+export const DESKTOP_GATEWAY_PORT = 5185;
+export const DESKTOP_GATEWAY_FALLBACK_PORT = 5186;
 export const BUNDLED_RUNTIME_PORT = 5195;
 export const DEV_RUNTIME_PORT = 5185;
 
@@ -140,11 +141,20 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 	Deno.mkdirSync(dataDir, { recursive: true });
 	const home = Deno.env.get('HOME') ?? Deno.env.get('USERPROFILE') ?? dataDir;
 
-	const envFilePath = join(
-		Deno.env.get('XDG_CONFIG_HOME')?.trim() || join(home, '.config'),
-		'open-creator-studio',
-		'env'
-	);
+	const envFilePath =
+		Deno.build.os === 'windows'
+			? join(
+					Deno.env.get('LOCALAPPDATA')?.trim() ||
+						Deno.env.get('APPDATA')?.trim() ||
+						join(home, 'AppData', 'Local'),
+					'Open Creator Studio',
+					'env'
+				)
+			: join(
+					Deno.env.get('XDG_CONFIG_HOME')?.trim() || join(home, '.config'),
+					'open-creator-studio',
+					'env'
+				);
 	const fileEnv: Record<string, string> = {};
 	try {
 		const stat = Deno.lstatSync(envFilePath);
@@ -219,8 +229,16 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		stderr: 'inherit'
 	}).spawn();
 
+	let childExitCode: number | null = null;
+	void child.status.then((status) => {
+		childExitCode = status.code;
+	});
+
 	const started = Date.now();
 	while (Date.now() - started < 30_000) {
+		if (childExitCode !== null) {
+			throw new Error(`bundled_runtime_exited_early:${childExitCode}`);
+		}
 		if (await probeHttpOrigin(bundledOrigin, 800)) {
 			console.log(`[open-creator-desktop] bundled runtime ready at ${bundledOrigin}`);
 			return {
@@ -271,10 +289,13 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 		const headers = new Headers(req.headers);
 		// Safe to rewrite Host/Origin ONLY AFTER validateGatewayRequest verified loopback Host + matching Origin.
 		headers.set('host', new URL(targetOrigin).host);
+		headers.set('x-forwarded-host', guard.host);
+		headers.set('x-forwarded-proto', 'http');
 		if (req.headers.has('origin')) {
 			headers.set('origin', targetOrigin);
 		}
 		headers.delete('accept-encoding');
+		headers.delete('connection');
 
 		const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
 
@@ -286,9 +307,14 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 				redirect: 'manual'
 			});
 			const outHeaders = new Headers(res.headers);
-			outHeaders.delete('content-encoding');
-			outHeaders.delete('content-length');
+			// Only drop Content-Length when Deno decoded a compressed upstream body;
+			// keep Content-Length intact for HTTP 206 Range / uncompressed media streams.
+			if (res.headers.has('content-encoding')) {
+				outHeaders.delete('content-encoding');
+				outHeaders.delete('content-length');
+			}
 			outHeaders.delete('transfer-encoding');
+			outHeaders.delete('connection');
 			return new Response(res.body, {
 				status: res.status,
 				statusText: res.statusText,
@@ -311,26 +337,24 @@ async function main(): Promise<void> {
 	const runtime = await startRuntime();
 	const controller = new AbortController();
 
-	let server: Deno.HttpServer;
-	try {
-		server = Deno.serve(
-			{
-				hostname: '127.0.0.1',
-				port: DESKTOP_GATEWAY_PORT,
-				signal: controller.signal
-			},
-			createGatewayHandler(runtime.origin)
-		);
-	} catch {
-		// Fallback to ephemeral loopback port if 5186 is busy.
-		server = Deno.serve(
-			{
-				hostname: '127.0.0.1',
-				port: 0,
-				signal: controller.signal
-			},
-			createGatewayHandler(runtime.origin)
-		);
+	let server: Deno.HttpServer | null = null;
+	for (const candidatePort of [DESKTOP_GATEWAY_PORT, DESKTOP_GATEWAY_FALLBACK_PORT, 0]) {
+		try {
+			server = Deno.serve(
+				{
+					hostname: '127.0.0.1',
+					port: candidatePort,
+					signal: controller.signal
+				},
+				createGatewayHandler(runtime.origin)
+			);
+			break;
+		} catch {
+			// Port busy — try next fallback port
+		}
+	}
+	if (!server) {
+		throw new Error('desktop_gateway_bind_failed');
 	}
 
 	const activePort = (server.addr as Deno.NetAddr).port;

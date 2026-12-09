@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # AGENTS.md — Open Creator Studio Playbook for AI Agents & Vibe Coders
 
-Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified 49-Tool MCP**.
+Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified 50-Tool MCP**.
 
 ---
 

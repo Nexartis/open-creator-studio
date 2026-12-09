@@ -35,7 +35,11 @@
 		fallbackVideoPath = null,
 		rendering = false,
 		onSaveTimeline,
-		onRenderTimeline
+		onRenderTimeline,
+		onUndo,
+		onRedo,
+		onExportOtio,
+		onImportOtio
 	}: {
 		timeline: StudioTimeline | null;
 		assets: LocalAssetRecord[];
@@ -43,7 +47,13 @@
 		rendering?: boolean;
 		onSaveTimeline: (next: StudioTimeline) => void;
 		onRenderTimeline: (next: StudioTimeline) => void;
+		onUndo?: () => void;
+		onRedo?: () => void;
+		onExportOtio?: () => void;
+		onImportOtio?: (file: File) => void;
 	} = $props();
+
+	let otioFileInput = $state<HTMLInputElement | undefined>(undefined);
 
 	let monitorVideoPath = $derived(timeline?.lastMasterPath ?? fallbackVideoPath ?? null);
 	let monitorMode = $state<'auto' | 'live' | 'master'>('auto');
@@ -799,6 +809,62 @@
 					<option value="-23">-23 LUFS (Broadcast TV)</option>
 					<option value="-11">-11 LUFS (Club / DJ)</option>
 				</select>
+				{#if onUndo}
+					<button
+						type="button"
+						onclick={() => onUndo?.()}
+						class="studio-btn studio-btn-sm"
+						title="Undo timeline edit (Ctrl+Z)"
+						data-testid="timeline-undo-btn"
+					>
+						Undo
+					</button>
+				{/if}
+				{#if onRedo}
+					<button
+						type="button"
+						onclick={() => onRedo?.()}
+						class="studio-btn studio-btn-sm"
+						title="Redo timeline edit (Ctrl+Shift+Z / Ctrl+Y)"
+						data-testid="timeline-redo-btn"
+					>
+						Redo
+					</button>
+				{/if}
+				{#if onExportOtio}
+					<button
+						type="button"
+						onclick={() => onExportOtio?.()}
+						class="studio-btn studio-btn-sm"
+						title="Export timeline as OpenTimelineIO (.otio)"
+						data-testid="timeline-export-otio-btn"
+					>
+						Export .otio
+					</button>
+				{/if}
+				{#if onImportOtio}
+					<input
+						bind:this={otioFileInput}
+						type="file"
+						accept=".otio,.json,application/json"
+						class="hidden"
+						onchange={(e) => {
+							const input = e.currentTarget as HTMLInputElement;
+							const file = input.files?.[0];
+							if (file) onImportOtio?.(file);
+							input.value = '';
+						}}
+					/>
+					<button
+						type="button"
+						onclick={() => otioFileInput?.click()}
+						class="studio-btn studio-btn-sm"
+						title="Import OpenTimelineIO (.otio) cut"
+						data-testid="timeline-import-otio-btn"
+					>
+						Import .otio
+					</button>
+				{/if}
 				<button
 					type="button"
 					onclick={() => (addDrawerOpen = !addDrawerOpen)}

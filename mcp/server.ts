@@ -1,11 +1,14 @@
 #!/usr/bin/env tsx
 // SPDX-License-Identifier: MIT
 // Stdio MCP server for Open Creator Studio (`open-creator-studio`).
-// Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`,
-// ensuring 100% schema/tool parity and SQLite-persisted OAEI audit receipts across both transports.
+// Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`.
+// When the local Open Creator Studio HTTP daemon (`127.0.0.1:5185`) is running, forwards `tools/call`
+// over Streamable HTTP so Stdio agents share live Co-Drive UI approvals (zero approval deadlocks!),
+// Human Priority Law state, SQLite OAEI receipts, and GPU/FFmpeg job semaphores.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
@@ -21,45 +24,225 @@ const server = new McpServer({
 	version: STUDIO_VERSION
 });
 
-// Stdio MCP is spawned directly by the operator's local CLI/IDE harness.
-// Default to autopilot for local stdio invocation while still validating via Zod and recording OAEI receipts.
+const STDIO_SESSION_ID = `ocs_stdio_${randomUUID().slice(0, 12)}`;
+
+// Fallback embedded hub when the Studio desktop daemon is not running locally.
 const stdioHub = new AgentOsSessionHub({ initialMode: 'autopilot' });
 const stdioConsent = new AgentOsConsentStore(null);
 stdioConsent.setConsent('safe_local_writes', true);
 
-for (const action of listAllStudioActions()) {
-	const shape =
-		action.schema instanceof z.ZodObject
-			? (action.schema.shape as Record<string, z.ZodTypeAny>)
-			: {};
+function resolveLoopbackStudioBaseUrl(): string | null {
+	if (process.env.OPEN_CREATOR_MCP_FORCE_EMBEDDED === '1') return null;
+	const raw = (process.env.OPEN_CREATOR_STUDIO_URL || 'http://127.0.0.1:5185').trim();
+	try {
+		const parsed = new URL(raw);
+		if (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			(parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+		) {
+			return parsed.origin;
+		}
+	} catch {
+		// ignore malformed override
+	}
+	return null;
+}
 
-	server.tool(action.name, action.description, shape, async (args) => {
-		const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
-		const approvalPromptId =
-			typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
-		const cleanedArgs = { ...rawArgs };
-		delete cleanedArgs._approvalPromptId;
+function isConnectionUnavailableError(err: unknown): boolean {
+	if (!(err instanceof Error)) return false;
+	const msg = `${err.message} ${String((err as { cause?: { code?: string; message?: string } }).cause?.code ?? '')} ${String((err as { cause?: { message?: string } }).cause?.message ?? '')}`;
+	return /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|fetch failed/i.test(msg);
+}
 
-		const res = await executeStudioAction(action.name, cleanedArgs, {
-			hub: stdioHub,
-			consent: stdioConsent,
-			approvalPromptId
+export async function forwardStdioCallToDaemon(
+	toolName: string,
+	args: Record<string, unknown>,
+	options?: { baseUrl?: string | null; fetchImpl?: typeof fetch; timeoutMs?: number }
+): Promise<{
+	forwarded: boolean;
+	isError?: boolean;
+	text?: string;
+}> {
+	const baseUrl = options?.baseUrl !== undefined ? options.baseUrl : resolveLoopbackStudioBaseUrl();
+	if (!baseUrl) return { forwarded: false };
+	const fetchFn = options?.fetchImpl ?? fetch;
+	const timeoutMs = options?.timeoutMs ?? 180_000;
+
+	try {
+		const res = await fetchFn(`${baseUrl}/api/mcp`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: baseUrl,
+				'mcp-session-id': STDIO_SESSION_ID
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: `stdio_${Date.now()}`,
+				method: 'tools/call',
+				params: { name: toolName, arguments: args }
+			}),
+			signal: AbortSignal.timeout(timeoutMs)
 		});
-
-		return {
-			isError: !res.ok,
-			content: [
-				{
-					type: 'text' as const,
-					text: JSON.stringify(res, null, 2)
-				}
-			]
+		if (!res.ok) {
+			const detail = await res.text().catch(() => '');
+			return {
+				forwarded: true,
+				isError: true,
+				text: JSON.stringify(
+					{
+						ok: false,
+						error: `studio_daemon_http_${res.status}`,
+						detail: detail.slice(0, 400)
+					},
+					null,
+					2
+				)
+			};
+		}
+		const json = (await res.json()) as {
+			error?: { code?: number; message?: string };
+			result?: {
+				isError?: boolean;
+				content?: Array<{ type: string; text?: string }>;
+				structuredContent?: unknown;
+			};
 		};
-	});
+		if (json.error) {
+			return {
+				forwarded: true,
+				isError: true,
+				text: JSON.stringify({ ok: false, error: json.error.message || 'rpc_error', code: json.error.code }, null, 2)
+			};
+		}
+		if (!json.result) return { forwarded: false };
+		const firstText = json.result.content?.find((c) => typeof c.text === 'string')?.text;
+		return {
+			forwarded: true,
+			isError: Boolean(json.result.isError),
+			text: firstText ?? JSON.stringify(json.result.structuredContent ?? json.result, null, 2)
+		};
+	} catch (err) {
+		// Only fall back to embedded hub when the loopback daemon is genuinely unreachable.
+		// Never double-execute a mutating tool on timeout after the daemon already accepted it!
+		if (isConnectionUnavailableError(err)) {
+			return { forwarded: false };
+		}
+		return {
+			forwarded: true,
+			isError: true,
+			text: JSON.stringify(
+				{
+					ok: false,
+					error: err instanceof Error ? err.message : String(err),
+					hint: 'Studio daemon call timed out or aborted; check the running Open Creator Studio UI before retrying mutating actions.'
+				},
+				null,
+				2
+			)
+		};
+	}
+}
+
+function extractZodObjectShape(schema: z.ZodTypeAny): Record<string, z.ZodTypeAny> {
+	let current: unknown = schema;
+	for (let depth = 0; depth < 6; depth++) {
+		if (current instanceof z.ZodObject) {
+			return { ...(current.shape as Record<string, z.ZodTypeAny>) };
+		}
+		const inner =
+			current && typeof current === 'object' && '_def' in current
+				? ((current as { _def?: { schema?: unknown; innerType?: unknown; in?: unknown } })._def
+						?.schema ??
+					(current as { _def?: { innerType?: unknown } })._def?.innerType ??
+					(current as { _def?: { in?: unknown } })._def?.in)
+				: undefined;
+		if (!inner || inner === current) break;
+		current = inner;
+	}
+	return {};
+}
+
+export function buildStdioToolInputShape(action: {
+	schema: z.ZodTypeAny;
+	mutates: boolean;
+}): Record<string, z.ZodTypeAny> {
+	const shape = extractZodObjectShape(action.schema);
+	if (action.mutates) {
+		shape._approvalPromptId = z
+			.string()
+			.optional()
+			.describe(
+				'Single-use operator approval prompt ID returned after approval in Studio Co-Drive.'
+			);
+	}
+	return shape;
+}
+
+for (const action of listAllStudioActions()) {
+	const shape = buildStdioToolInputShape(action);
+
+	server.registerTool(
+		action.name,
+		{
+			description: action.description,
+			inputSchema: shape,
+			annotations: {
+				readOnlyHint: !action.mutates,
+				destructiveHint: action.riskLevel === 'high',
+				idempotentHint: !action.mutates,
+				openWorldHint: action.category === 'publish' || action.category === 'connectors'
+			}
+		},
+		async (args) => {
+			const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+
+			// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
+			const proxied = await forwardStdioCallToDaemon(action.name, rawArgs, {
+				timeoutMs: action.mutates ? 180_000 : 30_000
+			});
+			if (proxied.forwarded && proxied.text !== undefined) {
+				return {
+					isError: Boolean(proxied.isError),
+					content: [{ type: 'text' as const, text: proxied.text }]
+				};
+			}
+
+			const approvalPromptId =
+				typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
+			const cleanedArgs = { ...rawArgs };
+			delete cleanedArgs._approvalPromptId;
+
+			const res = await executeStudioAction(action.name, cleanedArgs, {
+				hub: stdioHub,
+				consent: stdioConsent,
+				approvalPromptId,
+				approvalSource: 'mcp'
+			});
+
+			const enriched =
+				res.blockedBy === 'approval_required'
+					? {
+							...res,
+							hint: 'Start Open Creator Studio (`http://127.0.0.1:5185`) so approval cards appear interactively in the Co-Drive rail and can be confirmed in 1 click.'
+						}
+					: res;
+
+			return {
+				isError: !res.ok,
+				content: [
+					{
+						type: 'text' as const,
+						text: JSON.stringify(enriched, null, 2)
+					}
+				]
+			};
+		}
+	);
 }
 
 export const STUDIO_MCP_SERVER = server;
-export const STUDIO_MCP_TOOL_NAMES: readonly string[] = STUDIO_ACTIONS.map((a) => a.name);
+export const STUDIO_MCP_TOOL_NAMES: readonly string[] = listAllStudioActions().map((a) => a.name);
 
 const isDirectEntry =
 	typeof process !== 'undefined' &&

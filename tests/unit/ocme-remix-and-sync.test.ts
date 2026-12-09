@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
-import { createIsolatedStudioStore } from '../../src/lib/server/studio-store';
+import { createIsolatedStudioStore, resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
 import {
 	bindReleaseToCubiCollection,
 	bulkPortLocalFilesToOcme,
@@ -46,6 +46,7 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+	resetStudioStoreSingleton();
 	for (const [k, v] of Object.entries(savedEnv)) {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
@@ -608,6 +609,7 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 		expect(pub.manifestSynced).toBe(true);
 		expect(manifestSyncedHit).toBe(true);
 		expect(mcpCalls).toEqual([
+			'cubi_set_content_visibility',
 			'cubi_set_remix_license',
 			'cubi_list_collections',
 			'cubi_upsert_collection',
@@ -788,8 +790,9 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 		writeFileSync(join(albumDir, '02_Velvet_Visual.mp4'), Buffer.from('mock-mp4-data-02'));
 		writeFileSync(join(albumDir, 'readme.txt'), 'ignore me');
 
-		// Refuse /etc
-		const refused = scanLocalFolderForBulkPort('/etc');
+		// Refuse system directory (/etc on POSIX, %SystemRoot% on Windows)
+		const systemDir = process.platform === 'win32' ? process.env.SystemRoot || 'C:\\Windows' : '/etc';
+		const refused = scanLocalFolderForBulkPort(systemDir);
 		expect(refused.ok).toBe(false);
 		expect(refused.error).toBe('bulk_port_path_outside_allowed_roots');
 

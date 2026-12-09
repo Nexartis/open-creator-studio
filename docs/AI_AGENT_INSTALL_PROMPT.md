@@ -31,9 +31,9 @@ Copy either prompt below into **Antigravity**, **Claude Code**, **Codex**, **Cur
 
 ---
 
-## Option B — Build From Source & Connect 49-Tool MCP Co-Drive
+## Option B — Build From Source & Connect 50-Tool MCP Co-Drive
 
-Use this if you want the full editable source code (for custom Skins, GLSL shaders, `@open-creator-studio/plugin-sdk` extensions, self-evolution, or connecting your AI agent directly to Open Creator Studio's unified 49-tool MCP registry).
+Use this if you want the full editable source code (for custom Skins, GLSL shaders, `@open-creator-studio/plugin-sdk` extensions, self-evolution, or connecting your AI agent directly to Open Creator Studio's unified 50-tool MCP registry).
 
 > **Copy & paste into your AI agent:**
 >
@@ -51,7 +51,7 @@ Use this if you want the full editable source code (for custom Skins, GLSL shade
 >      ./install-studio.sh --cubi-url https://YOUR-CUBI-URL
 >    (Omit `--cubi-url` if I haven't deployed a Creator Cubi v2 yet.)
 > 4. Run `pnpm run validate` to confirm the MIT open-source audit, typecheck, unit tests, and desktop shell tests all pass.
-> 5. Optionally register Open Creator Studio's unified 49-tool stdio MCP server (`pnpm run mcp`) or Streamable HTTP endpoint (`/api/mcp`) in my AI agent / IDE configuration so we can co-drive media generation, multitrack timeline mastering, 10,000-bps split sheets, federated OCME Remix Search, and Creator Cubi v2 publishing together.
+> 5. Optionally register Open Creator Studio's unified 50-tool stdio MCP server (`pnpm run mcp`) or Streamable HTTP endpoint (`/api/mcp`) in my AI agent / IDE configuration so we can co-drive media generation, multitrack timeline mastering, 10,000-bps split sheets, federated OCME Remix Search, and Creator Cubi v2 publishing together.
 > 6. Summarize what was installed and how to launch Open Creator Studio.
 > ```
 

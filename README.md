@@ -13,7 +13,7 @@ Generate your own media locally with **open-source AI models and built-in `$0` e
 - **MIT Agent-OS Co-Drive (`@open-creator-studio/agent-os`):**
   - Live **Observe / Co-Drive / Autopilot** rail with **Human Priority Law** (instant human yield), single-use SHA-256 approvals, L1/L2/L3 execution receipts, and loopback-guarded Streamable HTTP `/api/mcp` (`2025-06-18`).
   - 1-click IDE & agent MCP connectors (Antigravity, Claude Code, Codex, Cursor, Windsurf, Omarchy Agent OS), isolated git-worktree self-evolution (`studio_dev_*`) with mandatory verification digest & MIT SPDX gate, plus hot-reloadable **Skins** & custom **GLSL shaders**.
-- **Unified 49-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
+- **Unified 50-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
   - One Zod-typed action registry (`defineAction`) powers both stdio MCP and Streamable HTTP `/api/mcp` with automatic JSON Schema generation, covering local open-model generation, AethrMusik MCP, ACE-Step 1.5, multitrack timeline mastering, OpenTimelineIO (`.otio`) interchange, 10,000-bps Hamilton split sheets, federated OCME Remix Catalog search & import, Creator Cubi v2 cloud collections, collaborator onboarding invites, and isolated self-dev worktrees.
 - **Open Extension SDK (`@open-creator-studio/plugin-sdk`):**
   - 7 runtime-extensible registries (**Engines**, **Shaders**, **Video FX**, **Mastering Profiles**, **Export Targets**, **Skins**, **Stations**) with Zod-validated `plugin.json` manifests, explicit capability permissions, JSON Schemas (`schemas/*.schema.json`), and 1-command scaffolding (`pnpm run new:engine`, `new:shader`, `new:skin`, `new:exporter`).

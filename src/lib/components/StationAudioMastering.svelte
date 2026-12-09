@@ -78,6 +78,7 @@
 	let renderBusy = $state(false);
 	let auditionResult = $state<AuditionResult | null>(null);
 	let lastMasterUrl = $state<string | null>(null);
+	let renderedBitDepth = $state<16 | 24>(24);
 	let feedback = $state<string | null>(null);
 	let feedbackError = $state(false);
 
@@ -120,13 +121,14 @@
 		renderBusy = true;
 		feedback = null;
 		feedbackError = false;
+		const targetBitDepth = bitDepth;
 		try {
 			const data = await postJson<{ url?: string; engine?: string; probe?: ProbeSummary }>(
 				'/api/mastering/render',
 				{
 					projectId: activeProject.id,
 					profileId,
-					bitDepth,
+					bitDepth: targetBitDepth,
 					busControl: getBusControl()
 				}
 			);
@@ -136,7 +138,8 @@
 				return;
 			}
 			lastMasterUrl = data.url ?? null;
-			feedback = `Mastered ${bitDepth}-bit WAV rendered (${data.engine} · ${data.probe.integratedLufs.toFixed(1)} LUFS / ${data.probe.truePeakDbtp.toFixed(1)} dBTP).`;
+			renderedBitDepth = targetBitDepth;
+			feedback = `Mastered ${targetBitDepth}-bit WAV rendered (${data.engine} · ${data.probe.integratedLufs.toFixed(1)} LUFS / ${data.probe.truePeakDbtp.toFixed(1)} dBTP).`;
 			onAssetsChanged?.();
 		} finally {
 			renderBusy = false;
@@ -334,7 +337,7 @@
 			<div class="rounded-[6px] border border-[var(--accent-ready-border)] bg-[var(--bg-inspector)] p-3 space-y-2">
 				<div class="flex items-center justify-between text-[11px]">
 					<span class="font-semibold text-[var(--accent-ready-ink)]">Latest Rendered Master WAV</span>
-					<span class="font-mono text-[10px] text-[var(--ink-label)]">{bitDepth}-bit · 48 kHz Stereo</span>
+					<span class="font-mono text-[10px] text-[var(--ink-label)]">{renderedBitDepth}-bit · 48 kHz Stereo</span>
 				</div>
 				<audio controls src={lastMasterUrl} class="w-full"></audio>
 			</div>

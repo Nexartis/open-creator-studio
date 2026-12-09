@@ -21,7 +21,7 @@
 		"lint": "biome lint src packages mcp scripts tests e2e",
 		"format": "biome format --write src packages mcp scripts tests e2e",
 		"format:check": "biome format src packages mcp scripts tests e2e",
-		"check:boundaries": "depcruise --config .dependency-cruiser.cjs src packages",
+		"check:boundaries": "svelte-kit sync && depcruise --config .dependency-cruiser.cjs src packages",
 		"check:deadcode": "knip --no-exit-code",
 		"doctor": "node scripts/studio-doctor.mjs",
 		"new:engine": "node scripts/scaffold.mjs engine",

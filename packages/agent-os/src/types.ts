@@ -78,6 +78,7 @@ export interface ApprovalPrompt {
 	argsDigest: string;
 	argsPreview: Record<string, unknown>;
 	riskLevel: ApprovalRiskLevel;
+	source?: 'ui' | 'mcp';
 	status: ApprovalStatus;
 	createdAt: string;
 	expiresAt: string;

@@ -93,39 +93,55 @@
 		}
 	});
 
-	async function toggleConsent(capability: ConsentCapability, granted: boolean) {
-		const res = await fetch('/api/local/agent-os/consent', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ capability, granted })
-		});
-		if (res.ok) {
-			const d = (await res.json()) as { consent?: ConsentState };
+	let busyConnectorId = $state<ExternalConnectorId | null>(null);
+
+	async function toggleConsent(capability: ConsentCapability, granted: boolean): Promise<boolean> {
+		try {
+			const res = await fetch('/api/local/agent-os/consent', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ capability, granted })
+			});
+			if (!res.ok) return false;
+			const d = (await res.json()) as { ok?: boolean; consent?: ConsentState };
 			if (d.consent) consent = d.consent;
+			return d.ok !== false;
+		} catch {
+			return false;
 		}
 	}
 
 	async function mutateConnector(connectorId: ExternalConnectorId, action: 'install' | 'uninstall') {
+		if (busyConnectorId) return;
+		busyConnectorId = connectorId;
 		statusNotice = null;
-		// Only grant external_mcp_register consent when installing; NEVER grant consent on uninstall.
-		if (action === 'install' && !consent?.external_mcp_register?.granted) {
-			await toggleConsent('external_mcp_register', true);
+		try {
+			// Only grant external_mcp_register consent when installing; NEVER grant consent on uninstall.
+			if (action === 'install' && !consent?.external_mcp_register?.granted) {
+				const granted = await toggleConsent('external_mcp_register', true);
+				if (!granted) {
+					statusNotice = 'Failed: Could not record external_mcp_register capability consent.';
+					return;
+				}
+			}
+			const res = await fetch('/api/local/agent-os/connectors', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ connectorId, action })
+			});
+			const d = (await res.json()) as {
+				ok?: boolean;
+				error?: string;
+				backupPath?: string | null;
+				connectors?: ExternalConnectorStatus[];
+			};
+			if (d.connectors) connectors = d.connectors;
+			statusNotice = d.ok
+				? `${action === 'install' ? 'Connected' : 'Removed'} ${connectorId}${d.backupPath ? ' (.bak saved)' : ''}.`
+				: `Failed: ${d.error ?? 'unknown_error'}`;
+		} finally {
+			busyConnectorId = null;
 		}
-		const res = await fetch('/api/local/agent-os/connectors', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ connectorId, action })
-		});
-		const d = (await res.json()) as {
-			ok?: boolean;
-			error?: string;
-			backupPath?: string | null;
-			connectors?: ExternalConnectorStatus[];
-		};
-		if (d.connectors) connectors = d.connectors;
-		statusNotice = d.ok
-			? `${action === 'install' ? 'Connected' : 'Removed'} ${connectorId}${d.backupPath ? ' (.bak saved)' : ''}.`
-			: `Failed: ${d.error ?? 'unknown_error'}`;
 	}
 
 	async function saveBackend() {
@@ -249,18 +265,20 @@
 									{#if conn.installed}
 										<button
 											type="button"
+											disabled={busyConnectorId !== null}
 											onclick={() => mutateConnector(conn.id, 'uninstall')}
-											class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+											class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)] disabled:opacity-50"
 										>
-											Disconnect
+											{busyConnectorId === conn.id ? 'Disconnecting…' : 'Disconnect'}
 										</button>
 									{:else}
 										<button
 											type="button"
+											disabled={busyConnectorId !== null}
 											onclick={() => mutateConnector(conn.id, 'install')}
-											class="rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2.5 py-1 text-[10px] font-medium text-[var(--accent-primary-ink)] hover:brightness-110"
+											class="rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2.5 py-1 text-[10px] font-medium text-[var(--accent-primary-ink)] hover:brightness-110 disabled:opacity-50"
 										>
-											1-Click Connect
+											{busyConnectorId === conn.id ? 'Connecting…' : '1-Click Connect'}
 										</button>
 									{/if}
 								</div>

@@ -79,10 +79,13 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="pair-backdrop" data-testid="cubi-pairing-modal">
+<div
+	class="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+	data-testid="cubi-pairing-modal"
+>
 	<button
 		type="button"
-		class="pair-backdrop-dismiss"
+		class="absolute inset-0 cursor-default border-0 bg-transparent p-0"
 		aria-label="Cancel pairing dialog"
 		tabindex="-1"
 		disabled={busy}
@@ -93,27 +96,39 @@
 	<div
 		bind:this={dialogEl}
 		tabindex="-1"
-		class="pair-card"
+		class="relative z-10 flex w-full max-w-[468px] flex-col gap-3 rounded-[10px] border border-[var(--border-panel)] bg-[var(--bg-card)] p-5 shadow-2xl outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="pair-modal-title"
 		aria-describedby="pair-modal-desc"
 	>
-		<div class="pair-badge">OAEI 1-CLICK PAIRING</div>
-		<h2 id="pair-modal-title">Pair Open Creator Studio with your Cubi?</h2>
-		<p id="pair-modal-desc" class="pair-desc">
+		<div class="text-[10px] font-bold tracking-[0.08em] text-[var(--accent-primary-ink)]">
+			OAEI 1-CLICK PAIRING
+		</div>
+		<h2 id="pair-modal-title" class="m-0 text-[17px] font-semibold text-[var(--ink-bright)]">
+			Pair Open Creator Studio with your Cubi?
+		</h2>
+		<p id="pair-modal-desc" class="m-0 text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
 			Your browser requested a single-use AEAD-encrypted session handoff from:
 		</p>
-		<div class="pair-origin" data-testid="cubi-pairing-origin">{pending.siteUrl}</div>
-		<p class="pair-note">
+		<div
+			class="break-all rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2.5 font-mono text-[12.5px] text-[var(--ink-bright)]"
+			data-testid="cubi-pairing-origin"
+		>
+			{pending.siteUrl}
+		</div>
+		<p class="m-0 text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
 			Approving exchanges the 60-second code directly with your Creator Cubi, decrypts locally
 			with the ephemeral fragment key, and saves your Sentinel session into your OS Keyring.
 			Tokens are never exposed to AI prompts or logs.
 		</p>
 		{#if !isCanonicalOrigin}
-			<label class="pair-custom-trust">
+			<label
+				class="flex cursor-pointer items-start gap-2 rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-3 py-2.5 text-[12px] leading-snug text-[var(--ink-active)]"
+			>
 				<input
 					type="checkbox"
+					class="mt-0.5 shrink-0"
 					bind:checked={customDomainConfirmed}
 					disabled={busy}
 					data-testid="cubi-pairing-trust-custom"
@@ -125,9 +140,15 @@
 			</label>
 		{/if}
 		{#if error}
-			<div class="pair-error" role="alert" data-testid="cubi-pairing-error">{error}</div>
+			<div
+				class="rounded-[6px] border border-red-500/50 bg-red-500/15 px-3 py-2.5 text-[12px] text-red-200"
+				role="alert"
+				data-testid="cubi-pairing-error"
+			>
+				{error}
+			</div>
 		{/if}
-		<div class="pair-actions">
+		<div class="mt-1 flex justify-end gap-2">
 			<button
 				type="button"
 				class="studio-btn"
@@ -149,114 +170,3 @@
 		</div>
 	</div>
 </div>
-
-<style>
-	.pair-backdrop {
-		position: fixed;
-		inset: 0;
-		z-index: 95;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		background: rgba(5, 6, 9, 0.78);
-		backdrop-filter: blur(6px);
-		padding: 16px;
-	}
-
-	.pair-backdrop-dismiss {
-		position: absolute;
-		inset: 0;
-		border: 0;
-		padding: 0;
-		background: transparent;
-		cursor: default;
-	}
-
-	.pair-card {
-		position: relative;
-		z-index: 1;
-		width: min(468px, 100%);
-		background: var(--bg-card, #101010);
-		border: 1px solid var(--border-panel, #34373d);
-		border-radius: 10px;
-		padding: 20px;
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-		outline: none;
-	}
-
-	.pair-card:focus-visible {
-		outline: 2px solid var(--accent-primary, #468be8);
-		outline-offset: 2px;
-	}
-
-	.pair-badge {
-		font-size: 10px;
-		font-weight: 700;
-		letter-spacing: 0.08em;
-		color: var(--accent-primary-ink, #9ec5ff);
-	}
-
-	.pair-card h2 {
-		margin: 0;
-		font-size: 17px;
-		font-weight: 600;
-		color: var(--ink-bright, #f1f3f5);
-	}
-
-	.pair-desc,
-	.pair-note {
-		margin: 0;
-		font-size: 12.5px;
-		line-height: 1.5;
-		color: var(--ink-muted, #a3aab4);
-	}
-
-	.pair-origin {
-		padding: 10px 12px;
-		border-radius: 6px;
-		background: var(--bg-toolbar, #141414);
-		border: 1px solid var(--border-subtle, #222428);
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-		font-size: 12.5px;
-		color: var(--ink-bright, #f1f3f5);
-		word-break: break-all;
-	}
-
-	.pair-custom-trust {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		padding: 10px 12px;
-		border-radius: 6px;
-		background: var(--accent-primary-soft, rgba(70, 139, 232, 0.14));
-		border: 1px solid var(--accent-primary-border, rgba(70, 139, 232, 0.45));
-		font-size: 12px;
-		line-height: 1.45;
-		color: var(--ink-active, #dfe3e8);
-		cursor: pointer;
-	}
-
-	.pair-custom-trust input {
-		margin-top: 2px;
-		flex-shrink: 0;
-	}
-
-	.pair-error {
-		padding: 10px 12px;
-		border-radius: 6px;
-		background: rgba(239, 68, 68, 0.16);
-		border: 1px solid rgba(239, 68, 68, 0.48);
-		color: #fecaca;
-		font-size: 12px;
-	}
-
-	.pair-actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-		margin-top: 4px;
-	}
-</style>

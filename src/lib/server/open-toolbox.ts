@@ -202,10 +202,18 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
 	const zImageOk =
 		Boolean(findInModels(join('sd', 'z_image_turbo-Q4_K.gguf'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf'), 100_000_000)) &&
 		Boolean(findInModels(join('sd', 'ae.safetensors'), 10_000_000));
-	const wanOk =
-		Boolean(findInModels(join('sd', 'Wan2.2-TI2V-5B-Q4_K_M.gguf'), 100_000_000)) ||
-		Boolean(findInModels(join('sd', 'wan2.1_t2v_1.3B_fp16.safetensors'), 100_000_000));
+	const wanT5Ok = Boolean(findInModels(join('sd', 'umt5-xxl-encoder-Q4_K_M.gguf'), 100_000_000));
+	const wan22Ok =
+		wanT5Ok &&
+		Boolean(findInModels(join('sd', 'Wan2.2-TI2V-5B-Q4_K_M.gguf'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'wan2.2_vae.safetensors'), 50_000_000));
+	const wan21Ok =
+		wanT5Ok &&
+		Boolean(findInModels(join('sd', 'wan2.1_t2v_1.3B_fp16.safetensors'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'wan_2.1_vae.safetensors'), 50_000_000));
+	const wanOk = wan22Ok || wan21Ok;
 
 	const sa3Bin =
 		[
@@ -278,7 +286,7 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 			backend: process.platform === 'darwin' ? 'GGML Metal' : 'GGML Vulkan / CPU',
 			notes: zImageOk
 				? 'Local 8-step open-weight keyframe generator ready.'
-				: 'Place z_image_turbo-Q4_K.gguf + ae.safetensors in OPEN_CREATOR_MODELS_ROOT/sd.',
+				: 'Place z_image_turbo-Q4_K.gguf + Qwen3-4B-Instruct-2507-Q4_K_M.gguf + ae.safetensors in OPEN_CREATOR_MODELS_ROOT/sd.',
 			installHint: 'Build stable-diffusion.cpp (`sd-cli`) and download open GGUF weights.'
 		},
 		{
@@ -292,7 +300,7 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 			backend: process.platform === 'darwin' ? 'GGML Metal' : 'GGML Vulkan',
 			notes: wanOk
 				? 'Local open-weight text-to-video & image-to-video ready.'
-				: 'Add Wan2.2-TI2V-5B-Q4_K_M.gguf or Wan2.1 weights to OPEN_CREATOR_MODELS_ROOT/sd.',
+				: 'Add Wan2.2-TI2V-5B-Q4_K_M.gguf + wan2.2_vae.safetensors (or Wan2.1 DiT + wan_2.1_vae.safetensors) and umt5-xxl-encoder-Q4_K_M.gguf to OPEN_CREATOR_MODELS_ROOT/sd.',
 			installHint: 'Uses the same `sd-cli` binary as Z-Image-Turbo.'
 		},
 		{

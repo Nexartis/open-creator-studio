@@ -2200,7 +2200,7 @@ export function scanLocalFolderForBulkPort(
 				continue;
 			}
 			// Guard against symlink escapes out of the selected folder
-			if (realFull !== resolvedDir && !realFull.startsWith(`${resolvedDir}/`)) {
+			if (realFull !== resolvedDir && !realFull.startsWith(`${resolvedDir}${sep}`)) {
 				skippedCount += 1;
 				continue;
 			}

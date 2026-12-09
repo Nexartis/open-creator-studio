@@ -16,6 +16,9 @@
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
 	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import CubiPairingModal, {
+		type PendingCubiPairing
+	} from '$lib/components/CubiPairingModal.svelte';
 	import { getStudioSkinStore } from '$lib/skins/store.svelte';
 	import type { HotSkinId } from '$lib/skins/types';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
@@ -63,6 +66,9 @@
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
+	let pendingPairing = $state<PendingCubiPairing | null>(null);
+	let pairingBusy = $state(false);
+	let pairingError = $state<string | null>(null);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
 	let agentStreamConnected = $state(false);
 	let selfDevBranch = $state<string | null>(null);
@@ -1055,7 +1061,61 @@
 		}
 	}
 
+	async function approveCubiPairing() {
+		if (!pendingPairing || pairingBusy) return;
+		pairingBusy = true;
+		pairingError = null;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'complete_pairing',
+					siteUrl: pendingPairing.siteUrl,
+					pairCode: pendingPairing.pairCode,
+					ephemeralKey: pendingPairing.ephemeralKey,
+					projectId: activeProject?.id ?? undefined
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				siteUrl?: string;
+				error?: string;
+			};
+			if (!res.ok || !data.ok) {
+				pairingError = data.error || 'Pairing failed. Click 1-Click Pair in your Cubi again.';
+				return;
+			}
+			const pairedSite = data.siteUrl || pendingPairing.siteUrl;
+			pendingPairing = null;
+			showToast(`Paired with ${pairedSite} (saved to OS Keyring)`);
+			activeStation = 'publish';
+			await loadAll();
+		} catch (err) {
+			pairingError = err instanceof Error ? err.message : 'Network error completing pairing';
+		} finally {
+			pairingBusy = false;
+		}
+	}
+
 	onMount(() => {
+		// Detect 1-click Browser -> Open Creator Studio pairing handoff (`/?pair=1#site=...&code=...&k=...`)
+		// Immediately scrub URL #fragment so the ephemeral key never stays in browser history.
+		try {
+			const currentUrl = new URL(window.location.href);
+			if (currentUrl.searchParams.get('pair') === '1' && currentUrl.hash.length > 1) {
+				const frag = new URLSearchParams(currentUrl.hash.slice(1));
+				const siteUrl = frag.get('site')?.trim() ?? '';
+				const pairCode = frag.get('code')?.trim() ?? '';
+				const ephemeralKey = frag.get('k')?.trim() ?? '';
+				window.history.replaceState(null, '', currentUrl.pathname);
+				if (siteUrl && pairCode && ephemeralKey) {
+					pendingPairing = { siteUrl, pairCode, ephemeralKey };
+				}
+			}
+		} catch {
+			// Ignore malformed pairing hash
+		}
 		viewportWidth = window.innerWidth;
 		try {
 			const savedHot = localStorage.getItem('ocs.hot-skin.v1');
@@ -1171,6 +1231,19 @@
 		open={connectAgentOpen}
 		onClose={() => (connectAgentOpen = false)}
 	/>
+
+	{#if pendingPairing}
+		<CubiPairingModal
+			pending={pendingPairing}
+			busy={pairingBusy}
+			error={pairingError}
+			onApprove={approveCubiPairing}
+			onCancel={() => {
+				pendingPairing = null;
+				pairingError = null;
+			}}
+		/>
+	{/if}
 
 	<AgentPresenceOverlay presence={agentSnapshot?.presence ?? null} />
 

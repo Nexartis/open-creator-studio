@@ -614,6 +614,140 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		}
 	}),
 	defineAction({
+		name: 'studio_publish_release_pipeline',
+		description:
+			'1-intent end-to-end release pipeline: validate 10,000-bps splits, upload & mint OCME Content DID, attach proxy/peaks, sync Cubi manifest, safely append to collection, optionally enable remix licensing, and optionally stage a 2-phase Showrunner proposal — returning a linked OAEI ho-resumable/v1 receipt chain.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			projectId: z.string().min(1),
+			filePath: z.string().min(1),
+			title: z.string().min(1),
+			description: z.string().optional(),
+			genre: z.string().optional(),
+			collectionSlug: z.string().optional(),
+			collectionTitle: z.string().optional(),
+			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
+			remixLicense: z
+				.object({
+					enabled: z.boolean().default(true),
+					allowDjSetDerivative: z.boolean().default(true),
+					allowMusicVideoSync: z.boolean().default(true),
+					allowOcmeBroadcast: z.boolean().default(true),
+					revShareMode: z
+						.enum(['pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated'])
+						.default('pro_rata_audible'),
+					minAudioPoolBps: z.number().int().min(0).max(10000).optional(),
+					minVisualPoolBps: z.number().int().min(0).max(10000).optional()
+				})
+				.optional(),
+			showrunnerTarget: z
+				.object({
+					siteDid: z.string().min(1),
+					showrunnerLabel: z.string().optional()
+				})
+				.optional()
+		}),
+		run: async (args) => {
+			const siteUrl = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			const validatedSplits = validateExplicitOcmeAllocations(
+				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
+
+			const publishRes = await uploadAndPublishToOcme({
+				siteUrl,
+				projectId: args.projectId,
+				localFilePath: args.filePath,
+				title: args.title,
+				description: args.description,
+				genre: args.genre,
+				collectionSlug: args.collectionSlug,
+				collectionTitle: args.collectionTitle,
+				remixLicense: args.remixLicense
+					? {
+							...args.remixLicense,
+							remixEnabled: args.remixLicense.enabled
+						}
+					: undefined,
+				syncManifest: true,
+				attachRenditions: true,
+				allocations: validatedSplits.allocations
+			});
+
+			const tasks: Array<{
+				step: string;
+				state: 'verified' | 'awaiting-approval' | 'skipped' | 'failed';
+				detail?: string;
+			}> = [
+				{
+					step: 'split_sheet_10k_bps',
+					state: 'verified',
+					detail: `${validatedSplits.allocations.length} collaborator(s), 10000 bps`
+				},
+				{
+					step: 'ric_upload_and_mint',
+					state: publishRes.ok ? 'verified' : 'failed',
+					detail: publishRes.contentDid || publishRes.error
+				},
+				{
+					step: 'cubi_manifest_sync',
+					state: publishRes.manifestSynced ? 'verified' : 'skipped'
+				},
+				{
+					step: 'collection_bind',
+					state: args.collectionSlug
+						? publishRes.collectionBound
+							? 'verified'
+							: 'failed'
+						: 'skipped',
+					detail: args.collectionSlug
+				}
+			];
+
+			let showrunnerProposal: unknown = null;
+			const nextActions: Array<{ label: string; url?: string; tool?: string }> = [];
+
+			if (publishRes.ok && publishRes.contentDid && args.showrunnerTarget) {
+				const prop = await proposeShowrunnerPublish(siteUrl, {
+					contentDid: publishRes.contentDid,
+					siteDid: args.showrunnerTarget.siteDid,
+					showrunnerLabel: args.showrunnerTarget.showrunnerLabel
+				});
+				showrunnerProposal = prop;
+				tasks.push({
+					step: 'showrunner_proposal',
+					state: prop.ok ? 'awaiting-approval' : 'failed',
+					detail: prop.approvalUrl || prop.error
+				});
+				if (prop.ok && prop.approvalUrl) {
+					nextActions.push({
+						label: 'Approve Showrunner distribution in browser',
+						url: prop.approvalUrl,
+						tool: 'cubi_get_proposal_status'
+					});
+				}
+			}
+
+			return {
+				ok: publishRes.ok,
+				schemaVersion: 'ho-resumable/v1',
+				siteUrl,
+				contentDid: publishRes.contentDid,
+				publish: publishRes,
+				showrunnerProposal,
+				tasks,
+				next: nextActions
+			};
+		}
+	}),
+	defineAction({
 		name: 'studio_publish_showrunner',
 		description: 'Propose or publish an OCME release to a connected Showrunner channel.',
 		category: 'publish',

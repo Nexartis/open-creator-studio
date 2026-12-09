@@ -1,8 +1,10 @@
 #!/usr/bin/env tsx
 // SPDX-License-Identifier: MIT
 // Stdio MCP server for Open Creator Studio (`open-creator-studio`).
-// Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`,
-// ensuring 100% schema/tool parity and SQLite-persisted OAEI audit receipts across both transports.
+// Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`.
+// When the local Open Creator Studio HTTP daemon (`127.0.0.1:5185`) is running, forwards `tools/call`
+// over Streamable HTTP so Stdio agents share live Co-Drive UI approvals (zero approval deadlocks!),
+// Human Priority Law state, SQLite OAEI receipts, and GPU/FFmpeg job semaphores.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -21,11 +23,75 @@ const server = new McpServer({
 	version: STUDIO_VERSION
 });
 
-// Stdio MCP is spawned directly by the operator's local CLI/IDE harness.
-// Default to autopilot for local stdio invocation while still validating via Zod and recording OAEI receipts.
+// Fallback embedded hub when the Studio desktop daemon is not running locally.
 const stdioHub = new AgentOsSessionHub({ initialMode: 'autopilot' });
 const stdioConsent = new AgentOsConsentStore(null);
 stdioConsent.setConsent('safe_local_writes', true);
+
+function resolveLoopbackStudioBaseUrl(): string | null {
+	if (process.env.OPEN_CREATOR_MCP_FORCE_EMBEDDED === '1') return null;
+	const raw = (process.env.OPEN_CREATOR_STUDIO_URL || 'http://127.0.0.1:5185').trim();
+	try {
+		const parsed = new URL(raw);
+		if (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			(parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+		) {
+			return parsed.origin;
+		}
+	} catch {
+		// ignore malformed override
+	}
+	return null;
+}
+
+export async function forwardStdioCallToDaemon(
+	toolName: string,
+	args: Record<string, unknown>,
+	options?: { baseUrl?: string | null; fetchImpl?: typeof fetch }
+): Promise<{
+	forwarded: boolean;
+	isError?: boolean;
+	text?: string;
+}> {
+	const baseUrl = options?.baseUrl !== undefined ? options.baseUrl : resolveLoopbackStudioBaseUrl();
+	if (!baseUrl) return { forwarded: false };
+	const fetchFn = options?.fetchImpl ?? fetch;
+
+	try {
+		const res = await fetchFn(`${baseUrl}/api/mcp`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: baseUrl
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: `stdio_${Date.now()}`,
+				method: 'tools/call',
+				params: { name: toolName, arguments: args }
+			}),
+			signal: AbortSignal.timeout(15_000)
+		});
+		if (!res.ok) return { forwarded: false };
+		const json = (await res.json()) as {
+			result?: {
+				isError?: boolean;
+				content?: Array<{ type: string; text?: string }>;
+				structuredContent?: unknown;
+			};
+		};
+		if (!json.result) return { forwarded: false };
+		const firstText = json.result.content?.find((c) => typeof c.text === 'string')?.text;
+		return {
+			forwarded: true,
+			isError: Boolean(json.result.isError),
+			text: firstText ?? JSON.stringify(json.result.structuredContent ?? json.result, null, 2)
+		};
+	} catch {
+		return { forwarded: false };
+	}
+}
 
 for (const action of listAllStudioActions()) {
 	const shape =
@@ -35,6 +101,16 @@ for (const action of listAllStudioActions()) {
 
 	server.tool(action.name, action.description, shape, async (args) => {
 		const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+
+		// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
+		const proxied = await forwardStdioCallToDaemon(action.name, rawArgs);
+		if (proxied.forwarded && proxied.text !== undefined) {
+			return {
+				isError: Boolean(proxied.isError),
+				content: [{ type: 'text' as const, text: proxied.text }]
+			};
+		}
+
 		const approvalPromptId =
 			typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
 		const cleanedArgs = { ...rawArgs };
@@ -46,12 +122,20 @@ for (const action of listAllStudioActions()) {
 			approvalPromptId
 		});
 
+		const enriched =
+			res.blockedBy === 'approval_required'
+				? {
+						...res,
+						hint: 'Start Open Creator Studio (`http://127.0.0.1:5185`) so approval cards appear interactively in the Co-Drive rail and can be confirmed in 1 click.'
+					}
+				: res;
+
 		return {
 			isError: !res.ok,
 			content: [
 				{
 					type: 'text' as const,
-					text: JSON.stringify(res, null, 2)
+					text: JSON.stringify(enriched, null, 2)
 				}
 			]
 		};

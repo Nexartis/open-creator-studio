@@ -39,6 +39,7 @@ import {
 	validateRemixMediaUrl,
 	type OcmeRemixCatalogItem
 } from '$lib/server/ocme-remix-catalog';
+import { completeCubiPairingHandoff } from '$lib/server/studio-pairing-client';
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
@@ -220,6 +221,43 @@ export const POST: RequestHandler = async ({ request }) => {
 			return json({ ...res, manifestSynced }, { status: res.ok ? 200 : 400 });
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
+	if (action === 'complete_pairing') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const pairCode = String(body.pairCode ?? '').trim();
+		const ephemeralKey = String(body.ephemeralKey ?? '').trim();
+		const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+		if (!siteUrl || !pairCode || !ephemeralKey) {
+			return json(
+				{ ok: false, error: 'siteUrl, pairCode, and ephemeralKey are required' },
+				{ status: 400 }
+			);
+		}
+		try {
+			const result = await completeCubiPairingHandoff({
+				siteUrl,
+				pairCode,
+				ephemeralKey
+			});
+			if (result.ok && projectId) {
+				try {
+					const store = getStudioStore();
+					const existing = store.getProject(projectId);
+					if (existing) {
+						store.updateProjectMeta(projectId, existing.revision, { cubiSiteUrl: result.siteUrl });
+					}
+				} catch {
+					// Best-effort project URL sync; OS keyring is already updated.
+				}
+			}
+			return json(result, { status: result.ok ? 200 : 400 });
+		} catch (err) {
+			return json(
+				{ ok: false, error: err instanceof Error ? err.message : String(err) },
+				{ status: 500 }
+			);
 		}
 	}
 

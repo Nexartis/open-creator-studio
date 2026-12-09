@@ -6,7 +6,7 @@ import { resolveStudioDataDir } from '$lib/server/studio-store';
 import {
 	AgentOsConsentStore,
 	AgentOsSessionHub
-} from '../../../../packages/agent-os/src/index.ts';
+} from '@open-creator-studio/agent-os';
 
 let singletonHub: AgentOsSessionHub | null = null;
 let singletonConsent: AgentOsConsentStore | null = null;

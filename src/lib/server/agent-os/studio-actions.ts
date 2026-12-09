@@ -15,7 +15,7 @@ import {
 	studioDevReadFile,
 	studioDevSearchCode,
 	studioDevStatus,
-	studioDevVerify
+	studioDevVerifyAsync
 } from '$lib/server/agent-os/self-evolution';
 import {
 	installExternalConnector,
@@ -297,7 +297,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({ worktreePath: z.string().min(1) }),
-		run: (args) => studioDevVerify(args)
+		run: (args) => studioDevVerifyAsync(args)
 	}),
 	defineAction({
 		name: 'studio_dev_commit',

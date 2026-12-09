@@ -5,7 +5,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
-import type { AutonomyMode, ReceiptDepth } from '../../../../../../packages/agent-os/src/types.ts';
+import type { AutonomyMode, ReceiptDepth } from '@open-creator-studio/agent-os/types';
 
 const VALID_MODES = new Set<AutonomyMode>(['observe', 'codrive', 'autopilot']);
 const VALID_DEPTHS = new Set<ReceiptDepth>(['L1', 'L2', 'L3']);

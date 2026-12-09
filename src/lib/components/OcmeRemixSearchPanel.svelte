@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { OcmeRemixCatalogItem } from '$lib/server/ocme-remix-catalog';
+	import type { OcmeRemixCatalogItem } from '$lib/studio/dto';
 
 	interface CatalogSiteRow {
 		id: string;

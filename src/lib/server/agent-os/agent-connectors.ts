@@ -5,27 +5,9 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { ExternalConnectorId, ExternalConnectorStatus } from '$lib/studio/dto';
 
-export type ExternalConnectorId =
-	| 'claude-desktop'
-	| 'claude-code'
-	| 'gemini-cli'
-	| 'codex-cli'
-	| 'cursor'
-	| 'antigravity'
-	| 'windsurf'
-	| 'vscode';
-
-export interface ExternalConnectorStatus {
-	id: ExternalConnectorId;
-	name: string;
-	format: 'json' | 'toml';
-	rootKey: 'mcpServers' | 'servers' | 'mcp_servers';
-	configPath: string;
-	detected: boolean;
-	installed: boolean;
-	endpointUrl: string;
-}
+export type { ExternalConnectorId, ExternalConnectorStatus };
 
 export interface ConnectorMutationResult {
 	ok: boolean;

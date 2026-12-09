@@ -6,6 +6,7 @@
 // - Deterministic working-tree SHA-256 verification receipt (`audit:oss` + `check` + `test:unit`).
 
 import { spawnSync } from 'node:child_process';
+import { runSubprocess } from '$lib/server/process-runner';
 import { createHash } from 'node:crypto';
 import {
 	existsSync,
@@ -559,6 +560,61 @@ export function studioDevVerify(options: {
 		});
 		const durationMs = Math.round(performance.now() - t0);
 		const ok = res.status === 0;
+		if (!ok) allOk = false;
+		const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+		results.push({
+			name: step.name,
+			command: `${step.cmd} ${step.args.join(' ')}`,
+			ok,
+			durationMs,
+			outputTail: combined.slice(-1500)
+		});
+		if (!ok) break;
+	}
+
+	const receipt: SelfDevVerificationReceipt = {
+		worktreePath,
+		branch,
+		treeSha256,
+		ok: allOk,
+		checks: results,
+		verifiedAt: new Date().toISOString()
+	};
+	lastVerificationReceipt = receipt;
+	return receipt;
+}
+
+/**
+ * Non-blocking async verification runner using `runSubprocess` so long verification suites
+ * never stall the SvelteKit / SSE event loop while producing the same deterministic receipt.
+ */
+export async function studioDevVerifyAsync(options: {
+	worktreePath: string;
+	checks?: Array<{ name: string; cmd: string; args: string[] }>;
+	signal?: AbortSignal;
+}): Promise<SelfDevVerificationReceipt> {
+	const worktreePath = assertAllowedSelfDevRoot(options.worktreePath, { allowPrimaryRepo: true });
+	const branch = getCurrentBranch(worktreePath);
+	const treeSha256 = computeWorktreeTreeSha256(worktreePath);
+
+	const plan = options.checks ?? [
+		{ name: 'audit:oss', cmd: 'pnpm', args: ['run', 'audit:oss'] },
+		{ name: 'check', cmd: 'pnpm', args: ['run', 'check'] },
+		{ name: 'test:unit', cmd: 'pnpm', args: ['run', 'test:unit'] }
+	];
+
+	const results: SelfDevVerificationReceipt['checks'] = [];
+	let allOk = true;
+
+	for (const step of plan) {
+		const t0 = performance.now();
+		const res = await runSubprocess(step.cmd, step.args, {
+			cwd: worktreePath,
+			timeoutMs: 180_000,
+			signal: options.signal
+		});
+		const durationMs = Math.round(performance.now() - t0);
+		const ok = res.code === 0;
 		if (!ok) allOk = false;
 		const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
 		results.push({

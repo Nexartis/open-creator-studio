@@ -4,7 +4,7 @@
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
 	import { isValidOcmeEmail, resolveOcmePublishAllocations } from '$lib/studio/split-validation';
 	import type { CreatorProject, LocalAssetRecord, RenderReceipt, SplitCollaborator } from '$lib/studio/types';
-	import type { AttributionGrantRecord, PublishedReleaseRecord } from '$lib/server/studio-store';
+	import type { AttributionGrantRecord, PublishedReleaseRecord } from '$lib/studio/dto';
 	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
 	import BulkPortDrawer from '$lib/components/BulkPortDrawer.svelte';
 

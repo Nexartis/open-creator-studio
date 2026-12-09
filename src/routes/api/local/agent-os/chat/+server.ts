@@ -18,7 +18,7 @@ import {
 } from '$lib/server/agent-os/agent-backend';
 import { executeStudioAction, STUDIO_ACTIONS } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
-import type { AutonomyMode } from '../../../../../../packages/agent-os/src/types.ts';
+import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
 
 export const POST: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/chat' });

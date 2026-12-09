@@ -1,8 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import type { ConsentCapability, ConsentState } from '@open-creator-studio/agent-os/types';
-	import type { AgentBackendPublicStatus, AgentProviderId } from '$lib/server/agent-os/agent-backend';
-	import type { ExternalConnectorId, ExternalConnectorStatus } from '$lib/server/agent-os/agent-connectors';
+	import type {
+		AgentBackendPublicStatus,
+		AgentProviderId,
+		ExternalConnectorId,
+		ExternalConnectorStatus
+	} from '$lib/studio/dto';
 
 	let {
 		open = false,

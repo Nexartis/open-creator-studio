@@ -112,10 +112,12 @@ export class AgentOsSessionHub {
 	private readonly approvals = new Map<string, ApprovalPrompt>();
 	private readonly receipts: OaeiReceipt[] = [];
 	private readonly messages: CoDriveMessage[] = [];
+	private readonly eventHistory: AgentOsEvent[] = [];
 	private readonly listeners = new Set<AgentOsListener>();
 
 	private readonly maxReceipts = 80;
 	private readonly maxMessages = 100;
+	private readonly maxEventHistory = 200;
 
 	constructor(options?: { sessionId?: string; initialMode?: AutonomyMode; agentName?: string }) {
 		const now = new Date().toISOString();
@@ -164,6 +166,10 @@ export class AgentOsSessionHub {
 			timestamp: new Date().toISOString(),
 			payload
 		};
+		this.eventHistory.push(event);
+		if (this.eventHistory.length > this.maxEventHistory) {
+			this.eventHistory.splice(0, this.eventHistory.length - this.maxEventHistory);
+		}
 		for (const listener of this.listeners) {
 			try {
 				listener(event);
@@ -174,15 +180,24 @@ export class AgentOsSessionHub {
 		return event;
 	}
 
+	getLatestSeq(): number {
+		return this.seq;
+	}
+
+	getSubscriberCount(): number {
+		return this.listeners.size;
+	}
+
+	getEventsSince(lastSeq: number): AgentOsEvent[] {
+		if (!Number.isFinite(lastSeq) || lastSeq < 0) return [];
+		return this.eventHistory.filter((evt) => evt.seq > lastSeq);
+	}
+
 	subscribe(listener: AgentOsListener): () => void {
 		this.listeners.add(listener);
 		return () => {
 			this.listeners.delete(listener);
 		};
-	}
-
-	getSubscriberCount(): number {
-		return this.listeners.size;
 	}
 
 	getMode(): AutonomyMode {

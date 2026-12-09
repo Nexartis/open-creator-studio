@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+// Client-safe Data Transfer Objects (DTOs) shared between Svelte components and SvelteKit server routes.
+// Strictly zero `node:*` or `$lib/server/*` imports so browser bundles remain pure.
+
+export type KeyringStoreKind =
+	| 'env'
+	| 'macos-keychain'
+	| 'linux-secret-tool'
+	| 'windows-dpapi'
+	| 'local-file-0600'
+	| 'none';
+
+export type AgentProviderId =
+	| 'local-offline'
+	| 'ollama'
+	| 'openrouter'
+	| 'anthropic'
+	| 'openai'
+	| 'gemini';
+
+export interface AgentBackendPublicStatus {
+	provider: AgentProviderId;
+	model: string;
+	ollamaBaseUrl: string;
+	providers: Array<{
+		id: AgentProviderId;
+		label: string;
+		requiresKey: boolean;
+		configured: boolean;
+		store: KeyringStoreKind;
+		defaultModel: string;
+	}>;
+	updatedAt: string;
+}
+
+export type ExternalConnectorId =
+	| 'claude-desktop'
+	| 'claude-code'
+	| 'gemini-cli'
+	| 'codex-cli'
+	| 'cursor'
+	| 'antigravity'
+	| 'windsurf'
+	| 'vscode';
+
+export interface ExternalConnectorStatus {
+	id: ExternalConnectorId;
+	name: string;
+	format: 'json' | 'toml';
+	rootKey: 'mcpServers' | 'servers' | 'mcp_servers';
+	configPath: string;
+	detected: boolean;
+	installed: boolean;
+	endpointUrl: string;
+}
+
+export type OcmeRemixRevShareMode =
+	| 'pro_rata_audible'
+	| 'fixed_pool_bps'
+	| 'equal_split'
+	| 'negotiated';
+
+export type OcmeRemixPurpose =
+	| 'any'
+	| 'dj_set_derivative'
+	| 'music_video_sync'
+	| 'ocme_broadcast'
+	| 'lossless_download';
+
+export interface OcmeRemixLicenseRule {
+	contentDid: string;
+	policyVersion: string;
+	governanceFramework: string;
+	remixEnabled: boolean;
+	allowDjSetDerivative: boolean;
+	allowMusicVideoSync: boolean;
+	allowOcmeBroadcast: boolean;
+	allowLosslessDownload: boolean;
+	allowAiTraining: boolean;
+	revShareMode: OcmeRemixRevShareMode | string;
+	minAudioPoolBps: number;
+	minVisualPoolBps: number;
+	territoryScope: string;
+	attributionRequired: boolean;
+	attributionTemplate: string | null;
+	licenseRuleId: string;
+	consentReceiptSha256: string;
+}
+
+export interface OcmeRemixCatalogItem {
+	contentDid: string;
+	fileHash: string;
+	shortCode: string | null;
+	title: string;
+	description: string | null;
+	genre: string | null;
+	keywords: string[];
+	mediaType: 'audio' | 'video' | string;
+	durationSeconds: number | null;
+	shareScale: number;
+	c2paStatus: 'verified' | 'self_asserted' | 'none' | string;
+	creator: {
+		name: string;
+		email: string;
+		did: string | null;
+	};
+	sourceSite: {
+		slug: string | null;
+		title: string | null;
+		origin: string;
+		showcaseUrl: string | null;
+	};
+	audioMetadata: Record<string, unknown> | null;
+	media: {
+		fileName: string | null;
+		mimeType: string | null;
+		fileSize: number | null;
+		sha256: string | null;
+		streamUrl: string | null;
+		downloadUrl: string | null;
+		peaksUrl: string | null;
+		posterUrl: string | null;
+		hasArchivalMaster: boolean;
+		trustedMediaAccessPath: string | null;
+	};
+	licenseRule: OcmeRemixLicenseRule;
+}
+
+export interface AttributionGrantRecord {
+	id: string;
+	projectId: string;
+	assetId: string;
+	contentDid: string;
+	sourceSiteOrigin: string;
+	sourceSiteTitle: string | null;
+	creatorName: string;
+	creatorEmail: string;
+	creatorDid: string | null;
+	licenseRuleId: string;
+	policyVersion: string;
+	consentReceiptSha256: string;
+	revShareMode: string;
+	minAudioPoolBps: number;
+	minVisualPoolBps: number;
+	allowDjSetDerivative: boolean;
+	allowMusicVideoSync: boolean;
+	allowOcmeBroadcast: boolean;
+	allowAiTraining: boolean;
+	attributionText: string | null;
+	upstreamSplits: Array<Record<string, unknown>>;
+	importedSha256: string;
+	createdAt: string;
+}
+
+export interface PublishedReleaseRecord {
+	id: string;
+	projectId: string;
+	renderReceiptId: string | null;
+	contentDid: string;
+	splitSheetDid: string | null;
+	cubiSiteUrl: string;
+	collectionSlug: string | null;
+	title: string;
+	mediaType: 'audio' | 'video' | string;
+	remixEnabled: boolean;
+	publishedShowrunnerSites: string[];
+	provenanceManifestSha256: string | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface StudioJobDto {
+	id: string;
+	projectId: string | null;
+	kind: string;
+	queue: 'gpu' | 'ffmpeg' | 'default';
+	status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+	progress: number;
+	message: string | null;
+	error: string | null;
+	createdAt: string;
+	updatedAt: string;
+	finishedAt: string | null;
+}

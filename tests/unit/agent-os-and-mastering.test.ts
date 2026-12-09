@@ -11,7 +11,7 @@ import {
 	buildOaeiReceipt,
 	formatSseEvent,
 	resolveOaeiTargetFromNode
-} from '../../packages/agent-os/src/index.ts';
+} from '@open-creator-studio/agent-os';
 import { buildC2paDualBindingClaim, encodeCanonicalCbor } from '@open-creator-studio/platform-ports';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '../../src/lib/server/keyring';
 import {

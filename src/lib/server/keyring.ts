@@ -9,12 +9,9 @@ import { dirname, join } from 'node:path';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveStudioDataDir } from '$lib/server/studio-store';
 
-export type KeyringStoreKind =
-	| 'env'
-	| 'macos-keychain'
-	| 'linux-secret-tool'
-	| 'local-file-0600'
-	| 'none';
+import type { KeyringStoreKind } from '$lib/studio/dto';
+
+export type { KeyringStoreKind };
 
 export interface KeyringReadResult {
 	secret: string | null;

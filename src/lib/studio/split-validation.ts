@@ -6,7 +6,7 @@ import {
 	allocateHamiltonBasisPoints,
 	SplitSheetError,
 	TOTAL_BASIS_POINTS
-} from '@open-creator-studio/platform-ports';
+} from '@open-creator-studio/platform-ports/split-sheet';
 import type { OcmeSplitRole, SplitCollaborator } from './types';
 
 export const OCME_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

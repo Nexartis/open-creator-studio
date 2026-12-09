@@ -24,80 +24,22 @@ import type {
 	TimelineVideoClip
 } from '$lib/studio/types';
 
+import type {
+	OcmeRemixCatalogItem,
+	OcmeRemixLicenseRule,
+	OcmeRemixPurpose,
+	OcmeRemixRevShareMode
+} from '$lib/studio/dto';
+
+export type {
+	OcmeRemixCatalogItem,
+	OcmeRemixLicenseRule,
+	OcmeRemixPurpose,
+	OcmeRemixRevShareMode
+};
+
 export const OCME_REMIX_CATALOG_SCHEMA = 'ocme-remix-catalog-v1';
 export const OCME_REMIX_POLICY_VERSION = 'ocme-license-v1';
-
-export type OcmeRemixRevShareMode =
-	| 'pro_rata_audible'
-	| 'fixed_pool_bps'
-	| 'equal_split'
-	| 'negotiated';
-
-export type OcmeRemixPurpose =
-	| 'any'
-	| 'dj_set_derivative'
-	| 'music_video_sync'
-	| 'ocme_broadcast'
-	| 'lossless_download';
-
-export interface OcmeRemixLicenseRule {
-	contentDid: string;
-	policyVersion: string;
-	governanceFramework: string;
-	remixEnabled: boolean;
-	allowDjSetDerivative: boolean;
-	allowMusicVideoSync: boolean;
-	allowOcmeBroadcast: boolean;
-	allowLosslessDownload: boolean;
-	allowAiTraining: boolean;
-	revShareMode: OcmeRemixRevShareMode | string;
-	minAudioPoolBps: number;
-	minVisualPoolBps: number;
-	territoryScope: string;
-	attributionRequired: boolean;
-	attributionTemplate: string | null;
-	licenseRuleId: string;
-	consentReceiptSha256: string;
-}
-
-export interface OcmeRemixCatalogItem {
-	contentDid: string;
-	fileHash: string;
-	shortCode: string | null;
-	title: string;
-	description: string | null;
-	genre: string | null;
-	keywords: string[];
-	mediaType: 'audio' | 'video' | string;
-	durationSeconds: number | null;
-	shareScale: number;
-	c2paStatus: 'verified' | 'self_asserted' | 'none' | string;
-	creator: {
-		name: string;
-		email: string;
-		did: string | null;
-	};
-	sourceSite: {
-		slug: string | null;
-		title: string | null;
-		origin: string;
-		showcaseUrl: string | null;
-	};
-	audioMetadata: Record<string, unknown> | null;
-	media: {
-		fileName: string | null;
-		mimeType: string | null;
-		fileSize: number | null;
-		sha256: string | null;
-		streamUrl: string | null;
-		downloadUrl: string | null;
-		peaksUrl: string | null;
-		posterUrl: string | null;
-		hasArchivalMaster: boolean;
-		trustedMediaAccessPath: string | null;
-	};
-	licenseRule: OcmeRemixLicenseRule;
-}
 
 export interface SearchOcmeRemixCatalogOptions {
 	query?: string;

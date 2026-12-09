@@ -20,52 +20,12 @@ import type {
 	StudioTimeline,
 	UsbExportPlanRecord
 } from '$lib/studio/types';
+import type { AttributionGrantRecord, PublishedReleaseRecord } from '$lib/studio/dto';
 import { openStudioDatabase, type StudioDrizzleDb } from './db/connection';
 import * as schema from './db/schema';
 import { buildStarterProject } from './db/seed';
 
-export interface AttributionGrantRecord {
-	id: string;
-	projectId: string;
-	assetId: string;
-	contentDid: string;
-	sourceSiteOrigin: string;
-	sourceSiteTitle: string | null;
-	creatorName: string;
-	creatorEmail: string;
-	creatorDid: string | null;
-	licenseRuleId: string;
-	policyVersion: string;
-	consentReceiptSha256: string;
-	revShareMode: string;
-	minAudioPoolBps: number;
-	minVisualPoolBps: number;
-	allowDjSetDerivative: boolean;
-	allowMusicVideoSync: boolean;
-	allowOcmeBroadcast: boolean;
-	allowAiTraining: boolean;
-	attributionText: string | null;
-	upstreamSplits: Array<Record<string, unknown>>;
-	importedSha256: string;
-	createdAt: string;
-}
-
-export interface PublishedReleaseRecord {
-	id: string;
-	projectId: string;
-	renderReceiptId: string | null;
-	contentDid: string;
-	splitSheetDid: string | null;
-	cubiSiteUrl: string;
-	collectionSlug: string | null;
-	title: string;
-	mediaType: 'audio' | 'video' | string;
-	remixEnabled: boolean;
-	publishedShowrunnerSites: string[];
-	provenanceManifestSha256: string | null;
-	createdAt: string;
-	updatedAt: string;
-}
+export type { AttributionGrantRecord, PublishedReleaseRecord };
 
 export interface OcmeCatalogSiteRecord {
 	id: string;

@@ -6,6 +6,9 @@
 	"type": "module",
 	"description": "Shared OCME platform custody ports: Hamilton integer split-sheet math, Showrunner IN/OUT, OCME DID binding, and broadcast readback.",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./split-sheet": "./src/split-sheet.ts",
+		"./contracts": "./src/contracts.ts",
+		"./c2pa": "./src/c2pa.ts"
 	}
 }

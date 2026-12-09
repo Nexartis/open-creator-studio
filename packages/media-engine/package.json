@@ -6,6 +6,7 @@
 	"type": "module",
 	"description": "Shared FFmpeg/VideoToolbox loudness mastering, render-port, and broadcast QC contracts.",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./loudness": "./src/loudness.ts"
 	}
 }

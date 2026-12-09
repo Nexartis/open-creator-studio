@@ -9,7 +9,7 @@ import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import {
 	ALL_CONSENT_CAPABILITIES,
 	type ConsentCapability
-} from '../../../../../../packages/agent-os/src/types.ts';
+} from '@open-creator-studio/agent-os/types';
 
 const VALID_CAPS = new Set<string>(ALL_CONSENT_CAPABILITIES);
 

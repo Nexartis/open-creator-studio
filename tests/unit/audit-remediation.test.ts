@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { AgentOsConsentStore, AgentOsSessionHub } from '../../packages/agent-os/src/index.ts';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import { validateLoopbackRequest } from '../../src/lib/server/loopback-guard';
 import {
 	assertValidStudioMcpEndpoint,

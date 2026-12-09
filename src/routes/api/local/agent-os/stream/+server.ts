@@ -1,26 +1,55 @@
 // SPDX-License-Identifier: MIT
 // AG-UI / OAEI Server-Sent Events stream for live Co-Drive presence, spotlight, receipts, and UI commands.
+// Hardened with Last-Event-ID replay, subscriber cap, abort cleanup, and zero-leak timer teardown.
 
 import type { RequestHandler } from './$types';
+import { formatSseEvent } from '@open-creator-studio/agent-os/session-hub';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
-import { formatSseEvent } from '../../../../../../packages/agent-os/src/session-hub.ts';
+
+const MAX_SSE_SUBSCRIBERS = 32;
 
 export const GET: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/stream' });
 	if (blocked) return blocked;
 	const hub = getAgentOsHub();
+
+	if (hub.getSubscriberCount() >= MAX_SSE_SUBSCRIBERS) {
+		return new Response(
+			JSON.stringify({ ok: false, code: 'sse_subscriber_limit', error: 'Too many active SSE subscribers.' }),
+			{ status: 429, headers: { 'content-type': 'application/json' } }
+		);
+	}
+
+	const rawLastEventId = request.headers.get('last-event-id')?.trim();
+	const lastSeq = rawLastEventId && /^\d+$/.test(rawLastEventId) ? Number(rawLastEventId) : 0;
+
 	const encoder = new TextEncoder();
 	let unsubscribe: (() => void) | null = null;
 	let heartbeat: ReturnType<typeof setInterval> | null = null;
+	let cleaned = false;
+
+	const cleanup = () => {
+		if (cleaned) return;
+		cleaned = true;
+		if (heartbeat) {
+			clearInterval(heartbeat);
+			heartbeat = null;
+		}
+		if (unsubscribe) {
+			unsubscribe();
+			unsubscribe = null;
+		}
+	};
 
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
 			const sendRaw = (chunk: string) => {
+				if (cleaned) return;
 				try {
 					controller.enqueue(encoder.encode(chunk));
 				} catch {
-					// stream closed
+					cleanup();
 				}
 			};
 
@@ -28,11 +57,18 @@ export const GET: RequestHandler = async ({ request }) => {
 			const initialEvent = {
 				type: 'SNAPSHOT' as const,
 				sessionId: hub.sessionId,
-				seq: 0,
+				seq: hub.getLatestSeq(),
 				timestamp: new Date().toISOString(),
 				payload: { snapshot: hub.getSnapshot() }
 			};
 			sendRaw(formatSseEvent(initialEvent));
+
+			// Replay any missed events when client reconnects with Last-Event-ID
+			if (lastSeq > 0) {
+				for (const missed of hub.getEventsSince(lastSeq)) {
+					sendRaw(formatSseEvent(missed));
+				}
+			}
 
 			unsubscribe = hub.subscribe((event) => {
 				sendRaw(formatSseEvent(event));
@@ -41,10 +77,11 @@ export const GET: RequestHandler = async ({ request }) => {
 			heartbeat = setInterval(() => {
 				sendRaw(`: heartbeat ${Date.now()}\n\n`);
 			}, 15_000);
+
+			request.signal.addEventListener('abort', cleanup, { once: true });
 		},
 		cancel() {
-			if (heartbeat) clearInterval(heartbeat);
-			if (unsubscribe) unsubscribe();
+			cleanup();
 		}
 	});
 

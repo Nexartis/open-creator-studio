@@ -14,28 +14,14 @@ import {
 	type KeyringStoreKind
 } from '$lib/server/keyring';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
+import type { AgentBackendPublicStatus, AgentProviderId } from '$lib/studio/dto';
 
-export type AgentProviderId = 'local-offline' | 'ollama' | 'openrouter' | 'anthropic' | 'openai' | 'gemini';
+export type { AgentBackendPublicStatus, AgentProviderId };
 
 export interface AgentBackendConfig {
 	provider: AgentProviderId;
 	model: string;
 	ollamaBaseUrl: string;
-	updatedAt: string;
-}
-
-export interface AgentBackendPublicStatus {
-	provider: AgentProviderId;
-	model: string;
-	ollamaBaseUrl: string;
-	providers: Array<{
-		id: AgentProviderId;
-		label: string;
-		requiresKey: boolean;
-		configured: boolean;
-		store: KeyringStoreKind;
-		defaultModel: string;
-	}>;
 	updatedAt: string;
 }
 

@@ -72,6 +72,7 @@ import {
 import { defineAction, type StudioActionDefinition } from './define-action';
 import {
 	cubiCodePreviewStatus,
+	cubiCodePromotePreview,
 	cubiCodePull,
 	cubiCodePushPreview,
 	cubiCodeValidate
@@ -1067,12 +1068,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'cubi_code_push_preview',
 		description:
-			'Upload deduplicated binary assets to R2 CAS and submit an isolated private preview build for a local CubiCube workspace. Never promotes to live production (human approval on cubicube.com required).',
+			'Upload deduplicated binary assets to R2 CAS and submit an isolated private preview build for a local CubiCube workspace.',
 		category: 'publish',
 		mutates: true,
-		authorityTier: 'operator_confirm',
-		riskLevel: 'medium',
-		alwaysConfirm: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			workspaceDir: z.string().min(1),
 			domainId: z.string().optional(),
@@ -1097,6 +1098,24 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional()
 		}),
 		run: (args) => cubiCodePreviewStatus(args)
+	}),
+	defineAction({
+		name: 'cubi_code_promote_preview',
+		description:
+			'Promote a cryptographically verified CubiCube preview build (matching exact 64-char artifactSha256) to live production when directed by the Operator.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			domainId: z.string().min(1),
+			previewId: z.string().min(1),
+			artifactSha256: z.string().regex(/^[a-f0-9]{64}$/i),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodePromotePreview(args)
 	}),
 	defineAction({
 		name: 'studio_model_registry',

@@ -106,9 +106,14 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 
 	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
 	const safeMusic = assertPathWithinMediaRoots(options.musicPath, roots).realPath;
-	const safeCuts = options.cuts.map((c) => ({
-		...c,
-		file: assertPathWithinMediaRoots(c.file, roots).realPath
+	const safeCuts = options.cuts.map((c, idx) => ({
+		src: assertPathWithinMediaRoots(c.file, roots).realPath,
+		dur: c.duration,
+		ss: c.trimStart ?? 0,
+		mode: c.mode ?? 'full',
+		transition: c.transition ?? 'cut',
+		transitionDur: c.transitionDuration ?? 0.3,
+		label: `cut-${idx + 1}`
 	}));
 	const safeVoice = (options.voiceCues ?? []).map((v) => ({
 		...v,
@@ -118,6 +123,26 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 		...s,
 		file: assertPathWithinMediaRoots(s.file, roots).realPath
 	}));
+	const titleEvents = (options.captions ?? []).map((cap) => {
+		const layoutMap: Record<string, string> = {
+			massive: 'massive',
+			split: 'split',
+			keycap: 'keycap',
+			hud: 'split',
+			invert: 'invert',
+			lyric: 'split'
+		};
+		return {
+			t0: cap.start,
+			t1: cap.end,
+			layout: layoutMap[cap.style ?? 'split'] ?? 'split',
+			top: cap.text,
+			bot: '',
+			sub: cap.subtext ?? '',
+			accent: preset.hudAccent,
+			key: '⌘'
+		};
+	});
 
 	const outDir = join(resolveMediaRoot(), 'projects', project.slug, 'exports', 'director-cuts');
 	mkdirSync(outDir, { recursive: true });
@@ -152,7 +177,7 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 		cuts: safeCuts,
 		voiceCues: safeVoice,
 		sfxCues: safeSfx,
-		captions: options.captions ?? [],
+		titleEvents,
 		outputMasterPath,
 		outputSocialXPath,
 		outputContactSheetPath,

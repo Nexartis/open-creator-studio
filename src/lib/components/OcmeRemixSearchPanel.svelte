@@ -236,7 +236,7 @@
 			<div>
 				<div class="studio-panel-title">Federated OCME Remix Catalog</div>
 				<div class="studio-panel-sub">
-					Search remix-cleared works (`ocme-remix-catalog-v1` / `ocme-license-v1`), audition inline, and import with automatic attribution grants &amp; 10,000-bps split merge.
+					Search remix-cleared works (<code>ocme-remix-catalog-v1</code> / <code>ocme-license-v1</code>), audition inline, and import with automatic attribution grants &amp; 10,000-bps split merge.
 				</div>
 			</div>
 		</div>

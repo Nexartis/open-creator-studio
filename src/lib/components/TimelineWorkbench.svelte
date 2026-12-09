@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { onMount, untrack } from 'svelte';
 	import type {
 		CaptionStyle,
 		LocalAssetRecord,
@@ -9,6 +10,8 @@
 		VideoFxPreset,
 		VideoTransition
 	} from '$lib/studio/types';
+	import { isInteractiveControlTarget, mediaUrl } from '$lib/studio/format';
+	import SplitHandle from '$lib/components/ui/SplitHandle.svelte';
 	import {
 		clampBpm,
 		clampClipDuration,
@@ -62,6 +65,27 @@
 	let videoEl = $state<HTMLVideoElement | undefined>(undefined);
 	let liveVideoEl = $state<HTMLVideoElement | undefined>(undefined);
 	let addDrawerOpen = $state(false);
+	let monitorHeight = $state(260);
+
+	onMount(() => {
+		try {
+			const saved = Number(localStorage.getItem('ocs.layout.monitorHeight'));
+			if (Number.isFinite(saved) && saved >= 160 && saved <= 540) {
+				monitorHeight = saved;
+			}
+		} catch {
+			// Ignore storage errors
+		}
+	});
+
+	function setMonitorHeight(next: number) {
+		monitorHeight = next;
+		try {
+			localStorage.setItem('ocs.layout.monitorHeight', String(next));
+		} catch {
+			// Ignore storage errors
+		}
+	}
 
 	// Drag-to-reorder & pointer scrub/trim state
 	let draggingVideoIdx = $state<number | null>(null);
@@ -174,11 +198,12 @@
 		if (!AudioCtx) return;
 
 		const paths = Array.from(new Set(timeline.audioClips.map((c) => c.sourcePath).filter(Boolean)));
+		const existingWaveforms = untrack(() => waveformMap);
 		for (const sourcePath of paths) {
 			const cached = waveformCache.get(sourcePath);
 			if (cached) {
-				if (!waveformMap[sourcePath]) {
-					waveformMap = { ...waveformMap, [sourcePath]: cached };
+				if (!existingWaveforms[sourcePath]) {
+					waveformMap = { ...untrack(() => waveformMap), [sourcePath]: cached };
 				}
 				continue;
 			}
@@ -188,7 +213,7 @@
 			void (async () => {
 				let ctx: AudioContext | null = null;
 				try {
-					const res = await fetch(`/api/media?path=${encodeURIComponent(sourcePath)}`);
+					const res = await fetch(mediaUrl(sourcePath));
 					if (!res.ok) return;
 					const buf = await res.arrayBuffer();
 					ctx = new AudioCtx();
@@ -473,16 +498,8 @@
 	}
 
 	function handleWorkbenchKeydown(e: KeyboardEvent) {
-		const target = e.target as HTMLElement | null;
-		if (
-			target &&
-			(target.tagName === 'INPUT' ||
-				target.tagName === 'TEXTAREA' ||
-				target.tagName === 'SELECT' ||
-				target.isContentEditable)
-		) {
-			return;
-		}
+		if (e.altKey || e.ctrlKey || e.metaKey) return;
+		if (isInteractiveControlTarget(e.target)) return;
 		if (e.key === ' ') {
 			e.preventDefault();
 			togglePlay();
@@ -526,8 +543,11 @@
 >
 	<!-- Dual-Mode Monitor: Live Cut Pre-Master Scrubber + Assembled Master Monitor -->
 	{#if hasPreviewableMedia}
-		<div class="relative flex flex-col items-center justify-center gap-1.5 bg-[var(--bg-preview)] px-3 py-2 border-b border-[var(--border-subtle)]">
-			<div class="relative aspect-video h-[228px] max-w-full overflow-hidden rounded-[5px] border border-[var(--border-subtle)] bg-black">
+		<div class="relative flex flex-col items-center justify-center bg-[var(--bg-preview)] px-3 pt-2 pb-1">
+			<div
+				class="relative aspect-video w-full overflow-hidden rounded-[5px] border border-[var(--border-subtle)] bg-black"
+				style="max-width: {Math.round((monitorHeight * 16) / 9)}px;"
+			>
 				{#if effectiveMonitorMode === 'master' && monitorVideoPath}
 					<video
 						bind:this={videoEl}
@@ -600,12 +620,23 @@
 
 				<!-- Top-right Monitor Mode Badge -->
 				<div
-					class="pointer-events-none absolute top-2 right-2 rounded border border-white/10 bg-black/75 px-2 py-0.5 font-mono text-[9px] font-bold {effectiveMonitorMode === 'master'
+					class="pointer-events-none absolute top-2 right-2 max-w-[48%] truncate rounded border border-white/10 bg-black/75 px-2 py-0.5 font-mono text-[9px] font-bold {effectiveMonitorMode === 'master'
 						? 'text-[var(--accent-ready-ink)]'
 						: 'text-[var(--accent-primary-ink)]'}"
 				>
 					{effectiveMonitorMode === 'master' ? 'MASTER MONITOR' : 'LIVE CUT PREVIEW'} · {timeline?.width ?? 1280}×{timeline?.height ?? 720} · {timeline?.fps ?? 30}fps
 				</div>
+			</div>
+			<div class="mt-1 flex w-full justify-center border-b border-[var(--border-subtle)]">
+				<SplitHandle
+					orientation="horizontal"
+					label="Resize timeline preview monitor height"
+					value={monitorHeight}
+					min={160}
+					max={520}
+					onChange={setMonitorHeight}
+					onReset={() => setMonitorHeight(260)}
+				/>
 			</div>
 		</div>
 	{/if}
@@ -872,14 +903,14 @@
 							class="pointer-events-none absolute bottom-0 w-px"
 							style="left: {marker.ratio * 100}%; height: {marker.isBar ? '100%' : '35%'}; background: {marker.isBar ? 'var(--border-track)' : 'var(--border-subtle)'};"
 						>
-							{#if marker.isBar && marker.ratio < 0.96}
+							{#if marker.isBar && marker.ratio < 0.89}
 								<span class="absolute top-0.5 left-1 font-mono text-[8px] text-[var(--ink-label)] tabular-nums">
 									B{marker.barNumber}
 								</span>
 							{/if}
 						</div>
 					{/each}
-					<span class="pointer-events-none absolute top-0.5 right-1.5 font-mono text-[8px] text-[var(--ink-dim)] tabular-nums">
+					<span class="pointer-events-none absolute top-0.5 right-1 rounded bg-[var(--bg-sidebar)]/90 px-1 font-mono text-[8px] text-[var(--ink-label)] tabular-nums">
 						{totalDuration.toFixed(1)}s
 					</span>
 				</div>
@@ -891,7 +922,7 @@
 					<span class="h-3 w-1.5 rounded-sm" style="background: var(--track-v1)"></span>
 					<span>V1 VIDEO</span>
 				</div>
-				<div class="relative h-[60px] overflow-hidden" data-timeline-lane="v1">
+				<div class="relative h-[60px] overflow-hidden" role="list" aria-label="V1 video track clips" data-timeline-lane="v1">
 					{#if effectiveVideoClips.length === 0}
 						<div class="m-1.5 rounded border border-dashed border-[var(--border-panel)] py-2.5 text-center text-[11px] text-[var(--ink-label)]">
 							Click <strong>+ Add Clip</strong> or drop keyframes/videos from Station 1 onto V1.
@@ -956,7 +987,7 @@
 			<!-- A1 MUSIC, A2 SFX, A3 VOICE Lanes (Proportional + Inline Web Audio Waveforms + Drag/Trim) -->
 			{#each [
 				{ bus: 'music' as const, name: 'A1 MUSIC', track: 'var(--track-a1)', bg: 'var(--clip-a1-bg)', bd: 'var(--clip-a1-bd)' },
-				{ bus: 'sfx' as const, name: 'A2 SFX', track: '#325b52', bg: '#476e63', bd: '#6a9688' },
+				{ bus: 'sfx' as const, name: 'A2 SFX', track: 'var(--track-a3)', bg: 'var(--clip-a3-bg)', bd: 'var(--clip-a3-bd)' },
 				{ bus: 'voice' as const, name: 'A3 VOICE', track: 'var(--track-a2)', bg: 'var(--clip-a2-bg)', bd: 'var(--clip-a2-bd)' }
 			] as lane (lane.bus)}
 				{@const laneClips = busClips(lane.bus)}
@@ -1054,10 +1085,11 @@
 						<button type="button" onclick={() => moveVideo(vIdx, 1)} disabled={vIdx >= effectiveVideoClips.length - 1} class="studio-btn studio-btn-sm">Later →</button>
 						<button type="button" onclick={() => duplicateVideo(selectedVideo)} class="studio-btn studio-btn-sm">Duplicate</button>
 						<button type="button" onclick={() => removeVideo(selectedVideo.id)} class="studio-btn studio-btn-sm text-[var(--accent-danger-ink)]">Remove</button>
+						<button type="button" onclick={() => (selectedVideoId = null)} aria-label="Close clip inspector" class="studio-btn studio-btn-sm studio-btn-ghost">Hide</button>
 					</div>
 				</div>
 
-				<div class="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+				<div class="grid gap-2.5 @sm:grid-cols-3 @2xl:grid-cols-6">
 					<label class="block">
 						<span class="text-[9px] text-[var(--ink-label)] uppercase">Duration (s)</span>
 						<input
@@ -1168,10 +1200,11 @@
 							{selectedAudio.muted ? 'Unmute' : 'Mute'}
 						</button>
 						<button type="button" onclick={() => removeAudio(selectedAudio.id)} class="studio-btn studio-btn-sm text-[var(--accent-danger-ink)]">Remove</button>
+						<button type="button" onclick={() => (selectedAudioId = null)} aria-label="Close audio clip inspector" class="studio-btn studio-btn-sm studio-btn-ghost">Hide</button>
 					</div>
 				</div>
 
-				<div class="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+				<div class="grid gap-2.5 @sm:grid-cols-3 @2xl:grid-cols-6">
 					<label class="block">
 						<span class="text-[9px] text-[var(--ink-label)] uppercase">Audio Bus</span>
 						<select

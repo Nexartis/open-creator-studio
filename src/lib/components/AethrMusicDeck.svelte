@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import type { CreatorProject, LocalAssetRecord, OpenToolboxStatus, StudioScene } from '$lib/studio/types';
 
 	let {
@@ -20,6 +21,7 @@
 	let aethrKeyInput = $state('');
 	let keyPanelOpen = $state(false);
 	let savingKey = $state(false);
+	let collapsed = $state(false);
 
 	let aethrModel = $state('MusicGen v6');
 	let musicPrompt = $state('');
@@ -35,8 +37,11 @@
 
 	let aceReady = $derived(Boolean(toolbox?.capabilities.find((c) => c.id === 'acestep')?.ready));
 
+	let seededSceneId = $state<string | null>(null);
 	$effect(() => {
-		if (!musicPrompt && activeScene?.audioPrompt) {
+		const sid = activeScene?.id ?? null;
+		if (sid && sid !== seededSceneId && activeScene?.audioPrompt) {
+			seededSceneId = sid;
 			musicPrompt = activeScene.audioPrompt;
 		}
 	});
@@ -49,7 +54,7 @@
 		}
 	}
 
-	$effect(() => {
+	onMount(() => {
 		void loadAethrStatus();
 	});
 
@@ -194,9 +199,18 @@
 			>
 				{keyPanelOpen ? 'Hide Key' : aethrStatus?.configured ? 'Update Key' : 'Connect AethrMusik'}
 			</button>
+			<button
+				type="button"
+				aria-expanded={!collapsed}
+				onclick={() => (collapsed = !collapsed)}
+				class="studio-btn studio-btn-sm"
+			>
+				{collapsed ? 'Expand' : 'Collapse'}
+			</button>
 		</div>
 	</div>
 
+	{#if !collapsed}
 	<div class="space-y-3 p-3.5">
 		{#if keyPanelOpen || !aethrStatus?.configured}
 			<div class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-inspector)] p-3 space-y-2">
@@ -311,4 +325,5 @@
 			<pre class="overflow-x-auto rounded-[5px] border border-[var(--border-subtle)] bg-black/55 p-2.5 font-mono text-[10px] text-[var(--ink-muted)]">{JSON.stringify(quoteResult, null, 2)}</pre>
 		{/if}
 	</div>
+	{/if}
 </div>

@@ -210,6 +210,7 @@
 
 	let safeShowrunnerApprovalUrl = $derived(safeExternalUrl(showrunnerDispatchResult?.approvalUrl));
 
+	let seededAuthEmail = $state(false);
 	$effect(() => {
 		const nextPid = activeProject?.id ?? null;
 		if (nextPid !== lastProjectId) {
@@ -225,17 +226,13 @@
 			remixEnabledOverrides = {};
 			void loadLocalPublishedHistory();
 		}
-		if (authStatus?.email && !creatorEmail) {
-			creatorEmail = authStatus.email;
-		}
-		if (authStatus?.email && !sentinelEmail) {
-			sentinelEmail = authStatus.email;
+		if (!seededAuthEmail && authStatus?.email) {
+			seededAuthEmail = true;
+			if (!creatorEmail) creatorEmail = authStatus.email;
+			if (!sentinelEmail) sentinelEmail = authStatus.email;
 		}
 		if (!selectedReceiptId && receipts.length > 0) {
 			selectedReceiptId = receipts[0].id;
-		}
-		if (!uploadTitle && activeProject?.title) {
-			uploadTitle = activeProject.title;
 		}
 		if (!didAutoOpenAuth && authStatus !== null) {
 			didAutoOpenAuth = true;
@@ -1235,7 +1232,7 @@
 			<div class="studio-panel-head">
 				<div>
 					<div class="studio-panel-title">CubiCube Cloud Collections &amp; OCME Releases</div>
-					<div class="studio-panel-sub">Filter full cloud catalog, manage visibility, and toggle per-release `ocme-license-v1` remix opt-in via MCP.</div>
+					<div class="studio-panel-sub">Filter full cloud catalog, manage visibility, and toggle per-release <code>ocme-license-v1</code> remix opt-in via MCP.</div>
 				</div>
 			</div>
 			<div class="space-y-3 p-3.5">

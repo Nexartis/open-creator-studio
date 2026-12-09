@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import type { AgentPresence } from '../../../packages/agent-os/src/types.ts';
+	import type { AgentPresence } from '@open-creator-studio/agent-os/types';
 
 	let {
 		presence = null
@@ -75,7 +75,7 @@
 			style="left: {rect.left - 3}px; top: {rect.top - 3}px; width: {rect.width + 6}px; height: {rect.height + 6}px;"
 		>
 			<div
-				class="absolute -top-6 left-0 inline-flex items-center gap-1.5 rounded bg-[var(--bg-titlebar)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary-ink)] shadow-md ring-1 ring-[var(--accent-primary-border)]"
+				class="absolute left-0 inline-flex items-center gap-1.5 rounded bg-[var(--bg-titlebar)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary-ink)] shadow-md ring-1 ring-[var(--accent-primary-border)] {rect.top < 28 ? '-bottom-6' : '-top-6'}"
 			>
 				<span class="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]"></span>
 				<span>{presence.spotlight.label ?? presence.name}</span>

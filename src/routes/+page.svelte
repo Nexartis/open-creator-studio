@@ -3,6 +3,9 @@
 	import { onMount, untrack } from 'svelte';
 	import StudioHeader from '$lib/components/StudioHeader.svelte';
 	import CommandPalette from '$lib/components/CommandPalette.svelte';
+	import ProjectSceneRail from '$lib/components/ProjectSceneRail.svelte';
+	import SplitHandle from '$lib/components/ui/SplitHandle.svelte';
+	import StationHeader from '$lib/components/ui/StationHeader.svelte';
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
 	import AssetTakeBin from '$lib/components/AssetTakeBin.svelte';
 	import AethrMusicDeck from '$lib/components/AethrMusicDeck.svelte';
@@ -18,6 +21,7 @@
 	import { getStudioSkinStore } from '$lib/skins/store.svelte';
 	import type { HotSkinId } from '$lib/skins/types';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
+	import { isTypingTarget } from '$lib/studio/format';
 	import {
 		createOperatorTelemetryController,
 		type OperatorTelemetryController
@@ -50,17 +54,74 @@
 
 	let activeStation = $state<StationId>('editor');
 	let skinId = $derived<HotSkinId>(skinStore.activeSkinId);
+	let viewportWidth = $state(1440);
+	let isCompactViewport = $derived(viewportWidth < 1100);
 	let focusMode = $state(false);
 	let paletteOpen = $state(false);
+	let leftRailOpen = $state(true);
+	let leftRailWidth = $state(244);
 	let coDriveOpen = $state(false);
 	let coDriveDock = $state<'side' | 'bottom'>('side');
+	let coDriveWidth = $state(340);
+	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
 	let agentStreamConnected = $state(false);
 	let selfDevBranch = $state<string | null>(null);
 	let selfDevVerified = $state(false);
 	let labRemixSearchOpen = $state(false);
+	let readinessCollapsed = $state(false);
+	let sceneSettingsCollapsed = $state(false);
+	let beatStageCollapsed = $state(false);
+	let initialLoading = $state(true);
 	let telemetryController: OperatorTelemetryController | null = null;
+	let lastCompactState: boolean | null = null;
+
+	function persistLayout(key: string, val: string) {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			localStorage.setItem(key, val);
+		} catch {
+			// ignore storage restriction
+		}
+	}
+
+	function setLeftRailOpen(next: boolean) {
+		leftRailOpen = next;
+		if (!isCompactViewport) persistLayout('ocs.layout.leftRailOpen', String(next));
+	}
+
+	function setLeftRailWidth(next: number) {
+		leftRailWidth = next;
+		persistLayout('ocs.layout.leftWidth', String(next));
+	}
+
+	function setCoDriveWidth(next: number) {
+		coDriveWidth = next;
+		persistLayout('ocs.layout.coDriveWidth', String(next));
+	}
+
+	function setCoDriveHeight(next: number) {
+		coDriveHeight = next;
+		persistLayout('ocs.layout.coDriveHeight', String(next));
+	}
+
+	$effect(() => {
+		const compact = isCompactViewport;
+		if (lastCompactState !== compact) {
+			if (compact) {
+				leftRailOpen = false;
+			} else if (lastCompactState === true) {
+				try {
+					const saved = localStorage.getItem('ocs.layout.leftRailOpen');
+					leftRailOpen = saved === null ? true : saved === 'true';
+				} catch {
+					leftRailOpen = true;
+				}
+			}
+			lastCompactState = compact;
+		}
+	});
 
 	let health = $state<Record<string, any> | null>(null);
 	let toolbox = $state<OpenToolboxStatus | null>(null);
@@ -118,6 +179,11 @@
 		activeProject ? receipts.filter((r) => r.projectId === activeProject.id) : receipts
 	);
 	let latestVideoPath = $derived(timeline?.lastMasterPath ?? activeScene?.renderedVisualPath ?? null);
+	let pendingApprovalsCount = $derived(
+		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length
+	);
+	let activeStationIndex = $derived(Math.max(1, STATIONS.findIndex((s) => s.id === activeStation) + 1));
+	let activeStationMeta = $derived(STATIONS.find((s) => s.id === activeStation) ?? STATIONS[1]);
 
 	function showToast(msg: string) {
 		statusToast = msg;
@@ -443,25 +509,34 @@
 	}
 
 	async function loadAll() {
-		const [hRes, pRes, tRes, aRes] = await Promise.all([
-			fetch('/api/health').then((r) => r.json()),
-			fetch('/api/projects').then((r) => r.json()),
-			fetch('/api/toolbox').then((r) => r.json()),
-			fetch('/api/assets').then((r) => r.json())
-		]);
-		health = hRes;
-		projects = pRes.projects ?? [];
-		palettes = pRes.palettes ?? [];
-		receipts = pRes.receipts ?? [];
-		toolbox = tRes;
-		assets = aRes.assets ?? [];
+		try {
+			const [hRes, pRes, tRes, aRes] = await Promise.all([
+				fetch('/api/health').then((r) => r.json()),
+				fetch('/api/projects').then((r) => r.json()),
+				fetch('/api/toolbox').then((r) => r.json()),
+				fetch('/api/assets').then((r) => r.json())
+			]);
+			health = hRes;
+			projects = pRes.projects ?? [];
+			palettes = pRes.palettes ?? [];
+			receipts = pRes.receipts ?? [];
+			toolbox = tRes;
+			assets = aRes.assets ?? [];
 
-		const pid = projects.find((p) => p.id === selectedProjectId)?.id ?? projects[0]?.id ?? 'proj-creator-launch';
-		selectedProjectId = pid;
-		const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(pid)}`).then((r) => r.json());
-		if (tlRes.ok) timeline = tlRes.timeline;
+			const pid =
+				projects.find((p) => p.id === selectedProjectId)?.id ??
+				projects[0]?.id ??
+				'proj-creator-launch';
+			selectedProjectId = pid;
+			const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(pid)}`).then((r) =>
+				r.json()
+			);
+			if (tlRes.ok) timeline = tlRes.timeline;
 
-		syncInputsFromSelection();
+			syncInputsFromSelection();
+		} finally {
+			initialLoading = false;
+		}
 	}
 
 	async function switchProject(projectId: string) {
@@ -885,12 +960,41 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		const target = e.target as HTMLElement | null;
-		const typing = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+		const typing = isTypingTarget(e.target);
 
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
 			paletteOpen = !paletteOpen;
+			return;
+		}
+		if (paletteOpen || connectAgentOpen) return;
+
+		if (e.key === 'Escape') {
+			if (isCompactViewport && leftRailOpen) {
+				e.preventDefault();
+				leftRailOpen = false;
+				return;
+			}
+			if (isCompactViewport && coDriveOpen && coDriveDock === 'side') {
+				e.preventDefault();
+				coDriveOpen = false;
+				return;
+			}
+			if (focusMode) {
+				e.preventDefault();
+				focusMode = false;
+				return;
+			}
+		}
+
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'b') {
+			e.preventDefault();
+			setLeftRailOpen(!leftRailOpen);
+			return;
+		}
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'j') {
+			e.preventDefault();
+			coDriveOpen = !coDriveOpen;
 			return;
 		}
 		if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
@@ -898,7 +1002,7 @@
 			focusMode = !focusMode;
 			return;
 		}
-		if ((e.altKey || e.ctrlKey) && !e.metaKey) {
+		if (e.altKey && !e.ctrlKey && !e.metaKey) {
 			const idx = Number(e.key) - 1;
 			if (idx >= 0 && idx < STATIONS.length) {
 				e.preventDefault();
@@ -906,15 +1010,10 @@
 				return;
 			}
 		}
-		if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-			e.preventDefault();
-			const cur = STATIONS.findIndex((s) => s.id === activeStation);
-			const delta = e.key === 'ArrowRight' ? 1 : -1;
-			activeStation = STATIONS[(cur + delta + STATIONS.length) % STATIONS.length].id;
-		}
 	}
 
 	onMount(() => {
+		viewportWidth = window.innerWidth;
 		try {
 			const savedHot = localStorage.getItem('ocs.hot-skin.v1');
 			const savedLegacy = localStorage.getItem('open-creator-studio:skin');
@@ -924,6 +1023,24 @@
 				applySkin(savedLegacy);
 			} else {
 				applySkin(skinStore.activeSkinId);
+			}
+			const savedLeftW = Number(localStorage.getItem('ocs.layout.leftWidth'));
+			if (Number.isFinite(savedLeftW) && savedLeftW >= 200 && savedLeftW <= 380) {
+				leftRailWidth = savedLeftW;
+			}
+			const savedCoW = Number(localStorage.getItem('ocs.layout.coDriveWidth'));
+			if (Number.isFinite(savedCoW) && savedCoW >= 280 && savedCoW <= 520) {
+				coDriveWidth = savedCoW;
+			}
+			const savedCoH = Number(localStorage.getItem('ocs.layout.coDriveHeight'));
+			if (Number.isFinite(savedCoH) && savedCoH >= 180 && savedCoH <= 520) {
+				coDriveHeight = savedCoH;
+			}
+			const savedLeftOpen = localStorage.getItem('ocs.layout.leftRailOpen');
+			if (window.innerWidth < 1100) {
+				leftRailOpen = false;
+			} else if (savedLeftOpen !== null) {
+				leftRailOpen = savedLeftOpen === 'true';
 			}
 		} catch {
 			applySkin(skinStore.activeSkinId);
@@ -935,9 +1052,9 @@
 	});
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={handleKeydown} />
 
-<div class="flex h-screen w-screen flex-col bg-[var(--bg-body)] text-[var(--ink-main)]">
+<div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-body)] text-[var(--ink-main)]">
 	{#if !focusMode}
 		<StudioHeader
 			{activeStation}
@@ -945,21 +1062,34 @@
 			{skinId}
 			onSelectSkin={applySkin}
 			{activeProject}
-			{toolbox}
 			{focusMode}
+			{leftRailOpen}
 			{coDriveOpen}
 			wheelHeld={agentSnapshot?.wheelHeldByOperator ?? false}
+			{pendingApprovalsCount}
+			onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
 			onToggleFocus={() => (focusMode = !focusMode)}
 			onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 			onOpenConnectAgent={() => (connectAgentOpen = true)}
 			onOpenPalette={() => (paletteOpen = true)}
 		/>
 	{:else}
-		<div class="fixed top-3 right-3 z-40">
+		<div
+			data-testid="focus-stage-bar"
+			class="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-[var(--border-panel)] bg-[var(--bg-titlebar)]/95 px-3.5 py-1.5 shadow-2xl backdrop-blur-md"
+		>
+			<span class="font-mono text-[10px] font-semibold text-[var(--accent-primary-ink)]">
+				{activeStationIndex} · {activeStationMeta.shortLabel}
+			</span>
+			{#if activeProject}
+				<span class="hidden max-w-[180px] truncate text-[11px] text-[var(--ink-muted)] sm:inline">
+					{activeProject.title}
+				</span>
+			{/if}
 			<button
 				type="button"
 				onclick={() => (focusMode = false)}
-				class="studio-btn studio-btn-sm shadow-lg"
+				class="studio-btn studio-btn-sm studio-btn-accent rounded-full"
 			>
 				Exit Focus Stage (F)
 			</button>
@@ -969,16 +1099,20 @@
 	<CommandPalette
 		open={paletteOpen}
 		{skinId}
+		{projects}
 		{activeProject}
 		{focusMode}
+		{leftRailOpen}
 		{coDriveOpen}
 		onClose={() => (paletteOpen = false)}
 		onSelectStation={(id) => (activeStation = id)}
+		onSelectProject={(id) => void switchProject(id)}
 		onSelectScene={(id) => {
 			selectedSceneId = id;
 			syncInputsFromSelection();
 		}}
 		onSelectSkin={applySkin}
+		onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
 		onToggleFocus={() => (focusMode = !focusMode)}
 		onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 		onOpenConnectAgent={() => (connectAgentOpen = true)}
@@ -999,6 +1133,8 @@
 
 	{#if statusToast}
 		<div
+			role="status"
+			aria-live="polite"
 			class="fixed right-4 bottom-4 z-50 rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-titlebar)] px-3.5 py-2 text-[11px] font-medium text-[var(--ink-bright)] shadow-xl"
 		>
 			{statusToast}
@@ -1006,133 +1142,70 @@
 	{/if}
 
 	<!-- Main Workspace Body -->
-	<div class="flex min-h-0 flex-1">
-		{#if !focusMode}
-			<!-- Left Scene Rail -->
-			<aside
-				class="hidden w-56 shrink-0 flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] md:flex lg:w-64"
-			>
-				<div class="border-b border-[var(--border-subtle)] px-3 py-2.5 space-y-2">
-					<div class="flex items-center justify-between gap-1.5">
-						<div class="text-[10px] font-bold tracking-wider text-[var(--ink-label)] uppercase">
-							Projects ({projects.length})
-						</div>
-						<button
-							type="button"
-							data-testid="new-project-toggle"
-							onclick={() => (newProjectOpen = !newProjectOpen)}
-							class="studio-btn studio-btn-sm studio-btn-accent !h-5 !px-1.5"
-						>
-							{newProjectOpen ? 'Cancel' : '+ New'}
-						</button>
-					</div>
-
-					{#if newProjectOpen}
-						<div class="space-y-1.5 rounded-[5px] border border-[var(--border-panel)] bg-[var(--bg-inspector)] p-2">
-							<input
-								type="text"
-								bind:value={newProjectTitle}
-								data-testid="new-project-title"
-								placeholder="Project title…"
-								class="studio-input"
-							/>
-							<div class="flex gap-1">
-								<select bind:value={newProjectCategory} class="studio-select flex-1">
-									<option value="music-video">Music Video</option>
-									<option value="dj-set">DJ / Live Set</option>
-									<option value="short-film">Short Film</option>
-									<option value="audio-release">Audio Single</option>
-									<option value="action-sports">Action Sports</option>
-									<option value="channel-promo">Channel Promo</option>
-								</select>
-								<input type="number" bind:value={newProjectBpm} min="60" max="200" class="studio-input !w-14 font-mono" />
-							</div>
-							<button
-								type="button"
-								disabled={creatingProject || !newProjectTitle.trim()}
-								onclick={createNewProject}
-								data-testid="create-project-btn"
-								class="studio-btn studio-btn-sm studio-btn-primary w-full"
-							>
-								{creatingProject ? 'Creating…' : 'Create Project'}
-							</button>
-						</div>
-					{:else}
-						<select
-							aria-label="Active project"
-							data-oaei-target="project-selector"
-							value={selectedProjectId}
-							onchange={(e) => void switchProject((e.currentTarget as HTMLSelectElement).value)}
-							class="studio-select w-full"
-						>
-							{#each projects as p (p.id)}
-								<option value={p.id}>{p.title}</option>
-							{/each}
-						</select>
-					{/if}
-				</div>
-				<div class="flex-1 space-y-1.5 overflow-y-auto p-2.5">
-					{#if activeProject}
-						{#each activeProject.scenes as sc (sc.id)}
-							<button
-								type="button"
-								data-oaei-target="scene-card"
-								data-oaei-item-id={sc.id}
-								onclick={() => {
-									selectedSceneId = sc.id;
-									syncInputsFromSelection();
-								}}
-								class="w-full rounded-[6px] border p-2.5 text-left transition-colors {selectedSceneId === sc.id
-									? 'border-[var(--accent-primary-border)] bg-[var(--state-active)]'
-									: 'border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-panel)]'}"
-							>
-								<div class="flex items-center justify-between font-mono text-[10px]">
-									<span class="text-[var(--accent-primary-ink)]">0{sc.index + 1} · {sc.bpm} BPM</span>
-									<span class="text-[var(--ink-label)]">{sc.musicalKey}</span>
-								</div>
-								<div class="mt-1 text-[12px] font-semibold text-[var(--ink-bright)]">{sc.title}</div>
-								<div class="mt-0.5 text-[10px] text-[var(--ink-label)]">
-									{sc.genre} · {sc.paletteId}
-								</div>
-								<div class="mt-2 flex items-center gap-1">
-									{#each sc.paletteAnchors as hex}
-										<span
-											class="h-2 w-4 rounded-sm border border-white/10"
-											style="background-color: {hex}"
-										></span>
-									{/each}
-									{#if sc.renderedVisualPath}
-										<span class="ml-auto font-mono text-[9px] text-[var(--accent-ready-ink)]">READY</span>
-									{/if}
-								</div>
-							</button>
-						{/each}
-					{/if}
-				</div>
-				<div class="border-t border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2 text-[10px] text-[var(--ink-label)]">
-					<div class="truncate">
-						Host: <span class="font-mono text-[var(--ink-main)]">{health?.platform}/{health?.arch} · {health?.hardwareAcceleration}</span>
-					</div>
-					<div class="mt-0.5 truncate">
-						Assets: <span class="font-mono text-[var(--accent-primary-ink)]">{assets.length} takes</span> · <span class="font-mono">{receipts.length} renders</span>
-					</div>
-				</div>
-			</aside>
+	<div class="relative flex min-h-0 flex-1">
+		{#if !focusMode && leftRailOpen}
+			{#if isCompactViewport}
+				<button
+					type="button"
+					aria-label="Close projects rail"
+					onclick={() => (leftRailOpen = false)}
+					class="fixed inset-0 top-[44px] z-30 bg-black/50 backdrop-blur-[1px]"
+				></button>
+			{/if}
+			<ProjectSceneRail
+				{projects}
+				{activeProject}
+				{selectedProjectId}
+				{selectedSceneId}
+				{activeStation}
+				projectAssetCount={projectAssets.length}
+				projectReceiptCount={projectReceipts.length}
+				hostPlatform={health?.platform ?? 'local'}
+				hostArch={health?.arch ?? ''}
+				hwEncoder={health?.hardwareAcceleration ?? 'cpu'}
+				bind:newProjectOpen
+				bind:newProjectTitle
+				bind:newProjectCategory
+				bind:newProjectBpm
+				{creatingProject}
+				isDrawer={isCompactViewport}
+				widthPx={leftRailWidth}
+				onSwitchProject={(id) => {
+					void switchProject(id);
+					if (isCompactViewport) leftRailOpen = false;
+				}}
+				onCreateProject={() => void createNewProject()}
+				onSelectScene={(sceneId) => {
+					selectedSceneId = sceneId;
+					syncInputsFromSelection();
+					if (isCompactViewport) leftRailOpen = false;
+				}}
+				onClose={() => setLeftRailOpen(false)}
+			/>
+			{#if !isCompactViewport}
+				<SplitHandle
+					orientation="vertical"
+					value={leftRailWidth}
+					min={200}
+					max={380}
+					label="Resize projects rail"
+					onChange={setLeftRailWidth}
+					onReset={() => setLeftRailWidth(244)}
+				/>
+			{/if}
 		{/if}
 
 		<!-- Center/Right Active Station Surface + Collapsible Co-Drive Dock -->
 		<div class="flex min-h-0 min-w-0 flex-1 {coDriveDock === 'bottom' ? 'flex-col' : 'flex-row'}">
-			<main class="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 lg:p-5">
+			<main class="@container min-h-0 min-w-0 flex-1 overflow-y-auto p-4 lg:p-5 {focusMode ? 'pb-16' : ''}">
+				<div class="{focusMode ? 'max-w-none' : 'mx-auto max-w-[1600px]'}">
 				{#if activeStation === 'lab' && activeScene}
-					<div class="mx-auto max-w-6xl space-y-4">
-						<div class="flex flex-wrap items-center justify-between gap-3">
-							<div>
-								<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 1 · Open Model Lab &amp; Media Ingest</h1>
-								<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
-									Run open-source local models (sd.cpp, Wan2.2, ACE-Step, SA3, Kokoro, ComfyUI, Ollama), pull cleared OCME remix stems, or run built-in FFmpeg/Sharp generators.
-								</p>
-							</div>
-							<div class="flex flex-wrap items-center gap-2">
+					<div class="space-y-4">
+						<StationHeader
+							title="Station 1 · Open Model Lab & Media Ingest"
+							subtitle="Run open-source local models (sd.cpp, Wan2.2, ACE-Step, SA3, Kokoro, ComfyUI, Ollama), pull cleared OCME remix stems, or run built-in FFmpeg/Sharp generators."
+						>
+							{#snippet actions()}
 								<button
 									type="button"
 									data-testid="lab-remix-search-toggle"
@@ -1148,7 +1221,10 @@
 									</svg>
 									<span>{labRemixSearchOpen ? 'Hide OCME Remix Search' : 'OCME Remix Search'}</span>
 								</button>
-								<label class="studio-btn cursor-pointer" data-oaei-target="import-local-media">
+								<label
+									class="studio-btn cursor-pointer focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--accent-primary)]"
+									data-oaei-target="import-local-media"
+								>
 									<svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 										<path d="M8 3v10M3 8h10" />
 									</svg>
@@ -1157,11 +1233,11 @@
 										type="file"
 										accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.wav,.m4a,.mp3,.flac"
 										onchange={handleFileImport}
-										class="hidden"
+										class="sr-only"
 									/>
 								</label>
-							</div>
-						</div>
+							{/snippet}
+						</StationHeader>
 
 						{#if labRemixSearchOpen}
 							<div data-oaei-target="ocme-remix-panel">
@@ -1175,296 +1251,391 @@
 							</div>
 						{/if}
 
-					<!-- Full-Song Music Deck (AethrMusik MCP + Local ACE-Step 1.5) -->
-					{#if activeProject}
-						<AethrMusicDeck
-							{activeProject}
-							{activeScene}
-							{toolbox}
-							onAssetCreated={(asset) => {
-								assets = [asset, ...assets];
-							}}
-							onToast={showToast}
-						/>
-					{/if}
+						<!-- Full-Song Music Deck (AethrMusik MCP + Local ACE-Step 1.5) -->
+						{#if activeProject}
+							<AethrMusicDeck
+								{activeProject}
+								{activeScene}
+								{toolbox}
+								onAssetCreated={(asset) => {
+									assets = [asset, ...assets];
+								}}
+								onToast={showToast}
+							/>
+						{/if}
 
-					<!-- Visual & Beat Loop Generator Bar -->
-					<div class="studio-panel" data-oaei-target="model-lab-generator">
-						<div class="studio-panel-head">
-							<div>
-								<div class="studio-panel-title">Generate Local Take (Zero Cloud Lock-In)</div>
-								<div class="studio-panel-sub">Generates keyframes, Ken Burns motion clips, or beat-locked WAV loops into your local Take Bin.</div>
-							</div>
-							<label class="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] cursor-pointer">
-								<input type="checkbox" bind:checked={preferOpenModel} />
-								<span>Prefer local GGUF model (sd-cli / sa3) if installed</span>
-							</label>
-						</div>
-						<div class="space-y-3 p-3.5">
-							<textarea
-								bind:value={genPrompt}
-								rows="2"
-								placeholder="Describe your keyframe, video motion, or audio loop…"
-								class="studio-input resize-none font-mono"
-							></textarea>
-							<div class="flex flex-wrap items-center gap-2">
-								<button
-									type="button"
-									data-oaei-target="generate-keyframe"
-									disabled={generatingImage}
-									onclick={generateImageTake}
-									class="studio-btn studio-btn-primary"
-								>
-									{generatingImage ? 'Generating Keyframe…' : 'Generate 16:9 Keyframe ($0)'}
-								</button>
-								<button
-									type="button"
-									data-oaei-target="generate-audio"
-									disabled={generatingAudio}
-									onclick={generateAudioTake}
-									class="studio-btn studio-btn-accent"
-								>
-									{generatingAudio ? 'Generating Audio…' : `Generate 5s Audio Loop (${activeScene.bpm} BPM)`}
-								</button>
-								<button
-									type="button"
-									data-testid="generate-voice-btn"
-									disabled={generatingVoice}
-									onclick={generateVoiceTake}
-									class="studio-btn"
-								>
-									{generatingVoice ? 'Synthesizing Voice…' : 'Generate Voice Cue (Kokoro $0)'}
-								</button>
-								<button
-									type="button"
-									data-testid="scan-assets-btn"
-									disabled={scanningAssets}
-									onclick={scanProjectAssets}
-									class="studio-btn"
-								>
-									{scanningAssets ? 'Scanning…' : 'Rescan Project Folder'}
-								</button>
-								{#if toolbox?.capabilities.find((c) => c.id === 'ollama')?.ready}
-									<button
-										type="button"
-										disabled={refiningPrompt}
-										onclick={refineWithOllama}
-										class="studio-btn"
-									>
-										{refiningPrompt ? 'Refining…' : 'Refine with Local Ollama'}
-									</button>
-								{/if}
-							</div>
-						</div>
-					</div>
-
-					<!-- Asset Take Bin -->
-					<AssetTakeBin
-						assets={projectAssets}
-						{animatingAssetId}
-						onToggleHeart={toggleAssetHeart}
-						onAddToTimeline={addAssetToTimeline}
-						onAnimateStill={animateStillTake}
-					/>
-
-					<!-- Open-Model Local Engine Readiness Grid -->
-					{#if toolbox}
-						<div class="studio-panel">
+						<!-- Visual & Beat Loop Generator Bar -->
+						<div class="studio-panel" data-oaei-target="model-lab-generator">
 							<div class="studio-panel-head">
 								<div>
-									<div class="studio-panel-title">
-										Open-Source Local Model &amp; Tool Readiness ({toolbox.readyCount}/{toolbox.totalCount} Ready)
-									</div>
-									<div class="studio-panel-sub">
-										Auto-discovered on macOS Apple Silicon (Metal/VideoToolbox) &amp; Linux Omarchy (Vulkan/VA-API).
-									</div>
+									<div class="studio-panel-title">Generate Local Take (Zero Cloud Lock-In)</div>
+									<div class="studio-panel-sub">Generates keyframes, Ken Burns motion clips, or beat-locked WAV loops into your local Take Bin.</div>
 								</div>
-								<span class="font-mono text-[10px] text-[var(--ink-label)]">
-									Models: {toolbox.modelsRoot}
-								</span>
-							</div>
-							<div class="grid gap-2.5 p-3 md:grid-cols-2 lg:grid-cols-3">
-								{#each toolbox.capabilities as cap (cap.id)}
-									<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2.5">
-										<div class="flex items-center justify-between gap-2">
-											<span class="text-[11px] font-semibold text-[var(--ink-bright)]">{cap.name}</span>
-											<span class="studio-pill {cap.ready ? 'studio-pill-ready' : ''}">
-												{cap.ready ? 'READY' : 'OPTIONAL'}
-											</span>
-										</div>
-										<div class="mt-1 font-mono text-[9px] text-[var(--accent-primary-ink)]">
-											{cap.backend} · {cap.license}
-										</div>
-										<p class="mt-1.5 text-[10px] text-[var(--ink-muted)]">{cap.notes}</p>
-									</div>
-								{/each}
-							</div>
-						</div>
-					{/if}
-
-					<!-- Scene Properties & Palette Presets -->
-					<div class="studio-panel" data-oaei-target="scene-inspector">
-						<div class="studio-panel-head">
-							<div class="studio-panel-title">Scene Settings &amp; Palette Presets · {activeScene.title}</div>
-							<button type="button" onclick={saveSceneEdits} class="studio-btn studio-btn-sm studio-btn-primary">
-								Save Scene
-							</button>
-						</div>
-						<div class="space-y-3 p-3.5">
-							<div class="grid gap-3 md:grid-cols-3">
-								<label class="block md:col-span-2">
-									<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">On-Screen Caption Cue</span>
-									<input type="text" bind:value={editCaption} class="studio-input mt-1" />
-								</label>
-								<label class="block">
-									<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Tempo (BPM)</span>
-									<input type="number" min="60" max="200" bind:value={editBpm} class="studio-input mt-1 font-mono" />
+								<label class="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] cursor-pointer">
+									<input type="checkbox" bind:checked={preferOpenModel} />
+									<span>Prefer local GGUF model (sd-cli / sa3) if installed</span>
 								</label>
 							</div>
-							<div class="grid gap-2 md:grid-cols-5">
-								{#each palettes as preset (preset.id)}
+							<div class="space-y-3 p-3.5">
+								<textarea
+									aria-label="Generation prompt"
+									bind:value={genPrompt}
+									rows="2"
+									placeholder="Describe your keyframe, video motion, or audio loop…"
+									class="studio-input resize-none font-mono"
+								></textarea>
+								<div class="flex flex-wrap items-center gap-2">
 									<button
 										type="button"
-										onclick={() => applyPaletteToScene(preset)}
-										class="rounded-[6px] border p-2 text-left transition-colors {activeScene.paletteId === preset.id
-											? 'border-[var(--accent-primary-border)] bg-[var(--state-active)]'
-											: 'border-[var(--border-subtle)] bg-[var(--bg-toolbar)] hover:border-[var(--border-panel)]'}"
+										data-oaei-target="generate-keyframe"
+										disabled={generatingImage}
+										onclick={generateImageTake}
+										class="studio-btn studio-btn-primary"
 									>
-										<div class="text-[11px] font-semibold text-[var(--ink-bright)]">{preset.name}</div>
-										<div class="mt-1.5 flex gap-1">
-											{#each preset.anchors as hex}
-												<span class="h-3 flex-1 rounded-sm border border-white/10" style="background-color: {hex}"></span>
-											{/each}
-										</div>
+										{generatingImage ? 'Generating Keyframe…' : 'Generate 16:9 Keyframe ($0)'}
 									</button>
-								{/each}
+									<button
+										type="button"
+										data-oaei-target="generate-audio"
+										disabled={generatingAudio}
+										onclick={generateAudioTake}
+										class="studio-btn studio-btn-accent"
+									>
+										{generatingAudio ? 'Generating Audio…' : `Generate 5s Audio Loop (${activeScene.bpm} BPM)`}
+									</button>
+									<button
+										type="button"
+										data-testid="generate-voice-btn"
+										disabled={generatingVoice}
+										onclick={generateVoiceTake}
+										class="studio-btn"
+									>
+										{generatingVoice ? 'Synthesizing Voice…' : 'Generate Voice Cue (Kokoro $0)'}
+									</button>
+									<button
+										type="button"
+										data-testid="scan-assets-btn"
+										disabled={scanningAssets}
+										onclick={scanProjectAssets}
+										class="studio-btn"
+									>
+										{scanningAssets ? 'Scanning…' : 'Rescan Project Folder'}
+									</button>
+									{#if toolbox?.capabilities.find((c) => c.id === 'ollama')?.ready}
+										<button
+											type="button"
+											disabled={refiningPrompt}
+											onclick={refineWithOllama}
+											class="studio-btn"
+										>
+											{refiningPrompt ? 'Refining…' : 'Refine with Local Ollama'}
+										</button>
+									{/if}
+								</div>
 							</div>
 						</div>
-					</div>
-				</div>
 
-			{:else if activeStation === 'editor' && activeProject && activeScene}
-				<div class="mx-auto max-w-6xl space-y-4">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<div>
-							<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">Station 2 · Timeline &amp; Visual Editor</h1>
-							<p class="mt-0.5 text-[11px] text-[var(--ink-label)]">
-								Beat-locked live stage, multitrack NLE assembly, and $0 local BT.709 H.264 MP4 + <code>.m4a</code> + <code>peaks.json</code> renderer.
-							</p>
-						</div>
-						<div class="flex items-center gap-2">
-							<button
-								type="button"
-								onclick={() => (activeStation = 'lab')}
-								class="studio-btn"
-							>
-								Open Model Lab →
-							</button>
-							<button
-								type="button"
-								data-oaei-target="render-proof"
-								disabled={renderingProof}
-								onclick={triggerProofRender}
-								class="studio-btn studio-btn-primary"
-							>
-								{renderingProof ? 'Rendering 5s BT.709 Proof…' : 'Render 5s BT.709 Proof + Audio Proxy ($0)'}
-							</button>
-						</div>
-					</div>
-
-					{#if renderError}
-						<div class="rounded-[6px] border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] p-3 text-[11px] text-[var(--accent-danger-ink)]">
-							Render Error: {renderError}
-						</div>
-					{/if}
-
-					<!-- Multitrack NLE Video & Audio Editor (Primary Above-the-Fold Surface) -->
-					<div data-oaei-target="timeline-workbench">
-						<TimelineWorkbench
-							{timeline}
+						<!-- Asset Take Bin -->
+						<AssetTakeBin
 							assets={projectAssets}
-							fallbackVideoPath={latestVideoPath}
-							rendering={renderingTimeline}
-							onSaveTimeline={saveTimeline}
-							onRenderTimeline={renderTimelineMaster}
+							{animatingAssetId}
+							onToggleHeart={toggleAssetHeart}
+							onAddToTimeline={addAssetToTimeline}
+							onAnimateStill={animateStillTake}
+						/>
+
+						<!-- Open-Model Local Engine Readiness Grid -->
+						{#if toolbox}
+							<div class="studio-panel">
+								<div class="studio-panel-head">
+									<div>
+										<div class="studio-panel-title">
+											Open-Source Local Model &amp; Tool Readiness ({toolbox.readyCount}/{toolbox.totalCount} Ready)
+										</div>
+										<div class="studio-panel-sub">
+											Auto-discovered on macOS Apple Silicon (Metal/VideoToolbox) &amp; Linux Omarchy (Vulkan/VA-API).
+										</div>
+									</div>
+									<div class="flex items-center gap-2">
+										<span class="hidden font-mono text-[10px] text-[var(--ink-label)] @lg:inline">
+											Models: {toolbox.modelsRoot}
+										</span>
+										<button
+											type="button"
+											aria-expanded={!readinessCollapsed}
+											onclick={() => (readinessCollapsed = !readinessCollapsed)}
+											class="studio-btn studio-btn-sm"
+										>
+											{readinessCollapsed ? 'Expand' : 'Collapse'}
+										</button>
+									</div>
+								</div>
+								{#if !readinessCollapsed}
+									<div class="grid gap-2.5 p-3 @md:grid-cols-2 @3xl:grid-cols-3">
+										{#each toolbox.capabilities as cap (cap.id)}
+											<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2.5">
+												<div class="flex items-center justify-between gap-2">
+													<span class="text-[11px] font-semibold text-[var(--ink-bright)]">{cap.name}</span>
+													<span class="studio-pill {cap.ready ? 'studio-pill-ready' : ''}">
+														{cap.ready ? 'READY' : 'OPTIONAL'}
+													</span>
+												</div>
+												<div class="mt-1 font-mono text-[9px] text-[var(--accent-primary-ink)]">
+													{cap.backend} · {cap.license}
+												</div>
+												<p class="mt-1.5 text-[10px] text-[var(--ink-muted)]">{cap.notes}</p>
+											</div>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{/if}
+
+						<!-- Scene Properties & Palette Presets -->
+						<div class="studio-panel" data-oaei-target="scene-inspector">
+							<div class="studio-panel-head">
+								<div class="studio-panel-title">Scene Settings &amp; Palette Presets · {activeScene.title}</div>
+								<div class="flex items-center gap-1.5">
+									<button type="button" onclick={saveSceneEdits} class="studio-btn studio-btn-sm studio-btn-primary">
+										Save Scene
+									</button>
+									<button
+										type="button"
+										aria-expanded={!sceneSettingsCollapsed}
+										onclick={() => (sceneSettingsCollapsed = !sceneSettingsCollapsed)}
+										class="studio-btn studio-btn-sm"
+									>
+										{sceneSettingsCollapsed ? 'Expand' : 'Collapse'}
+									</button>
+								</div>
+							</div>
+							{#if !sceneSettingsCollapsed}
+								<div class="space-y-3 p-3.5">
+									<div class="grid gap-3 @md:grid-cols-3">
+										<label class="block @md:col-span-2">
+											<span class="studio-field-label">On-Screen Caption Cue</span>
+											<input type="text" bind:value={editCaption} class="studio-input mt-1" />
+										</label>
+										<label class="block">
+											<span class="studio-field-label">Tempo (BPM)</span>
+											<input type="number" min="60" max="200" bind:value={editBpm} class="studio-input mt-1 font-mono tabular-nums" />
+										</label>
+									</div>
+									<div class="grid gap-2 @sm:grid-cols-2 @xl:grid-cols-5">
+										{#each palettes as preset (preset.id)}
+											<button
+												type="button"
+												onclick={() => applyPaletteToScene(preset)}
+												class="rounded-[6px] border p-2 text-left transition-colors {activeScene.paletteId === preset.id
+													? 'border-[var(--accent-primary-border)] bg-[var(--state-active)]'
+													: 'border-[var(--border-subtle)] bg-[var(--bg-toolbar)] hover:border-[var(--border-panel)]'}"
+											>
+												<div class="text-[11px] font-semibold text-[var(--ink-bright)]">{preset.name}</div>
+												<div class="mt-1.5 flex gap-1">
+													{#each preset.anchors as hex}
+														<span class="h-3 flex-1 rounded-sm border border-white/10" style="background-color: {hex}"></span>
+													{/each}
+												</div>
+											</button>
+										{/each}
+									</div>
+								</div>
+							{/if}
+						</div>
+					</div>
+
+				{:else if activeStation === 'editor' && activeProject && activeScene}
+					<div class="space-y-4">
+						<StationHeader
+							title="Station 2 · Timeline & Visual Editor"
+							subtitle="Beat-locked live stage, multitrack NLE assembly, and $0 local BT.709 H.264 MP4 + .m4a + peaks.json renderer."
+						>
+							{#snippet actions()}
+								<button
+									type="button"
+									onclick={() => (activeStation = 'lab')}
+									class="studio-btn"
+								>
+									← Open Model Lab
+								</button>
+								<button
+									type="button"
+									data-oaei-target="render-proof"
+									disabled={renderingProof}
+									onclick={triggerProofRender}
+									class="studio-btn"
+								>
+									{renderingProof ? 'Rendering 5s BT.709 Proof…' : 'Render 5s BT.709 Proof + Audio Proxy ($0)'}
+								</button>
+							{/snippet}
+						</StationHeader>
+
+						{#if renderError}
+							<div class="studio-alert studio-alert-danger">
+								Render Error: {renderError}
+							</div>
+						{/if}
+
+						<!-- Multitrack NLE Video & Audio Editor (Primary Above-the-Fold Surface) -->
+						<div data-oaei-target="timeline-workbench">
+							<TimelineWorkbench
+								{timeline}
+								assets={projectAssets}
+								fallbackVideoPath={latestVideoPath}
+								rendering={renderingTimeline}
+								onSaveTimeline={saveTimeline}
+								onRenderTimeline={renderTimelineMaster}
+							/>
+						</div>
+
+						<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
+						<ScreeningRoomReview {receipts} />
+
+						<!-- Live Beat Stage & Active Scene Deck (Collapsible for Focus) -->
+						<div class="studio-panel">
+							<div class="studio-panel-head">
+								<div class="flex items-center gap-2">
+									<div class="studio-panel-title">Live Beat Stage &amp; Active Scene · {activeScene.title}</div>
+									<span class="studio-pill studio-pill-accent">{activeScene.bpm} BPM · {activeScene.musicalKey}</span>
+								</div>
+								<button
+									type="button"
+									aria-expanded={!beatStageCollapsed}
+									onclick={() => (beatStageCollapsed = !beatStageCollapsed)}
+									class="studio-btn studio-btn-sm"
+								>
+									{beatStageCollapsed ? 'Expand Stage' : 'Hide Stage'}
+								</button>
+							</div>
+							{#if !beatStageCollapsed}
+								<div class="grid gap-4 p-3.5 @3xl:grid-cols-12">
+									<div class="@3xl:col-span-7">
+										<BeatCanvasPreview scene={activeScene} projectTitle={activeProject.title} />
+									</div>
+
+									<div class="space-y-3 @3xl:col-span-5">
+										<div class="studio-panel" data-oaei-target="scene-inspector">
+											<div class="studio-panel-head">
+												<div class="studio-panel-title">Scene Notes</div>
+												<span class="font-mono text-[10px] text-[var(--ink-label)]">{activeScene.genre} · {activeScene.paletteId}</span>
+											</div>
+											<div class="space-y-2 p-3 text-[11px]">
+												<p class="italic text-[var(--ink-bright)]">“{activeScene.captionCue}”</p>
+												<p class="text-[var(--ink-muted)]">{activeScene.productionNotes}</p>
+											</div>
+										</div>
+									</div>
+								</div>
+							{/if}
+						</div>
+					</div>
+
+				{:else if activeStation === 'audio' && activeProject && activeScene}
+					<StationAudioMastering
+						{activeProject}
+						{activeScene}
+						{assets}
+						{receipts}
+						{peaksPreview}
+						onAssetsChanged={() => void loadAll()}
+					/>
+
+				{:else if activeStation === 'splits' && activeProject}
+					<div data-oaei-target="station-splits-panel">
+						<StationSplitSheet
+							{activeProject}
+							{splitDrafts}
+							{splitAllocations}
+							{splitError}
+							ownerEmail={health?.cubiAuth?.email ?? ''}
+							cubiSiteUrl={activeProject.cubiSiteUrl || DEFAULT_CUBI_SITE_URL}
+							onUpdateDrafts={handleUpdateSplitDrafts}
+							onSaveSplits={saveSplitsToProject}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
 						/>
 					</div>
 
-					<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
-					<ScreeningRoomReview {receipts} />
-
-					<!-- Live Beat Stage & Active Scene Deck -->
-					<div class="grid gap-4 lg:grid-cols-12">
-						<div class="lg:col-span-7">
-							<BeatCanvasPreview scene={activeScene} projectTitle={activeProject.title} />
-						</div>
-
-						<div class="space-y-3 lg:col-span-5">
-							<div class="studio-panel" data-oaei-target="scene-inspector">
-								<div class="studio-panel-head">
-									<div class="studio-panel-title">Active Scene · {activeScene.title}</div>
-									<span class="studio-pill studio-pill-accent">{activeScene.bpm} BPM · {activeScene.musicalKey}</span>
-								</div>
-								<div class="space-y-2 p-3 text-[11px]">
-									<p class="italic text-[var(--ink-bright)]">“{activeScene.captionCue}”</p>
-									<p class="text-[var(--ink-muted)]">{activeScene.productionNotes}</p>
-								</div>
-							</div>
-						</div>
+				{:else if activeStation === 'publish'}
+					<div data-oaei-target="station-publish-panel">
+						<StationOcmeCloud
+							{activeProject}
+							receipts={projectReceipts}
+							assets={projectAssets}
+							{splitDrafts}
+							{splitAllocations}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onGoToSplits={() => (activeStation = 'splits')}
+							onToast={showToast}
+							onRefreshAuth={loadAll}
+						/>
 					</div>
-				</div>
 
-			{:else if activeStation === 'audio' && activeProject && activeScene}
-				<StationAudioMastering
-					{activeProject}
-					{activeScene}
-					{assets}
-					{receipts}
-					{peaksPreview}
-					onAssetsChanged={() => void loadAll()}
-				/>
-
-			{:else if activeStation === 'splits' && activeProject}
-				<div data-oaei-target="station-splits-panel">
-					<StationSplitSheet
-						{activeProject}
-						{splitDrafts}
-						{splitAllocations}
-						{splitError}
-						ownerEmail={health?.cubiAuth?.email ?? ''}
-						cubiSiteUrl={activeProject.cubiSiteUrl || DEFAULT_CUBI_SITE_URL}
-						onUpdateDrafts={handleUpdateSplitDrafts}
-						onSaveSplits={saveSplitsToProject}
-						onGoToPublish={() => (activeStation = 'publish')}
-						onToast={showToast}
-					/>
+				{:else}
+					<div class="studio-empty mx-auto my-12 max-w-md space-y-2">
+						<div class="text-[13px] font-semibold text-[var(--ink-bright)]">
+							{initialLoading ? 'Loading Open Creator Studio…' : 'No active project selected'}
+						</div>
+						<p class="text-[11px] text-[var(--ink-label)]">
+							{initialLoading
+								? 'Connecting to local FFmpeg, toolbox readiness, and project workspace.'
+								: 'Open the Projects rail (Ctrl+B) to select or create a creator project.'}
+						</p>
+						{#if !initialLoading}
+							<button
+								type="button"
+								onclick={() => setLeftRailOpen(true)}
+								class="studio-btn studio-btn-primary mt-2"
+							>
+								Open Projects Rail
+							</button>
+						{/if}
+					</div>
+				{/if}
 				</div>
-
-			{:else if activeStation === 'publish'}
-				<div data-oaei-target="station-publish-panel">
-					<StationOcmeCloud
-						{activeProject}
-						receipts={projectReceipts}
-						assets={projectAssets}
-						{splitDrafts}
-						{splitAllocations}
-						authStatus={health?.cubiAuth ?? null}
-						onSaveSiteUrl={saveCubiSiteUrl}
-						onGoToSplits={() => (activeStation = 'splits')}
-						onToast={showToast}
-						onRefreshAuth={loadAll}
-					/>
-				</div>
-			{/if}
 			</main>
 
 			{#if !focusMode && coDriveOpen}
+				{#if coDriveDock === 'side' && isCompactViewport}
+					<button
+						type="button"
+						aria-label="Close Co-Drive rail"
+						onclick={() => (coDriveOpen = false)}
+						class="fixed inset-0 top-[44px] z-30 bg-black/50 backdrop-blur-[1px]"
+					></button>
+				{:else if coDriveDock === 'side'}
+					<SplitHandle
+						orientation="vertical"
+						inverted
+						value={coDriveWidth}
+						min={280}
+						max={520}
+						label="Resize Co-Drive rail"
+						onChange={setCoDriveWidth}
+						onReset={() => setCoDriveWidth(340)}
+					/>
+				{:else}
+					<SplitHandle
+						orientation="horizontal"
+						inverted
+						value={coDriveHeight}
+						min={180}
+						max={520}
+						label="Resize Co-Drive dock"
+						onChange={setCoDriveHeight}
+						onReset={() => setCoDriveHeight(280)}
+					/>
+				{/if}
 				<AgentCoDriveRail
 					bind:dock={coDriveDock}
 					bind:snapshot={agentSnapshot}
 					connected={agentStreamConnected}
 					{selfDevBranch}
 					{selfDevVerified}
+					isDrawer={coDriveDock === 'side' && isCompactViewport}
+					widthPx={coDriveWidth}
+					heightPx={coDriveHeight}
 					onOpenConnectModal={() => (connectAgentOpen = true)}
 					onClose={() => (coDriveOpen = false)}
 				/>

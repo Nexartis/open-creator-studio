@@ -78,9 +78,11 @@
 		error?: string;
 	} | null>(null);
 
+	let seededFallbackEmail = $state(false);
 	$effect(() => {
-		if (fallbackEmail && !soloEmail) {
-			soloEmail = fallbackEmail;
+		if (!seededFallbackEmail && fallbackEmail) {
+			seededFallbackEmail = true;
+			if (!soloEmail) soloEmail = fallbackEmail;
 		}
 	});
 

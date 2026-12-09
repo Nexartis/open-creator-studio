@@ -15,10 +15,13 @@
 	let playing = $state(true);
 
 	onMount(() => {
+		if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+			playing = false;
+		}
 		let raf = 0;
 		const start = performance.now();
 
-		const draw = (now: number) => {
+		const renderFrame = (now: number) => {
 			if (canvas) {
 				const ctx = canvas.getContext('2d');
 				if (ctx) {
@@ -119,20 +122,32 @@
 					ctx.globalAlpha = 1;
 				}
 			}
-			raf = requestAnimationFrame(draw);
+			if (playing) {
+				raf = requestAnimationFrame(renderFrame);
+			} else {
+				raf = 0;
+			}
 		};
-		raf = requestAnimationFrame(draw);
-		return () => cancelAnimationFrame(raf);
+		raf = requestAnimationFrame(renderFrame);
+		const kick = () => {
+			if (playing && !raf) raf = requestAnimationFrame(renderFrame);
+		};
+		const interval = setInterval(kick, 250);
+		return () => {
+			clearInterval(interval);
+			if (raf) cancelAnimationFrame(raf);
+		};
 	});
 </script>
 
-<div class="relative overflow-hidden rounded-lg border border-white/10 bg-black">
+<div class="relative overflow-hidden rounded-[6px] border border-[var(--border-panel)] bg-black">
 	<canvas bind:this={canvas} width={768} height={432} class="block aspect-video w-full"></canvas>
 	<div class="absolute right-3 bottom-3 flex items-center gap-2">
 		<button
 			type="button"
+			aria-pressed={playing}
 			onclick={() => (playing = !playing)}
-			class="rounded bg-black/75 px-2.5 py-1 text-xs font-medium text-zinc-200 ring-1 ring-white/15 hover:bg-black/95"
+			class="studio-btn studio-btn-sm"
 		>
 			{playing ? 'Pause Preview' : 'Play Preview'}
 		</button>

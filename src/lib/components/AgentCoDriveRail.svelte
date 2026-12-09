@@ -4,7 +4,7 @@
 		AgentOsSnapshot,
 		AutonomyMode,
 		ReceiptDepth
-	} from '../../../packages/agent-os/src/types.ts';
+	} from '@open-creator-studio/agent-os/types';
 
 	let {
 		dock = $bindable<'side' | 'bottom'>('side'),
@@ -12,6 +12,9 @@
 		connected = false,
 		selfDevBranch = null,
 		selfDevVerified = false,
+		isDrawer = false,
+		widthPx = 340,
+		heightPx = 280,
 		onOpenConnectModal,
 		onClose
 	}: {
@@ -20,21 +23,16 @@
 		connected?: boolean;
 		selfDevBranch?: string | null;
 		selfDevVerified?: boolean;
+		isDrawer?: boolean;
+		widthPx?: number;
+		heightPx?: number;
 		onOpenConnectModal?: () => void;
 		onClose?: () => void;
 	} = $props();
 
 	let draft = $state('');
 	let sending = $state(false);
-
-	const QUICK_CHIPS = [
-		{ label: 'Timeline', command: 'open timeline' },
-		{ label: 'Audio', command: 'open audio' },
-		{ label: 'Analog Tape', command: 'skin analog-tape' },
-		{ label: 'Cobalt', command: 'skin cobalt-broadcast' },
-		{ label: 'Play', command: 'play' },
-		{ label: 'Pause', command: 'pause' }
-	];
+	let feedTab = $state<'chat' | 'receipts'>('chat');
 
 	async function setMode(mode: AutonomyMode) {
 		const res = await fetch('/api/local/agent-os/mode', {
@@ -130,9 +128,16 @@
 	data-oaei-ignore="true"
 	data-testid="agent-codrive-rail"
 	aria-label="Studio Co-Drive Agent Rail"
-	class="flex flex-col border-[var(--border-panel)] bg-[var(--bg-sidebar)] text-[var(--ink-bright)] {dock === 'side'
-		? 'h-full w-full max-w-[340px] border-l'
-		: 'max-h-[320px] w-full border-t'}"
+	style={isDrawer
+		? undefined
+		: dock === 'side'
+			? `width: ${widthPx}px;`
+			: `height: ${heightPx}px;`}
+	class="flex shrink-0 flex-col border-[var(--border-panel)] bg-[var(--bg-sidebar)] text-[var(--ink-bright)] {isDrawer
+		? 'fixed inset-y-[44px] right-0 z-40 w-[min(360px,92vw)] border-l shadow-2xl'
+		: dock === 'side'
+			? 'h-full border-l'
+			: 'w-full border-t'}"
 >
 	<!-- Header Bar -->
 	<div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2">
@@ -241,10 +246,11 @@
 		<button
 			type="button"
 			data-testid="take-wheel-btn"
+			aria-pressed={wheelHeld}
 			onclick={toggleWheel}
-			class="inline-flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[10px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] {wheelHeld
+			class="studio-btn studio-btn-sm {wheelHeld
 				? 'border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] text-[var(--accent-warn-ink)]'
-				: 'border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)] hover:brightness-110'}"
+				: 'border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)]'}"
 		>
 			<svg class="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
 				<circle cx="8" cy="8" r="5.5" />
@@ -255,27 +261,40 @@
 		</button>
 	</div>
 
-	<!-- Quick Action Chips & Receipt Depth -->
+	<!-- Feed View Switcher (Chat | Receipts) & Receipt Depth -->
 	<div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5">
-		<div class="flex flex-wrap gap-1">
-			{#each QUICK_CHIPS as chip (chip.label)}
-				<button
-					type="button"
-					onclick={() => sendMessage(chip.command)}
-					class="rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-main)] transition-colors hover:border-[var(--border-panel)] hover:bg-[var(--state-hover)] hover:text-[var(--ink-bright)]"
-				>
-					{chip.label}
-				</button>
-			{/each}
+		<div class="studio-seg" role="tablist" aria-label="Co-Drive feed view">
+			<button
+				type="button"
+				role="tab"
+				aria-selected={feedTab === 'chat'}
+				onclick={() => (feedTab = 'chat')}
+				class="studio-seg-btn !h-6 !px-2 !text-[10px] {feedTab === 'chat' ? 'active' : ''}"
+			>
+				Chat ({messages.length})
+			</button>
+			<button
+				type="button"
+				role="tab"
+				aria-selected={feedTab === 'receipts'}
+				onclick={() => (feedTab = 'receipts')}
+				class="studio-seg-btn !h-6 !px-2 !text-[10px] {feedTab === 'receipts' ? 'active' : ''}"
+			>
+				Receipts ({recentReceipts.length})
+			</button>
 		</div>
 
-		<div class="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-body)] p-0.5" aria-label="Receipt detail depth">
+		<div
+			role="group"
+			aria-label="Receipt detail depth"
+			class="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-body)] p-0.5"
+		>
 			{#each ['L1', 'L2', 'L3'] as depthOption (depthOption)}
 				<button
 					type="button"
 					onclick={() => setReceiptDepth(depthOption as ReceiptDepth)}
 					aria-pressed={currentDepth === depthOption}
-					class="rounded px-1.5 py-0.5 font-mono text-[9px] transition-colors {currentDepth === depthOption
+					class="min-h-6 rounded px-1.5 font-mono text-[9px] transition-colors {currentDepth === depthOption
 						? 'bg-[var(--state-active)] text-[var(--ink-bright)]'
 						: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
 				>
@@ -328,35 +347,34 @@
 
 	<!-- Conversation & Receipts Feed -->
 	<div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
-		{#if messages.length === 0 && recentReceipts.length === 0}
-			<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-[11px] text-[var(--ink-muted)]">
-				<div class="font-medium text-[var(--ink-active)]">Co-Drive Ready</div>
-				<p class="mt-1 leading-relaxed">
-					Issue local studio commands offline at $0, or connect Ollama / BYOK / external MCP clients.
-				</p>
-			</div>
-		{/if}
-
-		{#each messages as msg (msg.id)}
-			<div
-				class="rounded-[6px] border px-2.5 py-2 text-[11px] leading-relaxed {msg.role === 'operator'
-					? 'ml-4 border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--ink-bright)]'
-					: 'mr-2 border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-main)]'}"
-			>
-				<div class="mb-0.5 flex items-center justify-between font-mono text-[9px] uppercase text-[var(--ink-label)]">
-					<span>{msg.role}</span>
-					<span>{msg.timestamp.slice(11, 19)}</span>
+		{#if feedTab === 'chat'}
+			{#if messages.length === 0}
+				<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-[11px] text-[var(--ink-muted)]">
+					<div class="font-medium text-[var(--ink-active)]">Co-Drive Ready</div>
+					<p class="mt-1 leading-relaxed">
+						Issue local studio commands offline at $0, or connect Ollama / BYOK / external MCP clients.
+					</p>
 				</div>
-				<div class="whitespace-pre-wrap break-words">{msg.text}</div>
-			</div>
-		{/each}
+			{/if}
 
-		{#if recentReceipts.length > 0}
-			<div class="mt-1 border-t border-[var(--border-subtle)] pt-2">
-				<div class="mb-1.5 font-mono text-[9px] uppercase tracking-wider text-[var(--ink-label)]">
-					OAEI Receipts ({currentDepth})
+			{#each messages as msg (msg.id)}
+				<div
+					class="rounded-[6px] border px-2.5 py-2 text-[11px] leading-relaxed {msg.role === 'operator'
+						? 'ml-4 border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--ink-bright)]'
+						: 'mr-2 border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-main)]'}"
+				>
+					<div class="mb-0.5 flex items-center justify-between font-mono text-[9px] text-[var(--ink-label)] uppercase">
+						<span>{msg.role}</span>
+						<span>{msg.timestamp.slice(11, 19)}</span>
+					</div>
+					<div class="whitespace-pre-wrap break-words">{msg.text}</div>
 				</div>
-				<div class="flex flex-col gap-1">
+			{/each}
+		{:else}
+			{#if recentReceipts.length === 0}
+				<div class="studio-empty">No OAEI execution receipts recorded yet.</div>
+			{:else}
+				<div class="flex flex-col gap-1.5">
 					{#each recentReceipts as r (r.id)}
 						<div class="rounded border border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-2 py-1.5 font-mono text-[10px]">
 							<div class="flex items-center justify-between gap-2">
@@ -377,7 +395,7 @@
 						</div>
 					{/each}
 				</div>
-			</div>
+			{/if}
 		{/if}
 	</div>
 
@@ -392,9 +410,10 @@
 		<input
 			bind:value={draft}
 			type="text"
+			aria-label="Co-Drive command prompt"
 			disabled={sending}
 			placeholder={wheelHeld ? 'Operator holds the wheel — type "resume driving"…' : 'Command Co-Drive (e.g. "open timeline")…'}
-			class="min-w-0 flex-1 rounded-[5px] border border-[var(--border-panel)] bg-[var(--bg-body)] px-2.5 py-1.5 text-[11px] text-[var(--ink-bright)] placeholder:text-[var(--ink-dim)] focus:border-[var(--accent-primary)] focus:outline-none"
+			class="studio-input min-w-0 flex-1 bg-[var(--bg-body)] placeholder:text-[var(--ink-dim)]"
 		/>
 		<button
 			type="submit"

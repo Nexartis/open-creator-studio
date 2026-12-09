@@ -1,30 +1,6 @@
 // SPDX-License-Identifier: MIT
 export type StudioSkinId = 'midnight-console' | 'analog-tape' | 'cobalt-broadcast';
 
-export interface StudioSkinOption {
-	id: StudioSkinId;
-	name: string;
-	tagline: string;
-}
-
-export const STUDIO_SKINS: StudioSkinOption[] = [
-	{
-		id: 'midnight-console',
-		name: 'Midnight Console',
-		tagline: 'Obsidian NLE surface ladder with calibrated steel-cobalt focus signals'
-	},
-	{
-		id: 'analog-tape',
-		name: 'Analog Tape',
-		tagline: 'Warm basalt mastering console with brushed amber-brass accents'
-	},
-	{
-		id: 'cobalt-broadcast',
-		name: 'Cobalt Broadcast',
-		tagline: 'Deep maritime broadcast suite with crisp telemetry cyan highlights'
-	}
-];
-
 export type StationId = 'lab' | 'editor' | 'audio' | 'splits' | 'publish';
 
 export interface StationMeta {

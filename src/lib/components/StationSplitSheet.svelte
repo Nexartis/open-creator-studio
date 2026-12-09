@@ -82,9 +82,16 @@
 		).length
 	);
 
-	// Auto-populate owner email on first row if empty
+	// Auto-populate owner email once per project when first row has never been touched
+	let seededOwnerForProject = $state<string | null>(null);
 	$effect(() => {
-		if (ownerEmail && splitDrafts.length > 0 && !splitDrafts[0].email) {
+		if (
+			ownerEmail &&
+			activeProject.id !== seededOwnerForProject &&
+			splitDrafts.length > 0 &&
+			!splitDrafts[0].email
+		) {
+			seededOwnerForProject = activeProject.id;
 			const updated = splitDrafts.map((row, idx) =>
 				idx === 0
 					? {
@@ -280,7 +287,7 @@
 				{@const pct = alloc?.percentage ?? 0}
 				{#if pct > 0}
 					<div
-						class="flex items-center justify-center overflow-hidden px-1.5 font-mono text-[10px] font-semibold text-white transition-all"
+						class="flex items-center justify-center overflow-hidden px-1.5 font-mono text-[10px] font-bold text-[#050505] transition-all"
 						style="width: {pct}%; background-color: {SEGMENT_COLORS[idx % SEGMENT_COLORS.length]};"
 						title={`${row.label}: ${pct.toFixed(2)}% (${alloc?.basisPoints ?? 0} bps)`}
 					>
@@ -412,8 +419,9 @@
 	{/if}
 
 	<!-- Collaborator Split-Sheet Table -->
-	<div class="studio-panel overflow-x-auto">
-		<table class="w-full text-left text-[11px]">
+	<div class="studio-panel">
+		<div class="overflow-x-auto">
+		<table class="min-w-[680px] w-full text-left text-[11px]">
 			<thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-toolbar)] text-[10px] text-[var(--ink-label)] uppercase">
 				<tr>
 					<th class="px-3 py-2">Collaborator</th>
@@ -524,6 +532,7 @@
 				</tr>
 			</tfoot>
 		</table>
+		</div>
 	</div>
 
 	<!-- Onboarding Email Template Preview -->

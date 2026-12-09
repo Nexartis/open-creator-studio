@@ -63,7 +63,7 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByText(/Claim Your Share & Join OCME/i)).toBeVisible();
 
 		await page.getByTestId('station-tab-publish').click();
-		await expect(page.getByText('Station 5 · OCME Upload & CubiCube Cloud Collection')).toBeVisible();
+		await expect(page.getByText('Station 5 · OCME Cloud, Remix Catalog & Showrunner Distribution')).toBeVisible();
 		await expect(page.getByText(/The AI Music Studios, LLC & Nexartis, LLC/i)).toBeVisible();
 
 		// Command palette via button
@@ -74,9 +74,9 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByText('Station 2 · Timeline & Visual Editor')).toBeVisible();
 
 		// Skin switcher
-		await page.getByTestId('skin-switcher').selectOption('warm-analog');
-		expect(await page.evaluate(() => document.documentElement.getAttribute('data-skin'))).toBe('warm-analog');
-		await page.getByTestId('skin-switcher').selectOption('studio-obsidian');
+		await page.getByTestId('skin-switcher').selectOption('analog-tape');
+		expect(await page.evaluate(() => document.documentElement.getAttribute('data-skin'))).toBe('analog-tape');
+		await page.getByTestId('skin-switcher').selectOption('midnight-console');
 
 		// Focus Stage toggle
 		await page.getByTestId('focus-mode-btn').click();
@@ -84,11 +84,31 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await page.getByRole('button', { name: 'Exit Focus Stage (F)' }).click();
 		await expect(page.getByTestId('studio-header')).toBeVisible();
 
+		// Collapsible Projects rail toggle
+		await expect(page.getByTestId('project-scene-rail')).toBeVisible();
+		await page.getByTestId('toggle-left-rail-btn').click();
+		await expect(page.getByTestId('project-scene-rail')).toBeHidden();
+		await page.getByTestId('toggle-left-rail-btn').click();
+		await expect(page.getByTestId('project-scene-rail')).toBeVisible();
+
 		// Create a new Music Video project from the sidebar switcher
 		await page.getByTestId('new-project-toggle').click();
 		await page.getByTestId('new-project-title').fill('Midnight Pulse Video');
 		await page.getByTestId('create-project-btn').click();
 		await expect(page.getByText(/Created project "Midnight Pulse Video"/i)).toBeVisible();
+
+		// Responsive tiled viewport (900x900): all 5 station tabs stay unclipped & left rail becomes overlay drawer
+		await page.setViewportSize({ width: 900, height: 900 });
+		await expect(page.getByTestId('project-scene-rail')).toBeHidden();
+		for (const id of ['lab', 'editor', 'audio', 'splits', 'publish']) {
+			const tabBox = await page.getByTestId(`station-tab-${id}`).boundingBox();
+			expect(tabBox).not.toBeNull();
+			expect((tabBox?.x ?? 999) + (tabBox?.width ?? 999)).toBeLessThanOrEqual(900);
+		}
+		await page.getByTestId('toggle-left-rail-btn').click();
+		await expect(page.getByTestId('project-scene-rail')).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByTestId('project-scene-rail')).toBeHidden();
 	});
 
 	test('generates local keyframe + audio takes, animates still-to-motion, adds to timeline, and masters BT.709 timeline', async ({

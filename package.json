@@ -57,7 +57,7 @@
 		"@open-creator-studio/plugin-sdk": "workspace:*",
 		"better-sqlite3": "13.0.3",
 		"drizzle-orm": "^0.45.4",
-		"sharp": "0.35.5",
+		"sharp": "0.35.6",
 		"zod": "4.6.6"
 	},
 	"devDependencies": {

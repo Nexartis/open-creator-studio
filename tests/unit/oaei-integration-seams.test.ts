@@ -14,8 +14,12 @@ import {
 	completeCubiPairingHandoff,
 	decryptCubiPairingCiphertext
 } from '../../src/lib/server/studio-pairing-client';
-import { forwardStdioCallToDaemon, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
+import { buildStdioToolInputShape, forwardStdioCallToDaemon, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
 import { STUDIO_VERSION } from '../../src/lib/server/version';
+import { resolveTimelineHistoryStacks } from '../../src/lib/server/timeline-history';
+import { resolveOcmePublishAllocations, validateExplicitOcmeAllocations } from '../../src/lib/studio/split-validation';
+import { bindReleaseToCubiCollection, proposeShowrunnerPublish } from '../../src/lib/server/creator-cubi-client';
+import { z } from 'zod';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 
 describe('OAEI / Creator Cubi V2 integration clear wins', () => {
@@ -342,8 +346,8 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 		// 4. Operator-approved custom HTTPS domain succeeds when allowCustomOrigin: true
 		const customOrigin = 'https://studio-custom.example';
 		const customSealed = seal({
-			accessToken: 'tok-custom',
-			refreshToken: 'ref-custom',
+			accessToken: 'sentinel-custom-access-token-123456',
+			refreshToken: 'sentinel-custom-refresh-token-123456',
 			siteOrigin: customOrigin,
 			creatorEmail: 'owner@studio-custom.example',
 			issuedAt: Date.now()
@@ -366,6 +370,210 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 				)) as unknown as typeof fetch
 		});
 		expect(customRes.ok).toBe(true);
+		expect(customRes.keyringSaved).toBe(true);
 		expect(customRes.siteUrl).toBe(customOrigin);
+
+		// 5. Keyring save failure MUST fail closed (never lie keyringSaved: true)
+		const shortTokSealed = seal({
+			accessToken: 'short',
+			siteOrigin: customOrigin,
+			issuedAt: Date.now()
+		});
+		const shortRes = await completeCubiPairingHandoff({
+			siteUrl: customOrigin,
+			pairCode: `pair_${'f'.repeat(48)}`,
+			ephemeralKey: shortTokSealed.keyB64Url,
+			allowCustomOrigin: true,
+			skipProbe: true,
+			fetchImpl: (async () =>
+				new Response(
+					JSON.stringify({
+						ok: true,
+						siteOrigin: customOrigin,
+						ciphertextB64: shortTokSealed.ciphertextB64,
+						ivB64: shortTokSealed.ivB64
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)) as unknown as typeof fetch
+		});
+		expect(shortRes.ok).toBe(false);
+		expect(shortRes.keyringSaved).toBe(false);
+	});
+
+	it('replays timeline Undo -> Redo -> Undo -> Redo accurately without getting stuck', () => {
+		const t0 = { id: 'tl-1', projectId: 'p1', bpm: 120, fps: 30, width: 1920, height: 1080, targetLufs: -14, videoClips: [], audioClips: [], lastMasterPath: null, updatedAt: 't0' };
+		const t1 = { ...t0, bpm: 124, updatedAt: 't1' };
+		const t2 = { ...t0, bpm: 128, updatedAt: 't2' };
+
+		// Newest-first event log after: Edit(t0->t1), Edit(t1->t2), Undo(t2->t1), Redo(t1->t2)
+		const eventsNewestFirst = [
+			{ action: 'redo', entityKind: 'timeline', payload: t2, inverse: t1 },
+			{ action: 'undo', entityKind: 'timeline', payload: t1, inverse: t2 },
+			{ action: 'update', entityKind: 'timeline', payload: t2, inverse: t1 },
+			{ action: 'update', entityKind: 'timeline', payload: t1, inverse: t0 }
+		];
+
+		const stacksAfterRedo = resolveTimelineHistoryStacks(eventsNewestFirst);
+		expect(stacksAfterRedo.undoStack).toHaveLength(2);
+		expect(stacksAfterRedo.undoStack[1].before.bpm).toBe(124);
+		expect(stacksAfterRedo.redoStack).toHaveLength(0);
+
+		// Another Undo should pop t2->t1 cleanly and expose t1->t2 on redoStack
+		const afterSecondUndo = resolveTimelineHistoryStacks([
+			{ action: 'undo', entityKind: 'timeline', payload: t1, inverse: t2 },
+			...eventsNewestFirst
+		]);
+		expect(afterSecondUndo.undoStack).toHaveLength(1);
+		expect(afterSecondUndo.undoStack[0].before.bpm).toBe(120);
+		expect(afterSecondUndo.redoStack).toHaveLength(1);
+		expect(afterSecondUndo.redoStack[0].after.bpm).toBe(128);
+	});
+
+	it('preserves _approvalPromptId in Stdio MCP schema and tags /api/mcp prompts with source=mcp', async () => {
+		const shape = buildStdioToolInputShape({
+			schema: z.object({ projectId: z.string() }),
+			mutates: true
+		});
+		const parsed = z.object(shape).parse({
+			projectId: 'proj-1',
+			_approvalPromptId: 'apr_123456'
+		});
+		expect(parsed._approvalPromptId).toBe('apr_123456');
+
+		const tools = listMcpToolDefinitions();
+		const mutTool = tools.find((t) => t.name === 'studio_update_scene');
+		const props = (mutTool?.inputSchema.properties ?? {}) as Record<string, unknown>;
+		expect(props).toHaveProperty('_approvalPromptId');
+
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const consent = new AgentOsConsentStore();
+		consent.setConsent('safe_local_writes', true);
+		const res = await executeStudioAction(
+			'studio_update_scene',
+			{
+				projectId: 'proj-1',
+				sceneId: 'scene-1',
+				expectedRevision: 1,
+				patch: { title: 'Test' }
+			},
+			{ hub, consent, approvalSource: 'mcp' }
+		);
+		expect(res.blockedBy).toBe('approval_required');
+		expect(res.approvalPrompt?.source).toBe('mcp');
+		expect(res.retryWith?._approvalPromptId).toBe(res.approvalPrompt?.id);
+		expect(STUDIO_MCP_TOOL_NAMES.length).toBe(tools.length);
+	});
+
+	it('allows verified remix collaborator DIDs when email is redacted while still failing closed without email or DID', () => {
+		const okRes = resolveOcmePublishAllocations({
+			splitDrafts: [
+				{ id: 'c1', label: 'Primary', email: 'lead@example.com', weight: 7000, role: 'primary' },
+				{
+					id: 'c2',
+					label: 'Original Stems Creator',
+					email: '',
+					did: 'did:webvh:creatorcubi.link:creator:abc123',
+					weight: 3000,
+					role: 'collaborator'
+				}
+			]
+		});
+		expect(okRes.ok).toBe(true);
+		if (okRes.ok) {
+			expect(okRes.totalBasisPoints).toBe(10_000);
+			expect(okRes.allocations[1].creatorDid).toBe('did:webvh:creatorcubi.link:creator:abc123');
+		}
+
+		const badRes = validateExplicitOcmeAllocations([
+			{ creatorEmail: 'lead@example.com', shares: 7000, role: 'primary' },
+			{ creatorEmail: '', creatorName: 'Missing Both', shares: 3000, role: 'collaborator' }
+		]);
+		expect(badRes.ok).toBe(false);
+	});
+
+	it('extracts nested proposal.proposalId in proposeShowrunnerPublish and preserves existing tracks when appending to a collection', async () => {
+		const proposalRes = await proposeShowrunnerPublish(
+			'https://creatorcubi.link',
+			{
+				contentDid: 'did:webvh:creatorcubi.link:content:abc',
+				siteDid: 'did:webvh:showrunner.example:site:main'
+			},
+			{
+				token: 'sentinel-test-token-123456',
+				fetchImpl: (async () =>
+					new Response(
+						JSON.stringify({
+							jsonrpc: '2.0',
+							id: 1,
+							result: {
+								structuredContent: {
+									ok: true,
+									proposal: {
+										proposalId: 'prop_nested_42',
+										approvalPath: '/workspace/proposals/prop_nested_42'
+									}
+								}
+							}
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					)) as unknown as typeof fetch
+			}
+		);
+		expect(proposalRes.ok).toBe(true);
+		expect(proposalRes.proposalId).toBe('prop_nested_42');
+		expect(proposalRes.approvalUrl).toBe('https://creatorcubi.link/workspace/proposals/prop_nested_42');
+
+		let reorderPayload: Record<string, unknown> | null = null;
+		const bindRes = await bindReleaseToCubiCollection(
+			'https://creatorcubi.link',
+			'summer-mix',
+			'did:webvh:new-2',
+			{
+				appendContentDids: ['did:webvh:new-1'],
+				token: 'sentinel-test-token-123456',
+				fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+					const reqBody = JSON.parse(String(init?.body ?? '{}')) as {
+						params?: { name?: string; arguments?: Record<string, unknown> };
+					};
+					if (reqBody.params?.name === 'cubi_list_collections') {
+						return new Response(
+							JSON.stringify({
+								jsonrpc: '2.0',
+								id: 1,
+								result: {
+									structuredContent: {
+										collections: [
+											{
+												id: 'col_1',
+												slug: 'summer-mix',
+												items: [
+													{ contentDid: 'did:webvh:existing-0', discNumber: 2, customTitle: 'Intro Tape' }
+												]
+											}
+										]
+									}
+								}
+							}),
+							{ status: 200, headers: { 'content-type': 'application/json' } }
+						);
+					}
+					reorderPayload = reqBody.params?.arguments ?? null;
+					return new Response(
+						JSON.stringify({ jsonrpc: '2.0', id: 2, result: { structuredContent: { ok: true } } }),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}) as unknown as typeof fetch
+			}
+		);
+		expect(bindRes.ok).toBe(true);
+		expect(bindRes.itemCount).toBe(3);
+		const items = ((reorderPayload as { items?: Array<Record<string, unknown>> } | null)?.items) ?? [];
+		expect(items.map((i) => i.contentDid)).toEqual([
+			'did:webvh:existing-0',
+			'did:webvh:new-1',
+			'did:webvh:new-2'
+		]);
+		expect(items[0].discNumber).toBe(2);
+		expect(items[0].customTitle).toBe('Intro Tape');
 	});
 });

@@ -143,7 +143,10 @@ export const POST: RequestHandler = async ({ request }) => {
 			return rpcError(id, -32602, 'Invalid params: tool name required');
 		}
 
-		const result = await executeStudioAction(toolName, cleanedArgs, { approvalPromptId });
+		const result = await executeStudioAction(toolName, cleanedArgs, {
+			approvalPromptId,
+			approvalSource: 'mcp'
+		});
 		return rpcResult(
 			id,
 			{

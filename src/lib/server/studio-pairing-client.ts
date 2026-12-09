@@ -10,6 +10,7 @@ import {
 	isTrustedCubiTokenOrigin,
 	normalizeCubiOrigin,
 	probeCreatorCubiSite,
+	registerPairedCubiEmail,
 	registerTrustedCubiOrigin,
 	saveCubiBearerToken,
 	saveCubiRefreshToken
@@ -225,9 +226,20 @@ export async function completeCubiPairingHandoff(options: {
 		registerTrustedCubiOrigin(normalizedOrigin);
 	}
 
-	saveCubiBearerToken(decrypted.accessToken);
+	const saved = saveCubiBearerToken(decrypted.accessToken);
+	if (!saved.ok) {
+		return {
+			ok: false,
+			siteUrl: normalizedOrigin,
+			keyringSaved: false,
+			error: `Failed to store Sentinel token in local keyring (${saved.backend}): ${saved.error || 'write_failed'}`
+		};
+	}
 	if (decrypted.refreshToken) {
 		saveCubiRefreshToken(decrypted.refreshToken);
+	}
+	if (decrypted.creatorEmail) {
+		registerPairedCubiEmail(decrypted.creatorEmail);
 	}
 
 	const probe = options.skipProbe

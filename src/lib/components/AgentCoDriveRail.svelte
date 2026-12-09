@@ -71,7 +71,16 @@
 		}
 	}
 
-	async function decideApproval(promptId: string, actionName: string, args: Record<string, unknown>, decision: 'approved' | 'rejected') {
+	let approvalNotice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
+
+	async function decideApproval(
+		promptId: string,
+		actionName: string,
+		args: Record<string, unknown>,
+		decision: 'approved' | 'rejected',
+		executeImmediately = true
+	) {
+		approvalNotice = null;
 		const res = await fetch('/api/local/agent-os/mode', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -82,14 +91,29 @@
 			if (data.snapshot) snapshot = data.snapshot;
 		}
 		if (decision === 'approved') {
+			if (!executeImmediately) {
+				approvalNotice = {
+					tone: 'info',
+					text: `Approved ${actionName} (${promptId}). Your external MCP agent can now retry with _approvalPromptId.`
+				};
+				return;
+			}
 			const exec = await fetch('/api/local/agent-os/chat', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ actionName, args, approvalPromptId: promptId })
 			});
-			if (exec.ok) {
-				const data = (await exec.json()) as { snapshot?: AgentOsSnapshot };
-				if (data.snapshot) snapshot = data.snapshot;
+			const data = (await exec.json().catch(() => ({}))) as {
+				ok?: boolean;
+				error?: string;
+				snapshot?: AgentOsSnapshot;
+			};
+			if (data.snapshot) snapshot = data.snapshot;
+			if (!exec.ok || data.ok === false) {
+				approvalNotice = {
+					tone: 'error',
+					text: data.error || `Action ${actionName} failed after approval.`
+				};
 			}
 		}
 	}
@@ -305,6 +329,24 @@
 	</div>
 
 	<!-- Pending Operator Approval Cards -->
+	{#if approvalNotice}
+		<div
+			role="status"
+			class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[10px] {approvalNotice.tone === 'error'
+				? 'bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)]'
+				: 'bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'}"
+		>
+			<span class="leading-snug">{approvalNotice.text}</span>
+			<button
+				type="button"
+				onclick={() => (approvalNotice = null)}
+				class="shrink-0 font-mono text-[9px] opacity-80 hover:opacity-100"
+				aria-label="Dismiss notice"
+			>
+				✕
+			</button>
+		</div>
+	{/if}
 	{#if pendingApprovals.length > 0}
 		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
 			{#each pendingApprovals as prompt (prompt.id)}
@@ -316,25 +358,49 @@
 						<span class="font-mono text-[10px] font-semibold text-[var(--accent-warn-ink)]">
 							{prompt.actionName}
 						</span>
-						<span class="rounded bg-[var(--bg-inspector)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--ink-muted)]">
-							{prompt.riskLevel}
-						</span>
+						<div class="flex items-center gap-1">
+							{#if prompt.source === 'mcp'}
+								<span class="rounded bg-[var(--accent-primary-soft)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--accent-primary-ink)]">
+									MCP
+								</span>
+							{/if}
+							<span class="rounded bg-[var(--bg-inspector)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--ink-muted)]">
+								{prompt.riskLevel}
+							</span>
+						</div>
 					</div>
 					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{prompt.summary}</p>
 					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
-						sha256: {prompt.argsDigest.slice(0, 16)}…
+						id: {prompt.id} · sha256: {prompt.argsDigest.slice(0, 12)}…
 					</div>
-					<div class="mt-2 flex items-center gap-1.5">
+					<div class="mt-2 flex flex-wrap items-center gap-1.5">
+						{#if prompt.source === 'mcp'}
+							<button
+								type="button"
+								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', false)}
+								class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
+							>
+								Approve for Agent
+							</button>
+							<button
+								type="button"
+								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}
+								class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2 py-1 text-[10px] text-[var(--ink-main)] hover:text-[var(--ink-bright)]"
+							>
+								Run Here
+							</button>
+						{:else}
+							<button
+								type="button"
+								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}
+								class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
+							>
+								Approve Once
+							</button>
+						{/if}
 						<button
 							type="button"
-							onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved')}
-							class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
-						>
-							Approve Once
-						</button>
-						<button
-							type="button"
-							onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'rejected')}
+							onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'rejected', false)}
 							class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
 						>
 							Reject

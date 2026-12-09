@@ -10,10 +10,16 @@ import {
 import type { OcmeSplitRole, SplitCollaborator } from './types';
 
 export const OCME_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const OCME_DID_RE = /^did:[a-z0-9]+:[A-Za-z0-9._:%-]+$/i;
 
 export function isValidOcmeEmail(email: string | undefined | null): boolean {
 	if (typeof email !== 'string') return false;
 	return OCME_EMAIL_RE.test(email.trim().toLowerCase());
+}
+
+export function isValidOcmeDid(did: string | undefined | null): boolean {
+	if (typeof did !== 'string') return false;
+	return OCME_DID_RE.test(did.trim());
 }
 
 /**
@@ -91,7 +97,7 @@ export interface InvalidSplitCollaborator {
 	label: string;
 	email: string;
 	basisPoints: number;
-	reason: 'missing_email' | 'invalid_email' | 'duplicate_email';
+	reason: 'missing_email' | 'invalid_email' | 'duplicate_email' | 'duplicate_did';
 }
 
 export type OcmeSplitResolutionResult =
@@ -195,16 +201,43 @@ export function resolveOcmePublishAllocations(options: {
 
 	const invalidCollaborators: InvalidSplitCollaborator[] = [];
 	const seenEmails = new Set<string>();
+	const seenDids = new Set<string>();
 	const allocations: OcmePublishAllocation[] = [];
 
 	for (const { row, idx, alloc } of activePairs) {
 		const rawRowEmail = (row.email ?? '').trim().toLowerCase();
+		const resolvedDid = (row.did ?? '').trim();
 		// Row 0 may inherit the primary fallback email if row.email is blank;
-		// additional collaborators MUST specify their own valid email explicitly.
+		// additional collaborators must specify either their own valid email OR a verified OCME DID
+		// (e.g. federated remix collaborators whose email is redacted by Creator Cubi v2).
 		const resolvedEmail = rawRowEmail || (idx === 0 ? normalizedFallback : '');
 		const displayLabel = row.label?.trim() || `Collaborator #${idx + 1}`;
 
 		if (!resolvedEmail) {
+			if (isValidOcmeDid(resolvedDid)) {
+				const didKey = resolvedDid.toLowerCase();
+				if (seenDids.has(didKey)) {
+					invalidCollaborators.push({
+						id: row.id,
+						label: displayLabel,
+						email: resolvedDid,
+						basisPoints: alloc.basisPoints,
+						reason: 'duplicate_did'
+					});
+					continue;
+				}
+				seenDids.add(didKey);
+				allocations.push({
+					creatorEmail: '',
+					creatorName: displayLabel,
+					creatorDid: resolvedDid,
+					percentage: alloc.percentage,
+					basisPoints: alloc.basisPoints,
+					shares: alloc.basisPoints,
+					role: (row.ocmeRole ?? (idx === 0 ? 'primary' : 'collaborator')) as OcmeSplitRole
+				});
+				continue;
+			}
 			invalidCollaborators.push({
 				id: row.id,
 				label: displayLabel,
@@ -235,11 +268,14 @@ export function resolveOcmePublishAllocations(options: {
 			continue;
 		}
 		seenEmails.add(resolvedEmail);
+		if (isValidOcmeDid(resolvedDid)) {
+			seenDids.add(resolvedDid.toLowerCase());
+		}
 
 		allocations.push({
 			creatorEmail: resolvedEmail,
 			creatorName: row.label?.trim() || resolvedEmail.split('@')[0],
-			...(row.did?.trim() ? { creatorDid: row.did.trim() } : {}),
+			...(resolvedDid ? { creatorDid: resolvedDid } : {}),
 			percentage: alloc.percentage,
 			basisPoints: alloc.basisPoints,
 			shares: alloc.basisPoints,
@@ -251,8 +287,9 @@ export function resolveOcmePublishAllocations(options: {
 		const details = invalidCollaborators
 			.map((c) => {
 				const sharePct = (c.basisPoints / 100).toFixed(2);
-				if (c.reason === 'missing_email') return `${c.label} (${sharePct}% — missing email)`;
+				if (c.reason === 'missing_email') return `${c.label} (${sharePct}% — missing email or DID)`;
 				if (c.reason === 'duplicate_email') return `${c.label} (${sharePct}% — duplicate email "${c.email}")`;
+				if (c.reason === 'duplicate_did') return `${c.label} (${sharePct}% — duplicate DID "${c.email}")`;
 				return `${c.label} (${sharePct}% — invalid email "${c.email}")`;
 			})
 			.join(', ');
@@ -358,9 +395,11 @@ export function validateExplicitOcmeAllocations(
 			);
 
 	const normalized: OcmePublishAllocation[] = [];
+	const seenDids = new Set<string>();
 	for (let idx = 0; idx < rawAllocations.length; idx++) {
 		const row = rawAllocations[idx];
 		const email = (row.creatorEmail ?? '').trim().toLowerCase();
+		const resolvedDid = (row.creatorDid ?? '').trim();
 		const bps = allHaveBps
 			? (row.shares ?? row.basisPoints ?? 0)
 			: (hamiltonFromPct?.[idx]?.basisPoints ?? 0);
@@ -375,6 +414,30 @@ export function validateExplicitOcmeAllocations(
 		}
 
 		if (!email) {
+			if (isValidOcmeDid(resolvedDid)) {
+				const didKey = resolvedDid.toLowerCase();
+				if (seenDids.has(didKey)) {
+					invalidCollaborators.push({
+						id: `alloc-${idx}`,
+						label,
+						email: resolvedDid,
+						basisPoints: bps,
+						reason: 'duplicate_did'
+					});
+					continue;
+				}
+				seenDids.add(didKey);
+				normalized.push({
+					creatorEmail: '',
+					creatorName: label,
+					creatorDid: resolvedDid,
+					percentage: Number((bps / 100).toFixed(2)),
+					basisPoints: bps,
+					shares: bps,
+					role: row.role ?? (idx === 0 ? 'primary' : 'collaborator')
+				});
+				continue;
+			}
 			invalidCollaborators.push({
 				id: `alloc-${idx}`,
 				label,
@@ -405,11 +468,14 @@ export function validateExplicitOcmeAllocations(
 			continue;
 		}
 		seenEmails.add(email);
+		if (isValidOcmeDid(resolvedDid)) {
+			seenDids.add(resolvedDid.toLowerCase());
+		}
 
 		normalized.push({
 			creatorEmail: email,
 			creatorName: row.creatorName?.trim() || email.split('@')[0],
-			...(row.creatorDid?.trim() ? { creatorDid: row.creatorDid.trim() } : {}),
+			...(resolvedDid ? { creatorDid: resolvedDid } : {}),
 			percentage: Number((bps / 100).toFixed(2)),
 			basisPoints: bps,
 			shares: bps,

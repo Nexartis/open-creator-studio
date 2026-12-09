@@ -144,11 +144,43 @@ export async function forwardStdioCallToDaemon(
 	}
 }
 
+function extractZodObjectShape(schema: z.ZodTypeAny): Record<string, z.ZodTypeAny> {
+	let current: unknown = schema;
+	for (let depth = 0; depth < 6; depth++) {
+		if (current instanceof z.ZodObject) {
+			return { ...(current.shape as Record<string, z.ZodTypeAny>) };
+		}
+		const inner =
+			current && typeof current === 'object' && '_def' in current
+				? ((current as { _def?: { schema?: unknown; innerType?: unknown; in?: unknown } })._def
+						?.schema ??
+					(current as { _def?: { innerType?: unknown } })._def?.innerType ??
+					(current as { _def?: { in?: unknown } })._def?.in)
+				: undefined;
+		if (!inner || inner === current) break;
+		current = inner;
+	}
+	return {};
+}
+
+export function buildStdioToolInputShape(action: {
+	schema: z.ZodTypeAny;
+	mutates: boolean;
+}): Record<string, z.ZodTypeAny> {
+	const shape = extractZodObjectShape(action.schema);
+	if (action.mutates) {
+		shape._approvalPromptId = z
+			.string()
+			.optional()
+			.describe(
+				'Single-use operator approval prompt ID returned after approval in Studio Co-Drive.'
+			);
+	}
+	return shape;
+}
+
 for (const action of listAllStudioActions()) {
-	const shape =
-		action.schema instanceof z.ZodObject
-			? (action.schema.shape as Record<string, z.ZodTypeAny>)
-			: {};
+	const shape = buildStdioToolInputShape(action);
 
 	server.registerTool(
 		action.name,
@@ -184,7 +216,8 @@ for (const action of listAllStudioActions()) {
 			const res = await executeStudioAction(action.name, cleanedArgs, {
 				hub: stdioHub,
 				consent: stdioConsent,
-				approvalPromptId
+				approvalPromptId,
+				approvalSource: 'mcp'
 			});
 
 			const enriched =
@@ -209,7 +242,7 @@ for (const action of listAllStudioActions()) {
 }
 
 export const STUDIO_MCP_SERVER = server;
-export const STUDIO_MCP_TOOL_NAMES: readonly string[] = STUDIO_ACTIONS.map((a) => a.name);
+export const STUDIO_MCP_TOOL_NAMES: readonly string[] = listAllStudioActions().map((a) => a.name);
 
 const isDirectEntry =
 	typeof process !== 'undefined' &&

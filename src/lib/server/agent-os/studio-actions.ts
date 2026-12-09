@@ -59,6 +59,7 @@ export interface StudioActionResult {
 		| 'consent_required'
 		| 'validation_error';
 	approvalPrompt?: ApprovalPrompt;
+	retryWith?: Record<string, unknown>;
 	receipt?: OaeiReceipt;
 }
 
@@ -385,17 +386,37 @@ function sha256Hex(input: string): string {
 }
 
 export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
-	return listAllStudioActions().map((a) => ({
-		name: a.name,
-		description: a.description,
-		inputSchema: a.jsonSchema,
-		annotations: {
-			readOnlyHint: !a.mutates,
-			destructiveHint: a.riskLevel === 'high',
-			idempotentHint: !a.mutates,
-			openWorldHint: a.category === 'publish' || a.category === 'connectors'
+	return listAllStudioActions().map((a) => {
+		let inputSchema = a.jsonSchema;
+		if (a.mutates && inputSchema && typeof inputSchema === 'object') {
+			const existingProps =
+				inputSchema.properties && typeof inputSchema.properties === 'object'
+					? (inputSchema.properties as Record<string, unknown>)
+					: {};
+			inputSchema = {
+				...inputSchema,
+				properties: {
+					...existingProps,
+					_approvalPromptId: {
+						type: 'string',
+						description:
+							'Optional single-use approval prompt ID returned after operator confirmation in Studio Co-Drive.'
+					}
+				}
+			};
 		}
-	}));
+		return {
+			name: a.name,
+			description: a.description,
+			inputSchema,
+			annotations: {
+				readOnlyHint: !a.mutates,
+				destructiveHint: a.riskLevel === 'high',
+				idempotentHint: !a.mutates,
+				openWorldHint: a.category === 'publish' || a.category === 'connectors'
+			}
+		};
+	});
 }
 
 export function computeStudioToolSurfaceFingerprint(
@@ -441,6 +462,7 @@ export async function executeStudioAction(
 		hub?: AgentOsSessionHub;
 		consent?: AgentOsConsentStore;
 		approvalPromptId?: string;
+		approvalSource?: 'ui' | 'mcp';
 	}
 ): Promise<StudioActionResult> {
 	const hub = options?.hub ?? getAgentOsHub();
@@ -535,14 +557,20 @@ export async function executeStudioAction(
 				actionName,
 				summary: `${def.name}: ${def.description}`,
 				args: validatedArgs,
-				riskLevel: def.riskLevel
+				riskLevel: def.riskLevel,
+				source: options?.approvalSource ?? 'ui'
 			});
 			return {
 				ok: false,
 				actionName,
 				blockedBy: 'approval_required',
-				error: 'Operator confirmation required before executing this action.',
-				approvalPrompt: prompt
+				error:
+					'Operator confirmation required before executing this action. After the operator approves the card in Studio Co-Drive, retry this exact tool call with `_approvalPromptId`.',
+				approvalPrompt: prompt,
+				retryWith: {
+					...validatedArgs,
+					_approvalPromptId: prompt.id
+				}
 			};
 		}
 		const consumed = hub.consumeApprovedPrompt(options.approvalPromptId, actionName, validatedArgs);

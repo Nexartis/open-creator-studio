@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import { apiError, apiOk, AppError, parseJsonBody } from '$lib/server/http/api';
 import { getStudioStore } from '$lib/server/studio-store';
-import type { StudioTimeline } from '$lib/studio/types';
+import { resolveTimelineHistoryStacks } from '$lib/server/timeline-history';
 
 const RedoSchema = z.object({
 	projectId: z.string().trim().min(1)
@@ -19,32 +19,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			.listProjectEvents(body.projectId, 100)
 			.filter((e) => e.entityKind === 'timeline');
 
-		// Redo is valid only when the latest event(s) are undo entries not yet re-applied
-		let redoSkip = 0;
-		let targetUndo = null;
-		for (const evt of events) {
-			if (evt.action === 'redo') {
-				redoSkip += 1;
-				continue;
-			}
-			if (evt.action === 'undo') {
-				if (redoSkip > 0) {
-					redoSkip -= 1;
-					continue;
-				}
-				targetUndo = evt;
-				break;
-			}
-			// A fresh edit clears the redo branch
-			break;
-		}
+		const { redoStack } = resolveTimelineHistoryStacks(events);
+		const targetEntry = redoStack[redoStack.length - 1] ?? null;
 
-		if (!targetUndo || !targetUndo.inverse) {
+		if (!targetEntry) {
 			throw new AppError('nothing_to_redo', 'No undone timeline edits available to redo.', 409);
 		}
 
 		const current = store.getTimeline(body.projectId);
-		const restored = store.saveTimeline(targetUndo.inverse as StudioTimeline);
+		const restored = store.saveTimeline(targetEntry.after);
 		store.appendProjectEvent({
 			projectId: body.projectId,
 			entityKind: 'timeline',

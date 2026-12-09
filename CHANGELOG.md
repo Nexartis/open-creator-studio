@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Drizzle ORM + SQLite WAL Persistence:** 15-table relational schema (`projects`, `scenes`, `project_splits`, `timelines`, `studio_jobs`, `project_events`, `agent_receipts`, `runtime_locks`, and more), versioned SQL migrations in `drizzle/`, pre-migrate backups, optimistic CAS revisions, and safe orphan media GC.
-- **Unified 49-Tool MCP Registry:** Single Zod-typed `defineAction(...)` registry serving both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) with automatic JSON Schema generation, authority tiers, and SQLite audit receipts.
+- **Unified 50-Tool MCP Registry:** Single Zod-typed `defineAction(...)` registry serving both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) with automatic JSON Schema generation, authority tiers, and SQLite audit receipts.
 - **Plugin SDK & 7 Open Extension Registries (`@open-creator-studio/plugin-sdk`):** Zod-validated `plugin.json` manifests, explicit capability permissions, filesystem discovery for plugins (`<mediaRoot>/plugins/`), custom GLSL shaders (`<mediaRoot>/shaders/`), custom JSON skins (`<mediaRoot>/skins/`), and `/api/plugins`, `/api/skins`, `/api/shaders` endpoints.
 - **OpenTimelineIO (`.otio`) Interchange & Persistent Undo/Redo:** Export/import `Timeline.1` JSON via `GET/POST /api/timeline/otio` and SQLite-backed `POST /api/timeline/undo` + `POST /api/timeline/redo` (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Async Job Queue & SSE Replay:** SQLite-backed `studioJobRunner` with bounded concurrency lanes (`gpu=1`, `ffmpeg=2`), `AbortController` cancellation (`/api/jobs`), cross-process `runtime_locks`, and `Last-Event-ID` ring-buffer replay on `/api/local/agent-os/stream`.

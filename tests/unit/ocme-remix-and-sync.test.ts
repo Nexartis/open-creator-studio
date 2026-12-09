@@ -609,6 +609,7 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 		expect(pub.manifestSynced).toBe(true);
 		expect(manifestSyncedHit).toBe(true);
 		expect(mcpCalls).toEqual([
+			'cubi_set_content_visibility',
 			'cubi_set_remix_license',
 			'cubi_list_collections',
 			'cubi_upsert_collection',

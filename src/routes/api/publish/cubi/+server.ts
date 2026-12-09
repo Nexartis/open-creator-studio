@@ -174,13 +174,17 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	if (action === 'upsert_collection') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
-		const slug = String(body.slug ?? '').trim();
+		const rawSlug = String(body.slug ?? '').trim();
+		const slug = rawSlug
+			.toLowerCase()
+			.replace(/[^a-z0-9-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
 		const title = String(body.title ?? '').trim();
 		const kind = String(body.kind ?? 'video_series');
 		const visibility = String(body.visibility ?? 'draft');
 		const description = typeof body.description === 'string' ? body.description : undefined;
 		if (!siteUrl || !slug || !title) {
-			return json({ ok: false, error: 'siteUrl, slug, and title are required' }, { status: 400 });
+			return json({ ok: false, error: 'siteUrl, valid slug, and title are required' }, { status: 400 });
 		}
 		const res = await callCubiMcpTool(siteUrl, 'cubi_upsert_collection', {
 			slug,

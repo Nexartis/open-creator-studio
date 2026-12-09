@@ -22,12 +22,14 @@ import {
 import { homedir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
+import { getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { streamSha256File } from '$lib/server/process-guard';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 
 const KEYRING_SERVICE = 'open-creator-studio-cubi';
 const KEYRING_ACCOUNT = 'sentinel-bearer';
 const KEYRING_REFRESH_ACCOUNT = 'sentinel-refresh';
+const PAIRED_CUBI_EMAIL_META_KEY = 'paired_cubi_email_v1';
 
 export interface CubiAuthStatus {
 	configured: boolean;
@@ -142,28 +144,10 @@ function readCubiBridgeToken(
 
 function readKeyringSecret(account: string): string | null {
 	try {
-		if (process.platform === 'darwin') {
-			const res = spawnSync(
-				'/usr/bin/security',
-				['find-generic-password', '-s', KEYRING_SERVICE, '-a', account, '-w'],
-				{ encoding: 'utf8', timeout: 1500 }
-			);
-			const tok = (res.stdout || '').trim();
-			return res.status === 0 && tok ? tok : null;
-		}
-		if (process.platform === 'linux') {
-			const res = spawnSync(
-				'secret-tool',
-				['lookup', 'service', KEYRING_SERVICE, 'account', account],
-				{ encoding: 'utf8', timeout: 1500 }
-			);
-			const tok = (res.stdout || '').trim();
-			return res.status === 0 && tok ? tok : null;
-		}
+		return getKeyringSecret(KEYRING_SERVICE, account).secret;
 	} catch {
-		// ignore unavailable keyring
+		return null;
 	}
-	return null;
 }
 
 function writeKeyringSecret(
@@ -172,35 +156,33 @@ function writeKeyringSecret(
 	cleaned: string
 ): { ok: boolean; backend: string; error?: string } {
 	try {
-		if (process.platform === 'darwin') {
-			if (/[\r\n"'\\]/.test(cleaned)) {
-				return { ok: false, backend: 'macos-keychain', error: 'invalid_token_characters' };
-			}
-			// Pass add-generic-password via stdin (`security -i`) so secrets never appear in argv (`ps`).
-			const cmd = `add-generic-password -U -s "${KEYRING_SERVICE}" -a "${account}" -w "${cleaned}"\n`;
-			const res = spawnSync('/usr/bin/security', ['-i'], {
-				input: cmd,
-				encoding: 'utf8',
-				timeout: 2000
-			});
-			const stderr = res.stderr || '';
-			return res.status === 0 && !stderr.includes('security:')
-				? { ok: true, backend: 'macos-keychain' }
-				: { ok: false, backend: 'macos-keychain', error: stderr || 'keychain_write_failed' };
-		}
-		if (process.platform === 'linux') {
-			const res = spawnSync(
-				'secret-tool',
-				['store', `--label=${label}`, 'service', KEYRING_SERVICE, 'account', account],
-				{ input: `${cleaned}\n`, encoding: 'utf8', timeout: 2000 }
-			);
-			return res.status === 0
-				? { ok: true, backend: 'secret-tool' }
-				: { ok: false, backend: 'secret-tool', error: res.stderr || 'secret_tool_failed' };
-		}
-		return { ok: false, backend: 'unsupported', error: `Unsupported platform ${process.platform}` };
+		const res = setKeyringSecret(KEYRING_SERVICE, account, cleaned, { label });
+		return {
+			ok: res.ok,
+			backend: res.store,
+			...(res.error ? { error: res.error } : {})
+		};
 	} catch (err) {
 		return { ok: false, backend: 'error', error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+export function registerPairedCubiEmail(email: string | null | undefined): void {
+	const cleaned = (email ?? '').trim().toLowerCase();
+	if (!cleaned || !cleaned.includes('@')) return;
+	try {
+		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, cleaned);
+	} catch {
+		// Best-effort metadata hint
+	}
+}
+
+export function readPairedCubiEmail(): string | undefined {
+	try {
+		const val = getStudioStore().getMeta(PAIRED_CUBI_EMAIL_META_KEY)?.trim();
+		return val && val.includes('@') ? val : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -236,13 +218,14 @@ export function resolveCubiBearerToken(siteUrl?: string): { token: string | null
 	const keyringTok = readKeyringToken();
 	if (keyringTok) {
 		const bridge = readCubiBridgeToken(siteUrl);
+		const resolvedEmail = readPairedCubiEmail() || bridge?.email;
 		return {
 			token: keyringTok,
 			status: {
 				configured: true,
 				source: 'keyring',
 				hasRefreshToken,
-				...(bridge?.email ? { email: bridge.email } : {})
+				...(resolvedEmail ? { email: resolvedEmail } : {})
 			}
 		};
 	}
@@ -439,7 +422,12 @@ export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string)
 }
 
 function parseMcpToolResult(body: Record<string, unknown>): unknown {
-	const result = body.result as { content?: Array<{ type?: string; text?: string }>; isError?: boolean } | undefined;
+	const result = body.result as
+		| { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean }
+		| undefined;
+	if (result && result.structuredContent !== undefined) {
+		return result.structuredContent;
+	}
 	const text = result?.content?.find((c) => typeof c.text === 'string')?.text;
 	if (!text) return result ?? body;
 	try {
@@ -501,6 +489,14 @@ export async function startSentinelLogin(
 			(typeof body.clientToken === 'string' && body.clientToken.trim()) ||
 			extractCookieValue(cookies, ['login_client_token']) ||
 			undefined;
+		if (cookies.length === 0 && !transactionId) {
+			return {
+				ok: false,
+				origin,
+				email: cleanEmail,
+				error: 'sentinel_start_login_missing_session_cookies'
+			};
+		}
 		const loginSessionId = `sl_${randomUUID()}`;
 		pendingSentinelLogins.set(loginSessionId, {
 			id: loginSessionId,
@@ -632,6 +628,26 @@ export async function pollOrVerifySentinelSession(
 			'';
 
 		const pollState = String(pollBody.status ?? '').toLowerCase();
+		if (
+			pollState === 'expired' ||
+			pollState === 'failed' ||
+			pollState === 'rejected' ||
+			pollState === 'cancelled'
+		) {
+			if (options?.loginSessionId) pendingSentinelLogins.delete(options.loginSessionId);
+			return {
+				ok: false,
+				authenticated: false,
+				status: 'failed',
+				origin,
+				email: pending?.email,
+				error:
+					typeof pollBody.error === 'string' && pollBody.error.trim()
+						? pollBody.error.trim()
+						: `sentinel_login_${pollState}`
+			};
+		}
+
 		const readyToClaim =
 			!accessToken &&
 			(pollBody.authenticated === true ||
@@ -642,6 +658,7 @@ export async function pollOrVerifySentinelSession(
 				pollState === 'ready' ||
 				pollState === 'completed');
 
+		let claimError: string | undefined;
 		if (readyToClaim) {
 			const mergedCookies = [...cookiePairs, ...pollCookies].join('; ');
 			const claimRes = await fetchImpl(`${origin}/api/auth/claim`, {
@@ -669,12 +686,20 @@ export async function pollOrVerifySentinelSession(
 				(typeof claimBody.refreshToken === 'string' && claimBody.refreshToken.trim()) ||
 				extractCookieValue(claimCookies, ['sentinel_refresh_token', 'refresh_token']) ||
 				refreshToken;
+			if (!accessToken && (!claimRes.ok || claimBody.success === false)) {
+				claimError = String(
+					claimBody.error || claimBody.message || `sentinel_claim_http_${claimRes.status}`
+				);
+			}
 		}
 
 		if (accessToken) {
 			const saved = persist ? saveCubiBearerToken(accessToken) : { ok: true, backend: 'memory' };
 			if (refreshToken && persist) {
 				saveCubiRefreshToken(refreshToken);
+			}
+			if (saved.ok && pending?.email) {
+				registerPairedCubiEmail(pending.email);
 			}
 			if (options?.loginSessionId) pendingSentinelLogins.delete(options.loginSessionId);
 			return {
@@ -686,6 +711,17 @@ export async function pollOrVerifySentinelSession(
 				backend: saved.backend,
 				hasRefreshToken: Boolean(refreshToken),
 				...(saved.ok ? {} : { error: saved.error })
+			};
+		}
+
+		if (claimError) {
+			return {
+				ok: false,
+				authenticated: false,
+				status: 'failed',
+				origin,
+				email: pending?.email,
+				error: claimError
 			};
 		}
 
@@ -1665,6 +1701,7 @@ export async function bindReleaseToCubiCollection(
 		kind?: 'album' | 'ep' | 'single' | 'mix' | 'podcast_show' | 'video_series' | 'gallery' | 'playlist';
 		visibility?: 'draft' | 'scheduled' | 'public' | 'unlisted' | 'fans_only';
 		existingContentDids?: string[];
+		appendContentDids?: string[];
 		customTitle?: string;
 		token?: string;
 		fetchImpl?: typeof fetch;
@@ -1686,6 +1723,7 @@ export async function bindReleaseToCubiCollection(
 
 	let collectionId = options?.collectionId?.trim() || '';
 	let discoveredExistingDids: string[] = [];
+	const discoveredItemMeta = new Map<string, { discNumber?: number; customTitle?: string }>();
 
 	const extractCollectionContentDids = (col: Record<string, unknown>): string[] => {
 		const foundDids: string[] = [];
@@ -1698,7 +1736,24 @@ export async function bindReleaseToCubiCollection(
 				} else if (entry && typeof entry === 'object') {
 					const rec = entry as Record<string, unknown>;
 					const itemDid = String(rec.contentDid ?? rec.content_did ?? rec.did ?? '').trim();
-					if (itemDid) foundDids.push(itemDid);
+					if (itemDid) {
+						foundDids.push(itemDid);
+						const discNumber =
+							typeof rec.discNumber === 'number' && Number.isInteger(rec.discNumber) && rec.discNumber > 0
+								? rec.discNumber
+								: typeof rec.disc_number === 'number' && Number.isInteger(rec.disc_number) && rec.disc_number > 0
+									? rec.disc_number
+									: undefined;
+						const customTitle =
+							typeof rec.customTitle === 'string' && rec.customTitle.trim()
+								? rec.customTitle.trim()
+								: typeof rec.custom_title === 'string' && rec.custom_title.trim()
+									? rec.custom_title.trim()
+									: undefined;
+						if (discNumber !== undefined || customTitle !== undefined) {
+							discoveredItemMeta.set(itemDid, { discNumber, customTitle });
+						}
+					}
 				}
 			}
 			if (foundDids.length > 0) break;
@@ -1760,17 +1815,27 @@ export async function bindReleaseToCubiCollection(
 	}
 
 	const priorDids = options?.existingContentDids ?? discoveredExistingDids;
+	const extraDids = options?.appendContentDids ?? [];
 	const orderedDids = Array.from(
-		new Set([...priorDids.map((x) => x.trim()).filter(Boolean), did])
+		new Set([
+			...priorDids.map((x) => x.trim()).filter(Boolean),
+			...extraDids.map((x) => x.trim()).filter(Boolean),
+			did
+		])
 	);
-	const items = orderedDids.map((itemDid, idx) => ({
-		contentDid: itemDid,
-		position: idx,
-		discNumber: 1,
-		...(itemDid === did && options?.customTitle?.trim()
-			? { customTitle: options.customTitle.trim() }
-			: {})
-	}));
+	const items = orderedDids.map((itemDid, idx) => {
+		const preserved = discoveredItemMeta.get(itemDid);
+		const customTitle =
+			itemDid === did && options?.customTitle?.trim()
+				? options.customTitle.trim()
+				: preserved?.customTitle;
+		return {
+			contentDid: itemDid,
+			position: idx,
+			discNumber: preserved?.discNumber ?? 1,
+			...(customTitle ? { customTitle } : {})
+		};
+	});
 
 	const reorderRes = await callCubiMcpTool(
 		cubiSiteUrl,
@@ -1842,19 +1907,23 @@ export async function proposeShowrunnerPublish(
 		return { ok: false, status: res.status, data: res.data, error: res.error };
 	}
 	const dataObj = unwrapGatewayData(res.data);
+	const proposalObj =
+		dataObj.proposal && typeof dataObj.proposal === 'object'
+			? (dataObj.proposal as Record<string, unknown>)
+			: undefined;
 	const origin = normalizeCubiOrigin(cubiSiteUrl);
 	const rawApprovalPath =
-		typeof dataObj.approvalPath === 'string' && dataObj.approvalPath.trim()
-			? dataObj.approvalPath.trim()
-			: undefined;
+		(typeof dataObj.approvalPath === 'string' && dataObj.approvalPath.trim()) ||
+		(typeof proposalObj?.approvalPath === 'string' && proposalObj.approvalPath.trim()) ||
+		undefined;
 	const safeApprovalPath =
 		rawApprovalPath && rawApprovalPath.startsWith('/') && !rawApprovalPath.startsWith('//')
 			? rawApprovalPath
 			: undefined;
 	const rawApprovalUrl =
-		typeof dataObj.approvalUrl === 'string' && dataObj.approvalUrl.trim()
-			? dataObj.approvalUrl.trim()
-			: undefined;
+		(typeof dataObj.approvalUrl === 'string' && dataObj.approvalUrl.trim()) ||
+		(typeof proposalObj?.approvalUrl === 'string' && proposalObj.approvalUrl.trim()) ||
+		undefined;
 
 	let approvalUrl: string | undefined;
 	if (rawApprovalUrl) {
@@ -1881,6 +1950,8 @@ export async function proposeShowrunnerPublish(
 
 	const approvalPath = safeApprovalPath;
 	const proposalId =
+		(typeof proposalObj?.proposalId === 'string' && proposalObj.proposalId.trim()) ||
+		(typeof proposalObj?.id === 'string' && proposalObj.id.trim()) ||
 		(typeof dataObj.proposalId === 'string' && dataObj.proposalId.trim()) ||
 		(typeof dataObj.id === 'string' && dataObj.id.trim()) ||
 		undefined;
@@ -2438,7 +2509,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 		await bindReleaseToCubiCollection(origin, collectionSlug, mintedDids[mintedDids.length - 1], {
 			title: options.collectionTitle || collectionSlug,
 			kind: options.collectionKind ?? 'album',
-			existingContentDids: mintedDids.slice(0, -1),
+			// Append newly minted tracks onto any existing collection items discovered via cubi_list_collections
+			appendContentDids: mintedDids.slice(0, -1),
 			token: options.token,
 			fetchImpl: options.fetchImpl
 		});
@@ -2973,7 +3045,7 @@ export async function uploadAndPublishToOcme(options: {
 		const normalizedAllocations = options.allocations.map((a) => {
 			const shares = a.shares ?? a.basisPoints;
 			return {
-				creatorEmail: a.creatorEmail,
+				...(a.creatorEmail?.trim() ? { creatorEmail: a.creatorEmail.trim() } : {}),
 				...(a.creatorName ? { creatorName: a.creatorName } : {}),
 				...(a.creatorDid ? { creatorDid: a.creatorDid } : {}),
 				percentage: a.percentage,
@@ -3067,6 +3139,15 @@ export async function uploadAndPublishToOcme(options: {
 	);
 	let remixLicenseApplied = false;
 	if (wantRemix && options.remixLicense) {
+		if (/^[a-f0-9]{64}$/i.test(fileHash)) {
+			// Ensure remix-enabled release is marked public so it surfaces in /api/remix-catalog
+			await callCubiMcpTool(
+				origin,
+				'cubi_set_content_visibility',
+				{ fileHash, isPublic: true },
+				{ token, fetchImpl }
+			).catch(() => null);
+		}
 		const rlRes = await setOcmeRemixLicense(
 			origin,
 			{
@@ -3093,7 +3174,7 @@ export async function uploadAndPublishToOcme(options: {
 	let manifestSynced = false;
 	const shouldSyncManifest =
 		options.syncManifest === true ||
-		(options.syncManifest !== false && (Boolean(cleanCollectionSlug) || wantRemix));
+		(options.syncManifest !== false && (!isDuplicate || Boolean(cleanCollectionSlug) || wantRemix));
 	if (shouldSyncManifest) {
 		const syncRes = await syncCubiManifest(origin, { token, fetchImpl });
 		manifestSynced = syncRes.ok;

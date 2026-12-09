@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stagePortableNode } from './stage-portable-node.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
@@ -47,6 +48,9 @@ run(process.execPath, [join(REPO, 'scripts', 'desktop-runtime.mjs'), '--verify']
 rmSync(stageRoot, { recursive: true, force: true });
 mkdirSync(stageRoot, { recursive: true });
 cpSync(runtimeSrc, join(stageRoot, 'runtime'), { recursive: true });
+if (process.platform === 'win32' || process.env.OPEN_CREATOR_PORTABLE_NODE_BIN) {
+	await stagePortableNode(join(stageRoot, 'runtime', 'node.exe'));
+}
 copyFileSync(
 	join(REPO, 'packaging', 'windows', 'open-creator-studio.ps1'),
 	join(stageRoot, 'open-creator-studio.ps1')

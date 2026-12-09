@@ -2,6 +2,7 @@
 // Creative, Media Generation, Timeline, Mastering, USB, Shaders & OCME Cloud Studio Actions.
 // Shared single source of truth mounted by both Streamable HTTP `/api/mcp` and Stdio `mcp/server.ts`.
 
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
@@ -54,6 +55,40 @@ import {
 	type RawExplicitOcmeAllocation
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+
+function resolveRenderRenditions(
+	projectId: string,
+	filePath: string,
+	explicitAudioProxyPath?: string,
+	explicitPeaksPath?: string
+): { audioProxyPath?: string; peaksPath?: string; renderReceiptId?: string } {
+	let audioProxyPath = explicitAudioProxyPath?.trim() || undefined;
+	let peaksPath = explicitPeaksPath?.trim() || undefined;
+	let renderReceiptId: string | undefined;
+
+	try {
+		const targetResolved = resolve(filePath);
+		const receipts = getStudioStore().listRenderReceipts(projectId);
+		const match = receipts.find((r) => {
+			if (!r.outputPath) return false;
+			if (r.outputPath === filePath) return true;
+			try {
+				return resolve(r.outputPath) === targetResolved;
+			} catch {
+				return false;
+			}
+		});
+		if (match) {
+			renderReceiptId = match.id;
+			if (!audioProxyPath && match.audioProxyPath) audioProxyPath = match.audioProxyPath;
+			if (!peaksPath && match.peaksPath) peaksPath = match.peaksPath;
+		}
+	} catch {
+		// Best-effort lookup; explicit paths still apply
+	}
+
+	return { audioProxyPath, peaksPath, renderReceiptId };
+}
 
 const CUBI_COLLECTION_KINDS = [
 	'album',
@@ -541,6 +576,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			cubiSiteUrl: z.string().optional(),
 			sites: z.array(z.string()).optional(),
 			mediaType: z.enum(['all', 'audio', 'video']).optional(),
+			purpose: z.enum(['any', 'dj_set', 'music_video', 'broadcast']).optional(),
+			genre: z.string().optional(),
+			bpmMin: z.number().min(20).max(300).optional(),
+			bpmMax: z.number().min(20).max(300).optional(),
+			musicalKey: z.string().optional(),
+			revShareMode: z.enum(['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated']).optional(),
 			limit: z.number().min(1).max(100).optional()
 		}),
 		run: async (args) =>
@@ -549,6 +590,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				cubiSiteUrl: args.cubiSiteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				sites: args.sites,
 				mediaType: args.mediaType,
+				purpose: args.purpose,
+				genre: args.genre,
+				bpmMin: args.bpmMin,
+				bpmMax: args.bpmMax,
+				musicalKey: args.musicalKey,
+				revShareMode: args.revShareMode,
 				limit: args.limit
 			})
 	}),
@@ -588,6 +635,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			siteUrl: z.string().optional(),
 			projectId: z.string().min(1),
 			filePath: z.string().min(1),
+			audioProxyPath: z.string().optional(),
+			peaksPath: z.string().optional(),
 			title: z.string().min(1),
 			description: z.string().optional(),
 			genre: z.string().optional(),
@@ -601,10 +650,19 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			if (!validatedSplits.ok) {
 				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
 			}
+			const renditions = resolveRenderRenditions(
+				args.projectId,
+				args.filePath,
+				args.audioProxyPath,
+				args.peaksPath
+			);
 			return uploadAndPublishToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				projectId: args.projectId,
+				renderReceiptId: renditions.renderReceiptId,
 				localFilePath: args.filePath,
+				audioProxyPath: renditions.audioProxyPath,
+				peaksPath: renditions.peaksPath,
 				title: args.title,
 				description: args.description,
 				genre: args.genre,
@@ -626,6 +684,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			siteUrl: z.string().optional(),
 			projectId: z.string().min(1),
 			filePath: z.string().min(1),
+			audioProxyPath: z.string().optional(),
+			peaksPath: z.string().optional(),
 			title: z.string().min(1),
 			description: z.string().optional(),
 			genre: z.string().optional(),
@@ -661,10 +721,19 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
 			}
 
+			const renditions = resolveRenderRenditions(
+				args.projectId,
+				args.filePath,
+				args.audioProxyPath,
+				args.peaksPath
+			);
 			const publishRes = await uploadAndPublishToOcme({
 				siteUrl,
 				projectId: args.projectId,
+				renderReceiptId: renditions.renderReceiptId,
 				localFilePath: args.filePath,
+				audioProxyPath: renditions.audioProxyPath,
+				peaksPath: renditions.peaksPath,
 				title: args.title,
 				description: args.description,
 				genre: args.genre,
@@ -873,11 +942,17 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			if (!args.execute) {
 				return scanLocalFolderForBulkPort(args.folderPath);
 			}
+			const validatedSplits = validateExplicitOcmeAllocations(
+				(args.allocations ?? []) as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
 			return bulkPortLocalFilesToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				folderPath: args.folderPath,
 				collectionSlug: args.collectionSlug,
-				allocations: (args.allocations ?? []) as unknown as Parameters<typeof bulkPortLocalFilesToOcme>[0]['allocations']
+				allocations: validatedSplits.allocations
 			});
 		}
 	})

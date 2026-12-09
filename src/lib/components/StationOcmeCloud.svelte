@@ -212,6 +212,7 @@
 
 	let seededAuthEmail = $state(false);
 	let lastSyncedProjectSiteUrl = $state<string | null>(null);
+	let autoSyncedCloudKey = $state<string | null>(null);
 	$effect(() => {
 		const nextPid = activeProject?.id ?? null;
 		const nextProjectSiteUrl = activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL;
@@ -248,6 +249,12 @@
 			if (!authStatus.configured && !sentinelLoginSessionId) {
 				authDrawerOpen = true;
 			}
+		}
+		const cleanSite = cubiSiteUrl.trim();
+		const syncKey = `${nextPid ?? 'global'}::${cleanSite}`;
+		if (authStatus?.configured && cleanSite && autoSyncedCloudKey !== syncKey && !syncing) {
+			autoSyncedCloudKey = syncKey;
+			void connectAndSyncCloud();
 		}
 		if (!selectedShowrunnerSiteDid && cloudSnapshot?.showrunners?.length) {
 			selectedShowrunnerSiteDid = cloudSnapshot.showrunners[0].siteDid;

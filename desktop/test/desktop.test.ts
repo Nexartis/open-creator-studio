@@ -2,6 +2,7 @@
 import {
 	BUNDLED_RUNTIME_PORT,
 	createGatewayHandler,
+	DESKTOP_GATEWAY_FALLBACK_PORT,
 	DESKTOP_GATEWAY_PORT,
 	DEV_RUNTIME_PORT,
 	resolveDataDir,
@@ -15,7 +16,8 @@ function assert(cond: unknown, msg: string): void {
 
 Deno.test('desktop window and port defaults are configured for Open Creator Studio', () => {
 	assert(WINDOW_CONFIG.title === 'Open Creator Studio', 'window title mismatch');
-	assert(DESKTOP_GATEWAY_PORT === 5186, 'gateway port mismatch');
+	assert(DESKTOP_GATEWAY_PORT === 5185, 'gateway port mismatch');
+	assert(DESKTOP_GATEWAY_FALLBACK_PORT === 5186, 'gateway fallback port mismatch');
 	assert(BUNDLED_RUNTIME_PORT === 5195, 'bundled port mismatch');
 	assert(DEV_RUNTIME_PORT === 5185, 'dev port mismatch');
 	assert(STUDIO_SERVICE_ID === 'open-creator-studio', 'service id mismatch');
@@ -55,10 +57,73 @@ Deno.test('gateway handler blocks DNS-rebinding Host, cross-origin Origin, and c
 	assert(crossOriginRes.status === 403, `expected 403 for cross-port Origin, got ${crossOriginRes.status}`);
 
 	const crossSiteRes = await handler(
-		new Request('http://127.0.0.1:5186/api/projects', {
+		new Request('http://127.0.0.1:5185/api/projects', {
 			method: 'POST',
-			headers: { host: '127.0.0.1:5186', 'sec-fetch-site': 'cross-site' }
+			headers: { host: '127.0.0.1:5185', 'sec-fetch-site': 'cross-site' }
 		})
 	);
 	assert(crossSiteRes.status === 403, `expected 403 for cross-site POST, got ${crossSiteRes.status}`);
+});
+
+Deno.test('gateway handler preserves Content-Length on HTTP 206 Range and streams SSE + pairing routes', async () => {
+	const controller = new AbortController();
+	const upstream = Deno.serve(
+		{ hostname: '127.0.0.1', port: 0, signal: controller.signal },
+		(req) => {
+			const url = new URL(req.url);
+			if (url.pathname === '/api/media') {
+				const slice = new TextEncoder().encode('0123456789');
+				return new Response(slice, {
+					status: 206,
+					headers: {
+						'content-type': 'video/mp4',
+						'content-length': String(slice.byteLength),
+						'content-range': 'bytes 0-9/100',
+						'accept-ranges': 'bytes'
+					}
+				});
+			}
+			if (url.pathname === '/api/local/agent-os/stream') {
+				return new Response('event: SNAPSHOT\ndata: {"ok":true}\n\n', {
+					status: 200,
+					headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }
+				});
+			}
+			return new Response(`ok:${url.pathname}${url.search}`, { status: 200 });
+		}
+	);
+	try {
+		const port = (upstream.addr as Deno.NetAddr).port;
+		const handler = createGatewayHandler(`http://127.0.0.1:${port}`);
+
+		const rangeRes = await handler(
+			new Request('http://127.0.0.1:5185/api/media?path=clip.mp4', {
+				headers: { host: '127.0.0.1:5185', range: 'bytes=0-9' }
+			})
+		);
+		assert(rangeRes.status === 206, `expected 206, got ${rangeRes.status}`);
+		assert(rangeRes.headers.get('content-length') === '10', 'Content-Length must be preserved on 206 Range');
+		assert(rangeRes.headers.get('content-range') === 'bytes 0-9/100', 'Content-Range must be preserved');
+		assert((await rangeRes.text()) === '0123456789', 'Range body mismatch');
+
+		const sseRes = await handler(
+			new Request('http://127.0.0.1:5185/api/local/agent-os/stream', {
+				headers: { host: '127.0.0.1:5185', accept: 'text/event-stream' }
+			})
+		);
+		assert(sseRes.status === 200, 'SSE should return 200');
+		assert(sseRes.headers.get('content-type')?.includes('text/event-stream'), 'SSE content-type mismatch');
+		assert((await sseRes.text()).includes('event: SNAPSHOT'), 'SSE payload mismatch');
+
+		const pairRes = await handler(
+			new Request('http://127.0.0.1:5185/?pair=1', {
+				headers: { host: '127.0.0.1:5185' }
+			})
+		);
+		assert(pairRes.status === 200, 'Pairing route should return 200');
+		assert((await pairRes.text()) === 'ok:/?pair=1', 'Pairing query string should pass through');
+	} finally {
+		controller.abort();
+		await upstream.finished;
+	}
 });

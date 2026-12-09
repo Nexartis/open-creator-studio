@@ -604,7 +604,8 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 			'studio_import_ocme_asset',
 			'cubi_code_pull',
 			'cubi_code_push_preview',
-			'cubi_code_preview_status'
+			'cubi_code_preview_status',
+			'cubi_code_promote_preview'
 		]) {
 			expect(byName.get(name)?.openWorldHint, `${name} openWorldHint`).toBe(true);
 		}

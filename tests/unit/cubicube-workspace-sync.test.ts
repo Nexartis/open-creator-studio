@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
 	cubiCodePreviewStatus,
+	cubiCodePromotePreview,
 	cubiCodePull,
 	cubiCodePushPreview,
 	cubiCodeValidate
@@ -27,16 +28,49 @@ afterEach(() => {
 });
 
 describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', () => {
-	it('exposes all 4 cubi_code_* preview tools and NEVER exposes a prod promote MCP tool', () => {
+	it('exposes all 5 cubi_code_* tools including Operator-directed cubi_code_promote_preview', async () => {
 		const tools = listMcpToolDefinitions();
 		const names = tools.map((t) => t.name);
 		expect(names).toContain('cubi_code_pull');
 		expect(names).toContain('cubi_code_validate');
 		expect(names).toContain('cubi_code_push_preview');
 		expect(names).toContain('cubi_code_preview_status');
-		expect(names.some((n) => n.includes('promote'))).toBe(false);
+		expect(names).toContain('cubi_code_promote_preview');
 		const validateTool = tools.find((t) => t.name === 'cubi_code_validate');
 		expect(validateTool?.annotations?.readOnlyHint).toBe(true);
+		const promoteTool = tools.find((t) => t.name === 'cubi_code_promote_preview');
+		expect(promoteTool?.annotations?.openWorldHint).toBe(true);
+
+		// Verify cubiCodePromotePreview enforces exact 64-char artifactSha256 and posts cleanly
+		await expect(
+			cubiCodePromotePreview({
+				domainId: 'dom-123',
+				previewId: 'prv-1',
+				artifactSha256: 'not-a-sha',
+				agentToken: 'hdr.pay.sig',
+				controlPlaneUrl: 'https://cubicube.com',
+				fetchFn: async () => new Response('{}', { status: 200 })
+			})
+		).rejects.toThrow(/64-character/);
+
+		const promoted = await cubiCodePromotePreview({
+			domainId: 'dom-123',
+			previewId: 'prv-1',
+			artifactSha256: 'a'.repeat(64),
+			agentToken: 'hdr.pay.sig',
+			controlPlaneUrl: 'https://cubicube.com',
+			fetchFn: async (input, init) => {
+				expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-123/previews/prv-1/promote');
+				expect(init?.method).toBe('POST');
+				expect(JSON.parse(String(init?.body))).toEqual({ artifactSha256: 'a'.repeat(64) });
+				return new Response(
+					JSON.stringify({ ok: true, previewId: 'prv-1', status: 'promoting', artifactSha256: 'a'.repeat(64) }),
+					{ status: 202, headers: { 'content-type': 'application/json' } }
+				);
+			}
+		});
+		expect(promoted.ok).toBe(true);
+		expect(promoted.status).toBe('promoting');
 	});
 
 	it('pulls workspace files + _context guide and auto-snapshots pre-existing local edits', async () => {

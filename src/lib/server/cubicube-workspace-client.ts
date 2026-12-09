@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Zero-Dev-Env Local Workspace Sync Client for CubiCube (Sprint 2.3)
 //
-// Lets non-developer creators and local AI agents pull, validate, upload binary assets
-// (content-addressed R2 CAS), push isolated previews, and poll structured diagnostics
-// with ZERO local git, Node toolchain, pnpm, or wrangler installation required.
-//
-// Security invariant: NEVER implements production promotion — live promotion strictly
-// requires the human creator's interactive browser session on cubicube.com.
+// Lets non-developer creators and Operator-directed local AI agents pull, validate, upload
+// binary assets (content-addressed R2 CAS), push isolated previews, inspect structured
+// diagnostics, and promote cryptographically verified (`artifactSha256`) previews to live
+// production with ZERO local git, Node toolchain, pnpm, or wrangler installation required.
 
 import { createHash } from 'node:crypto';
 import {
@@ -23,6 +21,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { assertSafeOutboundUrl } from '$lib/server/net-guard';
 import { resolveMediaRoot } from '$lib/server/studio-store';
+import { resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
 
 export type WorkspaceTrackMode = 'managed_core_cubi' | 'universal_app';
 
@@ -241,11 +240,16 @@ export function assertWorkspaceDirInJail(rawDir: string): string {
 	throw new Error(`workspace_dir_outside_allowed_roots:${abs}`);
 }
 
-function resolveAgentToken(explicit?: string): string {
-	const token = explicit?.trim() || process.env.CUBICUBE_AGENT_TOKEN?.trim() || '';
+function resolveAgentToken(explicit?: string, controlPlaneUrl?: string): string {
+	const fallbackBearer =
+		controlPlaneUrl && process.env.VITEST !== 'true'
+			? resolveCubiBearerToken(controlPlaneUrl).token?.trim() || ''
+			: '';
+	const token =
+		explicit?.trim() || process.env.CUBICUBE_AGENT_TOKEN?.trim() || fallbackBearer;
 	if (!token) {
 		throw new Error(
-			'Cubi-scoped agent token (`cubi_dev_...`) required. Pass `agentToken` or set CUBICUBE_AGENT_TOKEN.'
+			'Authentication token required. Pass `agentToken` (`cubi_dev_...` or Sentinel JWT), set CUBICUBE_AGENT_TOKEN, or pair your CubiCube account in Open Creator Studio.'
 		);
 	}
 	return token;
@@ -388,7 +392,7 @@ export async function cubiCodePull(options: {
 		assertWorkspaceDirInJail(options.workspaceDir);
 	}
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
-	const token = resolveAgentToken(options.agentToken);
+	const token = resolveAgentToken(options.agentToken, baseUrl);
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
@@ -605,7 +609,7 @@ export async function cubiCodePushPreview(options: {
 		options.controlPlaneUrl || meta?.controlPlaneUrl,
 		{ resolveDns }
 	);
-	const token = resolveAgentToken(options.agentToken);
+	const token = resolveAgentToken(options.agentToken, baseUrl);
 
 	const validated = cubiCodeValidate({ workspaceDir, mode: options.mode });
 	if (!validated.ok) {
@@ -725,7 +729,7 @@ export async function cubiCodePushPreview(options: {
 		uploadedAssets,
 		skippedAssets,
 		nextStep:
-			'Poll cubi_code_preview_status until status is "ready", then share the preview with the creator. Live promotion strictly requires the human creator to click "Approve & promote to live" in their cubicube.com browser session.'
+			'Poll cubi_code_preview_status until status is "ready" with a verified artifactSha256, then call cubi_code_promote_preview when directed by the Operator (or approve in cubicube.com).'
 	};
 }
 
@@ -759,7 +763,7 @@ export async function cubiCodePreviewStatus(options: {
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
 	const resolveDns = !options.fetchFn;
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
-	const token = resolveAgentToken(options.agentToken);
+	const token = resolveAgentToken(options.agentToken, baseUrl);
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
@@ -779,6 +783,66 @@ export async function cubiCodePreviewStatus(options: {
 		...data,
 		ok: true,
 		promoteGuidance:
-			'Agents cannot promote to production. Direct the creator to open cubicube.com → Local Workspace Sync and click "Approve & promote to live".'
+			'When status is "ready" and directed by the Operator, call cubi_code_promote_preview with the exact artifactSha256 (or click "Approve & promote to live" on cubicube.com).'
+	};
+}
+
+export interface WorkspacePromoteResult {
+	ok: boolean;
+	previewId?: string;
+	deploymentId?: string | null;
+	queued?: boolean;
+	domainId?: string;
+	domainName?: string;
+	artifactSha256?: string;
+	authMode?: string;
+	status?: string;
+	promotedAt?: number;
+	[key: string]: unknown;
+}
+
+/**
+ * 5. Promote a verified preview build (`artifactSha256`) to live production when directed by the Operator.
+ * Accepts either the Operator's paired Sentinel Bearer JWT or a `prod:promote`-scoped `cubi_dev_...` token.
+ */
+export async function cubiCodePromotePreview(options: {
+	domainId: string;
+	previewId: string;
+	artifactSha256: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspacePromoteResult> {
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const digest = options.artifactSha256.trim().toLowerCase();
+	if (!/^[a-f0-9]{64}$/.test(digest)) {
+		throw new Error('Exact 64-character verified artifactSha256 is required to promote a preview.');
+	}
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/previews/${encodeURIComponent(options.previewId)}/promote`,
+		{
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify({ artifactSha256: digest })
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Preview promotion failed (${res.status})`));
+	}
+
+	return {
+		...data,
+		ok: true
 	};
 }

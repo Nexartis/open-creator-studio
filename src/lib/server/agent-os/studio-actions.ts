@@ -608,7 +608,8 @@ const OPEN_WORLD_TOOLS = new Set([
 	'studio_import_ocme_asset',
 	'cubi_code_pull',
 	'cubi_code_push_preview',
-	'cubi_code_preview_status'
+	'cubi_code_preview_status',
+	'cubi_code_promote_preview'
 ]);
 
 const LOCAL_ONLY_TOOLS = new Set([

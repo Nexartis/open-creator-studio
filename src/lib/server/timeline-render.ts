@@ -329,7 +329,7 @@ export function buildClipFxChain(
 			);
 		} else if (style === 'hud') {
 			chain.push(
-				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.03)}:fontcolor=#9EC5FF:box=1:boxcolor=black@0.55:boxborderw=10:x=48:y=42`
+				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.038)}:fontcolor=#E0F2FE:box=1:boxcolor=black@0.68:boxborderw=14:x=48:y=44`
 			);
 		} else {
 			chain.push(
@@ -586,12 +586,13 @@ export async function renderProjectTimeline(
 		);
 		const measured = parseLoudnormJson(pass1.stderr);
 
-		// EBU R128 Pass 2: Apply exact linear mastering filter
+		// EBU R128 Pass 2: Apply exact linear mastering filter + transparent -1.5 dBFS pre-AAC brickwall ceiling
+		// so lossy AAC inter-sample peaks never breach -1.0 dBTP Master QC limits.
 		await runFfmpeg([
 			'-i',
 			preMasterWav,
 			'-af',
-			buildTwoPassLoudnormFilter(preset, measured),
+			`${buildTwoPassLoudnormFilter(preset, measured)},alimiter=limit=0.84:level=false:attack=2:release=40`,
 			'-c:a',
 			'pcm_s24le',
 			'-ar',

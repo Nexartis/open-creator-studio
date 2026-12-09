@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Co-Drive Chat & Action Turn endpoint:
-// 1. Routes instant deterministic local commands (<1ms, $0)
-// 2. Supports direct tool execution with approval prompt IDs
-// 3. Falls back to scoped `agy acp` (if requested & consented) or configured BYOK/Ollama backend.
+// Co-Drive Chat & Action Turn endpoint (OAEI 2.0):
+// 1. Supports control actions: `abort_turn`, `clear_history`, `answer_choice`
+// 2. Supports direct tool execution with approval prompt IDs + grounded receipt messages
+// 3. Routes instant deterministic local commands (<1ms, $0)
+// 4. Runs single-flight multi-step native tool-calling loops with cache-prefix-stable prompts,
+//    compacted tool results, normalized chat history, and AbortController cancellation.
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
@@ -12,10 +14,15 @@ import {
 	runScopedAgyAcpTurn
 } from '$lib/server/agent-os/omarchy-bridge';
 import {
-	callConfiguredProvider,
+	runAgenticCoDriveTurn,
 	scrubSecrets,
 	selectScopedToolsForTurn
 } from '$lib/server/agent-os/agent-backend';
+import {
+	buildCoDriveSystemPrompt,
+	collectStudioLiveContext,
+	normalizeChatHistory
+} from '$lib/server/agent-os/context-builder';
 import { executeStudioAction, listAllStudioActions } from '$lib/server/agent-os/studio-actions';
 import { ensurePluginsBootstrapped, listActiveCopilotSkills } from '$lib/server/plugins/manager';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
@@ -35,18 +42,67 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json({ ok: false, error: 'invalid_json_body' }, { status: 400 });
 	}
 
+	// 0. Control actions (abort active turn, clear thread, answer interactive choice card)
+	if (body.action === 'abort_turn') {
+		const res = hub.abortTurn(typeof body.reason === 'string' ? body.reason : 'operator_stop_button');
+		return json({ ok: true, ...res, snapshot: hub.getSnapshot() });
+	}
+
+	if (body.action === 'clear_history') {
+		const snapshot = hub.clearHistory();
+		return json({ ok: true, cleared: true, snapshot });
+	}
+
+	if (body.action === 'answer_choice') {
+		const choiceId = typeof body.choiceId === 'string' ? body.choiceId.trim() : '';
+		const optionId = typeof body.optionId === 'string' ? body.optionId.trim() : '';
+		if (!choiceId || !optionId) {
+			return json({ ok: false, error: 'choice_id_and_option_id_required' }, { status: 400 });
+		}
+		const answered = hub.answerChoice(choiceId, optionId);
+		if (!answered) {
+			return json({ ok: false, error: 'choice_or_option_not_found' }, { status: 404 });
+		}
+		const chosen = answered.options.find((o) => o.id === optionId);
+		if (chosen) {
+			hub.addMessage({
+				role: 'operator',
+				text: `Selected option: ${chosen.label}`
+			});
+		}
+		return json({ ok: true, choice: answered, snapshot: hub.getSnapshot() });
+	}
+
 	// Direct action invocation (e.g., after operator approves a pending prompt card)
 	if (typeof body.actionName === 'string' && body.actionName.trim()) {
+		const actionName = body.actionName.trim();
 		const res = await executeStudioAction(
-			body.actionName.trim(),
+			actionName,
 			(body.args as Record<string, unknown>) ?? {},
 			{
 				hub,
 				consent,
-				approvalPromptId: typeof body.approvalPromptId === 'string' ? body.approvalPromptId : undefined
+				approvalPromptId: typeof body.approvalPromptId === 'string' ? body.approvalPromptId : undefined,
+				approvalSource: 'ui'
 			}
 		);
-		return json({ ...res, snapshot: hub.getSnapshot() }, { status: res.ok ? 200 : 200 });
+		if (res.receipt) {
+			hub.addMessage({
+				role: 'agent',
+				text: res.ok
+					? `Executed \`${actionName}\` cleanly.`
+					: `\`${actionName}\` did not complete: ${res.error ?? res.blockedBy ?? 'failed'}.`,
+				receiptId: res.receipt.id,
+				toolCalls: [
+					{
+						name: actionName,
+						ok: res.ok,
+						summary: res.receipt.summary
+					}
+				]
+			});
+		}
+		return json({ ...res, snapshot: hub.getSnapshot() }, { status: 200 });
 	}
 
 	const message = typeof body.message === 'string' ? body.message.trim() : '';
@@ -55,11 +111,11 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const scrubbedMessage = scrubSecrets(message);
-	hub.addMessage({ role: 'operator', text: scrubbedMessage });
 
-	// 1. Deterministic local router first
+	// 1. Deterministic local router first (instant <1ms, never blocked by turn mutex)
 	const local = routeLocalDeterministicCommand(scrubbedMessage);
 	if (local.matched) {
+		hub.addMessage({ role: 'operator', text: scrubbedMessage });
 		const t0 = performance.now();
 		if (local.intent === 'take_wheel') {
 			hub.takeTheWheel(String(local.args.reason ?? 'operator_command'));
@@ -100,66 +156,198 @@ export const POST: RequestHandler = async ({ request }) => {
 		});
 	}
 
-	// 2. Scoped OS Agent (`agy acp`) if explicitly requested
-	if (body.useOsAcp === true) {
-		hub.updatePresence({ status: 'thinking', message: 'Consulting scoped OS agent (ACP)...' });
-		const acpRes = await runScopedAgyAcpTurn({
-			prompt: scrubbedMessage,
-			consentGranted: consent.isGranted('os_agent_acp')
-		});
-		hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
-		if (!acpRes.ok) {
-			const replyMsg = hub.addMessage({
-				role: 'system',
-				text: `OS ACP bridge unavailable (${acpRes.error}).`
-			});
-			return json({ ok: false, error: acpRes.error, message: replyMsg, snapshot: hub.getSnapshot() });
-		}
-		const replyMsg = hub.addMessage({
-			role: 'agent',
-			text: scrubSecrets(acpRes.reply || 'ACP completed.')
-		});
-		return json({ ok: true, routed: 'os_acp', message: replyMsg, snapshot: hub.getSnapshot() });
+	// Single-flight Co-Drive turn mutex (HTTP 409 if an agent turn is already running)
+	const maxSteps =
+		typeof body.maxToolSteps === 'number' && Number.isFinite(body.maxToolSteps)
+			? Math.max(1, Math.min(10, Math.round(body.maxToolSteps)))
+			: 5;
+	const turnStart = hub.beginTurn({
+		agentId: 'studio-codrive',
+		maxSteps,
+		detail: 'Preparing Co-Drive turn...'
+	});
+	if (!turnStart.ok) {
+		return json(
+			{
+				ok: false,
+				error: 'agent_turn_busy',
+				activeTurn: turnStart.activeTurn,
+				snapshot: hub.getSnapshot()
+			},
+			{ status: 409 }
+		);
 	}
 
-	// 3. Configured BYOK / Ollama / Offline backend with per-turn scoped tools & active add-on skills
-	const station = typeof body.station === 'string' ? body.station : hub.getSnapshot().telemetry.station;
-	const allActions = listAllStudioActions();
-	const scopedTools = selectScopedToolsForTurn(scrubbedMessage, allActions, {
-		mode: hub.getMode(),
-		station
-	});
-	const lowerMsg = scrubbedMessage.toLowerCase();
-	const activeSkills = listActiveCopilotSkills().filter((skill) => {
-		const stationMatch = !skill.stationIds?.length || skill.stationIds.includes(station);
-		const kwMatch = (skill.keywords ?? []).some((kw) => lowerMsg.includes(kw.toLowerCase()));
-		return stationMatch || kwMatch;
-	});
-	const skillInstructions =
-		activeSkills.length > 0
-			? `\nActive add-on skills:\n${activeSkills.map((s) => `[${s.id}] ${s.instructions}`).join('\n')}`
-			: '';
-	const systemPrompt = [
-		'You are Open Creator Studio Co-Drive, a concise MIT open-source media studio assistant.',
-		`Current autonomy mode: ${hub.getMode()}. Active station: ${station}.`,
-		`Scoped available studio tools (${scopedTools.length}): ${scopedTools.map((t) => t.name).join(', ')}.`,
-		'Never claim an edit or render succeeded unless a tool receipt confirms it.'
-	].join(' ') + skillInstructions;
+	const { turn, signal } = turnStart;
+	hub.addMessage({ role: 'operator', text: scrubbedMessage });
 
-	hub.updatePresence({ status: 'thinking', message: 'Thinking...' });
-	const llm = await callConfiguredProvider({ prompt: scrubbedMessage, systemPrompt });
-	hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
+	try {
+		// 2. Scoped OS Agent (`agy acp`) if explicitly requested
+		if (body.useOsAcp === true) {
+			hub.updateTurn(turn.turnId, { phase: 'thinking', detail: 'Consulting scoped OS agent (ACP)...' });
+			hub.updatePresence({ status: 'thinking', message: 'Consulting scoped OS agent (ACP)...' });
+			const acpRes = await runScopedAgyAcpTurn({
+				prompt: scrubbedMessage,
+				consentGranted: consent.isGranted('os_agent_acp')
+			});
+			hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
+			if (!acpRes.ok) {
+				const replyMsg = hub.addMessage({
+					role: 'system',
+					text: `OS ACP bridge unavailable (${acpRes.error}).`
+				});
+				return json({ ok: false, error: acpRes.error, message: replyMsg, snapshot: hub.getSnapshot() });
+			}
+			const replyMsg = hub.addMessage({
+				role: 'agent',
+				text: scrubSecrets(acpRes.reply || 'ACP completed.')
+			});
+			return json({ ok: true, routed: 'os_acp', message: replyMsg, snapshot: hub.getSnapshot() });
+		}
 
-	const replyText = llm.ok
-		? llm.reply
-		: `Provider ${llm.provider} failed (${llm.error ?? 'unknown_error'}). You can still use offline commands like "open timeline" or "skin analog-tape".`;
-	const replyMsg = hub.addMessage({ role: 'agent', text: replyText });
-	return json({
-		ok: llm.ok,
-		routed: llm.provider,
-		scopedTools: scopedTools.map((t) => t.name),
-		message: replyMsg,
-		error: llm.error,
-		snapshot: hub.getSnapshot()
-	});
+		// 3. Configured BYOK / Ollama / Offline / External-MCP backend with native multi-step tool loop
+		const station =
+			typeof body.station === 'string' ? body.station : hub.getSnapshot().telemetry.station;
+		const resolveScoped = () =>
+			selectScopedToolsForTurn(scrubbedMessage, listAllStudioActions(), {
+				mode: hub.getMode(),
+				station: hub.getSnapshot().telemetry.station || station
+			});
+
+		const scopedTools = resolveScoped();
+		const lowerMsg = scrubbedMessage.toLowerCase();
+		const activeSkills = listActiveCopilotSkills().filter((skill) => {
+			const stationMatch = !skill.stationIds?.length || skill.stationIds.includes(station);
+			const kwMatch = (skill.keywords ?? []).some((kw) => lowerMsg.includes(kw.toLowerCase()));
+			return stationMatch || kwMatch;
+		});
+
+		const builtPrompt = buildCoDriveSystemPrompt({
+			mode: hub.getMode(),
+			scopedTools,
+			activeSkills,
+			studioContext: collectStudioLiveContext(hub)
+		});
+
+		const history = normalizeChatHistory(hub.getSnapshot().messages, 14);
+		hub.updatePresence({ status: 'thinking', message: 'Thinking...' });
+
+		const llm = await runAgenticCoDriveTurn({
+			prompt: scrubbedMessage,
+			systemPrompt: builtPrompt,
+			history,
+			tools: scopedTools.map((t) => ({
+				name: t.name,
+				description: t.description,
+				jsonSchema: t.jsonSchema
+			})),
+			refreshTools: () =>
+				resolveScoped().map((t) => ({
+					name: t.name,
+					description: t.description,
+					jsonSchema: t.jsonSchema
+				})),
+			executeTool: async (toolName, toolArgs) => {
+				const step = hub.recordTurnStepStart(turn.turnId, toolName);
+				const t0 = performance.now();
+				const res = await executeStudioAction(toolName, toolArgs, {
+					hub,
+					consent,
+					approvalSource: 'ui',
+					agentId: 'studio-codrive',
+					signal
+				});
+				const dur = performance.now() - t0;
+				if (step) {
+					const status = res.ok
+						? 'ok'
+						: res.blockedBy === 'approval_required'
+							? 'blocked'
+							: 'failed';
+					hub.recordTurnStepEnd(
+						turn.turnId,
+						step.id,
+						status,
+						res.receipt?.summary ?? res.error ?? res.blockedBy,
+						dur
+					);
+				}
+				if (res.blockedBy === 'approval_required') {
+					hub.updateTurn(turn.turnId, {
+						phase: 'awaiting_approval',
+						detail: `Waiting for operator confirmation on ${toolName}`
+					});
+				}
+				return {
+					ok: res.ok,
+					actionName: res.actionName,
+					data: res.data,
+					error: res.error,
+					blockedBy: res.blockedBy,
+					approvalPrompt: res.approvalPrompt,
+					receiptId: res.receipt?.id,
+					summary: res.receipt?.summary
+				};
+			},
+			maxToolSteps: maxSteps,
+			signal,
+			onPhase: (phase, detail) => {
+				hub.updateTurn(turn.turnId, { phase, detail });
+				hub.updatePresence({
+					status: phase === 'calling_tool' ? 'acting' : 'thinking',
+					message: detail
+				});
+			}
+		});
+
+		hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
+
+		if (llm.aborted) {
+			const replyMsg = hub.addMessage({
+				role: 'system',
+				text: 'Co-Drive turn stopped by operator.'
+			});
+			return json({
+				ok: false,
+				aborted: true,
+				routed: llm.provider,
+				message: replyMsg,
+				snapshot: hub.getSnapshot()
+			});
+		}
+
+		const replyText = llm.ok
+			? llm.reply
+			: `Provider ${llm.provider} failed (${llm.error ?? 'unknown_error'}). You can still use offline commands like "open timeline" or "skin analog-tape".`;
+
+		const lastReceiptId = [...llm.toolTraces].reverse().find((t) => t.receiptId)?.receiptId;
+		const replyMsg = hub.addMessage({
+			role: 'agent',
+			text: replyText,
+			...(lastReceiptId ? { receiptId: lastReceiptId } : {}),
+			...(llm.toolTraces.length > 0
+				? {
+						toolCalls: llm.toolTraces.map((t) => ({
+							name: t.name,
+							ok: t.ok,
+							summary: t.summary
+						}))
+					}
+				: {})
+		});
+
+		return json({
+			ok: llm.ok,
+			routed: llm.provider,
+			model: llm.model,
+			scopedTools: scopedTools.map((t) => t.name),
+			toolTraces: llm.toolTraces,
+			...(llm.pendingApproval ? { pendingApproval: llm.pendingApproval } : {}),
+			message: replyMsg,
+			error: llm.error,
+			snapshot: hub.getSnapshot()
+		});
+	} finally {
+		hub.finishTurn(turn.turnId);
+	}
 };

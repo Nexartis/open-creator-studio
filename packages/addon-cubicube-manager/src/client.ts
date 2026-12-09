@@ -183,19 +183,63 @@ async function fetchJsonSafe(
 	}
 }
 
-function buildControlPlaneHeaders(auth: PluginCubiAuthContext): Record<string, string> {
+function buildControlPlaneBearerHeaders(auth: PluginCubiAuthContext): Record<string, string> {
 	const headers: Record<string, string> = {
 		accept: 'application/json'
 	};
 	if (auth.token) {
 		headers.authorization = `Bearer ${auth.token}`;
-		const cookies = [`access_token=${encodeURIComponent(auth.token)}`];
-		if (auth.refreshToken) {
-			cookies.push(`refresh_token=${encodeURIComponent(auth.refreshToken)}`);
-		}
-		headers.cookie = cookies.join('; ');
 	}
 	return headers;
+}
+
+function buildControlPlaneCookieFallbackHeaders(auth: PluginCubiAuthContext): Record<string, string> | null {
+	if (!auth.token) return null;
+	const cookies = [`access_token=${encodeURIComponent(auth.token)}`];
+	if (auth.refreshToken) {
+		cookies.push(`refresh_token=${encodeURIComponent(auth.refreshToken)}`);
+	}
+	return {
+		accept: 'application/json',
+		cookie: cookies.join('; ')
+	};
+}
+
+async function fetchControlPlaneJson(
+	url: string,
+	init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> },
+	auth: PluginCubiAuthContext,
+	fetchImpl: typeof fetch,
+	timeoutMs = 7000
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+	const bearerRes = await fetchJsonSafe(
+		url,
+		{
+			...init,
+			headers: {
+				...buildControlPlaneBearerHeaders(auth),
+				...(init.headers ?? {})
+			}
+		},
+		fetchImpl,
+		timeoutMs
+	);
+	if (bearerRes.status !== 401) return bearerRes;
+	// Fallback for pre-Bearer deployments of cubicube.com
+	const cookieHeaders = buildControlPlaneCookieFallbackHeaders(auth);
+	if (!cookieHeaders) return bearerRes;
+	return fetchJsonSafe(
+		url,
+		{
+			...init,
+			headers: {
+				...cookieHeaders,
+				...(init.headers ?? {})
+			}
+		},
+		fetchImpl,
+		timeoutMs
+	);
 }
 
 function parseReadiness(
@@ -495,11 +539,10 @@ export async function fetchControlPlaneFleet(
 		};
 	}
 
-	const headers = buildControlPlaneHeaders(auth);
 	const [voiceRes, profileRes, activeDepRes] = await Promise.all([
-		fetchJsonSafe(`${origin}/api/voice/cubicubes?limit=100`, { method: 'GET', headers }, fetchImpl),
-		fetchJsonSafe(`${origin}/api/creators/profile`, { method: 'GET', headers }, fetchImpl),
-		fetchJsonSafe(`${origin}/api/domains/active-deployments?phases=true`, { method: 'GET', headers }, fetchImpl)
+		fetchControlPlaneJson(`${origin}/api/voice/cubicubes?limit=100`, { method: 'GET' }, auth, fetchImpl),
+		fetchControlPlaneJson(`${origin}/api/creators/profile`, { method: 'GET' }, auth, fetchImpl),
+		fetchControlPlaneJson(`${origin}/api/domains/active-deployments?phases=true`, { method: 'GET' }, auth, fetchImpl)
 	]);
 
 	const byOrigin = new Map<string, Partial<HydratedCubiCubeRecord> & { origin: string; domainName: string }>();
@@ -666,10 +709,7 @@ export async function deployFullStackCubiCube(
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const headers = {
-		...buildControlPlaneHeaders(auth),
-		'content-type': 'application/json'
-	};
+	const jsonHeaders = { 'content-type': 'application/json' };
 
 	let domainId = payload.domainId?.trim() || undefined;
 	let domainName = payload.domainName?.trim() || undefined;
@@ -683,16 +723,17 @@ export async function deployFullStackCubiCube(
 		if (!cleanSub) {
 			return { ok: false, error: 'invalid_subdomain_name' };
 		}
-		const prepRes = await fetchJsonSafe(
+		const prepRes = await fetchControlPlaneJson(
 			`${origin}/api/subdomains/prepare-platform`,
 			{
 				method: 'POST',
-				headers,
+				headers: jsonHeaders,
 				body: JSON.stringify({
 					subdomainName: cleanSub,
 					platformDomain: payload.platformDomain ?? 'cubicube.com'
 				})
 			},
+			auth,
 			fetchImpl,
 			12_000
 		);
@@ -706,11 +747,11 @@ export async function deployFullStackCubiCube(
 		domainName = typeof prepRes.data.domainName === 'string' ? prepRes.data.domainName : `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
 	}
 
-	const deployRes = await fetchJsonSafe(
+	const deployRes = await fetchControlPlaneJson(
 		`${origin}/api/cubicubes/deploy`,
 		{
 			method: 'POST',
-			headers,
+			headers: jsonHeaders,
 			body: JSON.stringify({
 				client_operation_id: `ocs_deploy_${randomUUID()}`,
 				...(domainId ? { domain_id: domainId } : {}),
@@ -722,6 +763,7 @@ export async function deployFullStackCubiCube(
 				...(payload.addonCubeIds?.length ? { addon_cube_ids: payload.addonCubeIds } : {})
 			})
 		},
+		auth,
 		fetchImpl,
 		15_000
 	);
@@ -755,9 +797,10 @@ export async function pollCubiCubeDeployment(
 	const id = deploymentId.trim();
 	if (!id) return { ok: false, error: 'deployment_id_required' };
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const res = await fetchJsonSafe(
+	const res = await fetchControlPlaneJson(
 		`${origin}/api/deployments/${encodeURIComponent(id)}/status?phases=true&logs=false&artifacts=false`,
-		{ method: 'GET', headers: buildControlPlaneHeaders(auth) },
+		{ method: 'GET' },
+		auth,
 		fetchImpl
 	);
 	if (!res.ok || !res.data) {

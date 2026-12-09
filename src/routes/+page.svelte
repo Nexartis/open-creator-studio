@@ -30,6 +30,7 @@
 		type OperatorTelemetryController
 	} from '@open-creator-studio/agent-os/client-telemetry';
 	import type {
+		ActiveTurnState,
 		AgentOsEvent,
 		AgentOsSnapshot,
 		AgentPresence,
@@ -37,6 +38,7 @@
 		ApprovalPrompt,
 		AutonomyMode,
 		CoDriveMessage,
+		InteractiveChoicePrompt,
 		OaeiReceipt,
 		OperatorTelemetry,
 		ReceiptDepth
@@ -240,8 +242,14 @@
 			showToast('Co-Drive opened Federated OCME Remix Search');
 			return;
 		}
-		if (command === 'studio.transport') {
+		if (command === 'studio.transport' || command === 'studio.player') {
 			const action = String(args.action ?? '');
+			const seekSec =
+				typeof args.seconds === 'number'
+					? args.seconds
+					: typeof args.timeSec === 'number'
+						? args.timeSec
+						: undefined;
 			const media =
 				typeof document !== 'undefined'
 					? (document.querySelector('main video, main audio') as HTMLMediaElement | null)
@@ -257,13 +265,13 @@
 				} else if (action === 'toggle') {
 					if (media.paused) void media.play().catch(() => {});
 					else media.pause();
-				} else if (action === 'seek' && typeof args.seconds === 'number' && Number.isFinite(args.seconds)) {
-					media.currentTime = Math.max(0, args.seconds);
+				} else if (action === 'seek' && typeof seekSec === 'number' && Number.isFinite(seekSec)) {
+					media.currentTime = Math.max(0, seekSec);
 				}
 			}
 			showToast(
-				action === 'seek' && typeof args.seconds === 'number'
-					? `Co-Drive seeked to ${args.seconds.toFixed(1)}s`
+				action === 'seek' && typeof seekSec === 'number'
+					? `Co-Drive seeked to ${seekSec.toFixed(1)}s`
 					: `Co-Drive transport: ${action}`
 			);
 		}
@@ -362,6 +370,30 @@
 			};
 			return;
 		}
+		if (evtType === 'TURN_STATE') {
+			agentSnapshot = {
+				...agentSnapshot,
+				activeTurn: (evt.payload.activeTurn as ActiveTurnState | null) ?? null
+			};
+			return;
+		}
+		if (evtType === 'HISTORY_CLEARED') {
+			agentSnapshot = {
+				...agentSnapshot,
+				messages: []
+			};
+			return;
+		}
+		if ((evtType === 'CHOICE_REQUESTED' || evtType === 'CHOICE_ANSWERED') && evt.payload.choice) {
+			const choice = evt.payload.choice as InteractiveChoicePrompt;
+			const others = (agentSnapshot.pendingChoices ?? []).filter((c) => c.id !== choice.id);
+			const nextChoices = choice.status === 'pending' ? [...others, choice] : others;
+			agentSnapshot = {
+				...agentSnapshot,
+				pendingChoices: nextChoices
+			};
+			return;
+		}
 		if (evtType === 'TEXT_MESSAGE' && evt.payload.message) {
 			const message = evt.payload.message as CoDriveMessage;
 			const nextMessages = [
@@ -407,6 +439,10 @@
 			'TELEMETRY_UPDATE',
 			'APPROVAL_REQUESTED',
 			'APPROVAL_DECIDED',
+			'CHOICE_REQUESTED',
+			'CHOICE_ANSWERED',
+			'TURN_STATE',
+			'HISTORY_CLEARED',
 			'RECEIPT',
 			'TEXT_MESSAGE',
 			'UI_COMMAND'
@@ -1779,6 +1815,7 @@
 					bind:dock={coDriveDock}
 					bind:snapshot={agentSnapshot}
 					connected={agentStreamConnected}
+					{activeStation}
 					{selfDevBranch}
 					{selfDevVerified}
 					isDrawer={coDriveDock === 'side' && isCompactViewport}

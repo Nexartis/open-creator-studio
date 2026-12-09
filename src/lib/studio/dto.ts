@@ -16,7 +16,13 @@ export type AgentProviderId =
 	| 'openrouter'
 	| 'anthropic'
 	| 'openai'
-	| 'gemini';
+	| 'gemini'
+	| 'fireworks'
+	| 'xai'
+	| 'groq'
+	| 'mistral'
+	| 'deepseek'
+	| 'external-mcp';
 
 export interface AgentBackendPublicStatus {
 	provider: AgentProviderId;
@@ -29,6 +35,7 @@ export interface AgentBackendPublicStatus {
 		configured: boolean;
 		store: KeyringStoreKind;
 		defaultModel: string;
+		presets: string[];
 	}>;
 	updatedAt: string;
 }
@@ -52,6 +59,7 @@ export interface ExternalConnectorStatus {
 	detected: boolean;
 	installed: boolean;
 	endpointUrl: string;
+	deepLinkUrl?: string;
 }
 
 export type OcmeRemixRevShareMode =

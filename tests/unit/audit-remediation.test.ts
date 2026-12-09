@@ -50,7 +50,7 @@ import {
 	assertSafeMediaPath,
 	buildLibplaceboShaderFilter
 } from '../../src/lib/server/timeline-render';
-import { createIsolatedStudioStore } from '../../src/lib/server/studio-store';
+import { createIsolatedStudioStore, resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
 
 const tempDirs: string[] = [];
 const savedEnv: Record<string, string | undefined> = {};
@@ -69,6 +69,7 @@ function makeTempDir(prefix: string): string {
 
 afterEach(() => {
 	clearLastVerificationReceiptForTest();
+	resetStudioStoreSingleton();
 	for (const [k, v] of Object.entries(savedEnv)) {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;

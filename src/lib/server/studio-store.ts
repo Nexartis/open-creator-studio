@@ -1430,6 +1430,7 @@ export type StudioStore = OpenCreatorStore;
 
 let singleton: OpenCreatorStore | null = null;
 let shutdownHookRegistered = false;
+const trackedIsolatedStores = new Set<OpenCreatorStore>();
 
 export function getStudioStore(): OpenCreatorStore {
 	if (!singleton) {
@@ -1454,10 +1455,25 @@ export function resetStudioStoreSingleton(): void {
 		singleton.close();
 		singleton = null;
 	}
+	for (const st of trackedIsolatedStores) {
+		try {
+			st.close();
+		} catch {
+			// ignore double-close
+		}
+	}
+	trackedIsolatedStores.clear();
 }
 
 export function createIsolatedStudioStore(dbPath: string): OpenCreatorStore {
-	return new OpenCreatorStore(dbPath);
+	const store = new OpenCreatorStore(dbPath);
+	trackedIsolatedStores.add(store);
+	const origClose = store.close.bind(store);
+	store.close = () => {
+		trackedIsolatedStores.delete(store);
+		origClose();
+	};
+	return store;
 }
 
 export function checkMediaRootStatus(): { path: string; exists: boolean } {

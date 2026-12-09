@@ -20,8 +20,9 @@ describe('PR 3: Local folder asset scanner & expanded MCP tool registry', () => 
 		const dir = mkdtempSync(join(tmpdir(), 'ocs-pr3-scan-'));
 		const prevRoot = process.env.OPEN_CREATOR_MEDIA_ROOT;
 		process.env.OPEN_CREATOR_MEDIA_ROOT = dir;
+		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
 		try {
-			const store = createIsolatedStudioStore(join(dir, 'scan.db'));
+			store = createIsolatedStudioStore(join(dir, 'scan.db'));
 			const project = store.createProject({ title: 'Scan Test', category: 'short-film' });
 			const imgDir = join(dir, 'projects', project.slug, 'assets', 'image');
 			const voiceDir = join(dir, 'projects', project.slug, 'assets', 'voice');
@@ -40,6 +41,7 @@ describe('PR 3: Local folder asset scanner & expanded MCP tool registry', () => 
 			expect(second.scanned).toBe(2);
 			expect(second.registered).toBe(0);
 		} finally {
+			store?.close();
 			if (prevRoot === undefined) delete process.env.OPEN_CREATOR_MEDIA_ROOT;
 			else process.env.OPEN_CREATOR_MEDIA_ROOT = prevRoot;
 			rmSync(dir, { recursive: true, force: true });

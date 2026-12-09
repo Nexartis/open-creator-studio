@@ -142,7 +142,9 @@ describe('@open-creator-studio/agent-os core', () => {
 
 			store.setConsent('safe_local_writes', true, 'test-operator');
 			expect(store.isGranted('safe_local_writes')).toBe(true);
-			expect(statSync(filePath).mode & 0o777).toBe(0o600);
+			if (process.platform !== 'win32') {
+				expect(statSync(filePath).mode & 0o777).toBe(0o600);
+			}
 
 			const reloaded = new AgentOsConsentStore(filePath);
 			expect(reloaded.isGranted('safe_local_writes')).toBe(true);
@@ -187,7 +189,9 @@ describe('Co-Drive Server Plane (Keyring, ACP Guard, BYOK, Connectors, Actions, 
 				disableOsKeyring: true
 			});
 			expect(saved).toEqual({ ok: true, store: 'local-file-0600' });
-			expect(statSync(fallbackPath).mode & 0o777).toBe(0o600);
+			if (process.platform !== 'win32') {
+				expect(statSync(fallbackPath).mode & 0o777).toBe(0o600);
+			}
 
 			const loaded = getKeyringSecret('ocs-test', 'openai', { fallbackPath, disableOsKeyring: true });
 			expect(loaded.secret).toBe('sk-test-secret-123456');

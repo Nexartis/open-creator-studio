@@ -274,6 +274,7 @@ export interface TimelineAudioClip {
 export interface StudioTimeline {
 	id: string;
 	projectId: string;
+	revision?: number;
 	bpm: number;
 	fps: number;
 	width: number;

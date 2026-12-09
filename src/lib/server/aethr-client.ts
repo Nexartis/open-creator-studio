@@ -5,9 +5,10 @@
 
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { assertSafePathSegment } from '@open-creator-studio/desktop-shell';
+import { writeFileAtomic } from './db/atomic-fs';
 import { assertSafeOutboundUrl } from './net-guard';
 import { getStudioStore, resolveMediaRoot } from './studio-store';
 import { streamSha256File } from './process-guard';
@@ -330,7 +331,7 @@ export async function checkAndIngestAethrJob(options: {
 	const outDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'aethr');
 	mkdirSync(outDir, { recursive: true });
 	const outPath = join(outDir, `aethr-${safeJobId.slice(0, 12)}-${randomUUID().slice(0, 8)}${ext}`);
-	writeFileSync(outPath, bytes);
+	writeFileAtomic(outPath, bytes);
 
 	let durationSeconds = 0;
 	if (kind === 'audio' || kind === 'video') {

@@ -2434,11 +2434,10 @@ function resolveProjectAttributionLineage(
 	projectId: string,
 	store: StudioStore
 ): { derivations: OcmeDerivationInput[]; attributionSegments: OcmeAttributionSegmentInput[] } {
-	const grants = store.listAttributionGrants(projectId);
-	if (grants.length === 0) return { derivations: [], attributionSegments: [] };
+	const joined = store.listProjectAttributionWithAssets(projectId);
+	if (joined.length === 0) return { derivations: [], attributionSegments: [] };
 
-	const assets = store.listLocalAssets(projectId);
-	const assetById = new Map(assets.map((a) => [a.id, a]));
+	const grants = joined.map((j) => j.grant);
 	const timeline = store.getTimeline(projectId);
 
 	const derivationsByDid = new Map<string, OcmeDerivationInput>();
@@ -2463,10 +2462,9 @@ function resolveProjectAttributionLineage(
 	};
 
 	const grantsByPath = new Map<string, (typeof grants)[number]>();
-	for (const g of grants) {
-		const asset = assetById.get(g.assetId);
-		if (asset?.outputPath) {
-			grantsByPath.set(asset.outputPath, g);
+	for (const { grant, assetOutputPath } of joined) {
+		if (assetOutputPath) {
+			grantsByPath.set(assetOutputPath, grant);
 		}
 	}
 

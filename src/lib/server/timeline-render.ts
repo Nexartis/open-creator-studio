@@ -13,7 +13,10 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
+import { writeFileAtomic } from '$lib/server/db/atomic-fs';
+import { resolveShaderPresetPath } from '$lib/server/shaders';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
+import { extractAudioWaveformPeaks } from '$lib/server/visual-engines';
 import {
 	appendBoundedTail,
 	buildMemoryCappedSpawn,
@@ -151,12 +154,18 @@ export function discoverCustomShaders(mediaRoot = resolveMediaRoot()): CustomSha
 }
 
 export function buildLibplaceboShaderFilter(
-	shaderPath: string,
+	shaderPathOrPresetId: string,
 	mediaRoot = resolveMediaRoot()
 ): string | null {
-	if (!shaderPath?.trim()) return null;
+	if (!shaderPathOrPresetId?.trim()) return null;
+	// 1. Built-in shader preset ID (e.g. 'lunar-v5')
+	const builtInPath = resolveShaderPresetPath(shaderPathOrPresetId.trim());
+	if (builtInPath && existsSync(builtInPath)) {
+		return `libplacebo=custom_shader_path=${escapeFfmpegFilterValue(realpathSync(builtInPath))}`;
+	}
+	// 2. User-droppable <mediaRoot>/shaders/*.glsl
 	const shadersRoot = resolve(join(mediaRoot, 'shaders'));
-	const candidate = resolve(shaderPath);
+	const candidate = resolve(shaderPathOrPresetId);
 	if (!existsSync(shadersRoot) || !existsSync(candidate)) {
 		return null;
 	}
@@ -620,9 +629,10 @@ export async function renderProjectTimeline(
 		// =========================================================================
 		// STAGE 4: Optional OOM-safe `showfreqs=rate=${fps}` overlay & `libplacebo` shader pass
 		// =========================================================================
+		const requestedShader = options?.customShaderPath?.trim() || timeline.shaderPreset?.trim() || '';
 		const shaderFilter =
-			options?.customShaderPath && probeLibplaceboFilter()
-				? buildLibplaceboShaderFilter(options.customShaderPath)
+			requestedShader && requestedShader !== 'none' && probeLibplaceboFilter()
+				? buildLibplaceboShaderFilter(requestedShader)
 				: null;
 
 		if (options?.visualizerOverlay || shaderFilter) {
@@ -697,12 +707,13 @@ export async function renderProjectTimeline(
 
 		await runFfmpeg(['-i', masterWav, '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', outM4a]);
 
-		const peaks = buildWaveformPeaks({
+		const peaks = extractAudioWaveformPeaks({
+			audioPath: masterWav,
 			bpm,
 			durationSeconds: totalDuration,
 			bins: 160
 		});
-		writeFileSync(outPeaks, JSON.stringify(peaks), 'utf8');
+		writeFileAtomic(outPeaks, JSON.stringify(peaks), { encoding: 'utf8' });
 
 		let qc: MasterQcReport | undefined;
 		if (options?.runMasterQc) {
@@ -757,10 +768,9 @@ export async function renderProjectTimeline(
 			elapsedSeconds,
 			createdAt: new Date().toISOString()
 		};
-		store.saveRenderReceipt(receipt);
-		const savedTimeline = store.saveTimeline({
-			...timeline,
-			lastMasterPath: outMp4
+		const savedTimeline = store.runTransaction(() => {
+			store.saveRenderReceipt(receipt);
+			return store.patchTimelineLastMasterPath(project.id, outMp4);
 		});
 		return { receipt, timeline: savedTimeline, qc };
 	} finally {

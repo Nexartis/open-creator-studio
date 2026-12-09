@@ -1111,7 +1111,7 @@ export async function scanProjectMediaAssets(options: {
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
-	const existing = new Set(store.listLocalAssets(project.id).map((a) => a.outputPath));
+	const existing = store.listAllProjectAssetPaths(project.id);
 	const baseDir = join(resolveMediaRoot(), 'projects', project.slug);
 	if (!existsSync(baseDir)) {
 		return { scanned: 0, registered: 0, assets: [] };

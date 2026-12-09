@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveStudioDataDir } from '$lib/server/studio-store';
 
 export type KeyringStoreKind =
@@ -41,16 +42,10 @@ function readFallbackMap(filePath = fallbackSecretsPath()): Record<string, strin
 }
 
 function writeFallbackMap(data: Record<string, string>, filePath = fallbackSecretsPath()): void {
-	mkdirSync(dirname(filePath), { recursive: true });
-	writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', {
+	writeFileAtomic(filePath, JSON.stringify(data, null, 2) + '\n', {
 		encoding: 'utf8',
 		mode: 0o600
 	});
-	try {
-		chmodSync(filePath, 0o600);
-	} catch {
-		// ignore if filesystem does not support POSIX chmod
-	}
 }
 
 function compositeKey(service: string, account: string): string {

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MIT
-import Database from 'better-sqlite3';
-import { existsSync, mkdirSync } from 'node:fs';
+// Drizzle ORM + better-sqlite3 repository facade for Open Creator Studio.
+// Provides WAL durability, versioned Drizzle migrations, transactional SQL CAS,
+// normalized relational sync (scenes & project_splits), pagination, and zero-LIMIT lineage joins.
+
+import type Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { DEFAULT_CUBI_SITE_URL, resolveDefaultCubiSiteUrl } from '$lib/studio/config';
+import { join, resolve } from 'node:path';
+import { and, asc, desc, eq, isNull, or } from 'drizzle-orm';
+import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 import type {
 	CreatorProject,
 	LocalAssetRecord,
@@ -14,6 +20,9 @@ import type {
 	StudioTimeline,
 	UsbExportPlanRecord
 } from '$lib/studio/types';
+import { openStudioDatabase, type StudioDrizzleDb } from './db/connection';
+import * as schema from './db/schema';
+import { buildStarterProject } from './db/seed';
 
 export interface AttributionGrantRecord {
 	id: string;
@@ -68,11 +77,34 @@ export interface OcmeCatalogSiteRecord {
 	createdAt: string;
 }
 
+export interface ProjectEventRecord {
+	id: number;
+	projectId: string;
+	entityKind: string;
+	action: string;
+	revision: number;
+	payload: unknown;
+	inverse: unknown;
+	createdAt: string;
+}
+
+export interface ListPaginationOptions {
+	limit?: number;
+	offset?: number;
+}
+
 export function resolveStudioDataDir(): string {
 	const explicit = process.env.OPEN_CREATOR_DATA_DIR?.trim();
 	if (explicit) return resolve(explicit);
 	if (process.platform === 'darwin') {
 		return join(homedir(), 'Library', 'Application Support', 'Open Creator Studio');
+	}
+	if (process.platform === 'win32') {
+		const appData =
+			process.env.LOCALAPPDATA?.trim() ||
+			process.env.APPDATA?.trim() ||
+			join(homedir(), 'AppData', 'Local');
+		return join(appData, 'Open Creator Studio', 'data');
 	}
 	const xdg = process.env.XDG_DATA_HOME?.trim();
 	const base = xdg && xdg.length > 0 ? xdg : join(homedir(), '.local', 'share');
@@ -85,261 +117,181 @@ export function resolveMediaRoot(): string {
 	return join(homedir(), 'Media', 'open-creator-studio');
 }
 
-const DEFAULT_STARTER_PROJECT: CreatorProject = {
-	id: 'proj-creator-launch',
-	slug: 'creator-v2-launch-session',
-	title: 'Creator v2 Launch Session',
-	subtitle:
-		'Cross-platform starter session for AI music videos, action sports highlights, lossless audio releases, and live channel promos',
-	revision: 1,
-	bpmRange: '118 → 128 BPM',
-	targetLufs: -14,
-	cubiSiteUrl: DEFAULT_CUBI_SITE_URL,
-	splits: [
-		{ id: 'creator-lead', label: 'Lead Creator', role: 'Producer / Visual Director', weight: 70 },
-		{ id: 'audio-collab', label: 'Featured Vocalist / Sound', role: 'Audio & Mix', weight: 30 }
-	],
-	updatedAt: '2026-12-07T04:00:00.000Z',
-	scenes: [
-		{
-			id: 'sc-01-music-video',
-			index: 0,
-			title: 'AI Music Video Opener',
-			category: 'music-video',
-			genre: 'Organic Electronic',
-			bpm: 118,
-			musicalKey: 'Dm',
-			durationSeconds: 180,
-			paletteId: 'obsidian-gold',
-			paletteAnchors: ['#09090B', '#1C1917', '#C9973B', '#F59E0B'],
-			captionCue: 'Own your catalog. Broadcast everywhere.',
-			productionNotes:
-				'Warm analog sub pulse, generous negative space, crisp 4/4 kick locked to frame cuts.',
-			audioPrompt:
-				'Minimalist organic house opener, 118 BPM, D minor. Warm analog bassline, tactile percussion, atmospheric pads, wide stereo mastering clarity.',
-			audioPath: null,
-			audioProxyPath: null,
-			peaksPath: null,
-			renderedVisualPath: null
-		},
-		{
-			id: 'sc-02-action-sports',
-			index: 1,
-			title: 'Action Sports Reel',
-			category: 'action-sports',
-			genre: 'Breakbeat / Kinetic',
-			bpm: 128,
-			musicalKey: 'Em',
-			durationSeconds: 150,
-			paletteId: 'action-cobalt',
-			paletteAnchors: ['#071324', '#102A43', '#38BDF8', '#0EA5E9'],
-			captionCue: 'Live motion. Zero middlemen.',
-			productionNotes: 'High-contrast cobalt motion graphics synchronized to punchy 128 BPM transients.',
-			audioPrompt:
-				'Energetic kinetic electronic breakbeat, 128 BPM, E minor. Crisp snare pocket, driving bass synth, bright coastal pads for action sports edit.',
-			audioPath: null,
-			audioProxyPath: null,
-			peaksPath: null,
-			renderedVisualPath: null
-		},
-		{
-			id: 'sc-03-audio-release',
-			index: 2,
-			title: 'Lossless Audio Single',
-			category: 'audio-release',
-			genre: 'Deep House',
-			bpm: 122,
-			musicalKey: 'Am',
-			durationSeconds: 210,
-			paletteId: 'emerald-signal',
-			paletteAnchors: ['#061A17', '#0F2E28', '#10B981', '#34D399'],
-			captionCue: 'Mastered at -14 LUFS web & -23 LUFS broadcast.',
-			productionNotes:
-				'Generates stream.m4a proxy + normalized peaks.json waveform ready for Creator Cubi v2 audio player.',
-			audioPrompt:
-				'Spacious deep house single, 122 BPM, A minor. Rolling sub bass, warm electric piano chords, subtle dub delay texture.',
-			audioPath: null,
-			audioProxyPath: null,
-			peaksPath: null,
-			renderedVisualPath: null
-		},
-		{
-			id: 'sc-04-channel-promo',
-			index: 3,
-			title: 'Channel Two Live Promo',
-			category: 'channel-promo',
-			genre: 'Melodic Techno',
-			bpm: 124,
-			musicalKey: 'Cm',
-			durationSeconds: 90,
-			paletteId: 'ember-pulse',
-			paletteAnchors: ['#12090B', '#2A1215', '#FB7185', '#F97316'],
-			captionCue: 'Creator + Showrunner + Broadcaster v2.',
-			productionNotes:
-				'30-to-90s channel bumper with exact 10,000-bps split attribution and Stripe commerce link.',
-			audioPrompt:
-				'Driving melodic techno bumper, 124 BPM, C minor. Clean sub punch, uplifting harmonic swell, crisp broadcast outro tail.',
-			audioPath: null,
-			audioProxyPath: null,
-			peaksPath: null,
-			renderedVisualPath: null
-		}
-	]
-};
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+	if (!raw) return fallback;
+	try {
+		return JSON.parse(raw) as T;
+	} catch {
+		return fallback;
+	}
+}
 
 class OpenCreatorStore {
-	private db: Database.Database;
+	readonly sqlite: Database.Database;
+	readonly drizzleDb: StudioDrizzleDb;
 	readonly dbPath: string;
+	private readonly closeHandle: () => void;
 
 	constructor(dbPath?: string) {
-		this.dbPath = dbPath ?? join(resolveStudioDataDir(), 'open-creator-studio.db');
-		mkdirSync(dirname(this.dbPath), { recursive: true });
-		this.db = new Database(this.dbPath);
-		this.db.pragma('journal_mode = WAL');
-		this.migrate();
-		this.seedStarterProject();
+		const targetPath = dbPath ?? join(resolveStudioDataDir(), 'open-creator-studio.db');
+		const handle = openStudioDatabase(targetPath);
+		this.sqlite = handle.sqlite;
+		this.drizzleDb = handle.db;
+		this.dbPath = handle.dbPath;
+		this.closeHandle = handle.close;
+		this.seedStarterProjectOnce();
 	}
 
-	private migrate() {
-		this.db.exec(`
-			CREATE TABLE IF NOT EXISTS projects (
-				id TEXT PRIMARY KEY,
-				slug TEXT UNIQUE NOT NULL,
-				revision INTEGER NOT NULL DEFAULT 1,
-				payload_json TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			CREATE TABLE IF NOT EXISTS render_receipts (
-				id TEXT PRIMARY KEY,
-				project_id TEXT NOT NULL,
-				scene_id TEXT,
-				kind TEXT NOT NULL,
-				status TEXT NOT NULL,
-				output_path TEXT NOT NULL,
-				audio_proxy_path TEXT,
-				peaks_path TEXT,
-				sha256 TEXT NOT NULL,
-				duration_seconds REAL NOT NULL,
-				encoder TEXT NOT NULL,
-				color_meta TEXT NOT NULL,
-				elapsed_seconds REAL NOT NULL,
-				created_at TEXT NOT NULL
-			);
-			CREATE TABLE IF NOT EXISTS local_assets (
-				id TEXT PRIMARY KEY,
-				project_id TEXT NOT NULL,
-				scene_id TEXT,
-				engine TEXT NOT NULL,
-				kind TEXT NOT NULL,
-				prompt TEXT NOT NULL,
-				output_path TEXT NOT NULL,
-				sha256 TEXT NOT NULL,
-				duration_seconds REAL NOT NULL DEFAULT 0,
-				elapsed_seconds REAL NOT NULL DEFAULT 0,
-				hearted INTEGER NOT NULL DEFAULT 0,
-				meta_json TEXT NOT NULL DEFAULT '{}',
-				created_at TEXT NOT NULL
-			);
-			CREATE TABLE IF NOT EXISTS timelines (
-				project_id TEXT PRIMARY KEY,
-				payload_json TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			CREATE TABLE IF NOT EXISTS attribution_grants (
-				id TEXT PRIMARY KEY,
-				project_id TEXT NOT NULL,
-				asset_id TEXT UNIQUE NOT NULL,
-				content_did TEXT NOT NULL,
-				source_site_origin TEXT NOT NULL,
-				source_site_title TEXT,
-				creator_name TEXT NOT NULL,
-				creator_email TEXT NOT NULL,
-				creator_did TEXT,
-				license_rule_id TEXT NOT NULL,
-				policy_version TEXT NOT NULL,
-				consent_receipt_sha256 TEXT NOT NULL,
-				rev_share_mode TEXT NOT NULL,
-				min_audio_pool_bps INTEGER NOT NULL DEFAULT 0,
-				min_visual_pool_bps INTEGER NOT NULL DEFAULT 0,
-				allow_dj_set_derivative INTEGER NOT NULL DEFAULT 0,
-				allow_music_video_sync INTEGER NOT NULL DEFAULT 0,
-				allow_ocme_broadcast INTEGER NOT NULL DEFAULT 0,
-				allow_ai_training INTEGER NOT NULL DEFAULT 0,
-				attribution_text TEXT,
-				upstream_splits_json TEXT NOT NULL DEFAULT '[]',
-				imported_sha256 TEXT NOT NULL,
-				created_at TEXT NOT NULL
-			);
-			CREATE INDEX IF NOT EXISTS idx_attribution_grants_project
-				ON attribution_grants (project_id, created_at DESC);
-			CREATE TABLE IF NOT EXISTS published_releases (
-				id TEXT PRIMARY KEY,
-				project_id TEXT NOT NULL,
-				render_receipt_id TEXT,
-				content_did TEXT NOT NULL,
-				split_sheet_did TEXT,
-				cubi_site_url TEXT NOT NULL,
-				collection_slug TEXT,
-				title TEXT NOT NULL,
-				media_type TEXT NOT NULL,
-				remix_enabled INTEGER NOT NULL DEFAULT 0,
-				published_showrunner_sites_json TEXT NOT NULL DEFAULT '[]',
-				provenance_manifest_sha256 TEXT,
-				created_at TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			CREATE INDEX IF NOT EXISTS idx_published_releases_project
-				ON published_releases (project_id, updated_at DESC);
-			CREATE INDEX IF NOT EXISTS idx_published_releases_content_did
-				ON published_releases (content_did);
-			CREATE TABLE IF NOT EXISTS ocme_catalog_sites (
-				id TEXT PRIMARY KEY,
-				origin TEXT UNIQUE NOT NULL,
-				label TEXT NOT NULL,
-				enabled INTEGER NOT NULL DEFAULT 1,
-				last_probed_at TEXT,
-				last_item_count INTEGER NOT NULL DEFAULT 0,
-				created_at TEXT NOT NULL
-			);
-			CREATE TABLE IF NOT EXISTS usb_export_plans (
-				id TEXT PRIMARY KEY,
-				project_id TEXT NOT NULL,
-				status TEXT NOT NULL,
-				payload_json TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			CREATE INDEX IF NOT EXISTS idx_usb_export_plans_project
-				ON usb_export_plans (project_id, updated_at DESC);
-		`);
+	close(): void {
+		this.closeHandle();
 	}
 
-	private seedStarterProject() {
-		const row = this.db.prepare('SELECT id FROM projects WHERE id = ?').get(DEFAULT_STARTER_PROJECT.id);
-		if (!row) {
-			this.db
-				.prepare('INSERT INTO projects (id, slug, revision, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)')
-				.run(
-					DEFAULT_STARTER_PROJECT.id,
-					DEFAULT_STARTER_PROJECT.slug,
-					DEFAULT_STARTER_PROJECT.revision,
-					JSON.stringify(DEFAULT_STARTER_PROJECT),
-					DEFAULT_STARTER_PROJECT.updatedAt
-				);
+	runTransaction<T>(fn: () => T): T {
+		const tx = this.sqlite.transaction(fn);
+		return tx.immediate();
+	}
+
+	private syncProjectRelations(project: CreatorProject): void {
+		this.drizzleDb.delete(schema.scenes).where(eq(schema.scenes.projectId, project.id)).run();
+		for (let i = 0; i < project.scenes.length; i++) {
+			const sc = project.scenes[i];
+			this.drizzleDb
+				.insert(schema.scenes)
+				.values({
+					id: sc.id,
+					projectId: project.id,
+					sortOrder: sc.index ?? i,
+					title: sc.title,
+					category: sc.category,
+					genre: sc.genre,
+					bpm: Math.round(sc.bpm || 120),
+					musicalKey: sc.musicalKey || 'Am',
+					paletteId: sc.paletteId || 'obsidian-gold',
+					captionCue: sc.captionCue || '',
+					renderedVisualPath: sc.renderedVisualPath ?? null,
+					audioProxyPath: sc.audioProxyPath ?? null,
+					peaksPath: sc.peaksPath ?? null,
+					updatedAt: project.updatedAt
+				})
+				.run();
+		}
+
+		this.drizzleDb
+			.delete(schema.projectSplits)
+			.where(eq(schema.projectSplits.projectId, project.id))
+			.run();
+		for (let i = 0; i < project.splits.length; i++) {
+			const sp = project.splits[i];
+			this.drizzleDb
+				.insert(schema.projectSplits)
+				.values({
+					id: `${project.id}:${sp.id}`,
+					projectId: project.id,
+					sortOrder: i,
+					label: sp.label,
+					email: sp.email ?? null,
+					did: sp.did ?? null,
+					role: sp.role,
+					ocmeRole: sp.ocmeRole ?? null,
+					weight: Math.round(sp.weight || 0),
+					inviteStatus: sp.registered ? 'registered' : sp.email ? 'invite_pending' : null
+				})
+				.run();
 		}
 	}
 
-	listProjects(): CreatorProject[] {
-		const rows = this.db
-			.prepare('SELECT payload_json FROM projects ORDER BY updated_at DESC')
-			.all() as Array<{ payload_json: string }>;
-		return rows.map((r) => JSON.parse(r.payload_json) as CreatorProject);
+	private seedStarterProjectOnce(): void {
+		const seeded = this.drizzleDb
+			.select()
+			.from(schema.studioMeta)
+			.where(eq(schema.studioMeta.key, 'starter_seeded_v1'))
+			.get();
+		if (seeded) return;
+
+		this.runTransaction(() => {
+			const again = this.drizzleDb
+				.select()
+				.from(schema.studioMeta)
+				.where(eq(schema.studioMeta.key, 'starter_seeded_v1'))
+				.get();
+			if (again) return;
+
+			const starter = buildStarterProject();
+			const existing = this.drizzleDb
+				.select({ id: schema.projects.id })
+				.from(schema.projects)
+				.where(eq(schema.projects.id, starter.id))
+				.get();
+
+			if (!existing) {
+				this.drizzleDb
+					.insert(schema.projects)
+					.values({
+						id: starter.id,
+						slug: starter.slug,
+						revision: starter.revision,
+						payloadJson: JSON.stringify(starter),
+						updatedAt: starter.updatedAt
+					})
+					.run();
+				this.syncProjectRelations(starter);
+			}
+			this.drizzleDb
+				.insert(schema.studioMeta)
+				.values({
+					key: 'starter_seeded_v1',
+					value: '1',
+					updatedAt: new Date().toISOString()
+				})
+				.onConflictDoNothing()
+				.run();
+		});
+	}
+
+	listProjects(options?: ListPaginationOptions): CreatorProject[] {
+		const limit = Math.max(1, Math.min(500, options?.limit ?? 200));
+		const offset = Math.max(0, options?.offset ?? 0);
+		const rows = this.drizzleDb
+			.select({ payloadJson: schema.projects.payloadJson })
+			.from(schema.projects)
+			.where(isNull(schema.projects.deletedAt))
+			.orderBy(desc(schema.projects.updatedAt))
+			.limit(limit)
+			.offset(offset)
+			.all();
+		return rows.map((r) => JSON.parse(r.payloadJson) as CreatorProject);
+	}
+
+	getLatestProjectCubiUrl(): string {
+		const row = this.drizzleDb
+			.select({ payloadJson: schema.projects.payloadJson })
+			.from(schema.projects)
+			.where(isNull(schema.projects.deletedAt))
+			.orderBy(desc(schema.projects.updatedAt))
+			.limit(1)
+			.get();
+		if (!row) return resolveDefaultCubiSiteUrl();
+		const parsed = safeJsonParse<Partial<CreatorProject>>(row.payloadJson, {});
+		return parsed.cubiSiteUrl?.trim() || resolveDefaultCubiSiteUrl();
 	}
 
 	getProject(id: string): CreatorProject | null {
-		const row = this.db.prepare('SELECT payload_json FROM projects WHERE id = ?').get(id) as
-			| { payload_json: string }
-			| undefined;
-		return row ? (JSON.parse(row.payload_json) as CreatorProject) : null;
+		const row = this.drizzleDb
+			.select({ payloadJson: schema.projects.payloadJson })
+			.from(schema.projects)
+			.where(and(eq(schema.projects.id, id), isNull(schema.projects.deletedAt)))
+			.get();
+		return row ? (JSON.parse(row.payloadJson) as CreatorProject) : null;
+	}
+
+	deleteProject(id: string): boolean {
+		const now = new Date().toISOString();
+		const res = this.drizzleDb
+			.update(schema.projects)
+			.set({ deletedAt: now, updatedAt: now })
+			.where(and(eq(schema.projects.id, id), isNull(schema.projects.deletedAt)))
+			.run();
+		return res.changes > 0;
 	}
 
 	createProject(input: {
@@ -350,7 +302,10 @@ class OpenCreatorStore {
 		cubiSiteUrl?: string;
 	}): CreatorProject {
 		const title = input.title.trim().slice(0, 120) || 'Untitled Creator Project';
-		const bpm = Math.max(60, Math.min(200, Math.round(input.bpm ?? (input.category === 'dj-set' ? 126 : 120))));
+		const bpm = Math.max(
+			60,
+			Math.min(200, Math.round(input.bpm ?? (input.category === 'dj-set' ? 126 : 120)))
+		);
 		const category: ProjectCategory = input.category ?? 'music-video';
 		const genre =
 			input.genre?.trim() ||
@@ -359,12 +314,13 @@ class OpenCreatorStore {
 				: category === 'short-film'
 					? 'Cinematic Score'
 					: 'Electronic');
-		const slugBase = title
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, '-')
-			.replace(/^-+|-+$/g, '')
-			.slice(0, 40) || 'project';
-		const suffix = Date.now().toString(36).slice(-5);
+		const slugBase =
+			title
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, '-')
+				.replace(/^-+|-+$/g, '')
+				.slice(0, 40) || 'project';
+		const suffix = randomUUID().replace(/-/g, '').slice(0, 8);
 		const id = `proj-${slugBase}-${suffix}`;
 		const slug = `${slugBase}-${suffix}`;
 		const now = new Date().toISOString();
@@ -378,8 +334,7 @@ class OpenCreatorStore {
 						? { id: 'emerald-signal', anchors: ['#061A17', '#0F2E28', '#10B981', '#34D399'] }
 						: { id: 'obsidian-gold', anchors: ['#09090B', '#1C1917', '#C9973B', '#F59E0B'] };
 
-		const defaultLufs =
-			category === 'dj-set' ? -9 : category === 'action-sports' ? -12 : -14;
+		const defaultLufs = category === 'dj-set' ? -9 : category === 'action-sports' ? -12 : -14;
 
 		const project: CreatorProject = {
 			id,
@@ -390,7 +345,15 @@ class OpenCreatorStore {
 			bpmRange: `${bpm} BPM`,
 			targetLufs: defaultLufs,
 			cubiSiteUrl: input.cubiSiteUrl?.trim() || resolveDefaultCubiSiteUrl(),
-			splits: [{ id: 'creator-lead', label: 'Lead Creator', role: 'Primary Creator', ocmeRole: 'primary', weight: 100 }],
+			splits: [
+				{
+					id: 'creator-lead',
+					label: 'Lead Creator',
+					role: 'Primary Creator',
+					ocmeRole: 'primary',
+					weight: 100
+				}
+			],
 			updatedAt: now,
 			scenes: [
 				{
@@ -434,9 +397,19 @@ class OpenCreatorStore {
 			]
 		};
 
-		this.db
-			.prepare('INSERT INTO projects (id, slug, revision, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)')
-			.run(project.id, project.slug, project.revision, JSON.stringify(project), project.updatedAt);
+		this.runTransaction(() => {
+			this.drizzleDb
+				.insert(schema.projects)
+				.values({
+					id: project.id,
+					slug: project.slug,
+					revision: project.revision,
+					payloadJson: JSON.stringify(project),
+					updatedAt: project.updatedAt
+				})
+				.run();
+			this.syncProjectRelations(project);
+		});
 		return project;
 	}
 
@@ -448,35 +421,59 @@ class OpenCreatorStore {
 	):
 		| { ok: true; project: CreatorProject }
 		| { ok: false; status: number; error: string; currentRevision?: number } {
-		const current = this.getProject(projectId);
-		if (!current) return { ok: false, status: 404, error: 'project_not_found' };
-		if (current.revision !== expectedRevision) {
-			return {
-				ok: false,
-				status: 409,
-				error: 'revision_conflict',
-				currentRevision: current.revision
-			};
-		}
-		const idx = current.scenes.findIndex((s) => s.id === sceneId);
-		if (idx < 0) return { ok: false, status: 404, error: 'scene_not_found' };
+		return this.runTransaction(() => {
+			const current = this.getProject(projectId);
+			if (!current) return { ok: false, status: 404, error: 'project_not_found' };
+			if (current.revision !== expectedRevision) {
+				return {
+					ok: false,
+					status: 409,
+					error: 'revision_conflict',
+					currentRevision: current.revision
+				};
+			}
+			const idx = current.scenes.findIndex((s) => s.id === sceneId);
+			if (idx < 0) return { ok: false, status: 404, error: 'scene_not_found' };
 
-		const nextScene: StudioScene = {
-			...current.scenes[idx],
-			...patch,
-			id: current.scenes[idx].id,
-			index: current.scenes[idx].index
-		};
-		const nextProject: CreatorProject = {
-			...current,
-			revision: current.revision + 1,
-			updatedAt: new Date().toISOString(),
-			scenes: current.scenes.map((s, i) => (i === idx ? nextScene : s))
-		};
-		this.db
-			.prepare('UPDATE projects SET revision = ?, payload_json = ?, updated_at = ? WHERE id = ?')
-			.run(nextProject.revision, JSON.stringify(nextProject), nextProject.updatedAt, nextProject.id);
-		return { ok: true, project: nextProject };
+			const nextScene: StudioScene = {
+				...current.scenes[idx],
+				...patch,
+				id: current.scenes[idx].id,
+				index: current.scenes[idx].index
+			};
+			const nextProject: CreatorProject = {
+				...current,
+				revision: current.revision + 1,
+				updatedAt: new Date().toISOString(),
+				scenes: current.scenes.map((s, i) => (i === idx ? nextScene : s))
+			};
+			const res = this.drizzleDb
+				.update(schema.projects)
+				.set({
+					revision: nextProject.revision,
+					payloadJson: JSON.stringify(nextProject),
+					updatedAt: nextProject.updatedAt
+				})
+				.where(
+					and(
+						eq(schema.projects.id, nextProject.id),
+						eq(schema.projects.revision, expectedRevision),
+						isNull(schema.projects.deletedAt)
+					)
+				)
+				.run();
+			if (res.changes !== 1) {
+				const latest = this.getProject(projectId);
+				return {
+					ok: false,
+					status: 409,
+					error: 'revision_conflict',
+					currentRevision: latest?.revision
+				};
+			}
+			this.syncProjectRelations(nextProject);
+			return { ok: true, project: nextProject };
+		});
 	}
 
 	updateProjectMeta(
@@ -492,112 +489,216 @@ class OpenCreatorStore {
 	):
 		| { ok: true; project: CreatorProject }
 		| { ok: false; status: number; error: string; currentRevision?: number } {
-		const current = this.getProject(projectId);
-		if (!current) return { ok: false, status: 404, error: 'project_not_found' };
-		if (current.revision !== expectedRevision) {
-			return {
-				ok: false,
-				status: 409,
-				error: 'revision_conflict',
-				currentRevision: current.revision
+		return this.runTransaction(() => {
+			const current = this.getProject(projectId);
+			if (!current) return { ok: false, status: 404, error: 'project_not_found' };
+			if (current.revision !== expectedRevision) {
+				return {
+					ok: false,
+					status: 409,
+					error: 'revision_conflict',
+					currentRevision: current.revision
+				};
+			}
+			const nextProject: CreatorProject = {
+				...current,
+				...(patch.title !== undefined ? { title: patch.title } : {}),
+				...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}),
+				...(patch.targetLufs !== undefined ? { targetLufs: patch.targetLufs } : {}),
+				...(patch.cubiSiteUrl !== undefined ? { cubiSiteUrl: patch.cubiSiteUrl } : {}),
+				...(patch.splits !== undefined ? { splits: patch.splits } : {}),
+				revision: current.revision + 1,
+				updatedAt: new Date().toISOString()
 			};
-		}
-		const nextProject: CreatorProject = {
-			...current,
-			...(patch.title !== undefined ? { title: patch.title } : {}),
-			...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}),
-			...(patch.targetLufs !== undefined ? { targetLufs: patch.targetLufs } : {}),
-			...(patch.cubiSiteUrl !== undefined ? { cubiSiteUrl: patch.cubiSiteUrl } : {}),
-			...(patch.splits !== undefined ? { splits: patch.splits } : {}),
-			revision: current.revision + 1,
-			updatedAt: new Date().toISOString()
-		};
-		this.db
-			.prepare('UPDATE projects SET revision = ?, payload_json = ?, updated_at = ? WHERE id = ?')
-			.run(nextProject.revision, JSON.stringify(nextProject), nextProject.updatedAt, nextProject.id);
-		return { ok: true, project: nextProject };
+			const res = this.drizzleDb
+				.update(schema.projects)
+				.set({
+					revision: nextProject.revision,
+					payloadJson: JSON.stringify(nextProject),
+					updatedAt: nextProject.updatedAt
+				})
+				.where(
+					and(
+						eq(schema.projects.id, nextProject.id),
+						eq(schema.projects.revision, expectedRevision),
+						isNull(schema.projects.deletedAt)
+					)
+				)
+				.run();
+			if (res.changes !== 1) {
+				const latest = this.getProject(projectId);
+				return {
+					ok: false,
+					status: 409,
+					error: 'revision_conflict',
+					currentRevision: latest?.revision
+				};
+			}
+			this.syncProjectRelations(nextProject);
+			return { ok: true, project: nextProject };
+		});
 	}
 
 	saveLocalAsset(asset: LocalAssetRecord): void {
-		this.db
-			.prepare(
-				`INSERT OR REPLACE INTO local_assets
-				 (id, project_id, scene_id, engine, kind, prompt, output_path, sha256, duration_seconds, elapsed_seconds, hearted, meta_json, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-			)
-			.run(
-				asset.id,
-				asset.projectId,
-				asset.sceneId,
-				asset.engine,
-				asset.kind,
-				asset.prompt,
-				asset.outputPath,
-				asset.sha256,
-				asset.durationSeconds,
-				asset.elapsedSeconds,
-				asset.hearted ? 1 : 0,
-				JSON.stringify(asset.meta ?? {}),
-				asset.createdAt
-			);
+		this.drizzleDb
+			.insert(schema.localAssets)
+			.values({
+				id: asset.id,
+				projectId: asset.projectId,
+				sceneId: asset.sceneId,
+				engine: asset.engine,
+				kind: asset.kind,
+				prompt: asset.prompt,
+				outputPath: asset.outputPath,
+				sha256: asset.sha256,
+				durationSeconds: asset.durationSeconds,
+				elapsedSeconds: asset.elapsedSeconds,
+				hearted: asset.hearted ? 1 : 0,
+				metaJson: JSON.stringify(asset.meta ?? {}),
+				createdAt: asset.createdAt
+			})
+			.onConflictDoUpdate({
+				target: schema.localAssets.id,
+				set: {
+					projectId: asset.projectId,
+					sceneId: asset.sceneId,
+					engine: asset.engine,
+					kind: asset.kind,
+					prompt: asset.prompt,
+					outputPath: asset.outputPath,
+					sha256: asset.sha256,
+					durationSeconds: asset.durationSeconds,
+					elapsedSeconds: asset.elapsedSeconds,
+					hearted: asset.hearted ? 1 : 0,
+					metaJson: JSON.stringify(asset.meta ?? {}),
+					createdAt: asset.createdAt
+				}
+			})
+			.run();
 	}
 
-	listLocalAssets(projectId?: string, sceneId?: string): LocalAssetRecord[] {
-		let rows: Array<Record<string, unknown>>;
-		if (projectId && sceneId) {
-			rows = this.db
-				.prepare(
-					'SELECT * FROM local_assets WHERE project_id = ? AND scene_id = ? ORDER BY created_at DESC LIMIT 100'
-				)
-				.all(projectId, sceneId) as Array<Record<string, unknown>>;
-		} else if (projectId) {
-			rows = this.db
-				.prepare('SELECT * FROM local_assets WHERE project_id = ? ORDER BY created_at DESC LIMIT 100')
-				.all(projectId) as Array<Record<string, unknown>>;
-		} else {
-			rows = this.db
-				.prepare('SELECT * FROM local_assets ORDER BY created_at DESC LIMIT 100')
-				.all() as Array<Record<string, unknown>>;
-		}
-		return rows.map((r) => ({
-			id: String(r.id),
-			projectId: String(r.project_id),
-			sceneId: r.scene_id ? String(r.scene_id) : null,
-			engine: String(r.engine),
+	private mapAssetRow(r: typeof schema.localAssets.$inferSelect): LocalAssetRecord {
+		return {
+			id: r.id,
+			projectId: r.projectId,
+			sceneId: r.sceneId ?? null,
+			engine: r.engine,
 			kind: r.kind as LocalAssetRecord['kind'],
-			prompt: String(r.prompt),
-			outputPath: String(r.output_path),
-			sha256: String(r.sha256),
-			durationSeconds: Number(r.duration_seconds),
-			elapsedSeconds: Number(r.elapsed_seconds),
+			prompt: r.prompt,
+			outputPath: r.outputPath,
+			sha256: r.sha256,
+			durationSeconds: Number(r.durationSeconds),
+			elapsedSeconds: Number(r.elapsedSeconds),
 			hearted: Boolean(r.hearted),
-			meta: (() => {
-				try {
-					return JSON.parse(String(r.meta_json || '{}')) as Record<string, unknown>;
-				} catch {
-					return {};
-				}
-			})(),
-			createdAt: String(r.created_at)
+			meta: safeJsonParse<Record<string, unknown>>(r.metaJson, {}),
+			createdAt: r.createdAt
+		};
+	}
+
+	listLocalAssets(
+		projectId?: string,
+		sceneId?: string,
+		options?: ListPaginationOptions
+	): LocalAssetRecord[] {
+		const limit = Math.max(1, Math.min(2000, options?.limit ?? 100));
+		const offset = Math.max(0, options?.offset ?? 0);
+		const rows =
+			projectId && sceneId
+				? this.drizzleDb
+						.select()
+						.from(schema.localAssets)
+						.where(and(eq(schema.localAssets.projectId, projectId), eq(schema.localAssets.sceneId, sceneId)))
+						.orderBy(desc(schema.localAssets.createdAt))
+						.limit(limit)
+						.offset(offset)
+						.all()
+				: projectId
+					? this.drizzleDb
+							.select()
+							.from(schema.localAssets)
+							.where(eq(schema.localAssets.projectId, projectId))
+							.orderBy(desc(schema.localAssets.createdAt))
+							.limit(limit)
+							.offset(offset)
+							.all()
+					: this.drizzleDb
+							.select()
+							.from(schema.localAssets)
+							.orderBy(desc(schema.localAssets.createdAt))
+							.limit(limit)
+							.offset(offset)
+							.all();
+		return rows.map((r) => this.mapAssetRow(r));
+	}
+
+	/**
+	 * Returns EVERY registered asset path for a project without LIMIT truncation
+	 * (used by folder scanners so deduplication never re-ingests past 100 files).
+	 */
+	listAllProjectAssetPaths(projectId: string): Set<string> {
+		const rows = this.drizzleDb
+			.select({ outputPath: schema.localAssets.outputPath })
+			.from(schema.localAssets)
+			.where(eq(schema.localAssets.projectId, projectId))
+			.all();
+		return new Set(rows.map((r) => r.outputPath));
+	}
+
+	/**
+	 * Direct indexed SQL JOIN of attribution_grants -> local_assets with zero LIMIT truncation,
+	 * guaranteeing OCME upstream attribution lineage is never dropped past 100 takes.
+	 */
+	listProjectAttributionWithAssets(
+		projectId: string
+	): Array<{ grant: AttributionGrantRecord; assetOutputPath: string | null }> {
+		const rows = this.drizzleDb
+			.select({
+				grant: schema.attributionGrants,
+				assetOutputPath: schema.localAssets.outputPath
+			})
+			.from(schema.attributionGrants)
+			.leftJoin(schema.localAssets, eq(schema.attributionGrants.assetId, schema.localAssets.id))
+			.where(eq(schema.attributionGrants.projectId, projectId))
+			.orderBy(desc(schema.attributionGrants.createdAt))
+			.all();
+		return rows.map((row) => ({
+			grant: this.mapAttributionGrantRow(row.grant),
+			assetOutputPath: row.assetOutputPath ?? null
 		}));
 	}
 
+	deleteLocalAsset(assetId: string): boolean {
+		const res = this.drizzleDb
+			.delete(schema.localAssets)
+			.where(eq(schema.localAssets.id, assetId))
+			.run();
+		return res.changes > 0;
+	}
+
 	setAssetHearted(assetId: string, hearted: boolean): boolean {
-		const res = this.db
-			.prepare('UPDATE local_assets SET hearted = ? WHERE id = ?')
-			.run(hearted ? 1 : 0, assetId);
+		const res = this.drizzleDb
+			.update(schema.localAssets)
+			.set({ hearted: hearted ? 1 : 0 })
+			.where(eq(schema.localAssets.id, assetId))
+			.run();
 		return res.changes > 0;
 	}
 
 	getTimeline(projectId: string): StudioTimeline {
-		const row = this.db
-			.prepare('SELECT payload_json FROM timelines WHERE project_id = ?')
-			.get(projectId) as { payload_json: string } | undefined;
-		if (row) return JSON.parse(row.payload_json) as StudioTimeline;
+		const row = this.drizzleDb
+			.select()
+			.from(schema.timelines)
+			.where(eq(schema.timelines.projectId, projectId))
+			.get();
+		if (row) {
+			const parsed = JSON.parse(row.payloadJson) as StudioTimeline;
+			return { ...parsed, revision: row.revision };
+		}
 		const project = this.getProject(projectId);
 		const fresh: StudioTimeline = {
 			id: `tl-${projectId}`,
 			projectId,
+			revision: 1,
 			bpm: project?.scenes[0]?.bpm ?? 120,
 			fps: 30,
 			width: 1280,
@@ -608,238 +709,350 @@ class OpenCreatorStore {
 			lastMasterPath: null,
 			updatedAt: new Date().toISOString()
 		};
-		this.saveTimeline(fresh);
+		// Never create orphan timeline rows for nonexistent projects on GET.
+		if (project) {
+			this.saveTimeline(fresh);
+		}
 		return fresh;
 	}
 
-	saveTimeline(timeline: StudioTimeline): StudioTimeline {
-		const next: StudioTimeline = {
-			...timeline,
-			updatedAt: new Date().toISOString()
-		};
-		this.db
-			.prepare('INSERT OR REPLACE INTO timelines (project_id, payload_json, updated_at) VALUES (?, ?, ?)')
-			.run(next.projectId, JSON.stringify(next), next.updatedAt);
-		return next;
+	saveTimeline(
+		timeline: StudioTimeline,
+		options?: { expectedRevision?: number }
+	): StudioTimeline {
+		return this.runTransaction(() => {
+			const existing = this.drizzleDb
+				.select({ revision: schema.timelines.revision })
+				.from(schema.timelines)
+				.where(eq(schema.timelines.projectId, timeline.projectId))
+				.get();
+
+			if (
+				existing &&
+				options?.expectedRevision !== undefined &&
+				existing.revision !== options.expectedRevision
+			) {
+				throw new Error(
+					`timeline_revision_conflict:expected=${options.expectedRevision}:actual=${existing.revision}`
+				);
+			}
+
+			const nextRevision = existing ? existing.revision + 1 : 1;
+			const now = new Date().toISOString();
+			const next: StudioTimeline = {
+				...timeline,
+				revision: nextRevision,
+				updatedAt: now
+			};
+
+			if (existing) {
+				const res = this.drizzleDb
+					.update(schema.timelines)
+					.set({
+						revision: nextRevision,
+						payloadJson: JSON.stringify(next),
+						updatedAt: now
+					})
+					.where(
+						and(
+							eq(schema.timelines.projectId, next.projectId),
+							eq(schema.timelines.revision, existing.revision)
+						)
+					)
+					.run();
+				if (res.changes !== 1) {
+					throw new Error('timeline_revision_conflict');
+				}
+			} else {
+				this.drizzleDb
+					.insert(schema.timelines)
+					.values({
+						projectId: next.projectId,
+						revision: nextRevision,
+						payloadJson: JSON.stringify(next),
+						updatedAt: now
+					})
+					.run();
+			}
+			return next;
+		});
+	}
+
+	/**
+	 * Safely patches ONLY `lastMasterPath` onto the latest persisted timeline revision so
+	 * multi-minute FFmpeg renders never overwrite concurrent user edits.
+	 */
+	patchTimelineLastMasterPath(projectId: string, lastMasterPath: string | null): StudioTimeline {
+		return this.runTransaction(() => {
+			const latest = this.getTimeline(projectId);
+			return this.saveTimeline(
+				{ ...latest, lastMasterPath },
+				{ expectedRevision: latest.revision }
+			);
+		});
 	}
 
 	saveRenderReceipt(receipt: RenderReceipt): void {
-		this.db
-			.prepare(
-				`INSERT OR REPLACE INTO render_receipts
-				 (id, project_id, scene_id, kind, status, output_path, audio_proxy_path, peaks_path, sha256, duration_seconds, encoder, color_meta, elapsed_seconds, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-			)
-			.run(
-				receipt.id,
-				receipt.projectId,
-				receipt.sceneId,
-				receipt.kind,
-				receipt.status,
-				receipt.outputPath,
-				receipt.audioProxyPath,
-				receipt.peaksPath,
-				receipt.sha256,
-				receipt.durationSeconds,
-				receipt.encoder,
-				receipt.colorMeta,
-				receipt.elapsedSeconds,
-				receipt.createdAt
-			);
+		this.drizzleDb
+			.insert(schema.renderReceipts)
+			.values({
+				id: receipt.id,
+				projectId: receipt.projectId,
+				sceneId: receipt.sceneId,
+				kind: receipt.kind,
+				status: receipt.status,
+				outputPath: receipt.outputPath,
+				audioProxyPath: receipt.audioProxyPath,
+				peaksPath: receipt.peaksPath,
+				sha256: receipt.sha256,
+				durationSeconds: receipt.durationSeconds,
+				encoder: receipt.encoder,
+				colorMeta: receipt.colorMeta,
+				elapsedSeconds: receipt.elapsedSeconds,
+				createdAt: receipt.createdAt
+			})
+			.onConflictDoUpdate({
+				target: schema.renderReceipts.id,
+				set: {
+					status: receipt.status,
+					outputPath: receipt.outputPath,
+					audioProxyPath: receipt.audioProxyPath,
+					peaksPath: receipt.peaksPath,
+					sha256: receipt.sha256,
+					durationSeconds: receipt.durationSeconds,
+					encoder: receipt.encoder,
+					colorMeta: receipt.colorMeta,
+					elapsedSeconds: receipt.elapsedSeconds
+				}
+			})
+			.run();
 	}
 
-	listRenderReceipts(projectId?: string): RenderReceipt[] {
+	listRenderReceipts(projectId?: string, options?: ListPaginationOptions): RenderReceipt[] {
+		const limit = Math.max(1, Math.min(500, options?.limit ?? 30));
+		const offset = Math.max(0, options?.offset ?? 0);
 		const rows = projectId
-			? (this.db
-					.prepare('SELECT * FROM render_receipts WHERE project_id = ? ORDER BY created_at DESC LIMIT 30')
-					.all(projectId) as Array<Record<string, unknown>>)
-			: (this.db
-					.prepare('SELECT * FROM render_receipts ORDER BY created_at DESC LIMIT 30')
-					.all() as Array<Record<string, unknown>>);
+			? this.drizzleDb
+					.select()
+					.from(schema.renderReceipts)
+					.where(eq(schema.renderReceipts.projectId, projectId))
+					.orderBy(desc(schema.renderReceipts.createdAt))
+					.limit(limit)
+					.offset(offset)
+					.all()
+			: this.drizzleDb
+					.select()
+					.from(schema.renderReceipts)
+					.orderBy(desc(schema.renderReceipts.createdAt))
+					.limit(limit)
+					.offset(offset)
+					.all();
 		return rows.map((r) => ({
-			id: String(r.id),
-			projectId: String(r.project_id),
-			sceneId: r.scene_id ? String(r.scene_id) : null,
+			id: r.id,
+			projectId: r.projectId,
+			sceneId: r.sceneId ?? null,
 			kind: r.kind as RenderReceipt['kind'],
 			status: r.status as RenderReceipt['status'],
-			outputPath: String(r.output_path),
-			audioProxyPath: r.audio_proxy_path ? String(r.audio_proxy_path) : null,
-			peaksPath: r.peaks_path ? String(r.peaks_path) : null,
-			sha256: String(r.sha256),
-			durationSeconds: Number(r.duration_seconds),
-			encoder: String(r.encoder),
-			colorMeta: String(r.color_meta),
-			elapsedSeconds: Number(r.elapsed_seconds),
-			createdAt: String(r.created_at)
+			outputPath: r.outputPath,
+			audioProxyPath: r.audioProxyPath ?? null,
+			peaksPath: r.peaksPath ?? null,
+			sha256: r.sha256,
+			durationSeconds: Number(r.durationSeconds),
+			encoder: r.encoder,
+			colorMeta: r.colorMeta,
+			elapsedSeconds: Number(r.elapsedSeconds),
+			createdAt: r.createdAt
 		}));
 	}
 
-	private mapAttributionGrantRow(r: Record<string, unknown>): AttributionGrantRecord {
+	private mapAttributionGrantRow(
+		r: typeof schema.attributionGrants.$inferSelect
+	): AttributionGrantRecord {
+		const parsed = safeJsonParse<unknown>(r.upstreamSplitsJson, []);
 		return {
-			id: String(r.id),
-			projectId: String(r.project_id),
-			assetId: String(r.asset_id),
-			contentDid: String(r.content_did),
-			sourceSiteOrigin: String(r.source_site_origin),
-			sourceSiteTitle: r.source_site_title ? String(r.source_site_title) : null,
-			creatorName: String(r.creator_name),
-			creatorEmail: String(r.creator_email),
-			creatorDid: r.creator_did ? String(r.creator_did) : null,
-			licenseRuleId: String(r.license_rule_id),
-			policyVersion: String(r.policy_version),
-			consentReceiptSha256: String(r.consent_receipt_sha256),
-			revShareMode: String(r.rev_share_mode),
-			minAudioPoolBps: Number(r.min_audio_pool_bps ?? 0),
-			minVisualPoolBps: Number(r.min_visual_pool_bps ?? 0),
-			allowDjSetDerivative: Boolean(r.allow_dj_set_derivative),
-			allowMusicVideoSync: Boolean(r.allow_music_video_sync),
-			allowOcmeBroadcast: Boolean(r.allow_ocme_broadcast),
-			allowAiTraining: Boolean(r.allow_ai_training),
-			attributionText: r.attribution_text ? String(r.attribution_text) : null,
-			upstreamSplits: (() => {
-				try {
-					const parsed = JSON.parse(String(r.upstream_splits_json || '[]'));
-					return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
-				} catch {
-					return [];
-				}
-			})(),
-			importedSha256: String(r.imported_sha256),
-			createdAt: String(r.created_at)
+			id: r.id,
+			projectId: r.projectId,
+			assetId: r.assetId,
+			contentDid: r.contentDid,
+			sourceSiteOrigin: r.sourceSiteOrigin,
+			sourceSiteTitle: r.sourceSiteTitle ?? null,
+			creatorName: r.creatorName,
+			creatorEmail: r.creatorEmail,
+			creatorDid: r.creatorDid ?? null,
+			licenseRuleId: r.licenseRuleId,
+			policyVersion: r.policyVersion,
+			consentReceiptSha256: r.consentReceiptSha256,
+			revShareMode: r.revShareMode,
+			minAudioPoolBps: Number(r.minAudioPoolBps ?? 0),
+			minVisualPoolBps: Number(r.minVisualPoolBps ?? 0),
+			allowDjSetDerivative: Boolean(r.allowDjSetDerivative),
+			allowMusicVideoSync: Boolean(r.allowMusicVideoSync),
+			allowOcmeBroadcast: Boolean(r.allowOcmeBroadcast),
+			allowAiTraining: Boolean(r.allowAiTraining),
+			attributionText: r.attributionText ?? null,
+			upstreamSplits: Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [],
+			importedSha256: r.importedSha256,
+			createdAt: r.createdAt
 		};
 	}
 
 	saveAttributionGrant(grant: AttributionGrantRecord): AttributionGrantRecord {
 		const createdAt = grant.createdAt || new Date().toISOString();
-		this.db
-			.prepare(
-				`INSERT INTO attribution_grants (
-					id, project_id, asset_id, content_did, source_site_origin, source_site_title,
-					creator_name, creator_email, creator_did, license_rule_id, policy_version,
-					consent_receipt_sha256, rev_share_mode, min_audio_pool_bps, min_visual_pool_bps,
-					allow_dj_set_derivative, allow_music_video_sync, allow_ocme_broadcast,
-					allow_ai_training, attribution_text, upstream_splits_json, imported_sha256, created_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(asset_id) DO UPDATE SET
-					project_id = excluded.project_id,
-					content_did = excluded.content_did,
-					source_site_origin = excluded.source_site_origin,
-					source_site_title = excluded.source_site_title,
-					creator_name = excluded.creator_name,
-					creator_email = excluded.creator_email,
-					creator_did = excluded.creator_did,
-					license_rule_id = excluded.license_rule_id,
-					policy_version = excluded.policy_version,
-					consent_receipt_sha256 = excluded.consent_receipt_sha256,
-					rev_share_mode = excluded.rev_share_mode,
-					min_audio_pool_bps = excluded.min_audio_pool_bps,
-					min_visual_pool_bps = excluded.min_visual_pool_bps,
-					allow_dj_set_derivative = excluded.allow_dj_set_derivative,
-					allow_music_video_sync = excluded.allow_music_video_sync,
-					allow_ocme_broadcast = excluded.allow_ocme_broadcast,
-					allow_ai_training = excluded.allow_ai_training,
-					attribution_text = excluded.attribution_text,
-					upstream_splits_json = excluded.upstream_splits_json,
-					imported_sha256 = excluded.imported_sha256`
-			)
-			.run(
-				grant.id,
-				grant.projectId,
-				grant.assetId,
-				grant.contentDid,
-				grant.sourceSiteOrigin,
-				grant.sourceSiteTitle,
-				grant.creatorName,
-				grant.creatorEmail,
-				grant.creatorDid,
-				grant.licenseRuleId,
-				grant.policyVersion,
-				grant.consentReceiptSha256,
-				grant.revShareMode,
-				Math.max(0, Math.min(10_000, Math.round(grant.minAudioPoolBps || 0))),
-				Math.max(0, Math.min(10_000, Math.round(grant.minVisualPoolBps || 0))),
-				grant.allowDjSetDerivative ? 1 : 0,
-				grant.allowMusicVideoSync ? 1 : 0,
-				grant.allowOcmeBroadcast ? 1 : 0,
-				grant.allowAiTraining ? 1 : 0,
-				grant.attributionText,
-				JSON.stringify(grant.upstreamSplits ?? []),
-				grant.importedSha256,
-				createdAt
-			);
-		return { ...grant, createdAt };
+		const values = {
+			id: grant.id,
+			projectId: grant.projectId,
+			assetId: grant.assetId,
+			contentDid: grant.contentDid,
+			sourceSiteOrigin: grant.sourceSiteOrigin,
+			sourceSiteTitle: grant.sourceSiteTitle,
+			creatorName: grant.creatorName,
+			creatorEmail: grant.creatorEmail,
+			creatorDid: grant.creatorDid,
+			licenseRuleId: grant.licenseRuleId,
+			policyVersion: grant.policyVersion,
+			consentReceiptSha256: grant.consentReceiptSha256,
+			revShareMode: grant.revShareMode,
+			minAudioPoolBps: Math.max(0, Math.min(10_000, Math.round(grant.minAudioPoolBps || 0))),
+			minVisualPoolBps: Math.max(0, Math.min(10_000, Math.round(grant.minVisualPoolBps || 0))),
+			allowDjSetDerivative: grant.allowDjSetDerivative ? 1 : 0,
+			allowMusicVideoSync: grant.allowMusicVideoSync ? 1 : 0,
+			allowOcmeBroadcast: grant.allowOcmeBroadcast ? 1 : 0,
+			allowAiTraining: grant.allowAiTraining ? 1 : 0,
+			attributionText: grant.attributionText,
+			upstreamSplitsJson: JSON.stringify(grant.upstreamSplits ?? []),
+			importedSha256: grant.importedSha256,
+			createdAt
+		};
+		this.drizzleDb
+			.insert(schema.attributionGrants)
+			.values(values)
+			.onConflictDoUpdate({
+				target: schema.attributionGrants.assetId,
+				set: {
+					projectId: values.projectId,
+					contentDid: values.contentDid,
+					sourceSiteOrigin: values.sourceSiteOrigin,
+					sourceSiteTitle: values.sourceSiteTitle,
+					creatorName: values.creatorName,
+					creatorEmail: values.creatorEmail,
+					creatorDid: values.creatorDid,
+					licenseRuleId: values.licenseRuleId,
+					policyVersion: values.policyVersion,
+					consentReceiptSha256: values.consentReceiptSha256,
+					revShareMode: values.revShareMode,
+					minAudioPoolBps: values.minAudioPoolBps,
+					minVisualPoolBps: values.minVisualPoolBps,
+					allowDjSetDerivative: values.allowDjSetDerivative,
+					allowMusicVideoSync: values.allowMusicVideoSync,
+					allowOcmeBroadcast: values.allowOcmeBroadcast,
+					allowAiTraining: values.allowAiTraining,
+					attributionText: values.attributionText,
+					upstreamSplitsJson: values.upstreamSplitsJson,
+					importedSha256: values.importedSha256
+				}
+			})
+			.run();
+		const saved = this.drizzleDb
+			.select()
+			.from(schema.attributionGrants)
+			.where(eq(schema.attributionGrants.assetId, grant.assetId))
+			.get();
+		return saved ? this.mapAttributionGrantRow(saved) : { ...grant, createdAt };
 	}
 
-	listAttributionGrants(projectId?: string): AttributionGrantRecord[] {
+	listAttributionGrants(
+		projectId?: string,
+		options?: ListPaginationOptions
+	): AttributionGrantRecord[] {
+		const limit = Math.max(1, Math.min(2000, options?.limit ?? 200));
+		const offset = Math.max(0, options?.offset ?? 0);
 		const rows = projectId
-			? (this.db
-					.prepare('SELECT * FROM attribution_grants WHERE project_id = ? ORDER BY created_at DESC LIMIT 200')
-					.all(projectId) as Array<Record<string, unknown>>)
-			: (this.db
-					.prepare('SELECT * FROM attribution_grants ORDER BY created_at DESC LIMIT 200')
-					.all() as Array<Record<string, unknown>>);
+			? this.drizzleDb
+					.select()
+					.from(schema.attributionGrants)
+					.where(eq(schema.attributionGrants.projectId, projectId))
+					.orderBy(desc(schema.attributionGrants.createdAt))
+					.limit(limit)
+					.offset(offset)
+					.all()
+			: this.drizzleDb
+					.select()
+					.from(schema.attributionGrants)
+					.orderBy(desc(schema.attributionGrants.createdAt))
+					.limit(limit)
+					.offset(offset)
+					.all();
 		return rows.map((r) => this.mapAttributionGrantRow(r));
 	}
 
-	private mapPublishedReleaseRow(r: Record<string, unknown>): PublishedReleaseRecord {
+	private mapPublishedReleaseRow(
+		r: typeof schema.publishedReleases.$inferSelect
+	): PublishedReleaseRecord {
+		const parsed = safeJsonParse<unknown>(r.publishedShowrunnerSitesJson, []);
 		return {
-			id: String(r.id),
-			projectId: String(r.project_id),
-			renderReceiptId: r.render_receipt_id ? String(r.render_receipt_id) : null,
-			contentDid: String(r.content_did),
-			splitSheetDid: r.split_sheet_did ? String(r.split_sheet_did) : null,
-			cubiSiteUrl: String(r.cubi_site_url),
-			collectionSlug: r.collection_slug ? String(r.collection_slug) : null,
-			title: String(r.title),
-			mediaType: String(r.media_type),
-			remixEnabled: Boolean(r.remix_enabled),
-			publishedShowrunnerSites: (() => {
-				try {
-					const parsed = JSON.parse(String(r.published_showrunner_sites_json || '[]'));
-					return Array.isArray(parsed)
-						? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-						: [];
-				} catch {
-					return [];
-				}
-			})(),
-			provenanceManifestSha256: r.provenance_manifest_sha256 ? String(r.provenance_manifest_sha256) : null,
-			createdAt: String(r.created_at),
-			updatedAt: String(r.updated_at)
+			id: r.id,
+			projectId: r.projectId,
+			renderReceiptId: r.renderReceiptId ?? null,
+			contentDid: r.contentDid,
+			splitSheetDid: r.splitSheetDid ?? null,
+			cubiSiteUrl: r.cubiSiteUrl,
+			collectionSlug: r.collectionSlug ?? null,
+			title: r.title,
+			mediaType: r.mediaType,
+			remixEnabled: Boolean(r.remixEnabled),
+			publishedShowrunnerSites: Array.isArray(parsed)
+				? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+				: [],
+			provenanceManifestSha256: r.provenanceManifestSha256 ?? null,
+			createdAt: r.createdAt,
+			updatedAt: r.updatedAt
 		};
 	}
 
-	savePublishedRelease(release: Omit<PublishedReleaseRecord, 'createdAt' | 'updatedAt'> & {
-		createdAt?: string;
-		updatedAt?: string;
-	}): PublishedReleaseRecord {
+	savePublishedRelease(
+		release: Omit<PublishedReleaseRecord, 'createdAt' | 'updatedAt'> & {
+			createdAt?: string;
+			updatedAt?: string;
+		}
+	): PublishedReleaseRecord {
 		const now = new Date().toISOString();
 		const createdAt = release.createdAt || now;
 		const updatedAt = release.updatedAt || now;
-		this.db
-			.prepare(
-				`INSERT OR REPLACE INTO published_releases (
-					id, project_id, render_receipt_id, content_did, split_sheet_did,
-					cubi_site_url, collection_slug, title, media_type, remix_enabled,
-					published_showrunner_sites_json, provenance_manifest_sha256, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-			)
-			.run(
-				release.id,
-				release.projectId,
-				release.renderReceiptId,
-				release.contentDid,
-				release.splitSheetDid,
-				release.cubiSiteUrl,
-				release.collectionSlug,
-				release.title,
-				release.mediaType,
-				release.remixEnabled ? 1 : 0,
-				JSON.stringify(release.publishedShowrunnerSites ?? []),
-				release.provenanceManifestSha256,
+		this.drizzleDb
+			.insert(schema.publishedReleases)
+			.values({
+				id: release.id,
+				projectId: release.projectId,
+				renderReceiptId: release.renderReceiptId,
+				contentDid: release.contentDid,
+				splitSheetDid: release.splitSheetDid,
+				cubiSiteUrl: release.cubiSiteUrl,
+				collectionSlug: release.collectionSlug,
+				title: release.title,
+				mediaType: release.mediaType,
+				remixEnabled: release.remixEnabled ? 1 : 0,
+				publishedShowrunnerSitesJson: JSON.stringify(release.publishedShowrunnerSites ?? []),
+				provenanceManifestSha256: release.provenanceManifestSha256,
 				createdAt,
 				updatedAt
-			);
+			})
+			.onConflictDoUpdate({
+				target: schema.publishedReleases.id,
+				set: {
+					renderReceiptId: release.renderReceiptId,
+					contentDid: release.contentDid,
+					splitSheetDid: release.splitSheetDid,
+					cubiSiteUrl: release.cubiSiteUrl,
+					collectionSlug: release.collectionSlug,
+					title: release.title,
+					mediaType: release.mediaType,
+					remixEnabled: release.remixEnabled ? 1 : 0,
+					publishedShowrunnerSitesJson: JSON.stringify(release.publishedShowrunnerSites ?? []),
+					provenanceManifestSha256: release.provenanceManifestSha256,
+					updatedAt
+				}
+			})
+			.run();
 		return {
 			...release,
 			publishedShowrunnerSites: release.publishedShowrunnerSites ?? [],
@@ -848,14 +1061,28 @@ class OpenCreatorStore {
 		};
 	}
 
-	listPublishedReleases(projectId?: string): PublishedReleaseRecord[] {
+	listPublishedReleases(
+		projectId?: string,
+		options?: ListPaginationOptions
+	): PublishedReleaseRecord[] {
+		const limit = Math.max(1, Math.min(2000, options?.limit ?? 200));
+		const offset = Math.max(0, options?.offset ?? 0);
 		const rows = projectId
-			? (this.db
-					.prepare('SELECT * FROM published_releases WHERE project_id = ? ORDER BY updated_at DESC LIMIT 200')
-					.all(projectId) as Array<Record<string, unknown>>)
-			: (this.db
-					.prepare('SELECT * FROM published_releases ORDER BY updated_at DESC LIMIT 200')
-					.all() as Array<Record<string, unknown>>);
+			? this.drizzleDb
+					.select()
+					.from(schema.publishedReleases)
+					.where(eq(schema.publishedReleases.projectId, projectId))
+					.orderBy(desc(schema.publishedReleases.updatedAt))
+					.limit(limit)
+					.offset(offset)
+					.all()
+			: this.drizzleDb
+					.select()
+					.from(schema.publishedReleases)
+					.orderBy(desc(schema.publishedReleases.updatedAt))
+					.limit(limit)
+					.offset(offset)
+					.all();
 		return rows.map((r) => this.mapPublishedReleaseRow(r));
 	}
 
@@ -864,51 +1091,71 @@ class OpenCreatorStore {
 		publishedShowrunnerSites: string[],
 		options?: { remixEnabled?: boolean; collectionSlug?: string | null }
 	): PublishedReleaseRecord | null {
-		const existing = this.db
-			.prepare('SELECT * FROM published_releases WHERE content_did = ? ORDER BY updated_at DESC LIMIT 1')
-			.get(contentDid) as Record<string, unknown> | undefined;
-		if (!existing) return null;
-		const deduped = Array.from(
-			new Set(publishedShowrunnerSites.map((s) => s.trim()).filter((s) => s.length > 0))
-		);
-		const now = new Date().toISOString();
-		const nextRemix =
-			options?.remixEnabled !== undefined ? (options.remixEnabled ? 1 : 0) : Number(existing.remix_enabled ?? 0);
-		const nextCollection =
-			options?.collectionSlug !== undefined ? options.collectionSlug : existing.collection_slug;
-		this.db
-			.prepare(
-				`UPDATE published_releases
-				 SET published_showrunner_sites_json = ?, remix_enabled = ?, collection_slug = ?, updated_at = ?
-				 WHERE id = ?`
-			)
-			.run(JSON.stringify(deduped), nextRemix, nextCollection, now, String(existing.id));
-		const updated = this.db
-			.prepare('SELECT * FROM published_releases WHERE id = ?')
-			.get(String(existing.id)) as Record<string, unknown> | undefined;
-		return updated ? this.mapPublishedReleaseRow(updated) : null;
+		return this.runTransaction(() => {
+			const existing = this.drizzleDb
+				.select()
+				.from(schema.publishedReleases)
+				.where(eq(schema.publishedReleases.contentDid, contentDid))
+				.orderBy(desc(schema.publishedReleases.updatedAt))
+				.limit(1)
+				.get();
+			if (!existing) return null;
+			const deduped = Array.from(
+				new Set(publishedShowrunnerSites.map((s) => s.trim()).filter((s) => s.length > 0))
+			);
+			const now = new Date().toISOString();
+			const nextRemix =
+				options?.remixEnabled !== undefined
+					? options.remixEnabled
+						? 1
+						: 0
+					: existing.remixEnabled;
+			const nextCollection =
+				options?.collectionSlug !== undefined ? options.collectionSlug : existing.collectionSlug;
+			this.drizzleDb
+				.update(schema.publishedReleases)
+				.set({
+					publishedShowrunnerSitesJson: JSON.stringify(deduped),
+					remixEnabled: nextRemix,
+					collectionSlug: nextCollection,
+					updatedAt: now
+				})
+				.where(eq(schema.publishedReleases.id, existing.id))
+				.run();
+			const updated = this.drizzleDb
+				.select()
+				.from(schema.publishedReleases)
+				.where(eq(schema.publishedReleases.id, existing.id))
+				.get();
+			return updated ? this.mapPublishedReleaseRow(updated) : null;
+		});
 	}
 
-	private mapCatalogSiteRow(r: Record<string, unknown>): OcmeCatalogSiteRecord {
+	private mapCatalogSiteRow(r: typeof schema.ocmeCatalogSites.$inferSelect): OcmeCatalogSiteRecord {
 		return {
-			id: String(r.id),
-			origin: String(r.origin),
-			label: String(r.label),
+			id: r.id,
+			origin: r.origin,
+			label: r.label,
 			enabled: Boolean(r.enabled),
-			lastProbedAt: r.last_probed_at ? String(r.last_probed_at) : null,
-			lastItemCount: Number(r.last_item_count ?? 0),
-			createdAt: String(r.created_at)
+			lastProbedAt: r.lastProbedAt ?? null,
+			lastItemCount: Number(r.lastItemCount ?? 0),
+			createdAt: r.createdAt
 		};
 	}
 
 	listCatalogSites(options?: { enabledOnly?: boolean }): OcmeCatalogSiteRecord[] {
 		const rows = options?.enabledOnly
-			? (this.db
-					.prepare('SELECT * FROM ocme_catalog_sites WHERE enabled = 1 ORDER BY created_at ASC')
-					.all() as Array<Record<string, unknown>>)
-			: (this.db
-					.prepare('SELECT * FROM ocme_catalog_sites ORDER BY created_at ASC')
-					.all() as Array<Record<string, unknown>>);
+			? this.drizzleDb
+					.select()
+					.from(schema.ocmeCatalogSites)
+					.where(eq(schema.ocmeCatalogSites.enabled, 1))
+					.orderBy(asc(schema.ocmeCatalogSites.createdAt))
+					.all()
+			: this.drizzleDb
+					.select()
+					.from(schema.ocmeCatalogSites)
+					.orderBy(asc(schema.ocmeCatalogSites.createdAt))
+					.all();
 		return rows.map((r) => this.mapCatalogSiteRow(r));
 	}
 
@@ -920,130 +1167,312 @@ class OpenCreatorStore {
 		lastProbedAt?: string | null;
 		lastItemCount?: number;
 	}): OcmeCatalogSiteRecord {
-		const normalizedOrigin = input.origin.trim().replace(/\/+$/, '');
-		const existing = this.db
-			.prepare('SELECT * FROM ocme_catalog_sites WHERE origin = ?')
-			.get(normalizedOrigin) as Record<string, unknown> | undefined;
-		const now = new Date().toISOString();
-		let fallbackLabel = normalizedOrigin;
-		try {
-			fallbackLabel = new URL(normalizedOrigin).host;
-		} catch {
-			// keep raw origin as label
-		}
-		if (existing) {
-			const nextLabel = input.label?.trim() || String(existing.label);
-			const nextEnabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : Number(existing.enabled ?? 1);
-			const nextProbedAt =
-				input.lastProbedAt !== undefined
-					? input.lastProbedAt
-					: existing.last_probed_at
-						? String(existing.last_probed_at)
-						: null;
-			const nextCount =
-				input.lastItemCount !== undefined
-					? Math.max(0, Math.floor(input.lastItemCount))
-					: Number(existing.last_item_count ?? 0);
-			this.db
-				.prepare(
-					`UPDATE ocme_catalog_sites
-					 SET label = ?, enabled = ?, last_probed_at = ?, last_item_count = ?
-					 WHERE id = ?`
-				)
-				.run(nextLabel, nextEnabled, nextProbedAt, nextCount, String(existing.id));
-			const updated = this.db
-				.prepare('SELECT * FROM ocme_catalog_sites WHERE id = ?')
-				.get(String(existing.id)) as Record<string, unknown>;
-			return this.mapCatalogSiteRow(updated);
-		}
+		return this.runTransaction(() => {
+			const normalizedOrigin = input.origin.trim().replace(/\/+$/, '');
+			const existing = this.drizzleDb
+				.select()
+				.from(schema.ocmeCatalogSites)
+				.where(eq(schema.ocmeCatalogSites.origin, normalizedOrigin))
+				.get();
+			const now = new Date().toISOString();
+			let fallbackLabel = normalizedOrigin;
+			try {
+				fallbackLabel = new URL(normalizedOrigin).host;
+			} catch {
+				// keep raw origin as label
+			}
+			if (existing) {
+				const nextLabel = input.label?.trim() || existing.label;
+				const nextEnabled =
+					input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing.enabled;
+				const nextProbedAt =
+					input.lastProbedAt !== undefined ? input.lastProbedAt : existing.lastProbedAt;
+				const nextCount =
+					input.lastItemCount !== undefined
+						? Math.max(0, Math.floor(input.lastItemCount))
+						: existing.lastItemCount;
+				this.drizzleDb
+					.update(schema.ocmeCatalogSites)
+					.set({
+						label: nextLabel,
+						enabled: nextEnabled,
+						lastProbedAt: nextProbedAt,
+						lastItemCount: nextCount
+					})
+					.where(eq(schema.ocmeCatalogSites.id, existing.id))
+					.run();
+				const updated = this.drizzleDb
+					.select()
+					.from(schema.ocmeCatalogSites)
+					.where(eq(schema.ocmeCatalogSites.id, existing.id))
+					.get();
+				return this.mapCatalogSiteRow(updated!);
+			}
 
-		const id =
-			input.id?.trim() ||
-			`site-${normalizedOrigin
-				.replace(/^https?:\/\//i, '')
-				.replace(/[^a-z0-9]+/gi, '-')
-				.toLowerCase()
-				.slice(0, 32)}-${Date.now().toString(36).slice(-4)}`;
-		const label = input.label?.trim() || fallbackLabel;
-		const enabled = input.enabled !== false ? 1 : 0;
-		const lastProbedAt = input.lastProbedAt ?? null;
-		const lastItemCount = Math.max(0, Math.floor(input.lastItemCount ?? 0));
-		this.db
-			.prepare(
-				`INSERT INTO ocme_catalog_sites (id, origin, label, enabled, last_probed_at, last_item_count, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`
-			)
-			.run(id, normalizedOrigin, label, enabled, lastProbedAt, lastItemCount, now);
-		return {
-			id,
-			origin: normalizedOrigin,
-			label,
-			enabled: Boolean(enabled),
-			lastProbedAt,
-			lastItemCount,
-			createdAt: now
-		};
+			const id =
+				input.id?.trim() ||
+				`site-${normalizedOrigin
+					.replace(/^https?:\/\//i, '')
+					.replace(/[^a-z0-9]+/gi, '-')
+					.toLowerCase()
+					.slice(0, 32)}-${randomUUID().slice(0, 6)}`;
+			const label = input.label?.trim() || fallbackLabel;
+			const enabled = input.enabled !== false ? 1 : 0;
+			const lastProbedAt = input.lastProbedAt ?? null;
+			const lastItemCount = Math.max(0, Math.floor(input.lastItemCount ?? 0));
+			this.drizzleDb
+				.insert(schema.ocmeCatalogSites)
+				.values({
+					id,
+					origin: normalizedOrigin,
+					label,
+					enabled,
+					lastProbedAt,
+					lastItemCount,
+					createdAt: now
+				})
+				.run();
+			return {
+				id,
+				origin: normalizedOrigin,
+				label,
+				enabled: Boolean(enabled),
+				lastProbedAt,
+				lastItemCount,
+				createdAt: now
+			};
+		});
 	}
 
 	removeCatalogSite(idOrOrigin: string): boolean {
 		const trimmed = idOrOrigin.trim().replace(/\/+$/, '');
-		const res = this.db
-			.prepare('DELETE FROM ocme_catalog_sites WHERE id = ? OR origin = ?')
-			.run(trimmed, trimmed);
+		const res = this.drizzleDb
+			.delete(schema.ocmeCatalogSites)
+			.where(or(eq(schema.ocmeCatalogSites.id, trimmed), eq(schema.ocmeCatalogSites.origin, trimmed)))
+			.run();
 		return res.changes > 0;
 	}
 
 	setCatalogSiteEnabled(idOrOrigin: string, enabled: boolean): OcmeCatalogSiteRecord | null {
 		const trimmed = idOrOrigin.trim().replace(/\/+$/, '');
-		const res = this.db
-			.prepare('UPDATE ocme_catalog_sites SET enabled = ? WHERE id = ? OR origin = ?')
-			.run(enabled ? 1 : 0, trimmed, trimmed);
+		const res = this.drizzleDb
+			.update(schema.ocmeCatalogSites)
+			.set({ enabled: enabled ? 1 : 0 })
+			.where(or(eq(schema.ocmeCatalogSites.id, trimmed), eq(schema.ocmeCatalogSites.origin, trimmed)))
+			.run();
 		if (res.changes === 0) return null;
-		const row = this.db
-			.prepare('SELECT * FROM ocme_catalog_sites WHERE id = ? OR origin = ?')
-			.get(trimmed, trimmed) as Record<string, unknown> | undefined;
+		const row = this.drizzleDb
+			.select()
+			.from(schema.ocmeCatalogSites)
+			.where(or(eq(schema.ocmeCatalogSites.id, trimmed), eq(schema.ocmeCatalogSites.origin, trimmed)))
+			.get();
 		return row ? this.mapCatalogSiteRow(row) : null;
 	}
 
 	saveUsbExportPlan(plan: UsbExportPlanRecord): UsbExportPlanRecord {
-		this.db
-			.prepare(
-				`INSERT INTO usb_export_plans (id, project_id, status, payload_json, updated_at)
-				 VALUES (?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   status = excluded.status,
-				   payload_json = excluded.payload_json,
-				   updated_at = excluded.updated_at`
-			)
-			.run(plan.id, plan.projectId, plan.status, JSON.stringify(plan), plan.updatedAt);
+		this.drizzleDb
+			.insert(schema.usbExportPlans)
+			.values({
+				id: plan.id,
+				projectId: plan.projectId,
+				status: plan.status,
+				payloadJson: JSON.stringify(plan),
+				updatedAt: plan.updatedAt
+			})
+			.onConflictDoUpdate({
+				target: schema.usbExportPlans.id,
+				set: {
+					status: plan.status,
+					payloadJson: JSON.stringify(plan),
+					updatedAt: plan.updatedAt
+				}
+			})
+			.run();
 		return plan;
 	}
 
-	getUsbExportPlan(id: string): UsbExportPlanRecord | null {
-		const row = this.db
-			.prepare('SELECT payload_json FROM usb_export_plans WHERE id = ?')
-			.get(id) as { payload_json: string } | undefined;
-		return row ? (JSON.parse(row.payload_json) as UsbExportPlanRecord) : null;
+	atomicTransitionUsbPlanStatus(
+		planId: string,
+		allowedFromStatuses: ReadonlyArray<UsbExportPlanRecord['status']>,
+		nextPlan: UsbExportPlanRecord
+	): boolean {
+		return this.runTransaction(() => {
+			const existing = this.drizzleDb
+				.select({ status: schema.usbExportPlans.status })
+				.from(schema.usbExportPlans)
+				.where(eq(schema.usbExportPlans.id, planId))
+				.get();
+			if (!existing || !allowedFromStatuses.includes(existing.status as UsbExportPlanRecord['status'])) {
+				return false;
+			}
+			const res = this.drizzleDb
+				.update(schema.usbExportPlans)
+				.set({
+					status: nextPlan.status,
+					payloadJson: JSON.stringify(nextPlan),
+					updatedAt: nextPlan.updatedAt
+				})
+				.where(
+					and(
+						eq(schema.usbExportPlans.id, planId),
+						eq(schema.usbExportPlans.status, existing.status)
+					)
+				)
+				.run();
+			return res.changes === 1;
+		});
 	}
 
-	listUsbExportPlans(projectId?: string): UsbExportPlanRecord[] {
+	getUsbExportPlan(id: string): UsbExportPlanRecord | null {
+		const row = this.drizzleDb
+			.select({ payloadJson: schema.usbExportPlans.payloadJson })
+			.from(schema.usbExportPlans)
+			.where(eq(schema.usbExportPlans.id, id))
+			.get();
+		return row ? (JSON.parse(row.payloadJson) as UsbExportPlanRecord) : null;
+	}
+
+	listUsbExportPlans(projectId?: string, options?: ListPaginationOptions): UsbExportPlanRecord[] {
+		const limit = Math.max(1, Math.min(200, options?.limit ?? 30));
+		const offset = Math.max(0, options?.offset ?? 0);
 		const rows = projectId
-			? (this.db
-					.prepare('SELECT payload_json FROM usb_export_plans WHERE project_id = ? ORDER BY updated_at DESC LIMIT 30')
-					.all(projectId) as Array<{ payload_json: string }>)
-			: (this.db
-					.prepare('SELECT payload_json FROM usb_export_plans ORDER BY updated_at DESC LIMIT 30')
-					.all() as Array<{ payload_json: string }>);
-		return rows.map((r) => JSON.parse(r.payload_json) as UsbExportPlanRecord);
+			? this.drizzleDb
+					.select({ payloadJson: schema.usbExportPlans.payloadJson })
+					.from(schema.usbExportPlans)
+					.where(eq(schema.usbExportPlans.projectId, projectId))
+					.orderBy(desc(schema.usbExportPlans.updatedAt))
+					.limit(limit)
+					.offset(offset)
+					.all()
+			: this.drizzleDb
+					.select({ payloadJson: schema.usbExportPlans.payloadJson })
+					.from(schema.usbExportPlans)
+					.orderBy(desc(schema.usbExportPlans.updatedAt))
+					.limit(limit)
+					.offset(offset)
+					.all();
+		return rows.map((r) => JSON.parse(r.payloadJson) as UsbExportPlanRecord);
+	}
+
+	appendProjectEvent(input: {
+		projectId: string;
+		entityKind: string;
+		action: string;
+		revision: number;
+		payload: unknown;
+		inverse?: unknown;
+	}): number {
+		const res = this.drizzleDb
+			.insert(schema.projectEvents)
+			.values({
+				projectId: input.projectId,
+				entityKind: input.entityKind,
+				action: input.action,
+				revision: input.revision,
+				payloadJson: JSON.stringify(input.payload ?? {}),
+				inverseJson: input.inverse !== undefined ? JSON.stringify(input.inverse) : null,
+				createdAt: new Date().toISOString()
+			})
+			.returning({ id: schema.projectEvents.id })
+			.get();
+		return res.id;
+	}
+
+	listProjectEvents(projectId: string, limit = 100): ProjectEventRecord[] {
+		const rows = this.drizzleDb
+			.select()
+			.from(schema.projectEvents)
+			.where(eq(schema.projectEvents.projectId, projectId))
+			.orderBy(desc(schema.projectEvents.id))
+			.limit(Math.max(1, Math.min(500, limit)))
+			.all();
+		return rows.map((r) => ({
+			id: r.id,
+			projectId: r.projectId,
+			entityKind: r.entityKind,
+			action: r.action,
+			revision: r.revision,
+			payload: safeJsonParse(r.payloadJson, {}),
+			inverse: safeJsonParse(r.inverseJson, null),
+			createdAt: r.createdAt
+		}));
+	}
+
+	saveAgentReceipt(input: {
+		id: string;
+		sessionId?: string | null;
+		actionName: string;
+		status: string;
+		payload: unknown;
+		createdAt?: string;
+	}): void {
+		this.drizzleDb
+			.insert(schema.agentReceipts)
+			.values({
+				id: input.id,
+				sessionId: input.sessionId ?? null,
+				actionName: input.actionName,
+				status: input.status,
+				payloadJson: JSON.stringify(input.payload ?? {}),
+				createdAt: input.createdAt || new Date().toISOString()
+			})
+			.onConflictDoNothing()
+			.run();
+	}
+
+	listAgentReceipts(limit = 80): Array<{
+		id: string;
+		sessionId: string | null;
+		actionName: string;
+		status: string;
+		payload: unknown;
+		createdAt: string;
+	}> {
+		const rows = this.drizzleDb
+			.select()
+			.from(schema.agentReceipts)
+			.orderBy(desc(schema.agentReceipts.createdAt))
+			.limit(Math.max(1, Math.min(500, limit)))
+			.all();
+		return rows.map((r) => ({
+			id: r.id,
+			sessionId: r.sessionId ?? null,
+			actionName: r.actionName,
+			status: r.status,
+			payload: safeJsonParse(r.payloadJson, {}),
+			createdAt: r.createdAt
+		}));
 	}
 }
 
 export type StudioStore = OpenCreatorStore;
 
 let singleton: OpenCreatorStore | null = null;
+let shutdownHookRegistered = false;
+
 export function getStudioStore(): OpenCreatorStore {
-	if (!singleton) singleton = new OpenCreatorStore();
+	if (!singleton) {
+		singleton = new OpenCreatorStore();
+		if (!shutdownHookRegistered) {
+			shutdownHookRegistered = true;
+			const closeOnExit = () => {
+				try {
+					singleton?.close();
+				} catch {
+					// ignore shutdown error
+				}
+			};
+			process.once('beforeExit', closeOnExit);
+		}
+	}
 	return singleton;
+}
+
+export function resetStudioStoreSingleton(): void {
+	if (singleton) {
+		singleton.close();
+		singleton = null;
+	}
 }
 
 export function createIsolatedStudioStore(dbPath: string): OpenCreatorStore {

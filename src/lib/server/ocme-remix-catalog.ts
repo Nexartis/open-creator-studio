@@ -4,9 +4,10 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
+import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { normalizeCubiOrigin } from '$lib/server/creator-cubi-client';
 import {
 	getStudioStore,
@@ -810,7 +811,7 @@ export async function importOcmeRemixAsset(
 	mkdirSync(destDir, { recursive: true });
 	const safeName = `${sanitizeFileSlug(item.title)}-${sha256.slice(0, 10)}${ext}`;
 	const outputPath = join(destDir, safeName);
-	writeFileSync(outputPath, bytes);
+	writeFileAtomic(outputPath, bytes);
 
 	const durationSeconds = probeDurationSeconds(outputPath, item.durationSeconds ?? 5);
 	const nowIso = new Date().toISOString();
@@ -846,139 +847,149 @@ export async function importOcmeRemixAsset(
 		},
 		createdAt: nowIso
 	};
-	store.saveLocalAsset(asset);
 
 	const attributionText =
 		item.licenseRule.attributionTemplate ||
 		`"${item.title}" by ${item.creator.name} (${item.contentDid}) via ${item.sourceSite.origin}`;
 
-	const grant: AttributionGrantRecord = store.saveAttributionGrant({
-		id: `grant-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
-		projectId: project.id,
-		assetId: asset.id,
-		contentDid: item.contentDid,
-		sourceSiteOrigin: item.sourceSite.origin,
-		sourceSiteTitle: item.sourceSite.title,
-		creatorName: item.creator.name,
-		creatorEmail: item.creator.email,
-		creatorDid: item.creator.did,
-		licenseRuleId: item.licenseRule.licenseRuleId,
-		policyVersion: item.licenseRule.policyVersion,
-		consentReceiptSha256: item.licenseRule.consentReceiptSha256,
-		revShareMode: item.licenseRule.revShareMode,
-		minAudioPoolBps: item.licenseRule.minAudioPoolBps,
-		minVisualPoolBps: item.licenseRule.minVisualPoolBps,
-		allowDjSetDerivative: item.licenseRule.allowDjSetDerivative,
-		allowMusicVideoSync: item.licenseRule.allowMusicVideoSync,
-		allowOcmeBroadcast: item.licenseRule.allowOcmeBroadcast,
-		allowAiTraining: item.licenseRule.allowAiTraining,
-		attributionText,
-		upstreamSplits: [
-			{
+	let txResult: {
+		ok: boolean;
+		grant: AttributionGrantRecord;
+		project: CreatorProject;
+		splitsMerged: boolean;
+		timeline?: StudioTimeline;
+		timelineClip?: TimelineVideoClip | TimelineAudioClip;
+	};
+	try {
+		txResult = store.runTransaction(() => {
+			store.saveLocalAsset(asset);
+			const grant: AttributionGrantRecord = store.saveAttributionGrant({
+				id: `grant-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+				projectId: project.id,
+				assetId: asset.id,
+				contentDid: item.contentDid,
+				sourceSiteOrigin: item.sourceSite.origin,
+				sourceSiteTitle: item.sourceSite.title,
 				creatorName: item.creator.name,
 				creatorEmail: item.creator.email,
 				creatorDid: item.creator.did,
+				licenseRuleId: item.licenseRule.licenseRuleId,
+				policyVersion: item.licenseRule.policyVersion,
+				consentReceiptSha256: item.licenseRule.consentReceiptSha256,
+				revShareMode: item.licenseRule.revShareMode,
 				minAudioPoolBps: item.licenseRule.minAudioPoolBps,
-				minVisualPoolBps: item.licenseRule.minVisualPoolBps
-			}
-		],
-		importedSha256: sha256,
-		createdAt: nowIso
-	});
+				minVisualPoolBps: item.licenseRule.minVisualPoolBps,
+				allowDjSetDerivative: item.licenseRule.allowDjSetDerivative,
+				allowMusicVideoSync: item.licenseRule.allowMusicVideoSync,
+				allowOcmeBroadcast: item.licenseRule.allowOcmeBroadcast,
+				allowAiTraining: item.licenseRule.allowAiTraining,
+				attributionText,
+				upstreamSplits: [
+					{
+						creatorName: item.creator.name,
+						creatorEmail: item.creator.email,
+						creatorDid: item.creator.did,
+						minAudioPoolBps: item.licenseRule.minAudioPoolBps,
+						minVisualPoolBps: item.licenseRule.minVisualPoolBps
+					}
+				],
+				importedSha256: sha256,
+				createdAt: nowIso
+			});
 
-	// Merge upstream creator into project splits using exact 10,000-bps Hamilton allocation
-	// Retry once with a fresh revision if a concurrent revision conflict occurs; NEVER report splitsMerged: true on failure.
-	let updatedProject = project;
-	let splitsMerged = false;
-	if (preflightMerge.merged) {
-		let patched = store.updateProjectMeta(project.id, project.revision, {
-			splits: preflightMerge.splits
-		});
-		if (!patched.ok) {
-			const fresh = store.getProject(project.id);
-			if (fresh) {
-				const retryMerge = mergeUpstreamCreatorIntoSplits(fresh.splits, item, existingGrants);
-				if (!retryMerge.ok) {
-					return {
-						ok: false,
-						asset,
-						grant,
-						project: fresh,
-						splitsMerged: false,
-						error: retryMerge.error
-					};
+			let updatedProject = store.getProject(project.id) ?? project;
+			let splitsMerged = false;
+			if (preflightMerge.merged) {
+				const liveMerge = mergeUpstreamCreatorIntoSplits(updatedProject.splits, item, existingGrants);
+				if (!liveMerge.ok) {
+					throw new Error(`__remix_abort__:${liveMerge.error}`);
 				}
-				if (retryMerge.merged) {
-					patched = store.updateProjectMeta(fresh.id, fresh.revision, {
-						splits: retryMerge.splits
+				if (liveMerge.merged) {
+					const patched = store.updateProjectMeta(updatedProject.id, updatedProject.revision, {
+						splits: liveMerge.splits
+					});
+					if (!patched.ok) {
+						throw new Error(`__remix_abort__:split_sheet_update_conflict:${patched.status}`);
+					}
+					updatedProject = patched.project;
+					splitsMerged = true;
+				}
+			}
+
+			let updatedTimeline: StudioTimeline | undefined;
+			let timelineClip: TimelineVideoClip | TimelineAudioClip | undefined;
+			if (options.addToTimeline) {
+				const tl = store.getTimeline(project.id);
+				if (kind === 'video') {
+					const startSeconds = tl.videoClips.reduce((acc, c) => acc + c.durationSeconds, 0);
+					const clip: TimelineVideoClip = {
+						id: `v-remix-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
+						label: item.title.slice(0, 32),
+						sourcePath: outputPath,
+						kind: 'video',
+						startSeconds,
+						durationSeconds: Math.max(1, durationSeconds),
+						transitionIn: tl.videoClips.length === 0 ? 'cut' : 'fade',
+						caption: ''
+					};
+					timelineClip = clip;
+					updatedTimeline = store.saveTimeline({
+						...tl,
+						videoClips: [...tl.videoClips, clip]
 					});
 				} else {
-					updatedProject = fresh;
-					splitsMerged = false;
+					const bus = options.targetBus ?? 'music';
+					const busClips = tl.audioClips.filter((c) => c.bus === bus);
+					const startSeconds = busClips.reduce(
+						(maxEnd, c) => Math.max(maxEnd, c.startSeconds + c.durationSeconds),
+						0
+					);
+					const clip: TimelineAudioClip = {
+						id: `a-remix-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
+						bus,
+						label: item.title.slice(0, 32),
+						sourcePath: outputPath,
+						startSeconds,
+						durationSeconds: Math.max(1, durationSeconds),
+						gainDb: 0,
+						muted: false
+					};
+					timelineClip = clip;
+					updatedTimeline = store.saveTimeline({
+						...tl,
+						audioClips: [...tl.audioClips, clip]
+					});
 				}
 			}
-		}
-		if (patched.ok) {
-			updatedProject = patched.project;
-			splitsMerged = true;
-		} else if (!splitsMerged && updatedProject.revision === project.revision) {
+
 			return {
-				ok: false,
-				asset,
+				ok: true,
 				grant,
 				project: updatedProject,
+				splitsMerged,
+				timeline: updatedTimeline,
+				timelineClip
+			};
+		});
+	} catch (err) {
+		try {
+			if (existsSync(outputPath)) unlinkSync(outputPath);
+		} catch {
+			// best-effort rollback of staged file
+		}
+		const msg = err instanceof Error ? err.message : String(err);
+		if (msg.startsWith('__remix_abort__:')) {
+			return {
+				ok: false,
+				project: store.getProject(project.id) ?? project,
 				splitsMerged: false,
-				error: `split_sheet_update_conflict:${patched.status}`
+				error: msg.slice('__remix_abort__:'.length)
 			};
 		}
+		throw err;
 	}
 
-	let updatedTimeline: StudioTimeline | undefined;
-	let timelineClip: TimelineVideoClip | TimelineAudioClip | undefined;
-
-	if (options.addToTimeline) {
-		const tl = store.getTimeline(project.id);
-		if (kind === 'video') {
-			const startSeconds = tl.videoClips.reduce((acc, c) => acc + c.durationSeconds, 0);
-			const clip: TimelineVideoClip = {
-				id: `v-remix-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
-				label: item.title.slice(0, 32),
-				sourcePath: outputPath,
-				kind: 'video',
-				startSeconds,
-				durationSeconds: Math.max(1, durationSeconds),
-				transitionIn: tl.videoClips.length === 0 ? 'cut' : 'fade',
-				caption: ''
-			};
-			timelineClip = clip;
-			updatedTimeline = store.saveTimeline({
-				...tl,
-				videoClips: [...tl.videoClips, clip]
-			});
-		} else {
-			const bus = options.targetBus ?? 'music';
-			const busClips = tl.audioClips.filter((c) => c.bus === bus);
-			const startSeconds = busClips.reduce(
-				(maxEnd, c) => Math.max(maxEnd, c.startSeconds + c.durationSeconds),
-				0
-			);
-			const clip: TimelineAudioClip = {
-				id: `a-remix-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`,
-				bus,
-				label: item.title.slice(0, 32),
-				sourcePath: outputPath,
-				startSeconds,
-				durationSeconds: Math.max(1, durationSeconds),
-				gainDb: 0,
-				muted: false
-			};
-			timelineClip = clip;
-			updatedTimeline = store.saveTimeline({
-				...tl,
-				audioClips: [...tl.audioClips, clip]
-			});
-		}
-	}
+	const { grant, project: updatedProject, splitsMerged, timeline: updatedTimeline, timelineClip } = txResult;
 
 	return {
 		ok: true,

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: MIT
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+	schema: './src/lib/server/db/schema.ts',
+	out: './drizzle',
+	dialect: 'sqlite',
+	strict: true,
+	verbose: true
+});

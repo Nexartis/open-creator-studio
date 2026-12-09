@@ -321,7 +321,14 @@ export async function applyUsbExportPlan(
 		status: 'applying',
 		updatedAt: new Date().toISOString()
 	};
-	store.saveUsbExportPlan(applying);
+	const claimed = store.atomicTransitionUsbPlanStatus(plan.id, ['planned', 'rolled_back'], applying);
+	if (!claimed) {
+		throw new UsbExportError(
+			'usb_plan_already_applying',
+			`USB export plan "${plan.id}" is already applying or already applied.`,
+			409
+		);
+	}
 
 	try {
 		for (let i = 0; i < plan.tracks.length; i++) {

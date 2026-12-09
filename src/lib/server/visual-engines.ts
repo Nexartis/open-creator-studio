@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
+import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { buildMemoryCappedSpawn, streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import type { CreatorProject, RenderReceipt, StudioScene } from '$lib/studio/types';
@@ -213,6 +214,80 @@ function buildBeatVisualizerSvg(options: {
 </svg>`;
 }
 
+/**
+ * Decodes real PCM samples via FFmpeg into mono f32le and computes normalized RMS waveform peaks.
+ * Falls back cleanly to `buildWaveformPeaks()` if audio decoding is unavailable.
+ */
+export function extractAudioWaveformPeaks(options: {
+	audioPath: string;
+	bpm: number;
+	durationSeconds: number;
+	bins?: number;
+}): { version: number; sampleRate: number; bins: number; durationSeconds: number; peaks: number[] } {
+	const bins = Math.max(32, Math.min(512, Math.round(options.bins ?? 160)));
+	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
+	try {
+		const res = spawnSync(
+			ffmpegPath,
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'error',
+				'-i',
+				options.audioPath,
+				'-ac',
+				'1',
+				'-ar',
+				'8000',
+				'-f',
+				'f32le',
+				'pipe:1'
+			],
+			{ maxBuffer: 64 * 1024 * 1024, timeout: 15_000 }
+		);
+		if (res.status === 0 && res.stdout && res.stdout.byteLength >= 16) {
+			const buf = res.stdout as Buffer;
+			const sampleCount = Math.floor(buf.byteLength / 4);
+			if (sampleCount >= bins) {
+				const samplesPerBin = Math.max(1, Math.floor(sampleCount / bins));
+				const rawRms: number[] = [];
+				let maxRms = 0;
+				for (let b = 0; b < bins; b++) {
+					const start = b * samplesPerBin;
+					const end = Math.min(sampleCount, start + samplesPerBin);
+					let sumSq = 0;
+					for (let i = start; i < end; i++) {
+						const v = buf.readFloatLE(i * 4);
+						sumSq += v * v;
+					}
+					const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+					rawRms.push(rms);
+					if (rms > maxRms) maxRms = rms;
+				}
+				const norm = maxRms > 1e-6 ? maxRms : 1;
+				return {
+					version: 2,
+					sampleRate: 8000,
+					bins,
+					durationSeconds: Number(options.durationSeconds.toFixed(2)),
+					peaks: rawRms.map((v) => Number(Math.max(0.04, Math.min(1, v / norm)).toFixed(4)))
+				};
+			}
+		}
+	} catch {
+		// fall back to deterministic BPM peaks
+	}
+	return {
+		...buildWaveformPeaks({
+			bpm: options.bpm,
+			durationSeconds: options.durationSeconds,
+			bins
+		}),
+		bins
+	};
+}
+
 export async function renderSceneProof(options: {
 	projectId: string;
 	sceneId: string;
@@ -390,8 +465,15 @@ export async function renderSceneProof(options: {
 	);
 	const audioProxyPath = audioProxy.status === 0 && existsSync(outM4a) ? outM4a : null;
 
-	const peaksPayload = buildWaveformPeaks({ bpm: scene.bpm, durationSeconds: duration, bins: 160 });
-	writeFileSync(outPeaks, JSON.stringify(peaksPayload), 'utf8');
+	const peaksPayload = audioProxyPath
+		? extractAudioWaveformPeaks({
+				audioPath: audioProxyPath,
+				bpm: scene.bpm,
+				durationSeconds: duration,
+				bins: 160
+			})
+		: buildWaveformPeaks({ bpm: scene.bpm, durationSeconds: duration, bins: 160 });
+	writeFileAtomic(outPeaks, JSON.stringify(peaksPayload), { encoding: 'utf8' });
 
 	const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
 	const probe = spawnSync(
@@ -437,11 +519,23 @@ export async function renderSceneProof(options: {
 		elapsedSeconds,
 		createdAt: new Date().toISOString()
 	};
-	store.saveRenderReceipt(receipt);
-	store.updateScene(project.id, scene.id, project.revision, {
-		renderedVisualPath: outMp4,
-		audioProxyPath,
-		peaksPath: outPeaks
+	store.runTransaction(() => {
+		store.saveRenderReceipt(receipt);
+		const first = store.updateScene(project.id, scene.id, project.revision, {
+			renderedVisualPath: outMp4,
+			audioProxyPath,
+			peaksPath: outPeaks
+		});
+		if (!first.ok && first.status === 409) {
+			const fresh = store.getProject(project.id);
+			if (fresh) {
+				store.updateScene(fresh.id, scene.id, fresh.revision, {
+					renderedVisualPath: outMp4,
+					audioProxyPath,
+					peaksPath: outPeaks
+				});
+			}
+		}
 	});
 	return receipt;
 }

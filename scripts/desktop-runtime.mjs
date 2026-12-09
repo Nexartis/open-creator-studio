@@ -46,7 +46,7 @@ for (const scriptName of ['kokoro-tts.py', 'audio-pro-master.py']) {
 	const srcScript = join(REPO, 'scripts', scriptName);
 	if (existsSync(srcScript)) cpSync(srcScript, join(scriptsOut, scriptName));
 }
-for (const dir of ['static/fonts', 'static/assets', 'static/brand']) {
+for (const dir of ['static/fonts', 'static/assets', 'static/brand', 'drizzle']) {
 	const src = join(REPO, dir);
 	if (existsSync(src)) cpSync(src, join(OUT, dir), { recursive: true });
 }

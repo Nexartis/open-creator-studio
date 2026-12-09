@@ -208,6 +208,27 @@ class OpenCreatorStore {
 		});
 	}
 
+	getMeta(key: string): string | null {
+		const row = this.drizzleDb
+			.select({ value: schema.studioMeta.value })
+			.from(schema.studioMeta)
+			.where(eq(schema.studioMeta.key, key))
+			.get();
+		return row?.value ?? null;
+	}
+
+	setMeta(key: string, value: string): void {
+		const now = new Date().toISOString();
+		this.drizzleDb
+			.insert(schema.studioMeta)
+			.values({ key, value, updatedAt: now })
+			.onConflictDoUpdate({
+				target: schema.studioMeta.key,
+				set: { value, updatedAt: now }
+			})
+			.run();
+	}
+
 	listProjects(options?: ListPaginationOptions): CreatorProject[] {
 		const limit = Math.max(1, Math.min(500, options?.limit ?? 200));
 		const offset = Math.max(0, options?.offset ?? 0);

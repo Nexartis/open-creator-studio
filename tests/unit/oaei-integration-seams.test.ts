@@ -255,5 +255,117 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 			}
 		);
 		expect(offline.forwarded).toBe(false);
+
+		// Timeout on a reachable daemon MUST NOT fall back (prevents double-executing mutating actions)
+		const timedOut = await forwardStdioCallToDaemon(
+			'studio_publish_release_pipeline',
+			{},
+			{
+				baseUrl: 'http://127.0.0.1:5185',
+				fetchImpl: (async () => {
+					throw new DOMException('The operation timed out.', 'TimeoutError');
+				}) as unknown as typeof fetch
+			}
+		);
+		expect(timedOut.forwarded).toBe(true);
+		expect(timedOut.isError).toBe(true);
+	});
+
+	it('hardens AEAD pairing against missing siteOrigin, stale timestamps, SSRF IPs, and supports explicit custom domain trust', async () => {
+		const seal = (obj: Record<string, unknown>) => {
+			const rawKey = randomBytes(32);
+			const iv = randomBytes(12);
+			const cipher = createCipheriv('aes-256-gcm', rawKey, iv);
+			const encrypted = Buffer.concat([
+				cipher.update(JSON.stringify(obj), 'utf8'),
+				cipher.final(),
+				cipher.getAuthTag()
+			]);
+			const keyB64Url = rawKey
+				.toString('base64')
+				.replace(/\+/g, '-')
+				.replace(/\//g, '_')
+				.replace(/=+$/g, '');
+			return {
+				ciphertextB64: encrypted.toString('base64'),
+				ivB64: iv.toString('base64'),
+				keyB64Url
+			};
+		};
+
+		// 1. Missing siteOrigin inside decrypted ciphertext MUST fail closed
+		const missingOrigin = seal({ accessToken: 'tok', issuedAt: Date.now() });
+		expect(() =>
+			decryptCubiPairingCiphertext(missingOrigin.ciphertextB64, missingOrigin.ivB64, missingOrigin.keyB64Url)
+		).toThrow(/siteOrigin/i);
+
+		// 2. Stale issuedAt (>5m old) MUST be rejected
+		const stale = seal({
+			accessToken: 'tok-stale',
+			siteOrigin: 'https://creatorcubi.link',
+			issuedAt: Date.now() - 10 * 60_000
+		});
+		const staleRes = await completeCubiPairingHandoff({
+			siteUrl: 'https://creatorcubi.link',
+			pairCode: `pair_${'c'.repeat(48)}`,
+			ephemeralKey: stale.keyB64Url,
+			skipProbe: true,
+			fetchImpl: (async () =>
+				new Response(
+					JSON.stringify({
+						ok: true,
+						siteOrigin: 'https://creatorcubi.link',
+						ciphertextB64: stale.ciphertextB64,
+						ivB64: stale.ivB64
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)) as unknown as typeof fetch
+		});
+		expect(staleRes.ok).toBe(false);
+		expect(staleRes.error).toContain('expired');
+
+		// 3. Cloud metadata IP SSRF MUST be blocked (both http:// and https://) even with allowCustomOrigin: true
+		const ssrfFetch = vi.fn();
+		for (const badOrigin of ['http://169.254.169.254', 'https://169.254.169.254']) {
+			const ssrfRes = await completeCubiPairingHandoff({
+				siteUrl: badOrigin,
+				pairCode: `pair_${'d'.repeat(48)}`,
+				ephemeralKey: stale.keyB64Url,
+				allowCustomOrigin: true,
+				fetchImpl: ssrfFetch as unknown as typeof fetch,
+				skipProbe: true
+			});
+			expect(ssrfRes.ok).toBe(false);
+		}
+		expect(ssrfFetch).not.toHaveBeenCalled();
+
+		// 4. Operator-approved custom HTTPS domain succeeds when allowCustomOrigin: true
+		const customOrigin = 'https://studio-custom.example';
+		const customSealed = seal({
+			accessToken: 'tok-custom',
+			refreshToken: 'ref-custom',
+			siteOrigin: customOrigin,
+			creatorEmail: 'owner@studio-custom.example',
+			issuedAt: Date.now()
+		});
+		const customRes = await completeCubiPairingHandoff({
+			siteUrl: customOrigin,
+			pairCode: `pair_${'e'.repeat(48)}`,
+			ephemeralKey: customSealed.keyB64Url,
+			allowCustomOrigin: true,
+			skipProbe: true,
+			fetchImpl: (async () =>
+				new Response(
+					JSON.stringify({
+						ok: true,
+						siteOrigin: customOrigin,
+						ciphertextB64: customSealed.ciphertextB64,
+						ivB64: customSealed.ivB64
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)) as unknown as typeof fetch
+		});
+		expect(customRes.ok).toBe(true);
+		expect(customRes.siteUrl).toBe(customOrigin);
 	});
 });

@@ -1061,7 +1061,19 @@
 		}
 	}
 
-	async function approveCubiPairing() {
+	function isSafePairingSiteUrl(raw: string): boolean {
+		try {
+			const parsed = new URL(raw);
+			if (parsed.username || parsed.password) return false;
+			if (parsed.protocol === 'https:') return true;
+			const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+			return parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+		} catch {
+			return false;
+		}
+	}
+
+	async function approveCubiPairing(opts?: { allowCustomOrigin?: boolean }) {
 		if (!pendingPairing || pairingBusy) return;
 		pairingBusy = true;
 		pairingError = null;
@@ -1074,6 +1086,7 @@
 					siteUrl: pendingPairing.siteUrl,
 					pairCode: pendingPairing.pairCode,
 					ephemeralKey: pendingPairing.ephemeralKey,
+					allowCustomOrigin: Boolean(opts?.allowCustomOrigin),
 					projectId: activeProject?.id ?? undefined
 				})
 			});
@@ -1109,7 +1122,7 @@
 				const pairCode = frag.get('code')?.trim() ?? '';
 				const ephemeralKey = frag.get('k')?.trim() ?? '';
 				window.history.replaceState(null, '', currentUrl.pathname);
-				if (siteUrl && pairCode && ephemeralKey) {
+				if (siteUrl && pairCode && ephemeralKey && isSafePairingSiteUrl(siteUrl)) {
 					pendingPairing = { siteUrl, pairCode, ephemeralKey };
 				}
 			}

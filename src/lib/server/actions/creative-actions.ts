@@ -697,6 +697,25 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 					detail: publishRes.contentDid || publishRes.error
 				},
 				{
+					step: 'renditions_attach',
+					state: publishRes.ok
+						? (publishRes.renditionsAttached?.length ?? 0) > 0
+							? 'verified'
+							: 'skipped'
+						: 'skipped',
+					detail: publishRes.renditionsAttached?.join(', ') || undefined
+				},
+				{
+					step: 'remix_license',
+					state: args.remixLicense
+						? publishRes.remixLicenseApplied
+							? 'verified'
+							: publishRes.ok
+								? 'failed'
+								: 'skipped'
+						: 'skipped'
+				},
+				{
 					step: 'cubi_manifest_sync',
 					state: publishRes.manifestSynced ? 'verified' : 'skipped'
 				},
@@ -713,6 +732,13 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 
 			let showrunnerProposal: unknown = null;
 			const nextActions: Array<{ label: string; url?: string; tool?: string }> = [];
+
+			if (publishRes.ok && publishRes.contentDid) {
+				nextActions.push({
+					label: 'View release in Creator Cubi workspace',
+					url: `${siteUrl.replace(/\/+$/, '')}/workspace`
+				});
+			}
 
 			if (publishRes.ok && publishRes.contentDid && args.showrunnerTarget) {
 				const prop = await proposeShowrunnerPublish(siteUrl, {

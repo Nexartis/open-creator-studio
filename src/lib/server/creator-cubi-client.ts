@@ -354,10 +354,39 @@ export function validateSafeApprovalUrl(rawUrl: string | undefined | null): stri
 	return null;
 }
 
+const PAIRED_ORIGINS_META_KEY = 'paired_cubi_origins_v1';
+
+export function listTrustedPairedCubiOrigins(): string[] {
+	try {
+		const raw = getStudioStore().getMeta(PAIRED_ORIGINS_META_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed)
+			? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+			: [];
+	} catch {
+		return [];
+	}
+}
+
+export function registerTrustedCubiOrigin(origin: string): void {
+	const normalized = normalizeCubiOrigin(origin);
+	if (!normalized) return;
+	try {
+		const store = getStudioStore();
+		const existing = new Set(listTrustedPairedCubiOrigins());
+		existing.add(normalized);
+		store.setMeta(PAIRED_ORIGINS_META_KEY, JSON.stringify(Array.from(existing).slice(-32)));
+	} catch {
+		// Best-effort persistence
+	}
+}
+
 /**
  * Returns true if `origin` is trusted to automatically receive the stored Sentinel Bearer JWT
  * during an unauthenticated probe (loopback, configured default Cubi origin, explicit allowlist env,
- * or canonical CubiCube/CreatorCubi domains). Prevents leaking Sentinel tokens to arbitrary domains.
+ * operator-paired custom origins persisted in SQLite, or canonical CubiCube/CreatorCubi domains).
+ * Prevents leaking Sentinel tokens to arbitrary domains.
  */
 export function isTrustedCubiTokenOrigin(origin: string): boolean {
 	let parsed: URL;
@@ -383,6 +412,13 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 			if (new URL(candidate).origin === parsed.origin) return true;
 		} catch {
 			// ignore invalid env entry
+		}
+	}
+	for (const paired of listTrustedPairedCubiOrigins()) {
+		try {
+			if (new URL(paired).origin === parsed.origin) return true;
+		} catch {
+			// ignore invalid stored entry
 		}
 	}
 	return (

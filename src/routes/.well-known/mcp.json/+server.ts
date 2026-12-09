@@ -28,9 +28,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
 			license: 'MIT',
 			protocolVersion: MCP_PROTOCOL_VERSION,
 			transport: 'streamable-http',
+			transports: ['streamable-http', 'stdio'],
 			endpoint: `${origin}/api/mcp`,
 			auth: {
-				mode: 'loopback-origin-and-operator-nonce',
+				mode: 'loopback-host-and-origin',
 				loopbackOnly: true
 			},
 			capabilities: {

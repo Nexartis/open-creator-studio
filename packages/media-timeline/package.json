@@ -6,6 +6,8 @@
 	"type": "module",
 	"description": "Dual-clock media timeline engine supporting Sequential Cue-Clock and Master-Audio Beat-Grid modes.",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./otio": "./src/otio.ts",
+		"./history": "./src/history.ts"
 	}
 }

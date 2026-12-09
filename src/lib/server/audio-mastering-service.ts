@@ -15,8 +15,8 @@ import {
 	assertPathWithinMediaRoots,
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
+import { resolveCanonicalMasteringProfile } from '@open-creator-studio/media-engine/loudness';
 import {
-	MASTERING_PROFILES,
 	type MasteringProfileId,
 	type MasteringProfilePreset,
 	type StudioTimeline,
@@ -69,10 +69,7 @@ export interface MasterAudioResult {
 }
 
 export function resolveMasteringProfile(id?: string): MasteringProfilePreset {
-	return (
-		MASTERING_PROFILES.find((p) => p.id === id) ??
-		MASTERING_PROFILES.find((p) => p.id === 'web-release')!
-	);
+	return resolveCanonicalMasteringProfile(id);
 }
 
 function resolveNativeSquircleBinary(): string | null {

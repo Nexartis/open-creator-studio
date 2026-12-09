@@ -43,6 +43,7 @@
 		"@open-creator-studio/media-generation": "workspace:*",
 		"@open-creator-studio/media-timeline": "workspace:*",
 		"@open-creator-studio/platform-ports": "workspace:*",
+		"@open-creator-studio/plugin-sdk": "workspace:*",
 		"better-sqlite3": "13.0.3",
 		"drizzle-orm": "^0.45.4",
 		"sharp": "0.35.5",

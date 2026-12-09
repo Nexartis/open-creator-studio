@@ -983,6 +983,13 @@
 			}
 		}
 
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'z') {
+			if (activeStation === 'editor' && activeProject) {
+				e.preventDefault();
+				void (e.shiftKey ? redoTimeline() : undoTimeline());
+				return;
+			}
+		}
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'b') {
 			e.preventDefault();
 			setLeftRailOpen(!leftRailOpen);
@@ -1005,6 +1012,46 @@
 				activeStation = STATIONS[idx].id;
 				return;
 			}
+		}
+	}
+
+	async function undoTimeline() {
+		if (!activeProject) return;
+		try {
+			const res = await fetch('/api/timeline/undo', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ projectId: activeProject.id })
+			});
+			const data = await res.json();
+			if (res.ok && data.timeline) {
+				timeline = data.timeline;
+				showToast('Undid timeline change');
+			} else if (data.message) {
+				showToast(data.message);
+			}
+		} catch {
+			showToast('Unable to undo timeline change');
+		}
+	}
+
+	async function redoTimeline() {
+		if (!activeProject) return;
+		try {
+			const res = await fetch('/api/timeline/redo', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ projectId: activeProject.id })
+			});
+			const data = await res.json();
+			if (res.ok && data.timeline) {
+				timeline = data.timeline;
+				showToast('Redid timeline change');
+			} else if (data.message) {
+				showToast(data.message);
+			}
+		} catch {
+			showToast('Unable to redo timeline change');
 		}
 	}
 

@@ -13,6 +13,11 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
+import {
+	CANONICAL_MASTERING_PROFILES,
+	resolveCanonicalMasteringProfile
+} from '@open-creator-studio/media-engine/loudness';
+import { studioRegistries } from '$lib/server/plugins/registry';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveShaderPresetPath } from '$lib/server/shaders';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
@@ -29,7 +34,13 @@ import { parseGlslShaderMetadata } from '$lib/skins/registry';
 import type { CustomShaderDescriptor } from '$lib/skins/types';
 import type { RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 
-export type MasteringPresetId = 'social-x' | 'social-x-punch' | 'club-dj' | 'broadcast-tv';
+export type MasteringPresetId =
+	| 'social-x'
+	| 'social-x-punch'
+	| 'club-dj'
+	| 'broadcast-tv'
+	| 'web-release'
+	| 'social-punch';
 
 export interface MasteringPreset {
 	id: MasteringPresetId;
@@ -39,11 +50,27 @@ export interface MasteringPreset {
 	targetLra: number;
 }
 
+function toLegacyPreset(
+	id: MasteringPresetId,
+	canonicalId: 'web-release' | 'social-punch' | 'club-dj' | 'broadcast-tv'
+): MasteringPreset {
+	const p = CANONICAL_MASTERING_PROFILES.find((c) => c.id === canonicalId)!;
+	return {
+		id,
+		label: p.label,
+		targetI: p.targetLufs,
+		targetTp: p.maxTruePeakDbtp,
+		targetLra: p.targetLraLu
+	};
+}
+
 export const MASTERING_PRESETS: Record<MasteringPresetId, MasteringPreset> = {
-	'social-x': { id: 'social-x', label: 'Social / X (-14 LUFS)', targetI: -14, targetTp: -1.0, targetLra: 11 },
-	'social-x-punch': { id: 'social-x-punch', label: 'Social / X Punch (-12 LUFS)', targetI: -12, targetTp: -0.9, targetLra: 9 },
-	'club-dj': { id: 'club-dj', label: 'Club / DJ (-9 LUFS)', targetI: -9, targetTp: -0.5, targetLra: 7 },
-	'broadcast-tv': { id: 'broadcast-tv', label: 'Broadcast TV (-23 LUFS)', targetI: -23, targetTp: -2.0, targetLra: 7 }
+	'social-x': toLegacyPreset('social-x', 'web-release'),
+	'web-release': toLegacyPreset('web-release', 'web-release'),
+	'social-x-punch': toLegacyPreset('social-x-punch', 'social-punch'),
+	'social-punch': toLegacyPreset('social-punch', 'social-punch'),
+	'club-dj': toLegacyPreset('club-dj', 'club-dj'),
+	'broadcast-tv': toLegacyPreset('broadcast-tv', 'broadcast-tv')
 };
 
 export function resolveMasteringPreset(
@@ -53,16 +80,14 @@ export function resolveMasteringPreset(
 	if (presetId && presetId in MASTERING_PRESETS) {
 		return MASTERING_PRESETS[presetId as MasteringPresetId];
 	}
-	if (typeof fallbackLufs === 'number' && Number.isFinite(fallbackLufs)) {
-		if (fallbackLufs <= -20) return MASTERING_PRESETS['broadcast-tv'];
-		if (fallbackLufs >= -10) return MASTERING_PRESETS['club-dj'];
-		if (fallbackLufs >= -12.5) return MASTERING_PRESETS['social-x-punch'];
-		return {
-			...MASTERING_PRESETS['social-x'],
-			targetI: fallbackLufs
-		};
-	}
-	return MASTERING_PRESETS['social-x'];
+	const canonical = resolveCanonicalMasteringProfile(presetId, fallbackLufs);
+	return {
+		id: canonical.id,
+		label: canonical.label,
+		targetI: canonical.targetLufs,
+		targetTp: canonical.maxTruePeakDbtp,
+		targetLra: canonical.targetLraLu
+	};
 }
 
 export function buildTwoPassLoudnormFilter(
@@ -250,7 +275,7 @@ function findFontFile(): string | null {
 	return null;
 }
 
-export type ExtendedVideoFx = NonNullable<TimelineVideoClip['fx']> | 'stage3d';
+export type ExtendedVideoFx = NonNullable<TimelineVideoClip['fx']> | 'stage3d' | (string & {});
 export type ExtendedTransition = TimelineVideoClip['transitionIn'] | 'xfade' | 'dissolve';
 
 export type ExtendedTimelineVideoClip = Omit<TimelineVideoClip, 'fx' | 'transitionIn'> & {
@@ -266,20 +291,22 @@ export function buildClipFxChain(
 	bpm = 120
 ): string[] {
 	const chain: string[] = [];
-	const beatPeriod = (60 / Math.max(60, Math.min(220, bpm))).toFixed(4);
 
-	// Beat-synced & studio FX presets
-	if (clip.fx === 'neon-grade') {
-		chain.push('eq=contrast=1.14:saturation=1.32:brightness=0.02');
-	} else if (clip.fx === 'glitch-rgb') {
-		chain.push('rgbashift=rh=5:bh=-5:rv=1:bv=-1,eq=contrast=1.12');
-	} else if (clip.fx === 'beat-zoom' && clip.kind === 'video') {
-		// Subtle beat-locked punch crop
-		chain.push(`scale=iw*1.06:ih*1.06,crop=${width}:${height}:x='(iw-ow)/2+4*sin(2*PI*t/${beatPeriod})':y='(ih-oh)/2'`);
-	} else if (clip.fx === 'stage3d') {
-		// 3D stage depth tilt + gentle beat camera sway + subtle vignette
-		chain.push(`scale=iw*1.08:ih*1.08,crop=${width}:${height}:x='(iw-ow)/2+6*sin(2*PI*t/${beatPeriod})':y='(ih-oh)/2+3*cos(PI*t/${beatPeriod})'`);
-		chain.push('vignette=angle=PI/5,eq=contrast=1.08:saturation=1.12');
+	// Extensible VideoFxRegistry lookup (built-ins + third-party plugins)
+	const fxId = clip.fx;
+	if (fxId && !(fxId === 'beat-zoom' && clip.kind !== 'video')) {
+		const fxPlugin = studioRegistries.videoFx.get(fxId);
+		if (fxPlugin) {
+			chain.push(
+				...fxPlugin.buildFilters({
+					width,
+					height,
+					fps: 30,
+					bpm,
+					durationSeconds: dur
+				})
+			);
+		}
 	}
 
 	// Single-clip transitions (xfade/dissolve are applied across adjacent clips in join stage)

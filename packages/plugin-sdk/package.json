@@ -1,0 +1,17 @@
+{
+	"name": "@open-creator-studio/plugin-sdk",
+	"version": "0.1.0",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"description": "Open Creator Studio extension SDK: Zod plugin manifests, capability permissions, and 7 extensible studio registries.",
+	"exports": {
+		".": "./src/index.ts",
+		"./manifest": "./src/manifest.ts",
+		"./registries": "./src/registries.ts",
+		"./loader": "./src/loader.ts"
+	},
+	"dependencies": {
+		"zod": "^4.3.6"
+	}
+}

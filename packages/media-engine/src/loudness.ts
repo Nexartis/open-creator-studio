@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MIT
-// Shared loudness mastering profiles and two-pass loudnorm helpers powering
-// both broadcast TV (-23 LUFS) and web/music (-14 LUFS) delivery.
+// Canonical Open Creator Studio loudness mastering profiles and two-pass loudnorm helpers.
+// Single source of truth shared by UI presets, Audio Mastering Service, Timeline Renderer, and Broadcast QC.
 
 export type ColorRange = 'tv' | 'pc';
 
+export type MasteringProfileId = 'club-dj' | 'social-punch' | 'web-release' | 'broadcast-tv';
+
 export interface LoudnessProfile {
-	id: 'broadcast-tv' | 'web-release';
+	id: MasteringProfileId;
 	label: string;
+	shortLabel: string;
 	targetLufs: number;
 	toleranceLu: number;
 	maxTruePeakDbtp: number;
 	targetLraLu: number;
+	hint: string;
+	aliases?: readonly string[];
 	videoCodec: 'h264';
 	colorPrimaries: 'bt709';
 	colorTransfer: 'bt709';
@@ -18,13 +23,33 @@ export interface LoudnessProfile {
 	colorRange: ColorRange;
 }
 
-export const BROADCAST_TV_PROFILE: LoudnessProfile = Object.freeze({
-	id: 'broadcast-tv',
-	label: 'Broadcast TV (EBU R128 / ITU-R BS.1770)',
-	targetLufs: -23.0,
+export const CLUB_DJ_PROFILE: LoudnessProfile = Object.freeze({
+	id: 'club-dj',
+	label: 'Club / DJ Set (-9.0 LUFS)',
+	shortLabel: 'Club DJ -9 LUFS',
+	targetLufs: -9.0,
 	toleranceLu: 1.0,
-	maxTruePeakDbtp: -2.0,
+	maxTruePeakDbtp: -1.0,
+	targetLraLu: 6.0,
+	hint: 'High-impact club & Rekordbox USB headroom',
+	aliases: ['club'],
+	videoCodec: 'h264',
+	colorPrimaries: 'bt709',
+	colorTransfer: 'bt709',
+	colorSpace: 'bt709',
+	colorRange: 'tv'
+});
+
+export const SOCIAL_PUNCH_PROFILE: LoudnessProfile = Object.freeze({
+	id: 'social-punch',
+	label: 'Social Punch (-12.0 LUFS)',
+	shortLabel: 'Social -12 LUFS',
+	targetLufs: -12.0,
+	toleranceLu: 1.0,
+	maxTruePeakDbtp: -1.0,
 	targetLraLu: 7.0,
+	hint: 'Punchy short-form, action sports & X/social video',
+	aliases: ['social-x-punch'],
 	videoCodec: 'h264',
 	colorPrimaries: 'bt709',
 	colorTransfer: 'bt709',
@@ -34,17 +59,67 @@ export const BROADCAST_TV_PROFILE: LoudnessProfile = Object.freeze({
 
 export const WEB_RELEASE_PROFILE: LoudnessProfile = Object.freeze({
 	id: 'web-release',
-	label: 'Web / Streaming Release',
+	label: 'Web / Streaming (-14.0 LUFS)',
+	shortLabel: 'Web -14 LUFS',
 	targetLufs: -14.0,
 	toleranceLu: 1.0,
 	maxTruePeakDbtp: -1.0,
 	targetLraLu: 11.0,
+	hint: 'Creator Cubi v2 streaming & lossless audio storefronts',
+	aliases: ['social-x', 'streaming'],
 	videoCodec: 'h264',
 	colorPrimaries: 'bt709',
 	colorTransfer: 'bt709',
 	colorSpace: 'bt709',
 	colorRange: 'tv'
 });
+
+export const BROADCAST_TV_PROFILE: LoudnessProfile = Object.freeze({
+	id: 'broadcast-tv',
+	label: 'Broadcast TV (-23.0 LUFS)',
+	shortLabel: 'Broadcast -23 LUFS',
+	targetLufs: -23.0,
+	toleranceLu: 1.0,
+	maxTruePeakDbtp: -2.0,
+	targetLraLu: 7.0,
+	hint: 'EBU R128 linear delivery for Broadcaster Cubi v2',
+	aliases: ['ebu-r128', 'broadcast'],
+	videoCodec: 'h264',
+	colorPrimaries: 'bt709',
+	colorTransfer: 'bt709',
+	colorSpace: 'bt709',
+	colorRange: 'tv'
+});
+
+export const CANONICAL_MASTERING_PROFILES: readonly LoudnessProfile[] = Object.freeze([
+	CLUB_DJ_PROFILE,
+	SOCIAL_PUNCH_PROFILE,
+	WEB_RELEASE_PROFILE,
+	BROADCAST_TV_PROFILE
+]);
+
+export function resolveCanonicalMasteringProfile(
+	idOrAlias?: string | null,
+	fallbackLufs?: number
+): LoudnessProfile {
+	const clean = idOrAlias?.trim().toLowerCase();
+	if (clean) {
+		const match = CANONICAL_MASTERING_PROFILES.find(
+			(p) => p.id === clean || p.aliases?.includes(clean)
+		);
+		if (match) return match;
+	}
+	if (typeof fallbackLufs === 'number' && Number.isFinite(fallbackLufs)) {
+		if (fallbackLufs <= -20) return BROADCAST_TV_PROFILE;
+		if (fallbackLufs >= -10) return CLUB_DJ_PROFILE;
+		if (fallbackLufs >= -12.5) return SOCIAL_PUNCH_PROFILE;
+		return {
+			...WEB_RELEASE_PROFILE,
+			targetLufs: fallbackLufs
+		};
+	}
+	return WEB_RELEASE_PROFILE;
+}
 
 export interface LoudnessMeasurement {
 	integratedLufs: number;

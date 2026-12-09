@@ -489,8 +489,8 @@ describe('Skins, Shaders, Multitrack Mastering QC & C2PA 2.4 Dual-Binding', () =
 
 	it('builds OOM-safe showfreqs, 2-pass loudnorm presets, xfade graphs, and verifies real BT.709 master via Master QC', async () => {
 		expect(MASTERING_PRESETS['social-x']).toMatchObject({ targetI: -14, targetTp: -1.0 });
-		expect(MASTERING_PRESETS['social-x-punch']).toMatchObject({ targetI: -12, targetTp: -0.9 });
-		expect(MASTERING_PRESETS['club-dj']).toMatchObject({ targetI: -9, targetTp: -0.5 });
+		expect(MASTERING_PRESETS['social-x-punch']).toMatchObject({ targetI: -12, targetTp: -1.0 });
+		expect(MASTERING_PRESETS['club-dj']).toMatchObject({ targetI: -9, targetTp: -1.0 });
 		expect(MASTERING_PRESETS['broadcast-tv']).toMatchObject({ targetI: -23, targetTp: -2.0 });
 
 		const ln2 = buildTwoPassLoudnormFilter(MASTERING_PRESETS['social-x'], {

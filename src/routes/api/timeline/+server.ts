@@ -76,8 +76,17 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 	try {
 		const body = await parseJsonBody(request, PutTimelineSchema);
 		const store = locals?.store ?? getStudioStore();
+		const previous = store.getTimeline(body.timeline.projectId);
 		const saved = store.saveTimeline(body.timeline as unknown as StudioTimeline, {
 			expectedRevision: body.expectedRevision
+		});
+		store.appendProjectEvent({
+			projectId: saved.projectId,
+			entityKind: 'timeline',
+			action: 'update',
+			revision: saved.revision ?? 1,
+			payload: saved,
+			inverse: previous
 		});
 		return apiOk({ timeline: saved }, { requestId: locals?.requestId });
 	} catch (err) {

@@ -22,10 +22,13 @@
 			"@open-creator-studio/media-engine/*": ["./packages/media-engine/src/*"],
 			"@open-creator-studio/media-generation": ["./packages/media-generation/src/index.ts"],
 			"@open-creator-studio/media-timeline": ["./packages/media-timeline/src/index.ts"],
+			"@open-creator-studio/media-timeline/*": ["./packages/media-timeline/src/*"],
 			"@open-creator-studio/platform-ports": ["./packages/platform-ports/src/index.ts"],
 			"@open-creator-studio/platform-ports/*": ["./packages/platform-ports/src/*"],
 			"@open-creator-studio/desktop-shell": ["./packages/desktop-shell/src/index.ts"],
-			"@open-creator-studio/desktop-shell/*": ["./packages/desktop-shell/src/*"]
+			"@open-creator-studio/desktop-shell/*": ["./packages/desktop-shell/src/*"],
+			"@open-creator-studio/plugin-sdk": ["./packages/plugin-sdk/src/index.ts"],
+			"@open-creator-studio/plugin-sdk/*": ["./packages/plugin-sdk/src/*"]
 		}
 	},
 	"include": [

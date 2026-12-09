@@ -14,7 +14,8 @@ export default defineConfig({
 			'@open-creator-studio/media-engine',
 			'@open-creator-studio/media-generation',
 			'@open-creator-studio/media-timeline',
-			'@open-creator-studio/platform-ports'
+			'@open-creator-studio/platform-ports',
+			'@open-creator-studio/plugin-sdk'
 		]
 	},
 	server: {

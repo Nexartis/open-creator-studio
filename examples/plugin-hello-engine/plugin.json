@@ -1,0 +1,20 @@
+{
+	"id": "community.hello-engine",
+	"name": "Hello Local Engine Example",
+	"version": "1.0.0",
+	"apiVersion": "1.0",
+	"license": "MIT",
+	"description": "Minimal copy-pasteable Open Creator Studio plugin manifest demonstrating engine + MCP tool registration.",
+	"author": "Open Creator Studio Community",
+	"entry": "./index.mjs",
+	"capabilities": ["media:read", "engine:register", "mcp:tool"],
+	"allowedDomains": [],
+	"contributes": {
+		"engines": ["hello-synth"],
+		"shaders": [],
+		"skins": [],
+		"exporters": [],
+		"stations": [],
+		"mcpTools": ["studio_hello_engine"]
+	}
+}

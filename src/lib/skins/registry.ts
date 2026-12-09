@@ -117,17 +117,41 @@ export const HOT_STUDIO_SKINS: readonly StudioSkinDefinition[] = [
 	}
 ] as const;
 
+const customSkins = new Map<string, StudioSkinDefinition>();
+
+export function registerCustomSkin(skin: StudioSkinDefinition): void {
+	if (!skin?.id) return;
+	customSkins.set(skin.id.trim().toLowerCase(), skin);
+}
+
+export function listRegisteredSkins(): StudioSkinDefinition[] {
+	const merged = new Map<string, StudioSkinDefinition>();
+	for (const skin of HOT_STUDIO_SKINS) {
+		merged.set(skin.id, skin);
+	}
+	for (const [id, skin] of customSkins.entries()) {
+		merged.set(id, skin);
+	}
+	return Array.from(merged.values());
+}
+
 export function normalizeSkinId(raw: string | null | undefined): HotSkinId {
 	if (!raw) return 'midnight-console';
 	const cleaned = raw.trim().toLowerCase();
 	if (cleaned === 'analog-tape' || cleaned === 'warm-analog') return 'analog-tape';
 	if (cleaned === 'cobalt-broadcast') return 'cobalt-broadcast';
+	if (cleaned === 'midnight-console' || cleaned === 'studio-obsidian') return 'midnight-console';
+	if (customSkins.has(cleaned)) return cleaned;
 	return 'midnight-console';
 }
 
 export function resolveSkinDefinition(id: string | null | undefined): StudioSkinDefinition {
 	const normalized = normalizeSkinId(id);
-	return HOT_STUDIO_SKINS.find((s) => s.id === normalized) ?? HOT_STUDIO_SKINS[0];
+	return (
+		customSkins.get(normalized) ??
+		HOT_STUDIO_SKINS.find((s) => s.id === normalized) ??
+		HOT_STUDIO_SKINS[0]
+	);
 }
 
 export function applySkinToDocument(id: string | null | undefined): StudioSkinDefinition {

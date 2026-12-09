@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Types for Hot-Reloadable Studio Skins and User-Droppable GLSL Shaders.
 
-export type HotSkinId = 'midnight-console' | 'analog-tape' | 'cobalt-broadcast';
+export type BuiltInSkinId = 'midnight-console' | 'analog-tape' | 'cobalt-broadcast';
+export type HotSkinId = BuiltInSkinId | (string & {});
 
 export interface StudioSkinDefinition {
 	id: HotSkinId;

@@ -4,7 +4,9 @@
 import {
 	HOT_STUDIO_SKINS,
 	applySkinToDocument,
+	listRegisteredSkins,
 	normalizeSkinId,
+	registerCustomSkin,
 	resolveSkinDefinition
 } from './registry';
 import type { CustomShaderDescriptor, HotSkinId, StudioSkinDefinition } from './types';
@@ -15,10 +17,16 @@ export class StudioSkinStore {
 	activeSkinId = $state<HotSkinId>('midnight-console');
 	activeShaderId = $state<string | null>(null);
 	customShaders = $state<CustomShaderDescriptor[]>([]);
-
-	readonly skins = HOT_STUDIO_SKINS;
+	skins = $state<readonly StudioSkinDefinition[]>([...HOT_STUDIO_SKINS]);
 
 	activeSkin = $derived<StudioSkinDefinition>(resolveSkinDefinition(this.activeSkinId));
+
+	registerSkins(extraSkins: readonly StudioSkinDefinition[]): void {
+		for (const skin of extraSkins) {
+			registerCustomSkin(skin);
+		}
+		this.skins = listRegisteredSkins();
+	}
 
 	constructor(initialSkin?: string) {
 		let selected: HotSkinId = normalizeSkinId(initialSkin);

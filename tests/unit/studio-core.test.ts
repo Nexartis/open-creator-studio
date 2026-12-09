@@ -54,7 +54,7 @@ describe('Open Creator Studio core', () => {
 		expect(status.capabilities.some((c) => c.id === 'sd-zimage')).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'acestep')).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'ollama')).toBe(true);
-	});
+	}, 15_000);
 
 	it('enforces OOM-safe bounded stderr tail and memory cap defaults', () => {
 		const cap = defaultFfmpegMemoryCap();

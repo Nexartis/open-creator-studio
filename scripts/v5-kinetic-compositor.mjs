@@ -15,7 +15,7 @@
 // Usage: node scripts/v5-kinetic-compositor.mjs --manifest /path/to/manifest.json
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -56,10 +56,33 @@ const BPM = manifest.bpm ?? 128;
 const TOTAL = manifest.durationSeconds;
 const TOTAL_FRAMES = Math.round(TOTAL * OVERLAY_FPS);
 const DROP_SEC = manifest.dropSeconds ?? 3.75;
-const FONTS_DIR = manifest.fontsDir ?? join(homedir(), '.local/share/fonts/open-creator-studio');
+function resolveFontsDir() {
+	if (manifest.fontsDir && existsSync(manifest.fontsDir)) return manifest.fontsDir;
+	const base = join(homedir(), '.local/share/fonts');
+	const preferred = join(base, 'open-creator-studio');
+	if (existsSync(join(preferred, 'Unbounded-Variable.ttf'))) return preferred;
+	if (existsSync(base)) {
+		try {
+			for (const entry of readdirSync(base, { withFileTypes: true })) {
+				if (!entry.isDirectory()) continue;
+				const candidate = join(base, entry.name);
+				if (existsSync(join(candidate, 'Unbounded-Variable.ttf'))) return candidate;
+			}
+		} catch {
+			// ignore unreadable font subdirs
+		}
+	}
+	return preferred;
+}
+const FONTS_DIR = resolveFontsDir();
 const AUDIO_PRO_PY = manifest.audioProPython ?? join(homedir(), 'Projects/toolbox/audio-pro/.venv/bin/python');
 const AUDIO_PRO_SCRIPT = join(STUDIO_ROOT, 'scripts', 'audio-pro-master.py');
-const SQUIRCLE_BIN = manifest.squircleBin ?? join(homedir(), 'Projects/squircle/build/squircle');
+const SQUIRCLE_BIN =
+	manifest.squircleBin ??
+	[join(homedir(), 'Projects/squircle/build/squircle'), join(homedir(), '.local/bin/squircle')].find(
+		(p) => existsSync(p)
+	) ??
+	join(homedir(), '.local/bin/squircle');
 const MASTER_ENGINE = manifest.masterEngine ?? (existsSync(SQUIRCLE_BIN) ? 'squircle-native' : 'pedalboard');
 const SHADERS_DIR = join(STUDIO_ROOT, 'src/lib/server/shaders');
 const SHADER_PRESETS = {
@@ -190,8 +213,8 @@ const activeTheme = activeThemeKey
 	? STYLE_THEMES[activeThemeKey]
 	: { hudAccent: '#00f6ff', hudSecondary: '#d9ff00', regMarkColor: 'rgba(255,255,255,0.24)', hudFrameStyle: 'default', scanlines: 0, vignette: 0, beatgridBar: false };
 
-const hudTopRight = manifest.hudTopRight ?? 'OMARCHY 4.6 · M5 PRO VULKAN 1.4 · $0 LOCAL';
-const hudBottomLeft = manifest.hudBottomLeft ?? 'DJ SQUIRCLE STUDIO // V5.3 ENGINE';
+const hudTopRight = manifest.hudTopRight ?? 'OPEN CREATOR STUDIO · VULKAN 1.4 · $0 LOCAL';
+const hudBottomLeft = manifest.hudBottomLeft ?? 'OPEN CREATOR STUDIO // V5 ENGINE';
 const hudTopLeftLabel = manifest.hudTopLeftLabel ?? 'ON AIR';
 const hudAccent = manifest.hudAccent ?? activeTheme.hudAccent;
 const hudSecondary = manifest.hudSecondary ?? activeTheme.hudSecondary;
@@ -207,22 +230,32 @@ mkdirSync(dirname(OUT_MASTER), { recursive: true });
 const SCRATCH = join(tmpdir(), `dj-v5-${Date.now()}`);
 mkdirSync(SCRATCH, { recursive: true });
 
+const HAS_SYSTEMD_RUN =
+	process.platform === 'linux' &&
+	process.env.OPEN_CREATOR_DISABLE_CGROUP_CAP !== '1' &&
+	spawnSync('systemd-run', ['--user', '--scope', '--quiet', '-p', 'MemoryMax=128M', '--', 'true'], {
+		stdio: 'ignore',
+		timeout: 2500
+	}).status === 0;
+
 function runCapped(cmd, cmdArgs, label, memMax = '4G') {
 	const t0 = performance.now();
 	console.log(`[v5] ${label}...`);
-	const res = spawnSync(
-		'systemd-run',
-		[
-			'--user', '--scope', '--quiet',
-			'-p', `MemoryHigh=${memMax === '4G' ? '3G' : memMax}`,
-			'-p', `MemoryMax=${memMax}`,
-			'-p', 'MemorySwapMax=0',
-			'-p', 'OOMPolicy=kill',
-			'--',
-			cmd, ...cmdArgs
-		],
-		{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
-	);
+	const res = HAS_SYSTEMD_RUN
+		? spawnSync(
+				'systemd-run',
+				[
+					'--user', '--scope', '--quiet',
+					'-p', `MemoryHigh=${memMax === '4G' ? '3G' : memMax}`,
+					'-p', `MemoryMax=${memMax}`,
+					'-p', 'MemorySwapMax=0',
+					'-p', 'OOMPolicy=kill',
+					'--',
+					cmd, ...cmdArgs
+				],
+				{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
+			)
+		: spawnSync(cmd, cmdArgs, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 	const dt = ((performance.now() - t0) / 1000).toFixed(2);
 	if (res.status !== 0) {
 		console.error(`[v5] FAILED (${label}):\n${(res.stderr || res.stdout || '').slice(-1400)}`);
@@ -412,12 +445,32 @@ try {
 	// 2. EXTRACT MULTI-BAND STEM ENVELOPES & WAVEFORMS (MATCHING OVERLAY_FPS)
 	// -----------------------------------------------------------------------
 	const telemetryPath = join(SCRATCH, 'stem-telemetry.json');
-	runCapped(
-		AUDIO_PRO_PY,
-		[AUDIO_PRO_SCRIPT, 'analyze', '--input', OUT_AUDIO_MASTER, '--output', telemetryPath, '--fps', String(OVERLAY_FPS)],
-		`Extracting ${OVERLAY_FPS}fps 4-band stem telemetry (sub/kick/punch/mid/air + waveform)`
-	);
-	const telemetry = JSON.parse(readFileSync(telemetryPath, 'utf8'));
+	let telemetry;
+	if (existsSync(AUDIO_PRO_PY) && existsSync(AUDIO_PRO_SCRIPT)) {
+		runCapped(
+			AUDIO_PRO_PY,
+			[AUDIO_PRO_SCRIPT, 'analyze', '--input', OUT_AUDIO_MASTER, '--output', telemetryPath, '--fps', String(OVERLAY_FPS)],
+			`Extracting ${OVERLAY_FPS}fps 4-band stem telemetry (sub/kick/punch/mid/air + waveform)`
+		);
+		telemetry = JSON.parse(readFileSync(telemetryPath, 'utf8'));
+	} else {
+		const frames = Array.from({ length: TOTAL_FRAMES }, (_, i) => {
+			const t = i / OVERLAY_FPS;
+			const phase = ((t * BPM) / 60) % 1;
+			const pulse = Math.pow(Math.max(0, 1 - phase * 2.2), 2);
+			return {
+				t,
+				sub: 0.25 + 0.65 * pulse,
+				punch: 0.2 + 0.7 * pulse,
+				mid: 0.35 + 0.3 * Math.abs(Math.sin(t * 2.1)),
+				air: 0.25 + 0.35 * Math.abs(Math.cos(t * 3.7)),
+				kick: pulse,
+				rms: 0.3 + 0.5 * pulse,
+				wave: Array.from({ length: 64 }, (_, k) => Math.sin(t * 8 + k * 0.35) * (0.25 + 0.65 * pulse))
+			};
+		});
+		telemetry = { fps: OVERLAY_FPS, bpm: BPM, frames };
+	}
 
 	// -----------------------------------------------------------------------
 	// 3. ASSEMBLE BEAT-LOCKED MULTITRACK VIDEO (V1 + XFADE TRANSITIONS + V2 PIP) + VULKAN SHADER
@@ -647,6 +700,7 @@ try {
 			'-r', String(FPS),
 			'-c:v', 'libx264', '-profile:v', 'high', '-level', '4.2', '-preset', 'medium', '-crf', '18',
 			'-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+			'-af', 'alimiter=limit=0.841:level=false:attack=1:release=40',
 			'-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-ac', '2',
 			'-movflags', '+faststart+write_colr',
 			OUT_MASTER
@@ -918,10 +972,30 @@ function drawTitle(ev, t, sub, kick) {
     ctx.fillRect(0, 0, W, H);
   }
 
+  const fitFont = (text, fontStr, maxWidth) => {
+    const match = /(\\d+(?:\\.\\d+)?)px/.exec(fontStr);
+    if (!match || maxWidth <= 100) return fontStr;
+    let sz = Math.round(Number(match[1]));
+    const targetW = maxWidth * 0.90;
+    let candidate = fontStr;
+    for (let iter = 0; iter < 30 && sz > 20; iter++) {
+      ctx.font = candidate;
+      const m = ctx.measureText(text);
+      const bboxW = (m.actualBoundingBoxLeft || 0) + (m.actualBoundingBoxRight || 0);
+      const measured = Math.max(m.width, bboxW);
+      if (measured <= targetW) return candidate;
+      const ratio = targetW / measured;
+      sz = Math.max(20, Math.min(sz - 2, Math.floor(sz * ratio)));
+      candidate = fontStr.replace(/(\\d+(?:\\.\\d+)?)px/, sz + 'px');
+    }
+    return candidate;
+  };
+
   const drawLine = (text, x, y, fontStr, align, color, slideDir) => {
     if (!text) return;
     ctx.save();
-    ctx.font = fontStr;
+    const safeMaxW = align === 'center' ? W - 200 : align === 'right' ? x - 100 : W - x - 100;
+    ctx.font = fitFont(text, fontStr, safeMaxW);
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
     const slide = (1 - easeIn) * 60 * slideDir;
@@ -943,7 +1017,8 @@ function drawTitle(ev, t, sub, kick) {
   const drawPill = (text, x, y, align, accent) => {
     if (!text) return;
     ctx.save();
-    ctx.font = '700 22px SpaceGrotesk';
+    const safeMaxW = align === 'center' ? W - 240 : align === 'right' ? x - 120 : W - x - 120;
+    ctx.font = fitFont(text, '700 22px SpaceGrotesk', safeMaxW);
     const tw = ctx.measureText(text).width;
     const pw = tw + 34, ph = 42;
     const px = align === 'center' ? x - pw / 2 : (align === 'right' ? x - pw : x);
@@ -975,7 +1050,7 @@ function drawTitle(ev, t, sub, kick) {
     const bw = W * easeIn;
     ctx.fillStyle = ev.accent === '#ffffff' ? '#ffffff' : ev.accent;
     ctx.fillRect((W - bw) / 2, H / 2 - bandH / 2, bw, bandH);
-    ctx.font = '900 124px Unbounded';
+    ctx.font = fitFont(ev.top || '', '900 124px Unbounded', W - 160);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#06080f';
@@ -1056,7 +1131,7 @@ function drawTitle(ev, t, sub, kick) {
     drawLine(ev.bot, W/2, H/2 + 8, '800 50px SpaceGrotesk', 'center', ev.accent, -1);
     drawPill(ev.sub, W/2, H/2 + 128, 'center', ev.accent);
   } else if (ev.layout === 'studio_outro') {
-    // Classy, understated A24 / cinema-house closing slate for DJ Squircle Media Studio on Omarchy
+    // Classy, understated cinema-house closing slate for Open Creator Studio
     const fadeOut = Math.min(1, remT / 0.35);
     const localAlpha = Math.max(0, Math.min(1, Math.min(inP * 1.4, fadeOut)));
     ctx.globalAlpha = localAlpha;
@@ -1075,7 +1150,7 @@ function drawTitle(ev, t, sub, kick) {
     roundRect(bx, by, bw, bh, 20);
     ctx.stroke();
 
-    // Minimal geometric squircle emblem above title
+    // Minimal geometric emblem above title
     const ex = W/2, ey = by + 84, es = 26;
     ctx.save();
     ctx.strokeStyle = ev.accent || HUD_ACCENT;
@@ -1089,21 +1164,24 @@ function drawTitle(ev, t, sub, kick) {
     ctx.restore();
 
     // Kicker
-    ctx.font = '700 20px SpaceGrotesk';
+    const kickerText = (ev.kicker || 'PRODUCED WITH OPEN CREATOR STUDIO').toUpperCase();
+    ctx.font = fitFont(kickerText, '700 20px SpaceGrotesk', bw - 80);
     ctx.fillStyle = ev.accent || HUD_ACCENT;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText((ev.kicker || 'PRODUCED WITH DJ SQUIRCLE MEDIA STUDIO').toUpperCase(), W/2, by + 150);
+    ctx.fillText(kickerText, W/2, by + 150);
 
     // Main classy headline
-    ctx.font = '800 58px Syne';
+    const headText = ev.top || 'OPEN CREATOR STUDIO';
+    ctx.font = fitFont(headText, '800 58px Syne', bw - 80);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(ev.top || 'DJ SQUIRCLE MEDIA STUDIO', W/2, by + 226);
+    ctx.fillText(headText, W/2, by + 226);
 
     // Refined subtitle
-    ctx.font = '500 28px SpaceGrotesk';
+    const botText = ev.bot || 'All assets crafted 100% locally on Vulkan.';
+    ctx.font = fitFont(botText, '500 28px SpaceGrotesk', bw - 80);
     ctx.fillStyle = 'rgba(240, 245, 255, 0.88)';
-    ctx.fillText(ev.bot || 'All assets crafted 100% locally on Omarchy.', W/2, by + 292);
+    ctx.fillText(botText, W/2, by + 292);
 
     // Subtle hairline divider + craft credit footer
     ctx.strokeStyle = 'rgba(255,255,255,0.14)';
@@ -1112,15 +1190,27 @@ function drawTitle(ev, t, sub, kick) {
     ctx.lineTo(W/2 + 260, by + 336);
     ctx.stroke();
 
-    ctx.font = '600 16px SpaceGrotesk';
+    const subText = ev.sub || 'ACE-STEP 1.5 XL · Z-IMAGE-TURBO · WAN 2.2 5B · RIFE 60FPS · LOCAL DSP';
+    ctx.font = fitFont(subText, '600 16px SpaceGrotesk', bw - 80);
     ctx.fillStyle = 'rgba(255,255,255,0.56)';
-    ctx.fillText(ev.sub || 'ACE-STEP 1.5 XL · Z-IMAGE-TURBO · WAN 2.2 5B · RIFE 60FPS · SQUIRCLE C++17 DSP', W/2, by + 372);
+    ctx.fillText(subText, W/2, by + 372);
   }
 
   ctx.restore();
 }
 
 window.runStream = async () => {
+  try {
+    await Promise.all([
+      document.fonts.load('900 100px Unbounded'),
+      document.fonts.load('700 32px Unbounded'),
+      document.fonts.load('800 80px Syne'),
+      document.fonts.load('700 28px SpaceGrotesk'),
+      document.fonts.load('500 28px SpaceGrotesk')
+    ]);
+  } catch {
+    // ignore missing custom font files and continue with system fallback
+  }
   await document.fonts.ready;
   const meta = await (await fetch('/meta.json')).json();
   const { telemetry, titles, totalFrames } = meta;
@@ -1315,7 +1405,7 @@ window.runStream = async () => {
 		`Generating 3x3 visual QA contact sheet (${csTimes[0].toFixed(2)}s..${csTimes[8].toFixed(2)}s${studioOutroEv ? ', panel 9 = studio_outro' : ''})`
 	);
 
-	// Optional auto-register rendered film + assets in DJ Squircle Studio DB
+	// Optional auto-register rendered film + assets in Studio DB
 	if (manifest.autoRegisterStudio === true) {
 		try {
 			const { registerManifestInStudio } = await import('./register-studio-film.mjs');

@@ -85,6 +85,19 @@ const BUILTIN_VIDEO_FX: readonly VideoFxPlugin[] = [
 				'vignette=angle=PI/5,eq=contrast=1.08:saturation=1.12'
 			];
 		}
+	},
+	{
+		id: 'cyber-strobe',
+		label: 'Cyber Strobe Pulse',
+		description: 'Beat-synced high-contrast cyan/magenta club strobe lift with sharp rhythmic punch.',
+		source: 'builtin',
+		buildFilters: ({ bpm }) => {
+			const beatHz = (Math.max(60, Math.min(220, bpm)) / 60).toFixed(4);
+			return [
+				`eq=contrast=1.14:saturation=1.24:brightness='0.06*pow(max(0,sin(PI*t*${beatHz})),8)'`,
+				'rgbashift=rh=3:bv=-3'
+			];
+		}
 	}
 ];
 

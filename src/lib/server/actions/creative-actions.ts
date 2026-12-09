@@ -37,9 +37,23 @@ import {
 	generateLocalVoice,
 	generateOpenAudioLoop,
 	generateOpenImage,
+	generateOpenVideo,
 	probeOpenToolbox,
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
+import { getStudioModelRegistryReport } from '$lib/server/model-registry';
+import {
+	generateDiaDialogue,
+	generateQwenTtsVoice,
+	generateTangoFluxFoley,
+	rankAudioTakesClap,
+	separateAudioStems,
+	upscaleAudioFlashSr
+} from '$lib/server/audio-ai-suite';
+import { listDirectorPresets } from '$lib/server/director-presets';
+import { renderDirectorCut } from '$lib/server/compositor-service';
+import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
+import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -55,6 +69,12 @@ import {
 	type RawExplicitOcmeAllocation
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+import {
+	cubiCodePreviewStatus,
+	cubiCodePull,
+	cubiCodePushPreview,
+	cubiCodeValidate
+} from '$lib/server/cubicube-workspace-client';
 
 function resolveRenderRenditions(
 	projectId: string,
@@ -955,5 +975,335 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				allocations: validatedSplits.allocations
 			});
 		}
+	}),
+	defineAction({
+		name: 'cubi_code_pull',
+		description:
+			'Pull sanitized editable CubiCube workspace files and _context/CUBI_AGENT_GUIDE.md locally (zero local git/node/wrangler required; auto-snapshots existing files).',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional(),
+			workspaceDir: z.string().optional(),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional(),
+			preferSource: z.enum(['auto', 'latest_manifest', 'github_branch']).optional()
+		}),
+		run: (args) => cubiCodePull(args)
+	}),
+	defineAction({
+		name: 'cubi_code_validate',
+		description:
+			'Validate a local CubiCube workspace against track boundaries (managed_core_cubi vs universal_app), case collisions, package.json supply-chain rules, and 25 MiB static asset ceilings.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			workspaceDir: z.string().min(1),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
+		}),
+		run: (args) => {
+			const res = cubiCodeValidate(args);
+			return {
+				ok: res.ok,
+				mode: res.mode,
+				workspaceDir: res.workspaceDir,
+				textFileCount: res.textFileCount,
+				binaryAssetCount: res.binaryAssetCount,
+				totalCodeBytes: res.totalCodeBytes,
+				totalAssetBytes: res.totalAssetBytes,
+				errors: res.errors
+			};
+		}
+	}),
+	defineAction({
+		name: 'cubi_code_push_preview',
+		description:
+			'Upload deduplicated binary assets to R2 CAS and submit an isolated private preview build for a local CubiCube workspace. Never promotes to live production (human approval on cubicube.com required).',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		alwaysConfirm: true,
+		schema: z.object({
+			workspaceDir: z.string().min(1),
+			domainId: z.string().optional(),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional(),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
+		}),
+		run: (args) => cubiCodePushPreview(args)
+	}),
+	defineAction({
+		name: 'cubi_code_preview_status',
+		description:
+			'Poll CubiCube isolated preview build status, private previewUrl, verified artifactSha256, and structured build diagnostics for auto-repair.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().min(1),
+			previewId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodePreviewStatus(args)
+	}),
+	defineAction({
+		name: 'studio_model_registry',
+		description:
+			'Inspect the live Declarative Model & Engine Registry (14 curated local Vulkan/ONNX/Python models + drop-in engines.d/*.json plugins) with multi-root readiness status.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => getStudioModelRegistryReport()
+	}),
+	defineAction({
+		name: 'studio_generate_video',
+		description:
+			'Generate an open-weight local AI video clip (T2V or I2V via initImagePath) using Wan 2.2 TI2V 5B or Wan 2.1 1.3B via stable-diffusion.cpp (sd-cli), transcoded to broadcast BT.709 H.264 MP4.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			prompt: z.string().min(1),
+			negativePrompt: z.string().optional(),
+			initImagePath: z.string().optional(),
+			width: z.number().int().min(416).max(1280).optional(),
+			height: z.number().int().min(256).max(720).optional(),
+			frames: z.number().int().min(17).max(65).optional(),
+			steps: z.number().int().min(8).max(30).optional(),
+			seed: z.number().int().optional(),
+			preferWan21: z.boolean().optional()
+		}),
+		run: (args) => generateOpenVideo(args)
+	}),
+	defineAction({
+		name: 'studio_generate_qwen_voice',
+		description:
+			'Synthesize directed local studio voice via Qwen3-TTS 1.7B Vulkan (VoiceDesign --instruct or CustomVoice) with automatic FlashSR 48 kHz 24-bit upscaling.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			text: z.string().min(1),
+			mode: z.enum(['voicedesign', 'customvoice']).optional(),
+			instruct: z.string().optional(),
+			speaker: z.string().optional(),
+			language: z.string().optional(),
+			seed: z.number().int().optional(),
+			upscale48k: z.boolean().optional()
+		}),
+		run: (args) => generateQwenTtsVoice(args)
+	}),
+	defineAction({
+		name: 'studio_upscale_audio_48k',
+		description: 'Upscale a 16/24 kHz voice or audio WAV to broadcast 48 kHz 24-bit PCM via FlashSR ONNX.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			inputAudioPath: z.string().min(1),
+			outputPath: z.string().optional(),
+			projectId: z.string().optional(),
+			sceneId: z.string().optional()
+		}),
+		run: (args) => upscaleAudioFlashSr(args)
+	}),
+	defineAction({
+		name: 'studio_separate_stems',
+		description: 'Separate vocals, 4-stem, 6-stem, or dereverb an audio track via Mel-Band RoFormer / HTDemucs.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			inputAudioPath: z.string().min(1),
+			mode: z.enum(['vocals', '4stem', '6stem', 'dereverb']).optional()
+		}),
+		run: (args) => separateAudioStems(args)
+	}),
+	defineAction({
+		name: 'studio_rank_audio_clap',
+		description: 'Rank candidate audio takes against a text prompt using LAION-CLAP 512-dim semantic cosine similarity.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			audioPaths: z.array(z.string().min(1)).min(1),
+			prompt: z.string().min(1)
+		}),
+		run: (args) => rankAudioTakesClap(args)
+	}),
+	defineAction({
+		name: 'studio_generate_foley_tangoflux',
+		description: 'Generate cinematic acoustic foley & environmental SFX via TangoFlux 515M flow-matching.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			prompt: z.string().min(1),
+			durationSeconds: z.number().min(2).max(30).optional(),
+			steps: z.number().int().min(10).max(50).optional(),
+			seed: z.number().int().optional()
+		}),
+		run: (args) => generateTangoFluxFoley(args)
+	}),
+	defineAction({
+		name: 'studio_generate_dialogue_dia',
+		description: 'Generate natural two-speaker [S1]/[S2] studio banter via Dia 1.6B with optional FlashSR 48 kHz polish.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			script: z.string().min(1),
+			maxTokens: z.number().int().min(256).max(3072).optional(),
+			seed: z.number().int().optional(),
+			upscale48k: z.boolean().optional()
+		}),
+		run: (args) => generateDiaDialogue(args)
+	}),
+	defineAction({
+		name: 'studio_list_director_presets',
+		description:
+			'List all 10 multi-genre Video Director Presets (cyber, noir, vhs, monochrome, goldcel, swiss, brutalist, miniature, imax, beatgrid) with their shaders, HUD palettes, and mastering targets.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => listDirectorPresets()
+	}),
+	defineAction({
+		name: 'studio_render_director_cut',
+		description:
+			'Render a 1080p V5 Kinetic Typography, Keycap HUD & Vulkan GLSL Shader Director Cut with dual archival/social exports, 3x3 QA contact sheet, and Master QC.',
+		category: 'render',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		schema: z.object({
+			projectId: z.string().min(1),
+			styleTheme: z.enum([
+				'goldcel',
+				'noir',
+				'swiss',
+				'cyber',
+				'vhs',
+				'miniature',
+				'monochrome',
+				'imax',
+				'beatgrid',
+				'brutalist'
+			]),
+			title: z.string().optional(),
+			bpm: z.number().min(50).max(220).optional(),
+			durationSeconds: z.number().min(2).max(180),
+			width: z.number().int().min(640).max(3840).optional(),
+			height: z.number().int().min(360).max(2160).optional(),
+			fps: z.number().int().min(24).max(60).optional(),
+			overlayFps: z.number().int().min(15).max(60).optional(),
+			musicPath: z.string().min(1),
+			musicGainDb: z.number().min(-24).max(12).optional(),
+			cuts: z
+				.array(
+					z.object({
+						file: z.string().min(1),
+						duration: z.number().positive(),
+						trimStart: z.number().min(0).optional(),
+						mode: z.enum(['full', 'zoom', 'stage3d', 'stage3dR']).optional(),
+						transition: z.enum(['cut', 'fade', 'dissolve', 'wipeleft', 'wiperight', 'slideright']).optional(),
+						transitionDuration: z.number().min(0).max(3).optional()
+					})
+				)
+				.min(1),
+			voiceCues: z
+				.array(z.object({ name: z.string(), file: z.string().min(1), start: z.number().min(0) }))
+				.optional(),
+			sfxCues: z
+				.array(
+					z.object({
+						file: z.string().min(1),
+						start: z.number().min(0),
+						duration: z.number().positive().optional(),
+						gainDb: z.number().min(-30).max(12).optional()
+					})
+				)
+				.optional(),
+			captions: z
+				.array(
+					z.object({
+						start: z.number().min(0),
+						end: z.number().positive(),
+						text: z.string().min(1),
+						subtext: z.string().optional(),
+						style: z.enum(['massive', 'split', 'keycap', 'hud', 'invert', 'lyric']).optional()
+					})
+				)
+				.optional(),
+			shaderPreset: z.string().optional(),
+			hudTopRight: z.string().optional(),
+			hudBottomLeft: z.string().optional(),
+			hudTopLeftLabel: z.string().optional(),
+			outputSlug: z.string().optional(),
+			runMasterQc: z.boolean().optional()
+		}),
+		run: (args) => renderDirectorCut(args)
+	}),
+	defineAction({
+		name: 'studio_run_engine_plugin',
+		description:
+			'Execute any installed declarative engines.d/*.json plugin (ocs.engine.v1 / squircle.engine.v1) safely with GPU lock & memory cgroup caps.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		schema: z.object({
+			engineId: z.string().min(1),
+			params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+			extraArgs: z.array(z.string()).optional(),
+			timeoutMs: z.number().int().min(1000).max(600_000).optional()
+		}),
+		run: (args) => runDeclarativeEnginePlugin(args)
+	}),
+	defineAction({
+		name: 'studio_verify_master_pack',
+		description:
+			'Run full broadcast Master QC (-xerror decode, BT.709 color, PTS/A-V sync, EBU R128 loudness) and emit a 3x3 visual contact sheet + SHA-256 provenance digest.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			videoPath: z.string().min(1),
+			targetLufs: z.number().min(-30).max(-5).optional(),
+			requireBt709: z.boolean().optional(),
+			generateContactSheet: z.boolean().optional(),
+			contactSheetPath: z.string().optional()
+		}),
+		run: (args) => verifyMasterPack(args)
 	})
 ];

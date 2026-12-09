@@ -5,7 +5,13 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-	plugins: [tailwindcss(), sveltekit({ adapter: adapter({ out: 'build' }) })],
+	plugins: [
+		tailwindcss(),
+		sveltekit({
+			alias: { $lib: 'src/lib' },
+			adapter: adapter({ out: 'build' })
+		})
+	],
 	ssr: {
 		external: ['better-sqlite3', 'sharp'],
 		noExternal: [

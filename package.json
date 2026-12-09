@@ -47,7 +47,7 @@
 		"validate": "pnpm run audit:oss && pnpm run lint && pnpm run check:boundaries && pnpm run check && pnpm run test:unit && pnpm run test:desktop"
 	},
 	"dependencies": {
-		"@modelcontextprotocol/sdk": "1.32.0",
+		"@modelcontextprotocol/sdk": "1.32.2",
 		"@open-creator-studio/addon-cubicube-manager": "workspace:*",
 		"@open-creator-studio/agent-os": "workspace:*",
 		"@open-creator-studio/desktop-shell": "workspace:*",

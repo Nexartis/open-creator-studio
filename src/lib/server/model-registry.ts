@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: MIT
+// Declarative Curated Model & Engine Registry + Drop-In `engines.d/*.json` Loader (Sprint A1).
+//
+// Single source of truth for local & cloud open-weight models across Open Creator Studio:
+//   - Multi-root auto-discovery for toolbox binaries & model weights (zero hardcoded personal paths)
+//   - Declarative capability catalog covering Image, Video, Music, SFX, Voice/Dialogue TTS,
+//     Audio Upscaling, Stem Separation, Semantic QA, Frame Interpolation, 3D, and Local LLM
+//   - Drop-in JSON manifest loader (`engines.d/*.json`, compatible with `ocs.engine.v1` and
+//     `squircle.engine.v1`) so creators can plug in new engines without modifying core code.
+
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir, totalmem } from 'node:os';
+import { join, resolve } from 'node:path';
+import { z } from 'zod';
+import { resolveMediaRoot } from '$lib/server/studio-store';
+
+export type ModelModality =
+	| 'image'
+	| 'video'
+	| 'music'
+	| 'sfx'
+	| 'voice'
+	| 'dialogue'
+	| 'stems'
+	| 'upscale-audio'
+	| 'enhance-video'
+	| 'audio-qa'
+	| '3d'
+	| 'llm';
+
+export type ModelRuntime =
+	| 'builtin'
+	| 'ggml-vulkan'
+	| 'ncnn-vulkan'
+	| 'onnx'
+	| 'python-venv'
+	| 'blender'
+	| 'http-loopback'
+	| 'cloud-mcp'
+	| 'cloud-api';
+
+export interface CuratedModelSpec {
+	id: string;
+	name: string;
+	modality: ModelModality;
+	runtime: ModelRuntime;
+	license: string;
+	vramFootprintGb: number;
+	gpuExclusive: boolean;
+	binaryCandidates: string[];
+	modelFiles: Array<{ relPath: string; minBytes: number; optional?: boolean }>;
+	capabilities: string[];
+	notes: string;
+}
+
+export interface CuratedModelStatus extends CuratedModelSpec {
+	ready: boolean;
+	binaryReady: boolean;
+	modelsReady: boolean;
+	resolvedBinary: string | null;
+	resolvedModelsDir: string | null;
+}
+
+const EngineManifestParameterSchema = z.object({
+	id: z.string().min(1),
+	label: z.string().optional(),
+	kind: z.string().min(1),
+	defaultValue: z.unknown().optional(),
+	required: z.boolean().optional(),
+	minValue: z.number().optional(),
+	maxValue: z.number().optional(),
+	step: z.number().optional(),
+	unit: z.string().optional(),
+	isMacro: z.boolean().optional()
+});
+
+export const DeclarativeEngineManifestSchema = z.object({
+	schemaVersion: z.enum(['ocs.engine.v1', 'squircle.engine.v1']),
+	id: z.string().min(1),
+	displayName: z.string().min(1),
+	description: z.string().optional(),
+	category: z.string().min(1),
+	capabilities: z.array(z.string()).default([]),
+	transport: z.object({
+		type: z.enum(['oneshot-cli', 'http-loopback', 'python-script', 'stdio-jsonrpc']),
+		program: z.string().optional(),
+		url: z.string().optional(),
+		args: z.array(z.string()).default([]),
+		idleTtlMs: z.number().optional(),
+		startupTimeoutMs: z.number().optional()
+	}),
+	resources: z
+		.object({
+			accelerator: z.string().optional(),
+			minVramMiB: z.number().optional(),
+			exclusiveGpu: z.boolean().optional(),
+			pool: z.string().optional()
+		})
+		.optional(),
+	models: z
+		.array(
+			z.object({
+				id: z.string(),
+				path: z.string(),
+				format: z.string().optional(),
+				minBytes: z.number().optional(),
+				license: z.string().optional()
+			})
+		)
+		.default([]),
+	parameters: z.array(EngineManifestParameterSchema).default([])
+});
+
+export type DeclarativeEngineManifest = z.infer<typeof DeclarativeEngineManifestSchema>;
+
+export interface LoadedDeclarativeEngine {
+	manifest: DeclarativeEngineManifest;
+	sourcePath: string;
+	ready: boolean;
+	resolvedProgram: string | null;
+	missingModels: string[];
+}
+
+function uniqueExistingDirs(candidates: string[]): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of candidates) {
+		if (!raw) continue;
+		const resolved = resolve(raw);
+		if (seen.has(resolved)) continue;
+		seen.add(resolved);
+		if (existsSync(resolved)) out.push(resolved);
+	}
+	return out;
+}
+
+function listEnvDirs(varName: string): string[] {
+	const raw = process.env[varName]?.trim();
+	if (!raw) return [];
+	const sep = process.platform === 'win32' ? ';' : ':';
+	return raw
+		.split(sep)
+		.map((s) => s.trim())
+		.filter(Boolean);
+}
+
+/**
+ * Resolves ordered local toolbox directories (explicit env → Studio data dir → user Projects/toolbox).
+ */
+export function resolveToolboxRoots(): string[] {
+	const xdgData = process.env.XDG_DATA_HOME?.trim();
+	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
+	const explicit = [
+		...listEnvDirs('OPEN_CREATOR_TOOLBOX_DIR'),
+		...listEnvDirs('OPEN_CREATOR_TOOLBOX_ROOT')
+	].map((p) => resolve(p));
+	const fallbackCandidates = [
+		...listEnvDirs('OPEN_CREATOR_EXTRA_TOOLBOX_DIRS'),
+		join(xdgBase, 'open-creator-studio', 'toolbox'),
+		...(process.platform === 'darwin'
+			? [join(homedir(), 'Library', 'Application Support', 'Open Creator Studio', 'toolbox')]
+			: []),
+		join(homedir(), '.local', 'share', 'open-creator-studio', 'toolbox'),
+		join(homedir(), 'Media', 'open-creator-studio', 'toolbox'),
+		join(homedir(), 'Projects', 'toolbox')
+	];
+	const existingFallbacks = uniqueExistingDirs(fallbackCandidates).filter(
+		(p) => !explicit.includes(p)
+	);
+	const merged = [...explicit, ...existingFallbacks];
+	return merged.length > 0 ? merged : [resolve(join(xdgBase, 'open-creator-studio', 'toolbox'))];
+}
+
+/**
+ * Resolves ordered local model directories (explicit env → Studio media/models → sibling ~/Media/star/models).
+ */
+export function resolveModelsRoots(): string[] {
+	const xdgData = process.env.XDG_DATA_HOME?.trim();
+	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
+	const explicit = listEnvDirs('OPEN_CREATOR_MODELS_ROOT').map((p) => resolve(p));
+	const siblingMediaModels: string[] = [];
+	const mediaBase = join(homedir(), 'Media');
+	if (existsSync(mediaBase)) {
+		try {
+			for (const entry of readdirSync(mediaBase, { withFileTypes: true })) {
+				if (!entry.isDirectory()) continue;
+				const candidate = join(mediaBase, entry.name, 'models');
+				if (existsSync(candidate)) siblingMediaModels.push(candidate);
+			}
+		} catch {
+			// Ignore unreadable directories
+		}
+	}
+
+	const fallbackCandidates = [
+		...listEnvDirs('OPEN_CREATOR_EXTRA_MODEL_DIRS'),
+		join(resolveMediaRoot(), 'models'),
+		join(xdgBase, 'open-creator-studio', 'models'),
+		...(process.platform === 'darwin'
+			? [join(homedir(), 'Library', 'Application Support', 'Open Creator Studio', 'models')]
+			: []),
+		join(homedir(), '.local', 'share', 'open-creator-studio', 'models'),
+		...siblingMediaModels.sort()
+	];
+	const existingFallbacks = uniqueExistingDirs(fallbackCandidates).filter(
+		(p) => !explicit.includes(p)
+	);
+	const merged = [...explicit, ...existingFallbacks];
+	return merged.length > 0 ? merged : [resolve(join(resolveMediaRoot(), 'models'))];
+}
+
+export function hasFileMinBytes(filePath: string, minBytes = 1024): boolean {
+	try {
+		return existsSync(filePath) && statSync(filePath).size >= minBytes;
+	} catch {
+		return false;
+	}
+}
+
+export function findInToolbox(relPath: string): string | null {
+	for (const root of resolveToolboxRoots()) {
+		const candidate = join(root, relPath);
+		if (existsSync(candidate)) return candidate;
+	}
+	return null;
+}
+
+export function findInModels(relPath: string, minBytes = 1024): string | null {
+	for (const root of resolveModelsRoots()) {
+		const candidate = join(root, relPath);
+		if (hasFileMinBytes(candidate, minBytes)) return candidate;
+	}
+	return null;
+}
+
+export function findModelsSubdir(subDir: string, requiredFile?: string, minBytes = 1024): string | null {
+	for (const root of resolveModelsRoots()) {
+		const dir = join(root, subDir);
+		if (!existsSync(dir)) continue;
+		if (!requiredFile || hasFileMinBytes(join(dir, requiredFile), minBytes)) {
+			return dir;
+		}
+	}
+	return null;
+}
+
+export function isLowVramHost(): boolean {
+	if (process.env.OPEN_CREATOR_LOW_VRAM === '1') return true;
+	return totalmem() < 16 * 1024 ** 3;
+}
+
+export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
+	{
+		id: 'z-image-turbo',
+		name: 'Z-Image-Turbo (stable-diffusion.cpp)',
+		modality: 'image',
+		runtime: 'ggml-vulkan',
+		license: 'Apache-2.0',
+		vramFootprintGb: 4.5,
+		gpuExclusive: true,
+		binaryCandidates: ['stable-diffusion.cpp/build/bin/sd-cli'],
+		modelFiles: [
+			{ relPath: 'sd/z_image_turbo-Q4_K.gguf', minBytes: 100_000_000 },
+			{ relPath: 'sd/Qwen3-4B-Instruct-2507-Q4_K_M.gguf', minBytes: 100_000_000 },
+			{ relPath: 'sd/ae.safetensors', minBytes: 10_000_000 }
+		],
+		capabilities: ['text-to-image', '8-step-turbo', 'vulkan-gguf'],
+		notes: 'Fast 8-step open-weight 16:9 keyframe & brand art generator.'
+	},
+	{
+		id: 'wan-2-2-ti2v-5b',
+		name: 'Wan 2.2 TI2V 5B (stable-diffusion.cpp)',
+		modality: 'video',
+		runtime: 'ggml-vulkan',
+		license: 'Apache-2.0',
+		vramFootprintGb: 9.0,
+		gpuExclusive: true,
+		binaryCandidates: ['stable-diffusion.cpp/build/bin/sd-cli'],
+		modelFiles: [
+			{ relPath: 'sd/Wan2.2-TI2V-5B-Q4_K_M.gguf', minBytes: 100_000_000 },
+			{ relPath: 'sd/wan2.2_vae.safetensors', minBytes: 50_000_000 },
+			{ relPath: 'sd/umt5-xxl-encoder-Q4_K_M.gguf', minBytes: 100_000_000 }
+		],
+		capabilities: ['text-to-video', 'image-to-video', '24fps', 'vulkan-gguf'],
+		notes: 'Flagship local cinema T2V & I2V motion synthesis (832x480@24fps).'
+	},
+	{
+		id: 'wan-2-1-t2v-1-3b',
+		name: 'Wan 2.1 T2V 1.3B (stable-diffusion.cpp)',
+		modality: 'video',
+		runtime: 'ggml-vulkan',
+		license: 'Apache-2.0',
+		vramFootprintGb: 5.5,
+		gpuExclusive: true,
+		binaryCandidates: ['stable-diffusion.cpp/build/bin/sd-cli'],
+		modelFiles: [
+			{ relPath: 'sd/wan2.1_t2v_1.3B_fp16.safetensors', minBytes: 100_000_000 },
+			{ relPath: 'sd/wan_2.1_vae.safetensors', minBytes: 50_000_000 },
+			{ relPath: 'sd/umt5-xxl-encoder-Q4_K_M.gguf', minBytes: 100_000_000 }
+		],
+		capabilities: ['text-to-video', 'fast-draft', 'vulkan-gguf'],
+		notes: 'Lightweight fast local T2V fallback for quick drafts.'
+	},
+	{
+		id: 'acestep-1-5-xl',
+		name: 'ACE-Step 1.5 XL & Turbo (acestep.cpp)',
+		modality: 'music',
+		runtime: 'ggml-vulkan',
+		license: 'Apache-2.0',
+		vramFootprintGb: 8.5,
+		gpuExclusive: true,
+		binaryCandidates: ['acestep/ace-synth', 'acestep/ace-lm'],
+		modelFiles: [
+			{ relPath: 'acestep/acestep-v15-xl-turbo-Q8_0.gguf', minBytes: 100_000_000, optional: true },
+			{ relPath: 'acestep/acestep-v15-turbo-Q8_0.gguf', minBytes: 100_000_000 },
+			{ relPath: 'acestep/vae-BF16.gguf', minBytes: 50_000_000 },
+			{ relPath: 'acestep/Qwen3-Embedding-0.6B-Q8_0.gguf', minBytes: 50_000_000 }
+		],
+		capabilities: ['full-song', 'vocals', 'instrumental', '48khz-wav24', 'xl-turbo', 'xl-sft'],
+		notes: '48 kHz 24-bit full songs & vocals with Mesa Vulkan --no-fa --clamp-fp16 protection.'
+	},
+	{
+		id: 'sa3-suite',
+		name: 'Stable Audio 3 Suite + Foundation-1 (sa3.cpp)',
+		modality: 'sfx',
+		runtime: 'ggml-vulkan',
+		license: 'Community / Open Weights',
+		vramFootprintGb: 4.0,
+		gpuExclusive: true,
+		binaryCandidates: ['sa3/sa3-generate'],
+		modelFiles: [
+			{ relPath: 'sa3/stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf', minBytes: 10_000_000 },
+			{ relPath: 'sa3/stable-audio-3-small-sfx-dit-0.5B-v1.0-Q8_0.gguf', minBytes: 10_000_000, optional: true },
+			{ relPath: 'sa3/stable-audio-3-medium-dit-1.5B-v1.0-F16.gguf', minBytes: 100_000_000, optional: true },
+			{ relPath: 'sa3/foundation-1-dit-1.1B-v1.0-F16.gguf', minBytes: 100_000_000, optional: true }
+		],
+		capabilities: ['music-bed', 'tactical-sfx', 'small-music', 'small-sfx', 'medium-1.5b', 'foundation-1'],
+		notes: 'Ultra-fast (<3s) local music beds, cinematic drones, and tactical SFX.'
+	},
+	{
+		id: 'tangoflux-515m',
+		name: 'TangoFlux 515M Flow-Matching Foley',
+		modality: 'sfx',
+		runtime: 'python-venv',
+		license: 'Apache-2.0',
+		vramFootprintGb: 5.0,
+		gpuExclusive: true,
+		binaryCandidates: ['audio-ai/bin/tangoflux-gen.py'],
+		modelFiles: [{ relPath: 'tangoflux/tangoflux.safetensors', minBytes: 100_000_000 }],
+		capabilities: ['foley', 'cinematic-sfx', 'flow-matching'],
+		notes: 'High-realism acoustic foley & environmental soundscapes.'
+	},
+	{
+		id: 'kokoro-82m',
+		name: 'Kokoro-82M Character TTS (ONNX INT8)',
+		modality: 'voice',
+		runtime: 'onnx',
+		license: 'Apache-2.0',
+		vramFootprintGb: 0.4,
+		gpuExclusive: false,
+		binaryCandidates: ['kokoro/.venv/bin/python'],
+		modelFiles: [
+			{ relPath: 'kokoro/kokoro-v1.0.int8.onnx', minBytes: 10_000_000 },
+			{ relPath: 'kokoro/voices-v1.0.bin', minBytes: 1_000_000 }
+		],
+		capabilities: ['tts', 'voice-blending', 'formant-shaping', 'cpu-fast'],
+		notes: 'Sub-second CPU ONNX narration with 256-dim voice blending & pitch/formant control.'
+	},
+	{
+		id: 'qwen3-tts-1-7b',
+		name: 'Qwen3-TTS 1.7B VoiceDesign & CustomVoice',
+		modality: 'voice',
+		runtime: 'ggml-vulkan',
+		license: 'Apache-2.0',
+		vramFootprintGb: 3.5,
+		gpuExclusive: true,
+		binaryCandidates: ['qwentts/qwen-tts'],
+		modelFiles: [
+			{ relPath: 'qwentts/qwen-talker-1.7b-voicedesign-Q8_0.gguf', minBytes: 100_000_000 },
+			{ relPath: 'qwentts/qwen-tokenizer-12hz-BF16.gguf', minBytes: 10_000_000 }
+		],
+		capabilities: ['voice-design', 'custom-voice', 'instruct-style', 'vulkan-gguf'],
+		notes: 'Natural language voice direction (`--instruct`) & studio presenter voices.'
+	},
+	{
+		id: 'dia-1-6b',
+		name: 'Dia 1.6B Multi-Speaker Dialogue',
+		modality: 'dialogue',
+		runtime: 'python-venv',
+		license: 'Apache-2.0',
+		vramFootprintGb: 7.0,
+		gpuExclusive: true,
+		binaryCandidates: ['audio-ai/bin/dia-dialogue.py'],
+		modelFiles: [{ relPath: 'dia/model.safetensors', minBytes: 100_000_000 }],
+		capabilities: ['multi-speaker', 'podcast', 'nonverbal-tags'],
+		notes: 'Two-speaker [S1]/[S2] natural studio banter with laughter & pauses.'
+	},
+	{
+		id: 'flashsr-48k',
+		name: 'FlashSR 48 kHz Neural Voice Upscaler (ONNX)',
+		modality: 'upscale-audio',
+		runtime: 'onnx',
+		license: 'MIT',
+		vramFootprintGb: 0.3,
+		gpuExclusive: false,
+		binaryCandidates: ['audio-ai/bin/flashsr-upscale.py'],
+		modelFiles: [{ relPath: 'flashsr/onnx/model.onnx', minBytes: 100_000 }],
+		capabilities: ['audio-sr', '48khz-wav24', 'voice-polish'],
+		notes: 'Upscales 16/24 kHz TTS voices into broadcast 48 kHz 24-bit WAV.'
+	},
+	{
+		id: 'roformer-htdemucs',
+		name: 'Mel-Band RoFormer & HTDemucs Stem Separation',
+		modality: 'stems',
+		runtime: 'python-venv',
+		license: 'MIT',
+		vramFootprintGb: 4.0,
+		gpuExclusive: true,
+		binaryCandidates: ['audio-ai/bin/separate-stems.py'],
+		modelFiles: [{ relPath: 'roformer/vocals_mel_band_roformer.ckpt', minBytes: 50_000_000 }],
+		capabilities: ['vocals', '4stem', '6stem', 'dereverb'],
+		notes: 'Studio-grade vocal isolation, 4/6-stem splitting, and vocal de-reverb.'
+	},
+	{
+		id: 'laion-clap',
+		name: 'LAION-CLAP Semantic Audio QA (ONNX)',
+		modality: 'audio-qa',
+		runtime: 'onnx',
+		license: 'MIT',
+		vramFootprintGb: 0.8,
+		gpuExclusive: false,
+		binaryCandidates: ['audio-ai/bin/clap-embed.py'],
+		modelFiles: [
+			{ relPath: 'clap/onnx/audio_model.onnx', minBytes: 10_000_000 },
+			{ relPath: 'clap/onnx/text_model.onnx', minBytes: 10_000_000 }
+		],
+		capabilities: ['semantic-ranking', 'take-selection', 'audio-qa'],
+		notes: 'Scientifically ranks candidate audio takes against text prompts via 512-dim cosine similarity.'
+	},
+	{
+		id: 'rife-ncnn-vulkan',
+		name: 'RIFE v4.6 / UHD / Anime 60fps Interpolation',
+		modality: 'enhance-video',
+		runtime: 'ncnn-vulkan',
+		license: 'MIT',
+		vramFootprintGb: 2.0,
+		gpuExclusive: true,
+		binaryCandidates: ['ncnn-vulkan/rife-ncnn-vulkan'],
+		modelFiles: [],
+		capabilities: ['60fps-interpolation', 'rife-v4.6', 'rife-UHD', 'rife-anime'],
+		notes: 'Vulkan optical-flow interpolation from 16/24fps AI clips to silky 60fps.'
+	},
+	{
+		id: 'llama-cpp-director',
+		name: 'llama.cpp Local Script & Lyric Director',
+		modality: 'llm',
+		runtime: 'ggml-vulkan',
+		license: 'MIT',
+		vramFootprintGb: 3.5,
+		gpuExclusive: true,
+		binaryCandidates: ['llama-cpp/llama-cli'],
+		modelFiles: [{ relPath: 'sd/Qwen3-4B-Instruct-2507-Q4_K_M.gguf', minBytes: 100_000_000 }],
+		capabilities: ['lyrics', 'dialogue-script', 'prompt-refinement', 'gbnf-json'],
+		notes: 'Zero-cloud Vulkan script, lyric, and prompt ideation via Qwen3-4B.'
+	}
+];
+
+function interpolateManifestVars(input: string, toolboxRoot: string, modelsRoot: string): string {
+	return input
+		.replaceAll('${toolboxRoot}', toolboxRoot)
+		.replaceAll('${modelsRoot}', modelsRoot)
+		.replaceAll('${mediaRoot}', resolveMediaRoot());
+}
+
+export function resolveEnginesManifestDirs(): string[] {
+	const xdgData = process.env.XDG_DATA_HOME?.trim();
+	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
+	return uniqueExistingDirs([
+		...listEnvDirs('OPEN_CREATOR_ENGINES_DIRS'),
+		join(resolveMediaRoot(), 'engines.d'),
+		join(xdgBase, 'open-creator-studio', 'engines.d'),
+		join(xdgBase, 'squircle', 'engines.d')
+	]);
+}
+
+/**
+ * Loads drop-in declarative `engines.d/*.json` plugin manifests (supports both `ocs.engine.v1`
+ * and `squircle.engine.v1`). Invalid or `.disabled` files are safely skipped.
+ */
+export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
+	const toolboxRoots = resolveToolboxRoots();
+	const modelsRoots = resolveModelsRoots();
+	const primaryToolbox = toolboxRoots[0] ?? '';
+	const primaryModels = modelsRoots[0] ?? '';
+	const loaded: LoadedDeclarativeEngine[] = [];
+	const seenIds = new Set<string>();
+
+	for (const dir of resolveEnginesManifestDirs()) {
+		let entries: string[];
+		try {
+			entries = readdirSync(dir)
+				.filter((f) => f.endsWith('.json'))
+				.sort();
+		} catch {
+			continue;
+		}
+		for (const file of entries) {
+			const fullPath = join(dir, file);
+			try {
+				const raw = JSON.parse(readFileSync(fullPath, 'utf8'));
+				const parsed = DeclarativeEngineManifestSchema.safeParse(raw);
+				if (!parsed.success) continue;
+				if (seenIds.has(parsed.data.id)) continue;
+				seenIds.add(parsed.data.id);
+
+				let resolvedProgram: string | null = null;
+				if (parsed.data.transport.program) {
+					for (const tb of toolboxRoots) {
+						const cand = interpolateManifestVars(parsed.data.transport.program, tb, primaryModels);
+						if (existsSync(cand)) {
+							resolvedProgram = cand;
+							break;
+						}
+					}
+				}
+
+				const missingModels: string[] = [];
+				for (const m of parsed.data.models) {
+					let found = false;
+					for (const mr of modelsRoots) {
+						const cand = interpolateManifestVars(m.path, primaryToolbox, mr);
+						if (hasFileMinBytes(cand, m.minBytes ?? 1024)) {
+							found = true;
+							break;
+						}
+					}
+					if (!found) missingModels.push(m.id);
+				}
+
+				const programOk =
+					parsed.data.transport.type === 'http-loopback' || Boolean(resolvedProgram);
+				loaded.push({
+					manifest: parsed.data,
+					sourcePath: fullPath,
+					ready: programOk && missingModels.length === 0,
+					resolvedProgram,
+					missingModels
+				});
+			} catch {
+				// Skip malformed manifest cleanly
+			}
+		}
+	}
+
+	return loaded;
+}
+
+export function getStudioModelRegistryReport(): {
+	toolboxRoots: string[];
+	modelsRoots: string[];
+	engineManifestDirs: string[];
+	lowVramHost: boolean;
+	totalCurated: number;
+	readyCurated: number;
+	curated: CuratedModelStatus[];
+	declarativeEngines: LoadedDeclarativeEngine[];
+} {
+	const curated: CuratedModelStatus[] = CURATED_STUDIO_MODELS.map((spec) => {
+		const resolvedBinary =
+			spec.binaryCandidates.map((rel) => findInToolbox(rel)).find((p): p is string => Boolean(p)) ??
+			null;
+		const binaryReady = spec.binaryCandidates.length === 0 || Boolean(resolvedBinary);
+		const requiredModels = spec.modelFiles.filter((m) => !m.optional);
+		let resolvedModelsDir: string | null = null;
+		const modelsReady = requiredModels.every((m) => {
+			const found = findInModels(m.relPath, m.minBytes);
+			if (found && !resolvedModelsDir) {
+				resolvedModelsDir = resolve(found, '..');
+			}
+			return Boolean(found);
+		});
+
+		return {
+			...spec,
+			ready: binaryReady && modelsReady,
+			binaryReady,
+			modelsReady,
+			resolvedBinary,
+			resolvedModelsDir
+		};
+	});
+
+	const declarativeEngines = loadDeclarativeEngineManifests();
+
+	return {
+		toolboxRoots: resolveToolboxRoots(),
+		modelsRoots: resolveModelsRoots(),
+		engineManifestDirs: resolveEnginesManifestDirs(),
+		lowVramHost: isLowVramHost(),
+		totalCurated: curated.length,
+		readyCurated: curated.filter((m) => m.ready).length,
+		curated,
+		declarativeEngines
+	};
+}

@@ -37,9 +37,11 @@ import {
 	generateLocalVoice,
 	generateOpenAudioLoop,
 	generateOpenImage,
+	generateOpenVideo,
 	probeOpenToolbox,
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
+import { getStudioModelRegistryReport } from '$lib/server/model-registry';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -1039,5 +1041,39 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional()
 		}),
 		run: (args) => cubiCodePreviewStatus(args)
+	}),
+	defineAction({
+		name: 'studio_model_registry',
+		description:
+			'Inspect the live Declarative Model & Engine Registry (14 curated local Vulkan/ONNX/Python models + drop-in engines.d/*.json plugins) with multi-root readiness status.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => getStudioModelRegistryReport()
+	}),
+	defineAction({
+		name: 'studio_generate_video',
+		description:
+			'Generate an open-weight local AI video clip (T2V or I2V via initImagePath) using Wan 2.2 TI2V 5B or Wan 2.1 1.3B via stable-diffusion.cpp (sd-cli), transcoded to broadcast BT.709 H.264 MP4.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			prompt: z.string().min(1),
+			negativePrompt: z.string().optional(),
+			initImagePath: z.string().optional(),
+			width: z.number().int().min(416).max(1280).optional(),
+			height: z.number().int().min(256).max(720).optional(),
+			frames: z.number().int().min(17).max(65).optional(),
+			steps: z.number().int().min(8).max(30).optional(),
+			seed: z.number().int().optional(),
+			preferWan21: z.boolean().optional()
+		}),
+		run: (args) => generateOpenVideo(args)
 	})
 ];

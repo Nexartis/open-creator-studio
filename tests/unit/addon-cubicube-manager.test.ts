@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: MIT
+// End-to-end unit & integration tests for External Add-On Package Management
+// and the default-installed `@open-creator-studio/addon-cubicube-manager` package.
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+	createCubiCubeManagerPlugin,
+	CUBICUBE_MANAGER_MANIFEST,
+	normalizeSafeCubiOrigin
+} from '@open-creator-studio/addon-cubicube-manager';
+import type { PluginHostContext, PluginHttpHandler } from '@open-creator-studio/plugin-sdk';
+import {
+	activatePlugin,
+	deactivatePlugin,
+	dispatchPluginHttpRequest,
+	ensurePluginsBootstrapped,
+	installLocalPluginPackage,
+	listActiveCopilotSkills,
+	listInstalledPlugins,
+	resetPluginManagerForTests,
+	uninstallPluginPackage
+} from '../../src/lib/server/plugins/manager';
+import { studioRegistries } from '../../src/lib/server/plugins/registry';
+import { listAllStudioActions, listMcpToolDefinitions } from '../../src/lib/server/agent-os/studio-actions';
+import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
+import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
+import { resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
+
+describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-manager', () => {
+	const tempDirs: string[] = [];
+
+	function makeTempDir(prefix: string): string {
+		const dir = mkdtempSync(join(tmpdir(), prefix));
+		tempDirs.push(dir);
+		return dir;
+	}
+
+	afterEach(() => {
+		resetPluginManagerForTests();
+		resetStudioStoreSingleton();
+		delete process.env.OPEN_CREATOR_DATA_DIR;
+		for (const dir of tempDirs.splice(0)) {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('auto-activates default-installed cubicube-manager add-on, mounts station + 7 MCP tools + Copilot skill, and cleanly toggles off/on', async () => {
+		process.env.OPEN_CREATOR_DATA_DIR = makeTempDir('ocs-addon-data-');
+		resetPluginManagerForTests();
+
+		await ensurePluginsBootstrapped();
+
+		const plugins = listInstalledPlugins();
+		const cc = plugins.find((p) => p.id === 'cubicube-manager');
+		expect(cc).toBeDefined();
+		expect(cc?.enabled).toBe(true);
+		expect(cc?.source).toBe('bundled');
+		expect(cc?.packageName).toBe('@open-creator-studio/addon-cubicube-manager');
+		expect(cc?.activeStations).toEqual(['cubicubes']);
+		expect(cc?.activeSkills).toEqual(['cubicube-fullstack-builder']);
+		expect(cc?.activeMcpTools).toHaveLength(7);
+
+		// Station registered in unified registry
+		expect(studioRegistries.stations.get('cubicubes')?.componentKey).toBe('cubicube-manager');
+
+		// MCP tools dynamically visible
+		const mcpNames = new Set(listMcpToolDefinitions().map((t) => t.name));
+		for (const toolName of CUBICUBE_MANAGER_MANIFEST.contributes?.mcpTools ?? []) {
+			expect(mcpNames.has(toolName)).toBe(true);
+		}
+
+		// Copilot skill registered + deterministic navigation works
+		expect(listActiveCopilotSkills().some((s) => s.id === 'cubicube-fullstack-builder')).toBe(true);
+		const nav = routeLocalDeterministicCommand('open cubicubes');
+		expect(nav.matched).toBe(true);
+		if (nav.matched) {
+			expect(nav.args.station).toBe('cubicubes');
+		}
+
+		// Scoped tool selection includes cubicubes tools when prompt asks about CubiCubes
+		const scoped = selectScopedToolsForTurn('hydrate my cubicube full stack', listAllStudioActions(), {
+			mode: 'codrive',
+			station: 'cubicubes'
+		});
+		expect(scoped.some((t) => t.name === 'cubicube_hydrate_fleet')).toBe(true);
+
+		// Plugin HTTP sub-route responds 200 while active
+		const stateRes = await dispatchPluginHttpRequest('cubicube-manager', {
+			method: 'GET',
+			path: 'state',
+			query: {},
+			body: undefined,
+			headers: {}
+		});
+		expect(stateRes.status).toBe(200);
+
+		// Deactivate cleanly unmounts station, MCP tools, skill, and HTTP handler
+		const deact = await deactivatePlugin('cubicube-manager');
+		expect(deact.ok).toBe(true);
+		expect(studioRegistries.stations.has('cubicubes')).toBe(false);
+		expect(listActiveCopilotSkills().some((s) => s.id === 'cubicube-fullstack-builder')).toBe(false);
+		expect(listMcpToolDefinitions().some((t) => t.name === 'cubicube_list_fleet')).toBe(false);
+
+		const inactiveRes = await dispatchPluginHttpRequest('cubicube-manager', {
+			method: 'GET',
+			path: 'state',
+			query: {},
+			body: undefined,
+			headers: {}
+		});
+		expect(inactiveRes.status).toBe(404);
+
+		// Re-activate restores everything cleanly
+		const react = await activatePlugin('cubicube-manager');
+		expect(react.ok).toBe(true);
+		expect(studioRegistries.stations.has('cubicubes')).toBe(true);
+		expect(listMcpToolDefinitions().some((t) => t.name === 'cubicube_list_fleet')).toBe(true);
+	});
+
+	it('installs, activates, and uninstalls an external user add-on package directory cleanly', async () => {
+		process.env.OPEN_CREATOR_DATA_DIR = makeTempDir('ocs-ext-data-');
+		resetPluginManagerForTests();
+		await ensurePluginsBootstrapped();
+
+		const externalPkgDir = makeTempDir('ocs-external-addon-');
+		writeFileSync(
+			join(externalPkgDir, 'plugin.json'),
+			JSON.stringify(
+				{
+					id: 'sample-external-station',
+					name: 'Sample External Pack',
+					version: '1.2.0',
+					apiVersion: '1.0',
+					license: 'MIT',
+					description: 'Third-party community station test package.',
+					capabilities: ['ui:station', 'skill:register'],
+					contributes: {
+						stations: ['community-deck'],
+						skills: ['community-helper']
+					}
+				},
+				null,
+				2
+			)
+		);
+
+		const installed = await installLocalPluginPackage(externalPkgDir);
+		expect(installed.ok).toBe(true);
+		expect(installed.plugin?.id).toBe('sample-external-station');
+		expect(installed.plugin?.source).toBe('user');
+		expect(installed.plugin?.enabled).toBe(true);
+		expect(studioRegistries.stations.has('community-deck')).toBe(true);
+		expect(listActiveCopilotSkills().some((s) => s.id === 'community-helper')).toBe(true);
+
+		// Bundled add-on refuses uninstall
+		const denyBundled = await uninstallPluginPackage('cubicube-manager');
+		expect(denyBundled.ok).toBe(false);
+
+		// User add-on uninstalls cleanly
+		const removed = await uninstallPluginPackage('sample-external-station');
+		expect(removed.ok).toBe(true);
+		expect(studioRegistries.stations.has('community-deck')).toBe(false);
+		expect(listInstalledPlugins().some((p) => p.id === 'sample-external-station')).toBe(false);
+	});
+
+	it('hydrates full-stack Creator v2 & Showrunner v2 CubiCubes from cubicube.com control plane and queues Pegasus deploy', async () => {
+		const metaStore = new Map<string, string>();
+		let httpHandler: PluginHttpHandler | null = null;
+		const registeredActions = new Map<string, (args: Record<string, unknown>) => unknown>();
+
+		const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes('cubicube.com/api/templates/curated-bases')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						bases: [
+							{
+								id: 'core-cubi-creator-v2',
+								slug: 'core-cubi-creator-v2',
+								displayName: 'Creator Cubi v2 Full Stack',
+								description: 'Worker + D1 + R2 + OCME + MCP',
+								category: 'creator',
+								tags: ['fullstack', 'mcp']
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('cubicube.com/api/voice/cubicubes')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						cubicubes: [
+							{
+								id: 'cc_1',
+								domainId: 'dom_1',
+								domainName: 'maya.creatorcubi.link',
+								cubiTitle: 'Maya Sound Lab',
+								deploymentCount: 4
+							},
+							{
+								id: 'cc_2',
+								domainId: 'dom_2',
+								domainName: 'nightshow.cubicube.com',
+								cubiTitle: 'Night Showrunner',
+								deploymentCount: 2
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('cubicube.com/api/creators/profile')) {
+				return new Response(JSON.stringify({ success: true, data: { cubicubes: [] } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.includes('cubicube.com/api/domains/active-deployments')) {
+				return new Response(JSON.stringify({ activeDeployments: [], count: 0 }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.includes('cubicube.com/api/subdomains/prepare-platform')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						subdomainId: 'dom_new_1',
+						domainName: 'synthwave.cubicube.com'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('cubicube.com/api/cubicubes/deploy')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deployment_id: 'deploy-abc-123',
+						domainStatus: 'queued',
+						message: 'Queued full-stack build'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('maya.creatorcubi.link/.well-known/mcp.json')) {
+				return new Response(
+					JSON.stringify({
+						protocolVersion: '2025-06-18',
+						serverName: 'core-cubi-creator-v2-mcp',
+						endpoint: 'https://maya.creatorcubi.link/api/mcp'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('nightshow.cubicube.com/.well-known/mcp.json')) {
+				return new Response(
+					JSON.stringify({
+						protocolVersion: '2025-06-18',
+						serverName: 'core-cubi-showrunner-v2-mcp',
+						siteDid: 'did:webvh:nightshow.cubicube.com:site:main',
+						endpoint: 'https://nightshow.cubicube.com/api/mcp'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/health')) {
+				return new Response(
+					JSON.stringify({
+						status: 'healthy',
+						version: '2.0.0',
+						gitSha: 'aa7c6e2',
+						d1LatencyMs: 6,
+						readiness: { db: { ok: true, latencyMs: 6 }, r2Bound: true, commerceMode: 'stripe_connect' }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/mcp')) {
+				const rpc = JSON.parse(String(init?.body ?? '{}')) as {
+					method?: string;
+					params?: { name?: string };
+				};
+				if (rpc.method === 'tools/list') {
+					const tools = url.includes('nightshow')
+						? [{ name: 'showrunner_get_site_info' }, { name: 'showrunner_list_channels' }]
+						: [{ name: 'cubi_get_site_config' }, { name: 'cubi_get_archetype' }];
+					return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools } }), {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
+				const tool = rpc.params?.name;
+				if (tool === 'cubi_get_archetype') {
+					return new Response(
+						JSON.stringify({
+							jsonrpc: '2.0',
+							id: 2,
+							result: {
+								structuredContent: {
+									archetypeId: 'music-dj',
+									modules: { remixCatalog: true, audioPlayerBar: true }
+								}
+							}
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: 3,
+						result: { structuredContent: { collections: [{ id: 'c1' }], releases: [{ did: 'r1' }], channels: [{ id: 'ch1' }], playlists: [], proposals: [] } }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({}), { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const plugin = createCubiCubeManagerPlugin({ fetchImpl: mockFetch });
+		const host: PluginHostContext = {
+			pluginId: 'cubicube-manager',
+			getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({}) as T,
+			setConfig: () => {},
+			getMeta: (k) => metaStore.get(k) ?? null,
+			setMeta: (k, v) => {
+				metaStore.set(k, v);
+			},
+			getCubiAuth: () => ({
+				token: 'sentinel-test-jwt-1234567890',
+				refreshToken: 'sentinel-refresh-123456',
+				email: 'maya@example.com',
+				hasRefreshToken: true,
+				source: 'keyring'
+			}),
+			getActiveCubiSiteUrl: () => '',
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerAction: (spec) => {
+				registeredActions.set(spec.name, (args) => spec.run(args as never));
+			},
+			registerHttpHandler: (h) => {
+				httpHandler = h;
+			}
+		};
+
+		await plugin.activate(host);
+		expect(httpHandler).toBeTruthy();
+
+		// Hydrate full fleet via HTTP handler
+		const hydrateRes = await httpHandler!({
+			method: 'POST',
+			path: 'hydrate',
+			query: {},
+			body: { controlPlaneUrl: 'https://cubicube.com', includeActiveProject: false },
+			headers: {}
+		});
+		expect(hydrateRes.status).toBe(200);
+		const body = hydrateRes.body as {
+			ok: boolean;
+			state: {
+				connectedControlPlane: boolean;
+				templates: Array<{ id: string }>;
+				cubicubes: Array<{ domainName: string; stackRole: string; archetypeId?: string | null; readiness: { d1LatencyMs?: number | null } }>;
+			};
+		};
+		expect(body.ok).toBe(true);
+		expect(body.state.connectedControlPlane).toBe(true);
+		expect(body.state.templates[0].id).toBe('core-cubi-creator-v2');
+		expect(body.state.cubicubes).toHaveLength(2);
+
+		const maya = body.state.cubicubes.find((c) => c.domainName === 'maya.creatorcubi.link');
+		const showrunner = body.state.cubicubes.find((c) => c.domainName === 'nightshow.cubicube.com');
+		expect(maya?.stackRole).toBe('creator-v2');
+		expect(maya?.archetypeId).toBe('music-dj');
+		expect(maya?.readiness.d1LatencyMs).toBe(6);
+		expect(showrunner?.stackRole).toBe('showrunner-v2');
+
+		// Queue full-stack deploy via MCP action
+		const deployAction = registeredActions.get('cubicube_deploy_stack');
+		expect(deployAction).toBeDefined();
+		const deployResult = (await deployAction!({
+			subdomainName: 'synthwave',
+			platformDomain: 'cubicube.com',
+			coreCubiId: 'core-cubi-creator-v2',
+			aiPrompt: 'Dark studio hub'
+		})) as { ok: boolean; deploymentId?: string; domainName?: string };
+		expect(deployResult.ok).toBe(true);
+		expect(deployResult.deploymentId).toBe('deploy-abc-123');
+		expect(deployResult.domainName).toBe('synthwave.cubicube.com');
+	});
+
+	it('refuses SSRF private/metadata hosts and plaintext non-loopback HTTP in CubiCube URLs', () => {
+		expect(() => normalizeSafeCubiOrigin('http://169.254.169.254')).toThrow();
+		expect(() => normalizeSafeCubiOrigin('https://192.168.1.5')).toThrow();
+		expect(() => normalizeSafeCubiOrigin('http://evil.example.com')).toThrow();
+		expect(normalizeSafeCubiOrigin('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787');
+		expect(normalizeSafeCubiOrigin('maya.creatorcubi.link')).toBe('https://maya.creatorcubi.link');
+	});
+});

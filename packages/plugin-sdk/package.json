@@ -9,6 +9,7 @@
 		".": "./src/index.ts",
 		"./manifest": "./src/manifest.ts",
 		"./registries": "./src/registries.ts",
+		"./lifecycle": "./src/lifecycle.ts",
 		"./loader": "./src/loader.ts"
 	},
 	"dependencies": {

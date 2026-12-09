@@ -14,6 +14,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.0
         version: 1.32.0(supports-color@7.2.0)(zod@4.6.6)
+      '@open-creator-studio/addon-cubicube-manager':
+        specifier: workspace:*
+        version: link:packages/addon-cubicube-manager
       '@open-creator-studio/agent-os':
         specifier: workspace:*
         version: link:packages/agent-os
@@ -105,6 +108,15 @@ importers:
       vitest:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.15.29)(vite@8.2.4(@types/node@22.15.29)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.1))
+
+  packages/addon-cubicube-manager:
+    dependencies:
+      '@open-creator-studio/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      zod:
+        specifier: ^4.3.6
+        version: 4.6.6
 
   packages/agent-os: {}
 

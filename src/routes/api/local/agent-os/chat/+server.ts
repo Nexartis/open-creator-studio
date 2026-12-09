@@ -16,13 +16,15 @@ import {
 	scrubSecrets,
 	selectScopedToolsForTurn
 } from '$lib/server/agent-os/agent-backend';
-import { executeStudioAction, STUDIO_ACTIONS } from '$lib/server/agent-os/studio-actions';
+import { executeStudioAction, listAllStudioActions } from '$lib/server/agent-os/studio-actions';
+import { ensurePluginsBootstrapped, listActiveCopilotSkills } from '$lib/server/plugins/manager';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
 
 export const POST: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/chat' });
 	if (blocked) return blocked;
+	await ensurePluginsBootstrapped();
 	const hub = getAgentOsHub();
 	const consent = getAgentOsConsentStore();
 
@@ -120,18 +122,29 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json({ ok: true, routed: 'os_acp', message: replyMsg, snapshot: hub.getSnapshot() });
 	}
 
-	// 3. Configured BYOK / Ollama / Offline backend with per-turn scoped tools
+	// 3. Configured BYOK / Ollama / Offline backend with per-turn scoped tools & active add-on skills
 	const station = typeof body.station === 'string' ? body.station : hub.getSnapshot().telemetry.station;
-	const scopedTools = selectScopedToolsForTurn(scrubbedMessage, STUDIO_ACTIONS, {
+	const allActions = listAllStudioActions();
+	const scopedTools = selectScopedToolsForTurn(scrubbedMessage, allActions, {
 		mode: hub.getMode(),
 		station
 	});
+	const lowerMsg = scrubbedMessage.toLowerCase();
+	const activeSkills = listActiveCopilotSkills().filter((skill) => {
+		const stationMatch = !skill.stationIds?.length || skill.stationIds.includes(station);
+		const kwMatch = (skill.keywords ?? []).some((kw) => lowerMsg.includes(kw.toLowerCase()));
+		return stationMatch || kwMatch;
+	});
+	const skillInstructions =
+		activeSkills.length > 0
+			? `\nActive add-on skills:\n${activeSkills.map((s) => `[${s.id}] ${s.instructions}`).join('\n')}`
+			: '';
 	const systemPrompt = [
 		'You are Open Creator Studio Co-Drive, a concise MIT open-source media studio assistant.',
 		`Current autonomy mode: ${hub.getMode()}. Active station: ${station}.`,
 		`Scoped available studio tools (${scopedTools.length}): ${scopedTools.map((t) => t.name).join(', ')}.`,
 		'Never claim an edit or render succeeded unless a tool receipt confirms it.'
-	].join(' ');
+	].join(' ') + skillInstructions;
 
 	hub.updatePresence({ status: 'thinking', message: 'Thinking...' });
 	const llm = await callConfiguredProvider({ prompt: scrubbedMessage, systemPrompt });

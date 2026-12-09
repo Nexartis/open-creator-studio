@@ -263,6 +263,8 @@ export interface ScopedToolDescriptor {
 		| 'media'
 		| 'splits'
 		| 'publish'
+		| 'cubicubes'
+		| 'plugin'
 		| 'self-dev'
 		| 'connectors';
 	mutates: boolean;
@@ -289,12 +291,16 @@ export function selectScopedToolsForTurn<T extends ScopedToolDescriptor>(
 		);
 	const wantsConnectors = /\b(mcp|connect|connector|claude|codex|cursor|windsurf|vscode|gemini)\b/i.test(lower);
 	const wantsRender = /\b(render|master|export|lufs|loudnorm|qc|ffmpeg|shader|timeline|clip|mix)\b/i.test(lower);
+	const wantsCubiCubes = /\b(cubicube|cubicubes|cubi|stack|full[- ]?stack|fleet|hydrate|deploy|archetype|showrunner|broadcaster|template)\b/i.test(lower);
 
 	return allTools.filter((tool) => {
 		if (mode === 'observe' && tool.mutates) return false;
 		if (tool.category === 'self-dev' && !wantsSelfDev) return false;
 		if (tool.category === 'connectors' && !wantsConnectors) return false;
 		if (tool.category === 'render' && !wantsRender && options?.station !== 'editor' && options?.station !== 'audio') {
+			return false;
+		}
+		if (tool.category === 'cubicubes' && !wantsCubiCubes && options?.station !== 'cubicubes' && options?.station !== 'publish') {
 			return false;
 		}
 		return true;

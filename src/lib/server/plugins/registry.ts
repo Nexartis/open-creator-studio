@@ -355,7 +355,8 @@ export function getStudioExtensionSummary(mediaRoot = resolveMediaRoot()) {
 			masteringProfiles: studioRegistries.masteringProfiles.list(),
 			exportTargets: studioRegistries.exportTargets.list(),
 			skins: skinReport.skins,
-			stations: studioRegistries.stations.list().sort((a, b) => a.order - b.order)
+			stations: studioRegistries.stations.list().sort((a, b) => a.order - b.order),
+			skills: studioRegistries.skills.list()
 		},
 		skinErrors: skinReport.errors
 	};

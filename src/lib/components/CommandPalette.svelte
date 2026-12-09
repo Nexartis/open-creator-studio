@@ -6,7 +6,8 @@
 	import {
 		STATIONS,
 		type CreatorProject,
-		type StationId
+		type StationId,
+		type StationMeta
 	} from '$lib/studio/types';
 
 	interface PaletteCommand {
@@ -20,6 +21,7 @@
 
 	let {
 		open,
+		stations = STATIONS,
 		skinId,
 		projects = [],
 		activeProject,
@@ -35,11 +37,13 @@
 		onToggleFocus,
 		onToggleCoDrive,
 		onOpenConnectAgent,
+		onOpenPlugins,
 		onOpenRemixSearch,
 		onGenerateImage,
 		onTriggerProof
 	}: {
 		open: boolean;
+		stations?: StationMeta[];
 		skinId: HotSkinId;
 		projects?: CreatorProject[];
 		activeProject: CreatorProject | null;
@@ -55,6 +59,7 @@
 		onToggleFocus: () => void;
 		onToggleCoDrive?: () => void;
 		onOpenConnectAgent?: () => void;
+		onOpenPlugins?: () => void;
 		onOpenRemixSearch?: () => void;
 		onGenerateImage: () => void;
 		onTriggerProof: () => void;
@@ -67,7 +72,7 @@
 	let previouslyFocused: HTMLElement | null = null;
 
 	let commands = $derived.by<PaletteCommand[]>(() => [
-		...STATIONS.map((st, idx) => ({
+		...stations.map((st, idx) => ({
 			id: `st:${st.id}`,
 			group: 'Stations' as const,
 			label: st.label,
@@ -75,6 +80,17 @@
 			shortcut: `Alt+${idx + 1}`,
 			run: () => onSelectStation(st.id)
 		})),
+		...(onOpenPlugins
+			? [
+					{
+						id: 'act:plugins',
+						group: 'Actions' as const,
+						label: 'Manage Add-On Packages',
+						hint: 'Activate, deactivate, or install external Open Creator Studio add-ons',
+						run: () => onOpenPlugins()
+					}
+				]
+			: []),
 		...(onSelectProject
 			? projects.map((p) => ({
 					id: `proj:${p.id}`,

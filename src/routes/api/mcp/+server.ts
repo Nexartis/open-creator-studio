@@ -11,6 +11,7 @@ import {
 	listMcpToolDefinitions
 } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -53,6 +54,7 @@ function rpcError(
 export const GET: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/mcp', isMcp: true });
 	if (blocked) return blocked;
+	await ensurePluginsBootstrapped();
 	return json(
 		{
 			ok: true,
@@ -72,6 +74,7 @@ export const GET: RequestHandler = async ({ request }) => {
 export const POST: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/mcp', isMcp: true });
 	if (blocked) return blocked;
+	await ensurePluginsBootstrapped();
 	let payload: JsonRpcRequest;
 	try {
 		payload = (await request.json()) as JsonRpcRequest;
@@ -105,7 +108,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			{
 				protocolVersion: MCP_PROTOCOL_VERSION,
 				capabilities: {
-					tools: { listChanged: false }
+					tools: { listChanged: true }
 				},
 				serverInfo: {
 					name: 'open-creator-studio',

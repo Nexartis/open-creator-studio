@@ -16,6 +16,8 @@
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
 	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import PluginManagerModal from '$lib/components/PluginManagerModal.svelte';
+	import CubiCubeManagerStation from '$lib/components/CubiCubeManagerStation.svelte';
 	import CubiPairingModal, {
 		type PendingCubiPairing
 	} from '$lib/components/CubiPairingModal.svelte';
@@ -48,6 +50,7 @@
 		type RenderReceipt,
 		type SplitCollaborator,
 		type StationId,
+		type StationMeta,
 		type StudioTimeline
 	} from '$lib/studio/types';
 
@@ -66,6 +69,9 @@
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
+	let pluginManagerOpen = $state(false);
+	let pluginStations = $state<StationMeta[]>([]);
+	let activeAddonsCount = $state(0);
 	let pendingPairing = $state<PendingCubiPairing | null>(null);
 	let pairingBusy = $state(false);
 	let pairingError = $state<string | null>(null);
@@ -184,8 +190,12 @@
 	let pendingApprovalsCount = $derived(
 		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length
 	);
-	let activeStationIndex = $derived(Math.max(1, STATIONS.findIndex((s) => s.id === activeStation) + 1));
-	let activeStationMeta = $derived(STATIONS.find((s) => s.id === activeStation) ?? STATIONS[1]);
+	let allStations = $derived<StationMeta[]>([...STATIONS, ...pluginStations]);
+	let activeStationIndex = $derived(Math.max(1, allStations.findIndex((s) => s.id === activeStation) + 1));
+	let activeStationMeta = $derived(allStations.find((s) => s.id === activeStation) ?? allStations[1] ?? STATIONS[1]);
+	let activePluginStation = $derived(
+		pluginStations.find((s) => s.id === activeStation) ?? null
+	);
 
 	function showToast(msg: string) {
 		statusToast = msg;
@@ -206,11 +216,15 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.pluginsChanged') {
+			void loadPlugins();
+			return;
+		}
 		if (command === 'studio.navigateStation') {
 			const station = String(args.station ?? '') as StationId;
-			if (STATIONS.some((s) => s.id === station)) {
+			if (allStations.some((s) => s.id === station)) {
 				activeStation = station;
-				const meta = STATIONS.find((s) => s.id === station);
+				const meta = allStations.find((s) => s.id === station);
 				showToast(`Co-Drive navigated to ${meta?.label ?? station}`);
 			}
 			return;
@@ -515,13 +529,38 @@
 		}
 	}
 
+	async function loadPlugins() {
+		try {
+			const res = await fetch('/api/plugins');
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				installedPlugins?: Array<{ enabled?: boolean }>;
+				registries?: {
+					stations?: Array<StationMeta & { order?: number }>;
+				};
+			};
+			const rawStations = data.registries?.stations ?? [];
+			const nextPluginStations = rawStations.filter((st) => st.source === 'plugin');
+			pluginStations = nextPluginStations;
+			activeAddonsCount = (data.installedPlugins ?? []).filter((p) => p.enabled).length;
+
+			const validIds = new Set([...STATIONS.map((s) => s.id), ...nextPluginStations.map((s) => s.id)]);
+			if (!validIds.has(activeStation)) {
+				activeStation = 'editor';
+			}
+		} catch {
+			// Ignore transient plugin load failure
+		}
+	}
+
 	async function loadAll() {
 		try {
 			const [hRes, pRes, tRes, aRes] = await Promise.all([
 				fetch('/api/health').then((r) => r.json()),
 				fetch('/api/projects').then((r) => r.json()),
 				fetch('/api/toolbox').then((r) => r.json()),
-				fetch('/api/assets').then((r) => r.json())
+				fetch('/api/assets').then((r) => r.json()),
+				loadPlugins()
 			]);
 			health = hRes;
 			projects = pRes.projects ?? [];
@@ -991,7 +1030,7 @@
 			paletteOpen = !paletteOpen;
 			return;
 		}
-		if (paletteOpen || connectAgentOpen) return;
+		if (paletteOpen || connectAgentOpen || pluginManagerOpen) return;
 
 		if (e.key === 'Escape') {
 			if (isCompactViewport && leftRailOpen) {
@@ -1042,9 +1081,9 @@
 		}
 		if (e.altKey && !e.ctrlKey && !e.metaKey) {
 			const idx = Number(e.key) - 1;
-			if (idx >= 0 && idx < STATIONS.length) {
+			if (idx >= 0 && idx < allStations.length) {
 				e.preventDefault();
-				activeStation = STATIONS[idx].id;
+				activeStation = allStations[idx].id;
 				return;
 			}
 		}
@@ -1247,8 +1286,11 @@
 		}
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
-		if (st && STATIONS.some((s) => s.id === st)) activeStation = st;
-		void loadAll();
+		void loadAll().then(() => {
+			if (st && allStations.some((s) => s.id === st)) {
+				activeStation = st;
+			}
+		});
 	});
 </script>
 
@@ -1257,6 +1299,7 @@
 <div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-body)] text-[var(--ink-main)]">
 	{#if !focusMode}
 		<StudioHeader
+			stations={allStations}
 			{activeStation}
 			onSelectStation={(id) => (activeStation = id)}
 			{skinId}
@@ -1267,10 +1310,12 @@
 			{coDriveOpen}
 			wheelHeld={agentSnapshot?.wheelHeldByOperator ?? false}
 			{pendingApprovalsCount}
+			{activeAddonsCount}
 			onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
 			onToggleFocus={() => (focusMode = !focusMode)}
 			onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 			onOpenConnectAgent={() => (connectAgentOpen = true)}
+			onOpenPlugins={() => (pluginManagerOpen = true)}
 			onOpenPalette={() => (paletteOpen = true)}
 		/>
 	{:else}
@@ -1310,6 +1355,7 @@
 
 	<CommandPalette
 		open={paletteOpen}
+		stations={allStations}
 		{skinId}
 		{projects}
 		{activeProject}
@@ -1328,6 +1374,7 @@
 		onToggleFocus={() => (focusMode = !focusMode)}
 		onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 		onOpenConnectAgent={() => (connectAgentOpen = true)}
+		onOpenPlugins={() => (pluginManagerOpen = true)}
 		onOpenRemixSearch={() => {
 			activeStation = 'lab';
 			labRemixSearchOpen = true;
@@ -1339,6 +1386,13 @@
 	<ConnectAgentModal
 		open={connectAgentOpen}
 		onClose={() => (connectAgentOpen = false)}
+	/>
+
+	<PluginManagerModal
+		open={pluginManagerOpen}
+		onClose={() => (pluginManagerOpen = false)}
+		onPluginsUpdated={loadPlugins}
+		onNavigateStation={(id) => (activeStation = id)}
 	/>
 
 	{#if pendingPairing}
@@ -1592,6 +1646,43 @@
 						/>
 					</div>
 
+				{:else if activePluginStation}
+					{#if activePluginStation.componentKey === 'cubicube-manager'}
+						<CubiCubeManagerStation
+							{activeProject}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onOpenPlugins={() => (pluginManagerOpen = true)}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
+						/>
+					{:else}
+						<div class="space-y-4">
+							<StationHeader
+								title={activePluginStation.label}
+								subtitle={activePluginStation.hint}
+							>
+								{#snippet badges()}
+									<span class="studio-pill studio-pill-accent">
+										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
+									</span>
+								{/snippet}
+								{#snippet actions()}
+									<button
+										type="button"
+										onclick={() => (pluginManagerOpen = true)}
+										class="studio-btn studio-btn-sm"
+									>
+										Manage Add-Ons
+									</button>
+								{/snippet}
+							</StationHeader>
+							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
+								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
+							</div>
+						</div>
+					{/if}
+
 				{:else}
 					<div class="studio-empty mx-auto my-12 max-w-md space-y-2">
 						<div class="text-[13px] font-semibold text-[var(--ink-bright)]">
@@ -1635,6 +1726,43 @@
 						onChange={setCoDriveWidth}
 						onReset={() => setCoDriveWidth(340)}
 					/>
+				{:else if activePluginStation}
+					{#if activePluginStation.componentKey === 'cubicube-manager'}
+						<CubiCubeManagerStation
+							{activeProject}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onOpenPlugins={() => (pluginManagerOpen = true)}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
+						/>
+					{:else}
+						<div class="space-y-4">
+							<StationHeader
+								title={activePluginStation.label}
+								subtitle={activePluginStation.hint}
+							>
+								{#snippet badges()}
+									<span class="studio-pill studio-pill-accent">
+										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
+									</span>
+								{/snippet}
+								{#snippet actions()}
+									<button
+										type="button"
+										onclick={() => (pluginManagerOpen = true)}
+										class="studio-btn studio-btn-sm"
+									>
+										Manage Add-Ons
+									</button>
+								{/snippet}
+							</StationHeader>
+							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
+								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
+							</div>
+						</div>
+					{/if}
+
 				{:else}
 					<SplitHandle
 						orientation="horizontal"

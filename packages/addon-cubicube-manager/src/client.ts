@@ -1,0 +1,781 @@
+// SPDX-License-Identifier: MIT
+// SSRF-hardened CubiCube Control Plane + Individual CubiCube Full-Stack MCP Hydration Client.
+
+import { randomUUID } from 'node:crypto';
+import type { PluginCubiAuthContext } from '@open-creator-studio/plugin-sdk';
+import type {
+	CreatorArchetypeId,
+	CreatorModuleFlagKey,
+	CubiCubeDeploymentSummary,
+	CubiCubeProposalSummary,
+	CubiCubeStackReadiness,
+	CubiCubeStackRole,
+	CubiCubeTemplateSummary,
+	HydratedCubiCubeRecord
+} from './types.ts';
+
+export const DEFAULT_CONTROL_PLANE_URL = 'https://cubicube.com';
+
+function isLoopbackHost(hostname: string): boolean {
+	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function isPrivateOrMetadataHost(hostname: string): boolean {
+	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	if (isLoopbackHost(host)) return false;
+	if (/^10\./.test(host)) return true;
+	if (/^127\./.test(host)) return true;
+	if (/^0\./.test(host)) return true;
+	if (/^169\.254\./.test(host)) return true;
+	if (/^192\.168\./.test(host)) return true;
+	if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
+	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
+	if (host.includes(':')) {
+		if (
+			host === '::' ||
+			/^fe[89ab][0-9a-f]?:/i.test(host) ||
+			/^f[cd][0-9a-f]{0,2}:/i.test(host) ||
+			host.startsWith('::ffff:')
+		) {
+			return true;
+		}
+	}
+	if (host === 'metadata.google.internal' || host.endsWith('.internal')) return true;
+	return false;
+}
+
+export function normalizeSafeCubiOrigin(rawUrl: string): string {
+	const trimmed = rawUrl.trim();
+	const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+	const parsed = new URL(withScheme);
+	if (parsed.username || parsed.password) {
+		throw new Error('Credentials in CubiCube URL are not allowed.');
+	}
+	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+		throw new Error('Only https:// or loopback http:// CubiCube URLs are allowed.');
+	}
+	if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+		throw new Error('Plaintext http:// CubiCube URLs are only allowed for loopback hosts.');
+	}
+	if (isPrivateOrMetadataHost(parsed.hostname)) {
+		throw new Error(`Private or metadata host refused: ${parsed.hostname}`);
+	}
+	return parsed.origin;
+}
+
+function detectStackRole(
+	mcpDiscovery: Record<string, unknown> | null,
+	versionInfo: Record<string, unknown> | null,
+	healthInfo: Record<string, unknown> | null,
+	toolNames: string[]
+): { role: CubiCubeStackRole; templateName: string | null } {
+	const serverName = String(mcpDiscovery?.serverName ?? '').toLowerCase();
+	const template = String(versionInfo?.template ?? '').toLowerCase();
+	const service = String(healthInfo?.service ?? '').toLowerCase();
+
+	if (
+		serverName.includes('creator') ||
+		template.includes('creator') ||
+		toolNames.some((t) => t.startsWith('cubi_'))
+	) {
+		return { role: 'creator-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-creator-v2' };
+	}
+	if (
+		serverName.includes('showrunner') ||
+		template.includes('showrunner') ||
+		service.includes('showrunner') ||
+		toolNames.some((t) => t.startsWith('showrunner_'))
+	) {
+		return { role: 'showrunner-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-showrunner-v2' };
+	}
+	if (
+		serverName.includes('broadcaster') ||
+		template.includes('broadcaster') ||
+		service.includes('broadcaster') ||
+		toolNames.some((t) => t.startsWith('broadcaster_'))
+	) {
+		return { role: 'broadcaster-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-broadcaster-v2' };
+	}
+	if (mcpDiscovery || healthInfo || versionInfo) {
+		return {
+			role: 'fullstack-sveltekit',
+			templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-sveltekit-v1'
+		};
+	}
+	return { role: 'unknown', templateName: null };
+}
+
+function parseMcpBody(body: Record<string, unknown>): Record<string, unknown> | null {
+	const result = body.result as
+		| { content?: Array<{ text?: string }>; structuredContent?: unknown; isError?: boolean }
+		| undefined;
+	if (!result || result.isError) return null;
+	if (result.structuredContent && typeof result.structuredContent === 'object') {
+		return result.structuredContent as Record<string, unknown>;
+	}
+	const text = result.content?.find((c) => typeof c.text === 'string')?.text;
+	if (!text) return typeof result === 'object' ? (result as Record<string, unknown>) : null;
+	try {
+		const parsed = JSON.parse(text);
+		return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+	} catch {
+		return null;
+	}
+}
+
+async function callCubiMcp(
+	origin: string,
+	token: string,
+	method: string,
+	params: Record<string, unknown>,
+	fetchImpl: typeof fetch,
+	timeoutMs = 8000
+): Promise<Record<string, unknown> | null> {
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	try {
+		const res = await fetchImpl(`${origin}/api/mcp`, {
+			method: 'POST',
+			redirect: 'error',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: `cm_${Date.now()}`,
+				method,
+				params
+			}),
+			signal: ctrl.signal
+		});
+		if (!res.ok) return null;
+		const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+		if (!body || body.error) return null;
+		if (method === 'tools/list') {
+			return (body.result as Record<string, unknown> | undefined) ?? null;
+		}
+		return parseMcpBody(body);
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+async function fetchJsonSafe(
+	url: string,
+	init: RequestInit,
+	fetchImpl: typeof fetch,
+	timeoutMs = 7000
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	try {
+		const res = await fetchImpl(url, { ...init, redirect: 'error', signal: ctrl.signal });
+		const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+		return { ok: res.ok, status: res.status, data };
+	} catch {
+		return { ok: false, status: 0, data: null };
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function buildControlPlaneHeaders(auth: PluginCubiAuthContext): Record<string, string> {
+	const headers: Record<string, string> = {
+		accept: 'application/json'
+	};
+	if (auth.token) {
+		headers.authorization = `Bearer ${auth.token}`;
+		const cookies = [`access_token=${encodeURIComponent(auth.token)}`];
+		if (auth.refreshToken) {
+			cookies.push(`refresh_token=${encodeURIComponent(auth.refreshToken)}`);
+		}
+		headers.cookie = cookies.join('; ');
+	}
+	return headers;
+}
+
+function parseReadiness(
+	health: Record<string, unknown> | null,
+	versionInfo: Record<string, unknown> | null
+): CubiCubeStackReadiness {
+	if (!health) {
+		return {
+			status: versionInfo ? 'healthy' : 'offline',
+			version: typeof versionInfo?.tag === 'string' ? versionInfo.tag : null,
+			gitSha: typeof versionInfo?.sha === 'string' ? versionInfo.sha : null,
+			environment: typeof versionInfo?.environment === 'string' ? versionInfo.environment : null
+		};
+	}
+	const rawStatus = String(health.status ?? '').toLowerCase();
+	const status: CubiCubeStackReadiness['status'] =
+		rawStatus === 'healthy' || rawStatus === 'ok'
+			? 'healthy'
+			: rawStatus === 'degraded'
+				? 'degraded'
+				: 'unknown';
+	const readiness =
+		health.readiness && typeof health.readiness === 'object'
+			? (health.readiness as Record<string, unknown>)
+			: {};
+	const dbObj =
+		readiness.db && typeof readiness.db === 'object'
+			? (readiness.db as Record<string, unknown>)
+			: {};
+	return {
+		status,
+		version: typeof health.version === 'string' ? health.version : typeof versionInfo?.tag === 'string' ? versionInfo.tag : null,
+		gitSha: typeof health.gitSha === 'string' ? health.gitSha : typeof versionInfo?.sha === 'string' ? versionInfo.sha : null,
+		environment: typeof health.environment === 'string' ? health.environment : typeof versionInfo?.environment === 'string' ? versionInfo.environment : null,
+		d1LatencyMs: typeof health.d1LatencyMs === 'number' ? health.d1LatencyMs : typeof dbObj.latencyMs === 'number' ? dbObj.latencyMs : null,
+		dbOk: typeof dbObj.ok === 'boolean' ? dbObj.ok : null,
+		r2Bound: typeof readiness.r2Bound === 'boolean' ? readiness.r2Bound : null,
+		commerceMode: typeof readiness.commerceMode === 'string' ? readiness.commerceMode : null,
+		sentinelConfigured: typeof readiness.sentinelConfigured === 'boolean' ? readiness.sentinelConfigured : null,
+		siteOwnerConfigured: typeof readiness.siteOwnerConfigured === 'boolean' ? readiness.siteOwnerConfigured : null
+	};
+}
+
+function extractProposals(raw: Record<string, unknown> | null, origin: string, template?: string | null): CubiCubeProposalSummary[] {
+	if (!raw) return [];
+	const list = Array.isArray(raw.proposals)
+		? raw.proposals
+		: Array.isArray(raw.items)
+			? raw.items
+			: [];
+	const out: CubiCubeProposalSummary[] = [];
+	for (const item of list) {
+		if (!item || typeof item !== 'object') continue;
+		const rec = item as Record<string, unknown>;
+		const proposalId = String(rec.proposalId ?? rec.id ?? '').trim();
+		if (!proposalId) continue;
+		const approvalUrl =
+			typeof rec.approvalUrl === 'string' && rec.approvalUrl.trim()
+				? rec.approvalUrl.trim()
+				: template
+					? template.replace('{proposalId}', encodeURIComponent(proposalId))
+					: `${origin}/workspace/proposals/${encodeURIComponent(proposalId)}`;
+		out.push({
+			proposalId,
+			actionName: String(rec.actionName ?? rec.action ?? 'proposal'),
+			status: String(rec.status ?? 'pending'),
+			summary: typeof rec.summary === 'string' ? rec.summary : undefined,
+			approvalUrl,
+			createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : undefined
+		});
+	}
+	return out;
+}
+
+export async function hydrateSingleCubiCube(
+	rawSiteUrl: string,
+	auth: PluginCubiAuthContext,
+	options?: {
+		existing?: Partial<HydratedCubiCubeRecord>;
+		source?: HydratedCubiCubeRecord['source'];
+		fetchImpl?: typeof fetch;
+	}
+): Promise<HydratedCubiCubeRecord> {
+	const origin = normalizeSafeCubiOrigin(rawSiteUrl);
+	const domainName = new URL(origin).host;
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const nowIso = new Date().toISOString();
+
+	const [mcpDiscRes, agentCardRes, healthRes, versionRes] = await Promise.all([
+		fetchJsonSafe(`${origin}/.well-known/mcp.json`, { method: 'GET' }, fetchImpl),
+		fetchJsonSafe(`${origin}/.well-known/agent-card.json`, { method: 'GET' }, fetchImpl),
+		fetchJsonSafe(`${origin}/api/health`, { method: 'GET' }, fetchImpl),
+		fetchJsonSafe(`${origin}/api/version`, { method: 'GET' }, fetchImpl)
+	]);
+
+	const mcpDisc = mcpDiscRes.ok ? mcpDiscRes.data : null;
+	const agentCard = agentCardRes.ok ? agentCardRes.data : null;
+	const health = healthRes.data;
+	const versionInfo = versionRes.ok ? versionRes.data : null;
+
+	const mcpTools: Array<{ name: string; description?: string }> = [];
+	if (auth.token) {
+		const toolsResult = await callCubiMcp(origin, auth.token, 'tools/list', {}, fetchImpl);
+		const rawTools = Array.isArray(toolsResult?.tools) ? toolsResult.tools : [];
+		for (const t of rawTools) {
+			if (t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string') {
+				mcpTools.push({
+					name: String((t as { name: string }).name),
+					description:
+						typeof (t as { description?: unknown }).description === 'string'
+							? String((t as { description: string }).description)
+							: undefined
+				});
+			}
+		}
+	}
+
+	const toolNames = mcpTools.map((t) => t.name);
+	const detected = detectStackRole(mcpDisc, versionInfo, health, toolNames);
+	const hitl =
+		mcpDisc?.humanInTheLoop && typeof mcpDisc.humanInTheLoop === 'object'
+			? (mcpDisc.humanInTheLoop as Record<string, unknown>)
+			: {};
+	const proposalTemplate =
+		typeof hitl.proposalApprovalPathTemplate === 'string'
+			? hitl.proposalApprovalPathTemplate
+			: null;
+
+	let title =
+		(typeof agentCard?.name === 'string' && agentCard.name.trim()) ||
+		options?.existing?.title ||
+		domainName;
+	let description =
+		(typeof agentCard?.description === 'string' && agentCard.description.trim()) ||
+		options?.existing?.description;
+	let siteDid =
+		(typeof mcpDisc?.siteDid === 'string' && mcpDisc.siteDid.trim()) ||
+		(typeof mcpDisc?.broadcasterDid === 'string' && mcpDisc.broadcasterDid.trim()) ||
+		options?.existing?.siteDid ||
+		null;
+	let archetypeId = options?.existing?.archetypeId ?? null;
+	let moduleFlags = options?.existing?.moduleFlags;
+	let collectionsCount = options?.existing?.collectionsCount;
+	let releasesCount = options?.existing?.releasesCount;
+	let channelsCount = options?.existing?.channelsCount;
+	let playlistsCount = options?.existing?.playlistsCount;
+	let pendingProposals: CubiCubeProposalSummary[] = [];
+
+	if (auth.token && mcpTools.length > 0) {
+		if (detected.role === 'creator-v2') {
+			const [cfg, arch, cols, rels, props] = await Promise.all([
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_get_site_config', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_get_archetype', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_list_collections', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_list_releases', arguments: { limit: 50 } }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_list_pending_proposals', arguments: {} }, fetchImpl)
+			]);
+			const siteObj = (cfg?.site && typeof cfg.site === 'object' ? cfg.site : cfg) as Record<string, unknown> | null;
+			if (typeof siteObj?.title === 'string' && siteObj.title.trim()) title = siteObj.title.trim();
+			if (typeof siteObj?.description === 'string' && siteObj.description.trim()) description = siteObj.description.trim();
+			const archObj = (arch?.archetype && typeof arch.archetype === 'object' ? arch.archetype : arch) as Record<string, unknown> | null;
+			if (typeof archObj?.archetypeId === 'string') archetypeId = archObj.archetypeId;
+			else if (typeof archObj?.id === 'string') archetypeId = archObj.id;
+			if (archObj?.modules && typeof archObj.modules === 'object') {
+				moduleFlags = archObj.modules as Partial<Record<CreatorModuleFlagKey, boolean>>;
+			} else if (arch?.moduleFlags && typeof arch.moduleFlags === 'object') {
+				moduleFlags = arch.moduleFlags as Partial<Record<CreatorModuleFlagKey, boolean>>;
+			}
+			const colList = Array.isArray(cols?.collections) ? cols.collections : [];
+			const relList = Array.isArray(rels?.releases) ? rels.releases : Array.isArray(rels?.items) ? rels.items : [];
+			collectionsCount = colList.length;
+			releasesCount = relList.length;
+			pendingProposals = extractProposals(props, origin, proposalTemplate);
+		} else if (detected.role === 'showrunner-v2') {
+			const [info, channels, playlists, props] = await Promise.all([
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_get_site_info', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_list_channels', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_list_playlists', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_list_pending_proposals', arguments: {} }, fetchImpl)
+			]);
+			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
+			if (typeof info?.siteDid === 'string' && info.siteDid.trim()) siteDid = info.siteDid.trim();
+			channelsCount = Array.isArray(channels?.channels) ? channels.channels.length : 0;
+			playlistsCount = Array.isArray(playlists?.playlists) ? playlists.playlists.length : 0;
+			pendingProposals = extractProposals(props, origin, proposalTemplate);
+		} else if (detected.role === 'broadcaster-v2') {
+			const [info, catalog, props] = await Promise.all([
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'broadcaster_get_channel_info', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'broadcaster_list_catalog', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, auth.token, 'tools/call', { name: 'broadcaster_list_pending_proposals', arguments: {} }, fetchImpl)
+			]);
+			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
+			if (typeof info?.broadcasterDid === 'string' && info.broadcasterDid.trim()) siteDid = info.broadcasterDid.trim();
+			releasesCount = Array.isArray(catalog?.items) ? catalog.items.length : 0;
+			pendingProposals = extractProposals(props, origin, proposalTemplate);
+		}
+	}
+
+	const readiness = parseReadiness(health, versionInfo);
+	const hydrationError =
+		!mcpDisc && !health && !versionInfo
+			? `Unable to reach ${origin} (/.well-known/mcp.json and /api/health unreachable)`
+			: null;
+
+	return {
+		id: options?.existing?.id || `cc_${domainName.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}`,
+		origin,
+		domainName,
+		title,
+		description,
+		stackRole: detected.role,
+		templateName: detected.templateName,
+		mcpServerName: typeof mcpDisc?.serverName === 'string' ? mcpDisc.serverName : null,
+		mcpEndpoint: typeof mcpDisc?.endpoint === 'string' ? mcpDisc.endpoint : null,
+		mcpProtocolVersion: typeof mcpDisc?.protocolVersion === 'string' ? mcpDisc.protocolVersion : null,
+		proposalApprovalTemplate: proposalTemplate,
+		siteDid,
+		source: options?.source ?? options?.existing?.source ?? 'manual',
+		domainId: options?.existing?.domainId ?? null,
+		repoUrl: options?.existing?.repoUrl ?? null,
+		branchName: options?.existing?.branchName ?? null,
+		deploymentCount: options?.existing?.deploymentCount,
+		readiness,
+		archetypeId,
+		moduleFlags,
+		collectionsCount,
+		releasesCount,
+		channelsCount,
+		playlistsCount,
+		mcpTools,
+		pendingProposals,
+		lastDeployment: options?.existing?.lastDeployment ?? null,
+		hydratedAt: nowIso,
+		hydrationError
+	};
+}
+
+export async function fetchControlPlaneTemplates(
+	controlPlaneUrl: string,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{ ok: boolean; templates: CubiCubeTemplateSummary[]; error?: string }> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchJsonSafe(`${origin}/api/templates/curated-bases`, { method: 'GET' }, fetchImpl);
+	if (!res.ok || !res.data) {
+		return { ok: false, templates: [], error: `templates_http_${res.status || 'network'}` };
+	}
+	const rawBases = Array.isArray(res.data.bases) ? res.data.bases : [];
+	const templates: CubiCubeTemplateSummary[] = [];
+	for (const entry of rawBases) {
+		if (!entry || typeof entry !== 'object') continue;
+		const rec = entry as Record<string, unknown>;
+		const id = String(rec.id ?? rec.slug ?? '').trim();
+		const slug = String(rec.slug ?? id).trim();
+		if (!id) continue;
+		templates.push({
+			id,
+			slug,
+			displayName: String(rec.displayName ?? rec.name ?? slug),
+			description: String(rec.description ?? ''),
+			category: String(rec.category ?? 'fullstack'),
+			tags: Array.isArray(rec.tags) ? rec.tags.map((t) => String(t)) : [],
+			repoUrl: typeof rec.repoUrl === 'string' ? rec.repoUrl : undefined,
+			branchName: typeof rec.branchName === 'string' ? rec.branchName : undefined,
+			version: typeof rec.version === 'string' ? rec.version : undefined,
+			isFeatured: Boolean(rec.isFeatured),
+			isBeta: Boolean(rec.isBeta)
+		});
+	}
+	return { ok: true, templates };
+}
+
+export async function fetchControlPlaneFleet(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	connected: boolean;
+	cubicubes: Array<Partial<HydratedCubiCubeRecord> & { origin: string; domainName: string }>;
+	activeDeployments: CubiCubeDeploymentSummary[];
+	templates: CubiCubeTemplateSummary[];
+	error?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const templatesRes = await fetchControlPlaneTemplates(origin, { fetchImpl });
+
+	if (!auth.token) {
+		return {
+			ok: true,
+			connected: false,
+			cubicubes: [],
+			activeDeployments: [],
+			templates: templatesRes.templates,
+			error: 'Connect a Sentinel account (1-Click Pair or Station 5 Sign-In) to hydrate your cubicube.com fleet.'
+		};
+	}
+
+	const headers = buildControlPlaneHeaders(auth);
+	const [voiceRes, profileRes, activeDepRes] = await Promise.all([
+		fetchJsonSafe(`${origin}/api/voice/cubicubes?limit=100`, { method: 'GET', headers }, fetchImpl),
+		fetchJsonSafe(`${origin}/api/creators/profile`, { method: 'GET', headers }, fetchImpl),
+		fetchJsonSafe(`${origin}/api/domains/active-deployments?phases=true`, { method: 'GET', headers }, fetchImpl)
+	]);
+
+	const byOrigin = new Map<string, Partial<HydratedCubiCubeRecord> & { origin: string; domainName: string }>();
+
+	const voiceList = Array.isArray(voiceRes.data?.cubicubes) ? voiceRes.data.cubicubes : [];
+	for (const raw of voiceList) {
+		if (!raw || typeof raw !== 'object') continue;
+		const rec = raw as Record<string, unknown>;
+		const domainName = String(rec.domainName ?? '').trim();
+		if (!domainName) continue;
+		try {
+			const siteOrigin = normalizeSafeCubiOrigin(domainName);
+			const lastDep =
+				rec.lastDeployment && typeof rec.lastDeployment === 'object'
+					? (rec.lastDeployment as Record<string, unknown>)
+					: null;
+			byOrigin.set(siteOrigin, {
+				id: String(rec.id ?? `cc_${domainName}`),
+				origin: siteOrigin,
+				domainName,
+				domainId: typeof rec.domainId === 'string' ? rec.domainId : null,
+				title: String(rec.cubiTitle ?? domainName),
+				description: typeof rec.cubiDescription === 'string' ? rec.cubiDescription : undefined,
+				deploymentCount: typeof rec.deploymentCount === 'number' ? rec.deploymentCount : undefined,
+				source: 'control-plane',
+				lastDeployment: lastDep
+					? {
+							deploymentId: String(lastDep.id ?? ''),
+							status: String(lastDep.status ?? 'unknown'),
+							completedAt: typeof lastDep.completedAt === 'string' ? lastDep.completedAt : null,
+							aiMode: typeof lastDep.aiMode === 'string' ? lastDep.aiMode : null
+						}
+					: null
+			});
+		} catch {
+			// Skip unsafe domain
+		}
+	}
+
+	const profileData =
+		profileRes.data?.data && typeof profileRes.data.data === 'object'
+			? (profileRes.data.data as Record<string, unknown>)
+			: {};
+	const profileList = Array.isArray(profileData.cubicubes) ? profileData.cubicubes : [];
+	for (const raw of profileList) {
+		if (!raw || typeof raw !== 'object') continue;
+		const rec = raw as Record<string, unknown>;
+		const domainName = String(rec.domainName ?? '').trim();
+		if (!domainName) continue;
+		try {
+			const siteOrigin = normalizeSafeCubiOrigin(domainName);
+			const prev = byOrigin.get(siteOrigin);
+			byOrigin.set(siteOrigin, {
+				...prev,
+				id: prev?.id || String(rec.id ?? `cc_${domainName}`),
+				origin: siteOrigin,
+				domainName,
+				domainId: prev?.domainId ?? (typeof rec.domainId === 'string' ? rec.domainId : null),
+				repoUrl: typeof rec.repoUrl === 'string' ? rec.repoUrl : prev?.repoUrl ?? null,
+				branchName: typeof rec.branchName === 'string' ? rec.branchName : prev?.branchName ?? null,
+				deploymentCount:
+					typeof rec.deploymentCount === 'number' ? rec.deploymentCount : prev?.deploymentCount,
+				source: 'control-plane'
+			});
+		} catch {
+			// Skip unsafe domain
+		}
+	}
+
+	const activeDeployments: CubiCubeDeploymentSummary[] = [];
+	const rawActive = Array.isArray(activeDepRes.data?.activeDeployments)
+		? activeDepRes.data.activeDeployments
+		: [];
+	for (const raw of rawActive) {
+		if (!raw || typeof raw !== 'object') continue;
+		const rec = raw as Record<string, unknown>;
+		activeDeployments.push({
+			deploymentId: String(rec.deploymentId ?? ''),
+			domainId: typeof rec.domainId === 'string' ? rec.domainId : undefined,
+			domainName: typeof rec.domainName === 'string' ? rec.domainName : undefined,
+			status: String(rec.status ?? 'in_progress'),
+			startedAt: typeof rec.startedAt === 'string' ? rec.startedAt : null,
+			createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : null,
+			phases: Array.isArray(rec.phases)
+				? (rec.phases as CubiCubeDeploymentSummary['phases'])
+				: undefined
+		});
+	}
+
+	const connected = voiceRes.ok || profileRes.ok;
+	return {
+		ok: true,
+		connected,
+		cubicubes: Array.from(byOrigin.values()),
+		activeDeployments,
+		templates: templatesRes.templates,
+		...(connected
+			? {}
+			: {
+					error:
+						voiceRes.status === 401 || profileRes.status === 401
+							? 'Control plane session unauthorized (401). Sign in or re-pair your Sentinel account.'
+							: `Control plane unreachable (HTTP ${voiceRes.status || profileRes.status || 'network'}). Individual CubiCubes can still be connected directly.`
+				})
+	};
+}
+
+export async function setCreatorCubiArchetype(
+	siteUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		archetypeId: CreatorArchetypeId;
+		modules?: Partial<Record<CreatorModuleFlagKey, boolean>>;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+	const origin = normalizeSafeCubiOrigin(siteUrl);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const result = await callCubiMcp(
+		origin,
+		auth.token,
+		'tools/call',
+		{
+			name: 'cubi_set_archetype',
+			arguments: {
+				archetypeId: payload.archetypeId,
+				...(payload.modules ? { modules: payload.modules } : {})
+			}
+		},
+		fetchImpl
+	);
+	if (!result) {
+		return { ok: false, error: 'cubi_set_archetype_failed' };
+	}
+	return { ok: true, data: result };
+}
+
+export async function deployFullStackCubiCube(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		subdomainName?: string;
+		platformDomain?: 'cubicube.com' | 'cubicubes.ai';
+		domainId?: string;
+		domainName?: string;
+		coreCubiId: string;
+		aiPrompt?: string;
+		addonCubeIds?: string[];
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	deploymentId?: string;
+	domainName?: string;
+	status?: string;
+	message?: string;
+	error?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const headers = {
+		...buildControlPlaneHeaders(auth),
+		'content-type': 'application/json'
+	};
+
+	let domainId = payload.domainId?.trim() || undefined;
+	let domainName = payload.domainName?.trim() || undefined;
+
+	if (payload.subdomainName?.trim() && !domainId) {
+		const cleanSub = payload.subdomainName
+			.trim()
+			.toLowerCase()
+			.replace(/[^a-z0-9-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
+		if (!cleanSub) {
+			return { ok: false, error: 'invalid_subdomain_name' };
+		}
+		const prepRes = await fetchJsonSafe(
+			`${origin}/api/subdomains/prepare-platform`,
+			{
+				method: 'POST',
+				headers,
+				body: JSON.stringify({
+					subdomainName: cleanSub,
+					platformDomain: payload.platformDomain ?? 'cubicube.com'
+				})
+			},
+			fetchImpl,
+			12_000
+		);
+		if (!prepRes.ok || !prepRes.data?.success) {
+			return {
+				ok: false,
+				error: String(prepRes.data?.error || prepRes.data?.message || `prepare_subdomain_http_${prepRes.status}`)
+			};
+		}
+		domainId = typeof prepRes.data.subdomainId === 'string' ? prepRes.data.subdomainId : undefined;
+		domainName = typeof prepRes.data.domainName === 'string' ? prepRes.data.domainName : `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
+	}
+
+	const deployRes = await fetchJsonSafe(
+		`${origin}/api/cubicubes/deploy`,
+		{
+			method: 'POST',
+			headers,
+			body: JSON.stringify({
+				client_operation_id: `ocs_deploy_${randomUUID()}`,
+				...(domainId ? { domain_id: domainId } : {}),
+				...(domainName ? { domain_name: domainName } : {}),
+				...(payload.subdomainName?.trim() ? { subdomain_name: payload.subdomainName.trim() } : {}),
+				base_type: 'curated',
+				core_cubi_id: payload.coreCubiId.trim(),
+				...(payload.aiPrompt?.trim() ? { ai_prompt: payload.aiPrompt.trim() } : {}),
+				...(payload.addonCubeIds?.length ? { addon_cube_ids: payload.addonCubeIds } : {})
+			})
+		},
+		fetchImpl,
+		15_000
+	);
+
+	if (!deployRes.ok || !deployRes.data?.success) {
+		return {
+			ok: false,
+			error: String(deployRes.data?.error || deployRes.data?.message || `deploy_http_${deployRes.status}`)
+		};
+	}
+
+	return {
+		ok: true,
+		deploymentId: String(deployRes.data.deployment_id ?? ''),
+		domainName,
+		status: String(deployRes.data.domainStatus ?? 'queued'),
+		message: typeof deployRes.data.message === 'string' ? deployRes.data.message : 'Full-stack CubiCube deployment queued.'
+	};
+}
+
+export async function pollCubiCubeDeployment(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	deploymentId: string,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{ ok: boolean; deployment?: CubiCubeDeploymentSummary; error?: string }> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const id = deploymentId.trim();
+	if (!id) return { ok: false, error: 'deployment_id_required' };
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchJsonSafe(
+		`${origin}/api/deployments/${encodeURIComponent(id)}/status?phases=true&logs=false&artifacts=false`,
+		{ method: 'GET', headers: buildControlPlaneHeaders(auth) },
+		fetchImpl
+	);
+	if (!res.ok || !res.data) {
+		return { ok: false, error: `deployment_status_http_${res.status || 'network'}` };
+	}
+	return {
+		ok: true,
+		deployment: {
+			deploymentId: String(res.data.deployment_id ?? id),
+			domainName: typeof res.data.domain === 'string' ? res.data.domain : undefined,
+			status: String(res.data.status ?? 'unknown'),
+			workerUrl: typeof res.data.worker_url === 'string' ? res.data.worker_url : null,
+			githubRunUrl: typeof res.data.github_run_url === 'string' ? res.data.github_run_url : null,
+			errorMessage: typeof res.data.error_message === 'string' ? res.data.error_message : null,
+			aiMode: typeof res.data.ai_mode === 'string' ? res.data.ai_mode : null,
+			phases: Array.isArray(res.data.phases)
+				? (res.data.phases as CubiCubeDeploymentSummary['phases'])
+				: undefined
+		}
+	};
+}

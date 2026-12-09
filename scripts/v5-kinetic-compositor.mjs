@@ -953,10 +953,19 @@ function drawTitle(ev, t, sub, kick) {
     ctx.fillRect(0, 0, W, H);
   }
 
+  const fitFont = (text, fontStr, maxWidth) => {
+    ctx.font = fontStr;
+    const measured = ctx.measureText(text).width;
+    if (measured <= maxWidth || maxWidth <= 100) return fontStr;
+    const ratio = maxWidth / measured;
+    return fontStr.replace(/(\d+(?:\.\d+)?)px/, (_, sz) => String(Math.max(24, Math.floor(Number(sz) * ratio))) + 'px');
+  };
+
   const drawLine = (text, x, y, fontStr, align, color, slideDir) => {
     if (!text) return;
     ctx.save();
-    ctx.font = fontStr;
+    const safeMaxW = align === 'center' ? W - 160 : align === 'right' ? x - 80 : W - x - 80;
+    ctx.font = fitFont(text, fontStr, safeMaxW);
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
     const slide = (1 - easeIn) * 60 * slideDir;
@@ -1010,7 +1019,7 @@ function drawTitle(ev, t, sub, kick) {
     const bw = W * easeIn;
     ctx.fillStyle = ev.accent === '#ffffff' ? '#ffffff' : ev.accent;
     ctx.fillRect((W - bw) / 2, H / 2 - bandH / 2, bw, bandH);
-    ctx.font = '900 124px Unbounded';
+    ctx.font = fitFont(ev.top || '', '900 124px Unbounded', W - 160);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#06080f';

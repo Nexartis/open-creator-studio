@@ -832,25 +832,54 @@ export async function generateOpenAudioLoop(options: {
 		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
 
 	const requestedSa3 = options.sa3Model ?? 'small-music';
-	const sa3WeightMap: Record<string, { file: string; encoding: string }> = {
-		'small-music': { file: 'stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf', encoding: 'q8_0' },
-		'small-sfx': { file: 'stable-audio-3-small-sfx-dit-0.5B-v1.0-Q8_0.gguf', encoding: 'q8_0' },
-		medium: { file: 'stable-audio-3-medium-dit-1.5B-v1.0-F16.gguf', encoding: 'f16' },
-		'foundation-1': { file: 'foundation-1-dit-1.1B-v1.0-F16.gguf', encoding: 'f16' }
+	const sa3WeightMap: Record<string, { file: string; conditioner?: string; encoding: string }> = {
+		'small-music': {
+			file: 'stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf',
+			conditioner: 'stable-audio-3-small-music-conditioner-v1.0-F32.gguf',
+			encoding: 'q8_0'
+		},
+		'small-sfx': {
+			file: 'stable-audio-3-small-sfx-dit-0.5B-v1.0-Q8_0.gguf',
+			conditioner: 'stable-audio-3-small-sfx-conditioner-v1.0-F32.gguf',
+			encoding: 'q8_0'
+		},
+		medium: {
+			file: 'stable-audio-3-medium-dit-1.5B-v1.0-F16.gguf',
+			conditioner: 'stable-audio-3-medium-conditioner-v1.0-F32.gguf',
+			encoding: 'f16'
+		},
+		'foundation-1': {
+			file: 'foundation-1-dit-1.1B-v1.0-F16.gguf',
+			conditioner: 'stable-audio-3-foundation-1-conditioner-v1.0-F32.gguf',
+			encoding: 'f16'
+		}
 	};
-	const spec = sa3WeightMap[requestedSa3] ?? sa3WeightMap['small-music'];
-	const sa3ModelsDir = findModelsSubdir('sa3', spec.file, 10_000_000);
+	const fallbackOrder = [requestedSa3, 'medium', 'small-music', 'small-sfx'];
+	let resolvedSa3Model = requestedSa3;
+	let spec = sa3WeightMap['small-music'];
+	let sa3ModelsDir: string | null = null;
+	for (const candidate of fallbackOrder) {
+		const candSpec = sa3WeightMap[candidate];
+		if (!candSpec) continue;
+		const dir = findModelsSubdir('sa3', candSpec.file, 10_000_000);
+		if (dir && (!candSpec.conditioner || hasFile(join(dir, candSpec.conditioner), 1_000_000))) {
+			resolvedSa3Model = candidate as typeof requestedSa3;
+			spec = candSpec;
+			sa3ModelsDir = dir;
+			break;
+		}
+	}
 	const sa3Ready = Boolean(sa3Bin && sa3ModelsDir);
 
 	let engine = 'synth-loop';
 	let elapsedSeconds = 0;
 
 	if (options.preferOpenModel && sa3Bin && sa3Ready && sa3ModelsDir) {
-		engine = `sa3-${requestedSa3}`;
+		engine = `sa3-${resolvedSa3Model}`;
 		const steps = Math.max(8, Math.min(50, Math.round(options.steps ?? 20)));
 		const sa3Args = [
 			'--model',
-			requestedSa3,
+			resolvedSa3Model,
 			'--encoding',
 			spec.encoding,
 			'--models-dir',

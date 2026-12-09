@@ -470,7 +470,10 @@ export async function renderProjectTimeline(
 		if (activeAudio.length > 0) {
 			const inputArgs: string[] = [];
 			const filters: string[] = [];
-			const mixLabels: string[] = [];
+			const musicLabels: string[] = [];
+			const voiceLabels: string[] = [];
+			const sfxLabels: string[] = [];
+
 			activeAudio.forEach((clip, idx) => {
 				const src = assertSafeMediaPath(clip.sourcePath);
 				inputArgs.push('-i', src);
@@ -481,17 +484,59 @@ export async function renderProjectTimeline(
 				const fadeIn = Math.max(0, Math.min(3, clip.fadeInSeconds ?? 0.03));
 				const fadeOut = Math.max(0, Math.min(3, clip.fadeOutSeconds ?? 0.1));
 				const fadeOutStart = Math.max(0, dur - fadeOut);
-				const voiceHp = clip.bus === 'voice' ? ',highpass=f=85' : '';
+				const voiceChain =
+					clip.bus === 'voice'
+						? ',highpass=f=85,equalizer=f=3200:t=q:w=1.4:g=2.5,acompressor=threshold=-18dB:ratio=3:attack=8:release=110'
+						: '';
 
 				filters.push(
-					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceHp},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs}[a${idx}]`
+					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceChain},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[a${idx}]`
 				);
-				mixLabels.push(`[a${idx}]`);
+				if (clip.bus === 'voice') voiceLabels.push(`[a${idx}]`);
+				else if (clip.bus === 'sfx') sfxLabels.push(`[a${idx}]`);
+				else musicLabels.push(`[a${idx}]`);
 			});
+
+			const busOutputs: string[] = [];
+			let musicBusLabel: string | null = null;
+			if (musicLabels.length === 1) {
+				musicBusLabel = musicLabels[0];
+			} else if (musicLabels.length > 1) {
+				filters.push(`${musicLabels.join('')}amix=inputs=${musicLabels.length}:normalize=0[mbus]`);
+				musicBusLabel = '[mbus]';
+			}
+
+			let voiceBusLabel: string | null = null;
+			if (voiceLabels.length === 1) {
+				voiceBusLabel = voiceLabels[0];
+			} else if (voiceLabels.length > 1) {
+				filters.push(`${voiceLabels.join('')}amix=inputs=${voiceLabels.length}:normalize=0[vbus]`);
+				voiceBusLabel = '[vbus]';
+			}
+
+			if (sfxLabels.length === 1) {
+				busOutputs.push(sfxLabels[0]);
+			} else if (sfxLabels.length > 1) {
+				filters.push(`${sfxLabels.join('')}amix=inputs=${sfxLabels.length}:normalize=0[sbus]`);
+				busOutputs.push('[sbus]');
+			}
+
+			// Automatic broadcast sidechain ducking when both music and voice are active
+			if (musicBusLabel && voiceBusLabel) {
+				filters.push(`${voiceBusLabel}asplit=2[vsc][vout]`);
+				filters.push(
+					`${musicBusLabel}[vsc]sidechaincompress=threshold=0.025:ratio=4.5:attack=15:release=220[mduck]`
+				);
+				busOutputs.push('[mduck]', '[vout]');
+			} else {
+				if (musicBusLabel) busOutputs.push(musicBusLabel);
+				if (voiceBusLabel) busOutputs.push(voiceBusLabel);
+			}
+
 			const amix =
-				mixLabels.length === 1
-					? `${mixLabels[0]}apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
-					: `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
+				busOutputs.length === 1
+					? `${busOutputs[0]}atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
+					: `${busOutputs.join('')}amix=inputs=${busOutputs.length}:normalize=0,atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
 
 			await runFfmpeg([
 				...inputArgs,

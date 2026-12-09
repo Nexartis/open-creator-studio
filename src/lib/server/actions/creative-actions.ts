@@ -42,6 +42,14 @@ import {
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
 import { getStudioModelRegistryReport } from '$lib/server/model-registry';
+import {
+	generateDiaDialogue,
+	generateQwenTtsVoice,
+	generateTangoFluxFoley,
+	rankAudioTakesClap,
+	separateAudioStems,
+	upscaleAudioFlashSr
+} from '$lib/server/audio-ai-suite';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -1075,5 +1083,103 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			preferWan21: z.boolean().optional()
 		}),
 		run: (args) => generateOpenVideo(args)
+	}),
+	defineAction({
+		name: 'studio_generate_qwen_voice',
+		description:
+			'Synthesize directed local studio voice via Qwen3-TTS 1.7B Vulkan (VoiceDesign --instruct or CustomVoice) with automatic FlashSR 48 kHz 24-bit upscaling.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			text: z.string().min(1),
+			mode: z.enum(['voicedesign', 'customvoice']).optional(),
+			instruct: z.string().optional(),
+			speaker: z.string().optional(),
+			language: z.string().optional(),
+			seed: z.number().int().optional(),
+			upscale48k: z.boolean().optional()
+		}),
+		run: (args) => generateQwenTtsVoice(args)
+	}),
+	defineAction({
+		name: 'studio_upscale_audio_48k',
+		description: 'Upscale a 16/24 kHz voice or audio WAV to broadcast 48 kHz 24-bit PCM via FlashSR ONNX.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			inputAudioPath: z.string().min(1),
+			outputPath: z.string().optional(),
+			projectId: z.string().optional(),
+			sceneId: z.string().optional()
+		}),
+		run: (args) => upscaleAudioFlashSr(args)
+	}),
+	defineAction({
+		name: 'studio_separate_stems',
+		description: 'Separate vocals, 4-stem, 6-stem, or dereverb an audio track via Mel-Band RoFormer / HTDemucs.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			inputAudioPath: z.string().min(1),
+			mode: z.enum(['vocals', '4stem', '6stem', 'dereverb']).optional()
+		}),
+		run: (args) => separateAudioStems(args)
+	}),
+	defineAction({
+		name: 'studio_rank_audio_clap',
+		description: 'Rank candidate audio takes against a text prompt using LAION-CLAP 512-dim semantic cosine similarity.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			audioPaths: z.array(z.string().min(1)).min(1),
+			prompt: z.string().min(1)
+		}),
+		run: (args) => rankAudioTakesClap(args)
+	}),
+	defineAction({
+		name: 'studio_generate_foley_tangoflux',
+		description: 'Generate cinematic acoustic foley & environmental SFX via TangoFlux 515M flow-matching.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			prompt: z.string().min(1),
+			durationSeconds: z.number().min(2).max(30).optional(),
+			steps: z.number().int().min(10).max(50).optional(),
+			seed: z.number().int().optional()
+		}),
+		run: (args) => generateTangoFluxFoley(args)
+	}),
+	defineAction({
+		name: 'studio_generate_dialogue_dia',
+		description: 'Generate natural two-speaker [S1]/[S2] studio banter via Dia 1.6B with optional FlashSR 48 kHz polish.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			script: z.string().min(1),
+			maxTokens: z.number().int().min(256).max(3072).optional(),
+			seed: z.number().int().optional(),
+			upscale48k: z.boolean().optional()
+		}),
+		run: (args) => generateDiaDialogue(args)
 	})
 ];

@@ -3,8 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -12,8 +11,8 @@ import {
 	assertSafePathSegment,
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
-import { getDirectorPreset, type DirectorStyleThemeId } from '$lib/server/director-presets';
-import { verifyMasterFile, type MasterQcReport } from '$lib/server/master-qc';
+import { type DirectorStyleThemeId, getDirectorPreset } from '$lib/server/director-presets';
+import { type MasterQcReport, verifyMasterFile } from '$lib/server/master-qc';
 import { appendBoundedTail, streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 
@@ -93,6 +92,7 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 	outputSocialXPath: string;
 	outputContactSheetPath: string;
 	outputAudioMasterPath: string;
+	manifestPath: string;
 	sha256: string;
 	elapsedSeconds: number;
 	qc?: MasterQcReport;
@@ -155,7 +155,7 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 	const outputContactSheetPath = join(outDir, `${tag}-contact-3x3.png`);
 	const outputAudioMasterPath = join(outDir, `${tag}-master.wav`);
 
-	const manifestPath = join(tmpdir(), `ocs-v5-manifest-${randomUUID().slice(0, 8)}.json`);
+	const manifestPath = join(outDir, `${tag}-manifest.json`);
 	const manifest = {
 		title: options.title ?? project.title,
 		styleTheme: options.styleTheme,
@@ -187,25 +187,21 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 
 	const scriptPath = resolveV5CompositorScript();
 	const t0 = performance.now();
-	try {
-		await new Promise<void>((resolvePromise, rejectPromise) => {
-			const child = spawn(process.execPath, [scriptPath, '--manifest', manifestPath], {
-				cwd: dirname(dirname(scriptPath)),
-				env: process.env,
-				stdio: ['ignore', 'pipe', 'pipe']
-			});
-			let tail = '';
-			child.stdout?.on('data', (c) => (tail = appendBoundedTail(tail, c)));
-			child.stderr?.on('data', (c) => (tail = appendBoundedTail(tail, c)));
-			child.on('error', rejectPromise);
-			child.on('close', (code) => {
-				if (code === 0) resolvePromise();
-				else rejectPromise(new Error(`v5_compositor_exit_${code}: ${tail.slice(-600)}`));
-			});
+	await new Promise<void>((resolvePromise, rejectPromise) => {
+		const child = spawn(process.execPath, [scriptPath, '--manifest', manifestPath], {
+			cwd: dirname(dirname(scriptPath)),
+			env: process.env,
+			stdio: ['ignore', 'pipe', 'pipe']
 		});
-	} finally {
-		rmSync(manifestPath, { force: true });
-	}
+		let tail = '';
+		child.stdout?.on('data', (c) => (tail = appendBoundedTail(tail, c)));
+		child.stderr?.on('data', (c) => (tail = appendBoundedTail(tail, c)));
+		child.on('error', rejectPromise);
+		child.on('close', (code) => {
+			if (code === 0) resolvePromise();
+			else rejectPromise(new Error(`v5_compositor_exit_${code}: ${tail.slice(-600)}`));
+		});
+	});
 
 	if (!existsSync(outputMasterPath)) {
 		throw new Error('v5_compositor_output_missing');
@@ -227,6 +223,7 @@ export async function renderDirectorCut(options: RenderDirectorCutOptions): Prom
 		outputSocialXPath,
 		outputContactSheetPath,
 		outputAudioMasterPath,
+		manifestPath,
 		sha256,
 		elapsedSeconds,
 		qc

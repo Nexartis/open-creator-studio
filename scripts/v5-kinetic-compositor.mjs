@@ -15,7 +15,7 @@
 // Usage: node scripts/v5-kinetic-compositor.mjs --manifest /path/to/manifest.json
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -56,7 +56,25 @@ const BPM = manifest.bpm ?? 128;
 const TOTAL = manifest.durationSeconds;
 const TOTAL_FRAMES = Math.round(TOTAL * OVERLAY_FPS);
 const DROP_SEC = manifest.dropSeconds ?? 3.75;
-const FONTS_DIR = manifest.fontsDir ?? join(homedir(), '.local/share/fonts/open-creator-studio');
+function resolveFontsDir() {
+	if (manifest.fontsDir && existsSync(manifest.fontsDir)) return manifest.fontsDir;
+	const base = join(homedir(), '.local/share/fonts');
+	const preferred = join(base, 'open-creator-studio');
+	if (existsSync(join(preferred, 'Unbounded-Variable.ttf'))) return preferred;
+	if (existsSync(base)) {
+		try {
+			for (const entry of readdirSync(base, { withFileTypes: true })) {
+				if (!entry.isDirectory()) continue;
+				const candidate = join(base, entry.name);
+				if (existsSync(join(candidate, 'Unbounded-Variable.ttf'))) return candidate;
+			}
+		} catch {
+			// ignore unreadable font subdirs
+		}
+	}
+	return preferred;
+}
+const FONTS_DIR = resolveFontsDir();
 const AUDIO_PRO_PY = manifest.audioProPython ?? join(homedir(), 'Projects/toolbox/audio-pro/.venv/bin/python');
 const AUDIO_PRO_SCRIPT = join(STUDIO_ROOT, 'scripts', 'audio-pro-master.py');
 const SQUIRCLE_BIN =
@@ -682,6 +700,7 @@ try {
 			'-r', String(FPS),
 			'-c:v', 'libx264', '-profile:v', 'high', '-level', '4.2', '-preset', 'medium', '-crf', '18',
 			'-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+			'-af', 'alimiter=limit=0.841:level=false:attack=1:release=40',
 			'-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-ac', '2',
 			'-movflags', '+faststart+write_colr',
 			OUT_MASTER
@@ -954,17 +973,28 @@ function drawTitle(ev, t, sub, kick) {
   }
 
   const fitFont = (text, fontStr, maxWidth) => {
-    ctx.font = fontStr;
-    const measured = ctx.measureText(text).width;
-    if (measured <= maxWidth || maxWidth <= 100) return fontStr;
-    const ratio = maxWidth / measured;
-    return fontStr.replace(/(\d+(?:\.\d+)?)px/, (_, sz) => String(Math.max(24, Math.floor(Number(sz) * ratio))) + 'px');
+    const match = /(\\d+(?:\\.\\d+)?)px/.exec(fontStr);
+    if (!match || maxWidth <= 100) return fontStr;
+    let sz = Math.round(Number(match[1]));
+    const targetW = maxWidth * 0.90;
+    let candidate = fontStr;
+    for (let iter = 0; iter < 30 && sz > 20; iter++) {
+      ctx.font = candidate;
+      const m = ctx.measureText(text);
+      const bboxW = (m.actualBoundingBoxLeft || 0) + (m.actualBoundingBoxRight || 0);
+      const measured = Math.max(m.width, bboxW);
+      if (measured <= targetW) return candidate;
+      const ratio = targetW / measured;
+      sz = Math.max(20, Math.min(sz - 2, Math.floor(sz * ratio)));
+      candidate = fontStr.replace(/(\\d+(?:\\.\\d+)?)px/, sz + 'px');
+    }
+    return candidate;
   };
 
   const drawLine = (text, x, y, fontStr, align, color, slideDir) => {
     if (!text) return;
     ctx.save();
-    const safeMaxW = align === 'center' ? W - 160 : align === 'right' ? x - 80 : W - x - 80;
+    const safeMaxW = align === 'center' ? W - 200 : align === 'right' ? x - 100 : W - x - 100;
     ctx.font = fitFont(text, fontStr, safeMaxW);
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
@@ -987,7 +1017,8 @@ function drawTitle(ev, t, sub, kick) {
   const drawPill = (text, x, y, align, accent) => {
     if (!text) return;
     ctx.save();
-    ctx.font = '700 22px SpaceGrotesk';
+    const safeMaxW = align === 'center' ? W - 240 : align === 'right' ? x - 120 : W - x - 120;
+    ctx.font = fitFont(text, '700 22px SpaceGrotesk', safeMaxW);
     const tw = ctx.measureText(text).width;
     const pw = tw + 34, ph = 42;
     const px = align === 'center' ? x - pw / 2 : (align === 'right' ? x - pw : x);
@@ -1100,7 +1131,7 @@ function drawTitle(ev, t, sub, kick) {
     drawLine(ev.bot, W/2, H/2 + 8, '800 50px SpaceGrotesk', 'center', ev.accent, -1);
     drawPill(ev.sub, W/2, H/2 + 128, 'center', ev.accent);
   } else if (ev.layout === 'studio_outro') {
-    // Classy, understated A24 / cinema-house closing slate for DJ Squircle Media Studio on Omarchy
+    // Classy, understated cinema-house closing slate for Open Creator Studio
     const fadeOut = Math.min(1, remT / 0.35);
     const localAlpha = Math.max(0, Math.min(1, Math.min(inP * 1.4, fadeOut)));
     ctx.globalAlpha = localAlpha;
@@ -1119,7 +1150,7 @@ function drawTitle(ev, t, sub, kick) {
     roundRect(bx, by, bw, bh, 20);
     ctx.stroke();
 
-    // Minimal geometric squircle emblem above title
+    // Minimal geometric emblem above title
     const ex = W/2, ey = by + 84, es = 26;
     ctx.save();
     ctx.strokeStyle = ev.accent || HUD_ACCENT;
@@ -1133,21 +1164,24 @@ function drawTitle(ev, t, sub, kick) {
     ctx.restore();
 
     // Kicker
-    ctx.font = '700 20px SpaceGrotesk';
+    const kickerText = (ev.kicker || 'PRODUCED WITH OPEN CREATOR STUDIO').toUpperCase();
+    ctx.font = fitFont(kickerText, '700 20px SpaceGrotesk', bw - 80);
     ctx.fillStyle = ev.accent || HUD_ACCENT;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText((ev.kicker || 'PRODUCED WITH DJ SQUIRCLE MEDIA STUDIO').toUpperCase(), W/2, by + 150);
+    ctx.fillText(kickerText, W/2, by + 150);
 
     // Main classy headline
-    ctx.font = '800 58px Syne';
+    const headText = ev.top || 'OPEN CREATOR STUDIO';
+    ctx.font = fitFont(headText, '800 58px Syne', bw - 80);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(ev.top || 'DJ SQUIRCLE MEDIA STUDIO', W/2, by + 226);
+    ctx.fillText(headText, W/2, by + 226);
 
     // Refined subtitle
-    ctx.font = '500 28px SpaceGrotesk';
+    const botText = ev.bot || 'All assets crafted 100% locally on Vulkan.';
+    ctx.font = fitFont(botText, '500 28px SpaceGrotesk', bw - 80);
     ctx.fillStyle = 'rgba(240, 245, 255, 0.88)';
-    ctx.fillText(ev.bot || 'All assets crafted 100% locally on Omarchy.', W/2, by + 292);
+    ctx.fillText(botText, W/2, by + 292);
 
     // Subtle hairline divider + craft credit footer
     ctx.strokeStyle = 'rgba(255,255,255,0.14)';
@@ -1156,15 +1190,27 @@ function drawTitle(ev, t, sub, kick) {
     ctx.lineTo(W/2 + 260, by + 336);
     ctx.stroke();
 
-    ctx.font = '600 16px SpaceGrotesk';
+    const subText = ev.sub || 'ACE-STEP 1.5 XL · Z-IMAGE-TURBO · WAN 2.2 5B · RIFE 60FPS · LOCAL DSP';
+    ctx.font = fitFont(subText, '600 16px SpaceGrotesk', bw - 80);
     ctx.fillStyle = 'rgba(255,255,255,0.56)';
-    ctx.fillText(ev.sub || 'ACE-STEP 1.5 XL · Z-IMAGE-TURBO · WAN 2.2 5B · RIFE 60FPS · SQUIRCLE C++17 DSP', W/2, by + 372);
+    ctx.fillText(subText, W/2, by + 372);
   }
 
   ctx.restore();
 }
 
 window.runStream = async () => {
+  try {
+    await Promise.all([
+      document.fonts.load('900 100px Unbounded'),
+      document.fonts.load('700 32px Unbounded'),
+      document.fonts.load('800 80px Syne'),
+      document.fonts.load('700 28px SpaceGrotesk'),
+      document.fonts.load('500 28px SpaceGrotesk')
+    ]);
+  } catch {
+    // ignore missing custom font files and continue with system fallback
+  }
   await document.fonts.ready;
   const meta = await (await fetch('/meta.json')).json();
   const { telemetry, titles, totalFrames } = meta;
@@ -1359,7 +1405,7 @@ window.runStream = async () => {
 		`Generating 3x3 visual QA contact sheet (${csTimes[0].toFixed(2)}s..${csTimes[8].toFixed(2)}s${studioOutroEv ? ', panel 9 = studio_outro' : ''})`
 	);
 
-	// Optional auto-register rendered film + assets in DJ Squircle Studio DB
+	// Optional auto-register rendered film + assets in Studio DB
 	if (manifest.autoRegisterStudio === true) {
 		try {
 			const { registerManifestInStudio } = await import('./register-studio-film.mjs');

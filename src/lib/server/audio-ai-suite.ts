@@ -18,19 +18,15 @@ import {
 	assertSafePathSegment,
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
-import {
-	findInModels,
-	findInToolbox,
-	findModelsSubdir
-} from '$lib/server/model-registry';
+import { findInModels, findInToolbox, findModelsSubdir } from '$lib/server/model-registry';
 import {
 	appendBoundedTail,
 	buildMemoryCappedSpawn,
 	defaultFfmpegMemoryCap,
 	defaultGpuWorkerMemoryCap,
+	type MemoryCapOptions,
 	streamSha256File,
-	withGpuLock,
-	type MemoryCapOptions
+	withGpuLock
 } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import type { LocalAssetRecord } from '$lib/studio/types';
@@ -45,7 +41,15 @@ function probeDurationSeconds(filePath: string): number {
 	const ffprobePath = process.env.OPEN_CREATOR_FFPROBE_PATH?.trim() || 'ffprobe';
 	const res = spawnSync(
 		ffprobePath,
-		['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+		[
+			'-v',
+			'error',
+			'-show_entries',
+			'format=duration',
+			'-of',
+			'default=noprint_wrappers=1:nokey=1',
+			filePath
+		],
 		{ encoding: 'utf8', timeout: 4000 }
 	);
 	if (res.status === 0) {
@@ -152,9 +156,7 @@ export async function upscaleAudioFlashSr(options: {
 		throw new Error('flashsr_not_installed: install flashsr-upscale.py and flashsr/onnx/model.onnx.');
 	}
 
-	const outPath =
-		options.outputPath ??
-		checked.realPath.replace(/\.(?:wav|mp3|flac|m4a)$/iu, '-48k.wav');
+	const outPath = options.outputPath ?? checked.realPath.replace(/\.(?:wav|mp3|flac|m4a)$/iu, '-48k.wav');
 	mkdirSync(dirname(outPath), { recursive: true });
 
 	const { stdout, elapsedSeconds } = await runWorkerCommand(
@@ -225,7 +227,9 @@ export async function generateQwenTtsVoice(options: {
 	const talkerPath = findInModels(join('qwentts', modelFile), 100_000_000);
 	const codecPath = findInModels(join('qwentts', 'qwen-tokenizer-12hz-BF16.gguf'), 10_000_000);
 	if (!qwenBin || !talkerPath || !codecPath) {
-		throw new Error('qwentts_not_installed: install qwentts/qwen-tts binary & qwen-talker-1.7b GGUF weights.');
+		throw new Error(
+			'qwentts_not_installed: install qwentts/qwen-tts binary & qwen-talker-1.7b GGUF weights.'
+		);
 	}
 
 	const qwenDir = dirname(qwenBin);
@@ -247,7 +251,10 @@ export async function generateQwenTtsVoice(options: {
 		options.language?.trim() || 'English',
 		...(process.platform === 'linux' ? ['--device', 'Vulkan0', '--no-fa', '--clamp-fp16'] : []),
 		...(mode === 'voicedesign'
-			? ['--instruct', options.instruct?.trim() || 'Clear, warm, articulate studio narrator with cinematic presence']
+			? [
+					'--instruct',
+					options.instruct?.trim() || 'Clear, warm, articulate studio narrator with cinematic presence'
+				]
 			: [
 					...(options.speaker?.trim() ? ['--speaker', options.speaker.trim()] : []),
 					...(options.instruct?.trim() ? ['--instruct', options.instruct.trim()] : [])
@@ -309,7 +316,14 @@ export async function separateAudioStems(options: {
 	sceneId: string;
 	inputAudioPath: string;
 	mode?: 'vocals' | '4stem' | '6stem' | 'dereverb';
-}): Promise<{ ok: boolean; mode: string; outDir: string; files: string[]; elapsedSeconds: number; report: Record<string, unknown> | null }> {
+}): Promise<{
+	ok: boolean;
+	mode: string;
+	outDir: string;
+	files: string[];
+	elapsedSeconds: number;
+	report: Record<string, unknown> | null;
+}> {
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
@@ -328,20 +342,38 @@ export async function separateAudioStems(options: {
 
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const mode = options.mode ?? 'vocals';
-	const outDir = join(ensureAssetDir(project.slug, 'stems'), `${safeSceneId}-${mode}-${randomUUID().slice(0, 6)}`);
+	const outDir = join(
+		ensureAssetDir(project.slug, 'stems'),
+		`${safeSceneId}-${mode}-${randomUUID().slice(0, 6)}`
+	);
 	mkdirSync(outDir, { recursive: true });
 
 	const { stdout, elapsedSeconds } = await withGpuLock(() =>
 		runWorkerCommand(
 			scriptBin,
-			['--in', checked.realPath, '--out-dir', outDir, '--mode', mode, '--model-dir', modelDir, '--format', 'WAV', '--json'],
+			[
+				'--in',
+				checked.realPath,
+				'--out-dir',
+				outDir,
+				'--mode',
+				mode,
+				'--model-dir',
+				modelDir,
+				'--format',
+				'WAV',
+				'--json'
+			],
 			{ timeoutMs: 420_000, memoryCap: defaultGpuWorkerMemoryCap() }
 		)
 	);
 	const report = parseLastJsonLine<Record<string, unknown>>(stdout);
-	const rawFiles = Array.isArray(report?.files)
-		? (report.files as unknown[]).filter((f): f is string => typeof f === 'string')
-		: [];
+	const rawList = Array.isArray(report?.stems)
+		? report.stems
+		: Array.isArray(report?.files)
+			? report.files
+			: [];
+	const rawFiles = (rawList as unknown[]).filter((f): f is string => typeof f === 'string');
 
 	return { ok: true, mode, outDir, files: rawFiles, elapsedSeconds, report };
 }
@@ -352,7 +384,12 @@ export async function separateAudioStems(options: {
 export async function rankAudioTakesClap(options: {
 	audioPaths: string[];
 	prompt: string;
-}): Promise<{ ok: boolean; ranked: Array<{ path: string; score: number }>; elapsedSeconds: number; report: Record<string, unknown> | null }> {
+}): Promise<{
+	ok: boolean;
+	ranked: Array<{ path: string; score: number }>;
+	elapsedSeconds: number;
+	report: Record<string, unknown> | null;
+}> {
 	if (!options.audioPaths.length) throw new Error('clap_audio_paths_required');
 	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
 	const safePaths = options.audioPaths.map((p) => {
@@ -373,15 +410,32 @@ export async function rankAudioTakesClap(options: {
 		{ timeoutMs: 120_000, memoryCap: defaultFfmpegMemoryCap() }
 	);
 	const report = parseLastJsonLine<Record<string, unknown>>(stdout);
-	const rankingsRaw = Array.isArray(report?.rankings)
-		? (report.rankings as Array<{ path?: string; audio?: string; score?: number; similarity?: number }>)
-		: [];
+	const rankingsRaw = Array.isArray(report?.items)
+		? (report.items as Array<{
+				file?: string;
+				path?: string;
+				audio?: string;
+				cosine_similarity?: number;
+				score?: number;
+				similarity?: number;
+			}>)
+		: Array.isArray(report?.rankings)
+			? (report.rankings as Array<{
+					file?: string;
+					path?: string;
+					audio?: string;
+					cosine_similarity?: number;
+					score?: number;
+					similarity?: number;
+				}>)
+			: [];
 	const ranked = rankingsRaw
 		.map((r) => ({
-			path: String(r.path ?? r.audio ?? ''),
-			score: Number(r.score ?? r.similarity ?? 0)
+			path: String(r.file ?? r.path ?? r.audio ?? ''),
+			score: Number(r.cosine_similarity ?? r.score ?? r.similarity ?? 0)
 		}))
-		.filter((r) => Boolean(r.path));
+		.filter((r) => Boolean(r.path))
+		.sort((a, b) => b.score - a.score);
 
 	return { ok: true, ranked, elapsedSeconds, report };
 }

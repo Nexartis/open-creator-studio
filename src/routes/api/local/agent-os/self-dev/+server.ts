@@ -5,7 +5,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { studioDevStatus } from '$lib/server/agent-os/self-evolution';
 import { executeStudioAction } from '$lib/server/agent-os/studio-actions';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 
 const ALLOWED_SELF_DEV_ACTIONS = new Set([
 	'studio_dev_status',
@@ -27,9 +27,10 @@ export const GET: RequestHandler = async ({ request }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/self-dev' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/self-dev' });
 	if (blocked) return blocked;
+	const { request } = event;
 	let body: Record<string, unknown>;
 	try {
 		body = (await request.json()) as Record<string, unknown>;

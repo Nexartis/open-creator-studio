@@ -8,11 +8,47 @@
 //   - Drop-in JSON manifest loader (`engines.d/*.json`, compatible with `ocs.engine.v1` and
 //     `squircle.engine.v1`) so creators can plug in new engines without modifying core code.
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, totalmem } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { resolveMediaRoot } from '$lib/server/studio-store';
+
+export const MAX_ENGINE_MANIFEST_BYTES = 64 * 1024; // 64 KiB
+
+const DENIED_ENGINE_PROGRAMS = new Set([
+	'sh',
+	'bash',
+	'zsh',
+	'dash',
+	'ksh',
+	'csh',
+	'tcsh',
+	'fish',
+	'ash',
+	'cmd',
+	'cmd.exe',
+	'powershell',
+	'powershell.exe',
+	'pwsh',
+	'eval',
+	'sudo',
+	'su',
+	'doas',
+	'pkexec',
+	'env'
+]);
+
+const ALLOWED_SYSTEM_ENGINE_BINARIES = new Set([
+	'ffmpeg',
+	'ffprobe',
+	'python3',
+	'python',
+	'blender',
+	'sox',
+	'magick',
+	'convert'
+]);
 
 export type ModelModality =
 	| 'image'
@@ -86,9 +122,11 @@ export const DeclarativeEngineManifestSchema = z.object({
 		program: z.string().optional(),
 		url: z.string().optional(),
 		args: z.array(z.string()).default([]),
+		allowExtraArgs: z.boolean().optional(),
 		idleTtlMs: z.number().optional(),
 		startupTimeoutMs: z.number().optional()
 	}),
+	allowExtraArgs: z.boolean().optional(),
 	resources: z
 		.object({
 			accelerator: z.string().optional(),
@@ -496,9 +534,100 @@ export function resolveEnginesManifestDirs(): string[] {
 	]);
 }
 
+function isInsideDirectory(candidateRealPath: string, rootRealPath: string): boolean {
+	const rel = relative(rootRealPath, candidateRealPath);
+	return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function isDeniedEngineBinaryName(name: string): boolean {
+	const lower = name.trim().toLowerCase();
+	if (!lower) return true;
+	const withoutExe = lower.endsWith('.exe') ? lower.slice(0, -4) : lower;
+	return DENIED_ENGINE_PROGRAMS.has(lower) || DENIED_ENGINE_PROGRAMS.has(withoutExe);
+}
+
+/**
+ * Validates that an engine manifest `transport.program` is NOT a shell/interpreter escape
+ * (`sh`, `bash`, `cmd.exe`, `powershell`, `eval`, etc.) and resides inside configured
+ * `toolboxRoots` (after realpath resolution) or the verified system media binary allowlist.
+ */
+export function isAllowedEngineProgram(
+	programPath: string,
+	toolboxRoots: string[] = resolveToolboxRoots()
+): { allowed: boolean; realPath?: string; reason?: string } {
+	const trimmed = typeof programPath === 'string' ? programPath.trim() : '';
+	if (!trimmed || trimmed.includes('\0')) {
+		return { allowed: false, reason: 'invalid_program_path' };
+	}
+
+	const rawBase = basename(trimmed.replace(/\\/gu, '/'));
+	if (isDeniedEngineBinaryName(rawBase)) {
+		return { allowed: false, reason: `denied_shell_program:${rawBase}` };
+	}
+
+	if (!existsSync(trimmed)) {
+		return { allowed: false, reason: 'program_not_found' };
+	}
+
+	let realProg: string;
+	try {
+		realProg = realpathSync(trimmed);
+		const st = lstatSync(realProg);
+		if (!st.isFile()) {
+			return { allowed: false, reason: 'program_not_a_file' };
+		}
+	} catch {
+		return { allowed: false, reason: 'program_realpath_failed' };
+	}
+
+	const realBase = basename(realProg);
+	if (isDeniedEngineBinaryName(realBase)) {
+		return { allowed: false, reason: `denied_shell_program:${realBase}` };
+	}
+
+	// 1. Confined inside any configured toolbox root (after realpath resolution)
+	for (const root of toolboxRoots) {
+		if (!existsSync(root)) continue;
+		try {
+			const realRoot = realpathSync(root);
+			if (isInsideDirectory(realProg, realRoot)) {
+				return { allowed: true, realPath: realProg };
+			}
+		} catch {
+			// Skip unreadable root
+		}
+	}
+
+	// 2. Verified system media binary allowlist (e.g. /usr/bin/ffmpeg, /usr/bin/python3)
+	const lowerRealBase = realBase.toLowerCase();
+	const normalizedRealBase = lowerRealBase.endsWith('.exe')
+		? lowerRealBase.slice(0, -4)
+		: lowerRealBase;
+	if (
+		ALLOWED_SYSTEM_ENGINE_BINARIES.has(lowerRealBase) ||
+		ALLOWED_SYSTEM_ENGINE_BINARIES.has(normalizedRealBase)
+	) {
+		return { allowed: true, realPath: realProg };
+	}
+
+	// 3. In Vitest unit tests, allow the current Node runtime executable (`process.execPath`)
+	if (process.env.VITEST === 'true') {
+		try {
+			if (realProg === realpathSync(process.execPath)) {
+				return { allowed: true, realPath: realProg };
+			}
+		} catch {
+			// Fall through to denial
+		}
+	}
+
+	return { allowed: false, reason: `program_outside_toolbox_roots:${realBase}` };
+}
+
 /**
  * Loads drop-in declarative `engines.d/*.json` plugin manifests (supports both `ocs.engine.v1`
- * and `squircle.engine.v1`). Invalid or `.disabled` files are safely skipped.
+ * and `squircle.engine.v1`). Invalid, oversized (>64 KiB), symlink-escaped, or `.disabled`
+ * files are safely skipped.
  */
 export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 	const toolboxRoots = resolveToolboxRoots();
@@ -509,8 +638,10 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 	const seenIds = new Set<string>();
 
 	for (const dir of resolveEnginesManifestDirs()) {
+		let realDir: string;
 		let entries: string[];
 		try {
+			realDir = realpathSync(dir);
 			entries = readdirSync(dir)
 				.filter((f) => f.endsWith('.json'))
 				.sort();
@@ -520,7 +651,20 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 		for (const file of entries) {
 			const fullPath = join(dir, file);
 			try {
-				const raw = JSON.parse(readFileSync(fullPath, 'utf8'));
+				const lst = lstatSync(fullPath);
+				if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_ENGINE_MANIFEST_BYTES) {
+					continue;
+				}
+				const realFile = realpathSync(fullPath);
+				if (!isInsideDirectory(realFile, realDir)) {
+					continue;
+				}
+
+				const rawText = readFileSync(realFile, 'utf8');
+				if (Buffer.byteLength(rawText, 'utf8') > MAX_ENGINE_MANIFEST_BYTES) {
+					continue;
+				}
+				const raw = JSON.parse(rawText);
 				const parsed = DeclarativeEngineManifestSchema.safeParse(raw);
 				if (!parsed.success) continue;
 				if (seenIds.has(parsed.data.id)) continue;
@@ -530,8 +674,9 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 				if (parsed.data.transport.program) {
 					for (const tb of toolboxRoots) {
 						const cand = interpolateManifestVars(parsed.data.transport.program, tb, primaryModels);
-						if (existsSync(cand)) {
-							resolvedProgram = cand;
+						const progCheck = isAllowedEngineProgram(cand, toolboxRoots);
+						if (progCheck.allowed && progCheck.realPath) {
+							resolvedProgram = progCheck.realPath;
 							break;
 						}
 					}
@@ -542,9 +687,16 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 					let found = false;
 					for (const mr of modelsRoots) {
 						const cand = interpolateManifestVars(m.path, primaryToolbox, mr);
-						if (hasFileMinBytes(cand, m.minBytes ?? 1024)) {
-							found = true;
-							break;
+						if (!hasFileMinBytes(cand, m.minBytes ?? 1024)) continue;
+						try {
+							const realModel = realpathSync(cand);
+							const realMr = realpathSync(mr);
+							if (isInsideDirectory(realModel, realMr)) {
+								found = true;
+								break;
+							}
+						} catch {
+							// Reject unreadable or broken symlink model
 						}
 					}
 					if (!found) missingModels.push(m.id);
@@ -554,7 +706,7 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 					parsed.data.transport.type === 'http-loopback' || Boolean(resolvedProgram);
 				loaded.push({
 					manifest: parsed.data,
-					sourcePath: fullPath,
+					sourcePath: realFile,
 					ready: programOk && missingModels.length === 0,
 					resolvedProgram,
 					missingModels

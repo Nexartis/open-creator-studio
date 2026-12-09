@@ -89,6 +89,13 @@ Deno.test('gateway handler preserves Content-Length on HTTP 206 Range and stream
 					headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }
 				});
 			}
+			if (url.pathname === '/api/assets' && req.method === 'POST') {
+				return Response.json({
+					origin: req.headers.get('origin'),
+					forwardedHost: req.headers.get('x-forwarded-host'),
+					forwardedProto: req.headers.get('x-forwarded-proto')
+				});
+			}
 			return new Response(`ok:${url.pathname}${url.search}`, { status: 200 });
 		}
 	);
@@ -122,6 +129,30 @@ Deno.test('gateway handler preserves Content-Length on HTTP 206 Range and stream
 		);
 		assert(pairRes.status === 200, 'Pairing route should return 200');
 		assert((await pairRes.text()) === 'ok:/?pair=1', 'Pairing query string should pass through');
+
+		const csrfRes = await handler(
+			new Request('http://127.0.0.1:5185/api/assets', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					origin: 'http://127.0.0.1:5185',
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({ test: true })
+			})
+		);
+		assert(csrfRes.status === 200, 'Proxied POST should return 200');
+		const csrfHeaders = (await csrfRes.json()) as {
+			origin: string | null;
+			forwardedHost: string | null;
+			forwardedProto: string | null;
+		};
+		assert(
+			csrfHeaders.origin === 'http://127.0.0.1:5185',
+			`Origin must match X-Forwarded-Host for adapter-node CSRF, got ${csrfHeaders.origin}`
+		);
+		assert(csrfHeaders.forwardedHost === '127.0.0.1:5185', 'X-Forwarded-Host mismatch');
+		assert(csrfHeaders.forwardedProto === 'http', 'X-Forwarded-Proto mismatch');
 	} finally {
 		controller.abort();
 		await upstream.finished;

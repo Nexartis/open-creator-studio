@@ -14,6 +14,7 @@ import {
 	uninstallPluginPackage,
 	updatePluginConfig
 } from '$lib/server/plugins/manager';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import { getStudioExtensionSummary } from '$lib/server/plugins/registry';
 
 async function buildPayload() {
@@ -28,11 +29,16 @@ async function buildPayload() {
 	};
 }
 
-export const GET: RequestHandler = async () => {
+export const GET: RequestHandler = async ({ request }) => {
+	const blocked = guardLoopbackRequest(request, { pathname: '/api/plugins' });
+	if (blocked) return blocked;
 	return json(await buildPayload());
 };
 
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/plugins' });
+	if (blocked) return blocked;
+	const { request } = event;
 	await ensurePluginsBootstrapped();
 
 	let body: Record<string, unknown>;

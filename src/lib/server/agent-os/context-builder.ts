@@ -18,13 +18,13 @@ export const OAEI_TARGET_ANCHORS = [
 	'station-nav',
 	'skin-picker',
 	'scene-inspector',
-	'timeline-transport',
-	'audio-mixer',
-	'splits-table',
-	'publish-dock',
-	'cubicube-fleet',
+	'timeline-workbench',
+	'audio-loudness',
+	'station-splits-panel',
+	'station-publish-panel',
+	'station-cubicubes',
 	'codrive-rail',
-	'plugin-manager'
+	'command-palette'
 ] as const;
 
 const HEAVY_KEYS = new Set([

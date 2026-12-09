@@ -68,7 +68,7 @@ export interface AgentPresence {
 	updatedAt: string;
 }
 
-export type ApprovalRiskLevel = 'low' | 'medium' | 'high';
+export type ApprovalRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
 
 export interface ApprovalPrompt {
@@ -137,6 +137,8 @@ export interface InteractiveChoicePrompt {
 
 export interface OaeiReceipt {
 	id: string;
+	schemaVersion?: 'ho-resumable/v1';
+	requestId?: string;
 	depth: ReceiptDepth;
 	actionName: string;
 	mode: AutonomyMode;

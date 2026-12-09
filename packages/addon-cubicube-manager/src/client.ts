@@ -15,6 +15,12 @@ import type {
 } from './types.ts';
 
 export const DEFAULT_CONTROL_PLANE_URL = 'https://cubicube.com';
+const MCP_PROTOCOL_VERSION = '2025-06-18';
+const CREATOR_V2_MARKER_TOOLS = new Set([
+	'cubi_get_site_config',
+	'cubi_list_releases',
+	'cubi_list_collections'
+]);
 
 function isLoopbackHost(hostname: string): boolean {
 	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
@@ -64,20 +70,25 @@ export function normalizeSafeCubiOrigin(rawUrl: string): string {
 	return parsed.origin;
 }
 
-function detectStackRole(
+export function detectStackRole(
 	mcpDiscovery: Record<string, unknown> | null,
 	versionInfo: Record<string, unknown> | null,
 	healthInfo: Record<string, unknown> | null,
 	toolNames: string[]
 ): { role: CubiCubeStackRole; templateName: string | null } {
-	const serverName = String(mcpDiscovery?.serverName ?? '').toLowerCase();
+	const serverName = String(mcpDiscovery?.serverName ?? mcpDiscovery?.name ?? '').toLowerCase();
 	const template = String(versionInfo?.template ?? '').toLowerCase();
 	const service = String(healthInfo?.service ?? '').toLowerCase();
+	const isLocalStudio =
+		serverName === 'open-creator-studio' ||
+		service === 'open-creator-studio' ||
+		toolNames.some((t) => t === 'studio_codrive_get_state' || t === 'studio_render_timeline');
 
 	if (
-		serverName.includes('creator') ||
-		template.includes('creator') ||
-		toolNames.some((t) => t.startsWith('cubi_'))
+		!isLocalStudio &&
+		(serverName.includes('creator') ||
+			template.includes('creator') ||
+			toolNames.some((t) => CREATOR_V2_MARKER_TOOLS.has(t)))
 	) {
 		return { role: 'creator-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-creator-v2' };
 	}
@@ -106,50 +117,152 @@ function detectStackRole(
 	return { role: 'unknown', templateName: null };
 }
 
+function unwrapOaeiEnvelope(raw: Record<string, unknown>): Record<string, unknown> {
+	if (
+		raw.data &&
+		typeof raw.data === 'object' &&
+		!Array.isArray(raw.data) &&
+		(raw.ok === true || typeof raw.mode === 'string')
+	) {
+		return raw.data as Record<string, unknown>;
+	}
+	return raw;
+}
+
 function parseMcpBody(body: Record<string, unknown>): Record<string, unknown> | null {
 	const result = body.result as
 		| { content?: Array<{ text?: string }>; structuredContent?: unknown; isError?: boolean }
 		| undefined;
 	if (!result || result.isError) return null;
-	if (result.structuredContent && typeof result.structuredContent === 'object') {
-		return result.structuredContent as Record<string, unknown>;
+	if (result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)) {
+		return unwrapOaeiEnvelope(result.structuredContent as Record<string, unknown>);
 	}
 	const text = result.content?.find((c) => typeof c.text === 'string')?.text;
-	if (!text) return typeof result === 'object' ? (result as Record<string, unknown>) : null;
+	if (!text) return typeof result === 'object' ? unwrapOaeiEnvelope(result as Record<string, unknown>) : null;
 	try {
 		const parsed = JSON.parse(text);
-		return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+		return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+			? unwrapOaeiEnvelope(parsed as Record<string, unknown>)
+			: null;
 	} catch {
 		return null;
 	}
 }
 
+function extractCookieToken(headers: Headers, names: readonly string[]): string | null {
+	const getSetCookie = (headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+	const cookies =
+		typeof getSetCookie === 'function'
+			? getSetCookie.call(headers)
+			: headers.get('set-cookie')
+				? [headers.get('set-cookie') as string]
+				: [];
+	for (const raw of cookies) {
+		for (const name of names) {
+			const match = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`, 'i').exec(raw);
+			if (match?.[1]) {
+				try {
+					return decodeURIComponent(match[1].trim());
+				} catch {
+					return match[1].trim();
+				}
+			}
+		}
+	}
+	return null;
+}
+
+async function tryRefreshCubiToken(
+	origin: string,
+	currentToken: string,
+	refreshToken: string,
+	fetchImpl: typeof fetch,
+	timeoutMs = 8000
+): Promise<string | null> {
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	try {
+		const res = await fetchImpl(`${origin}/api/auth/refresh`, {
+			method: 'POST',
+			redirect: 'error',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Bearer ${currentToken}`,
+				cookie: `sentinel_refresh_token=${encodeURIComponent(refreshToken)}; refresh_token=${encodeURIComponent(refreshToken)}`
+			},
+			body: JSON.stringify({ refreshToken, refresh_token: refreshToken }),
+			signal: ctrl.signal
+		});
+		if (!res.ok) return null;
+		const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+		const dataObj =
+			body.data && typeof body.data === 'object' && !Array.isArray(body.data)
+				? (body.data as Record<string, unknown>)
+				: {};
+		const rotated =
+			(typeof body.access_token === 'string' && body.access_token.trim()) ||
+			(typeof body.accessToken === 'string' && body.accessToken.trim()) ||
+			(typeof dataObj.access_token === 'string' && dataObj.access_token.trim()) ||
+			(typeof dataObj.accessToken === 'string' && dataObj.accessToken.trim()) ||
+			extractCookieToken(res.headers, ['sentinel_access_token', 'access_token']) ||
+			'';
+		return rotated || null;
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 async function callCubiMcp(
 	origin: string,
-	token: string,
+	authOrToken: string | PluginCubiAuthContext,
 	method: string,
 	params: Record<string, unknown>,
 	fetchImpl: typeof fetch,
 	timeoutMs = 8000
 ): Promise<Record<string, unknown> | null> {
-	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	const token = typeof authOrToken === 'string' ? authOrToken : authOrToken.token;
+	const refreshToken = typeof authOrToken === 'string' ? null : authOrToken.refreshToken ?? null;
+	if (!token) return null;
+
+	const sendOnce = async (bearer: string) => {
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+		try {
+			const res = await fetchImpl(`${origin}/api/mcp`, {
+				method: 'POST',
+				redirect: 'error',
+				headers: {
+					'content-type': 'application/json',
+					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
+					authorization: `Bearer ${bearer}`
+				},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: `cm_${Date.now()}`,
+					method,
+					params
+				}),
+				signal: ctrl.signal
+			});
+			return res;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
 	try {
-		const res = await fetchImpl(`${origin}/api/mcp`, {
-			method: 'POST',
-			redirect: 'error',
-			headers: {
-				'content-type': 'application/json',
-				authorization: `Bearer ${token}`
-			},
-			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: `cm_${Date.now()}`,
-				method,
-				params
-			}),
-			signal: ctrl.signal
-		});
+		let res = await sendOnce(token);
+		if ((res.status === 401 || res.status === 403) && refreshToken) {
+			const rotated = await tryRefreshCubiToken(origin, token, refreshToken, fetchImpl, timeoutMs);
+			if (rotated) {
+				if (typeof authOrToken !== 'string') {
+					authOrToken.token = rotated;
+				}
+				res = await sendOnce(rotated);
+			}
+		}
 		if (!res.ok) return null;
 		const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
 		if (!body || body.error) return null;
@@ -159,8 +272,6 @@ async function callCubiMcp(
 		return parseMcpBody(body);
 	} catch {
 		return null;
-	} finally {
-		clearTimeout(timer);
 	}
 }
 
@@ -306,7 +417,12 @@ function extractProposals(raw: Record<string, unknown> | null, origin: string, t
 			proposalId,
 			actionName: String(rec.actionName ?? rec.action ?? 'proposal'),
 			status: String(rec.status ?? 'pending'),
-			summary: typeof rec.summary === 'string' ? rec.summary : undefined,
+			summary:
+				typeof rec.previewSummary === 'string' && rec.previewSummary.trim()
+					? rec.previewSummary.trim()
+					: typeof rec.summary === 'string'
+						? rec.summary
+						: undefined,
 			approvalUrl,
 			createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : undefined
 		});
@@ -341,8 +457,9 @@ export async function hydrateSingleCubiCube(
 	const versionInfo = versionRes.ok ? versionRes.data : null;
 
 	const mcpTools: Array<{ name: string; description?: string }> = [];
-	if (auth.token) {
-		const toolsResult = await callCubiMcp(origin, auth.token, 'tools/list', {}, fetchImpl);
+	const liveAuth: PluginCubiAuthContext = { ...auth };
+	if (liveAuth.token) {
+		const toolsResult = await callCubiMcp(origin, liveAuth, 'tools/list', {}, fetchImpl);
 		const rawTools = Array.isArray(toolsResult?.tools) ? toolsResult.tools : [];
 		for (const t of rawTools) {
 			if (t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string') {
@@ -388,37 +505,60 @@ export async function hydrateSingleCubiCube(
 	let playlistsCount = options?.existing?.playlistsCount;
 	let pendingProposals: CubiCubeProposalSummary[] = [];
 
-	if (auth.token && mcpTools.length > 0) {
+	if (liveAuth.token && mcpTools.length > 0) {
 		if (detected.role === 'creator-v2') {
 			const [cfg, arch, cols, rels, props] = await Promise.all([
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_get_site_config', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_get_archetype', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_list_collections', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_list_releases', arguments: { limit: 50 } }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'cubi_list_pending_proposals', arguments: {} }, fetchImpl)
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_get_site_config', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_get_archetype', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_list_collections', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_list_releases', arguments: { limit: 50 } }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_list_pending_proposals', arguments: {} }, fetchImpl)
 			]);
 			const siteObj = (cfg?.site && typeof cfg.site === 'object' ? cfg.site : cfg) as Record<string, unknown> | null;
-			if (typeof siteObj?.title === 'string' && siteObj.title.trim()) title = siteObj.title.trim();
-			if (typeof siteObj?.description === 'string' && siteObj.description.trim()) description = siteObj.description.trim();
+			const resolvedTitle =
+				(typeof siteObj?.siteTitle === 'string' && siteObj.siteTitle.trim()) ||
+				(typeof siteObj?.title === 'string' && siteObj.title.trim()) ||
+				'';
+			if (resolvedTitle) title = resolvedTitle;
+			const resolvedDescription =
+				(typeof siteObj?.tagline === 'string' && siteObj.tagline.trim()) ||
+				(typeof siteObj?.description === 'string' && siteObj.description.trim()) ||
+				'';
+			if (resolvedDescription) description = resolvedDescription;
 			const archObj = (arch?.archetype && typeof arch.archetype === 'object' ? arch.archetype : arch) as Record<string, unknown> | null;
-			if (typeof archObj?.archetypeId === 'string') archetypeId = archObj.archetypeId;
-			else if (typeof archObj?.id === 'string') archetypeId = archObj.id;
-			if (archObj?.modules && typeof archObj.modules === 'object') {
+			if (typeof arch?.archetype === 'string' && arch.archetype.trim()) {
+				archetypeId = arch.archetype.trim();
+			} else if (typeof archObj?.archetypeId === 'string' && archObj.archetypeId.trim()) {
+				archetypeId = archObj.archetypeId.trim();
+			} else if (typeof archObj?.id === 'string' && archObj.id.trim()) {
+				archetypeId = archObj.id.trim();
+			}
+			if (arch?.modules && typeof arch.modules === 'object') {
+				moduleFlags = arch.modules as Partial<Record<CreatorModuleFlagKey, boolean>>;
+			} else if (archObj?.modules && typeof archObj.modules === 'object') {
 				moduleFlags = archObj.modules as Partial<Record<CreatorModuleFlagKey, boolean>>;
 			} else if (arch?.moduleFlags && typeof arch.moduleFlags === 'object') {
 				moduleFlags = arch.moduleFlags as Partial<Record<CreatorModuleFlagKey, boolean>>;
 			}
-			const colList = Array.isArray(cols?.collections) ? cols.collections : [];
-			const relList = Array.isArray(rels?.releases) ? rels.releases : Array.isArray(rels?.items) ? rels.items : [];
+			const colList = Array.isArray(cols?.collections)
+				? cols.collections
+				: Array.isArray(cols?.items)
+					? cols.items
+					: [];
+			const relList = Array.isArray(rels?.releases)
+				? rels.releases
+				: Array.isArray(rels?.items)
+					? rels.items
+					: [];
 			collectionsCount = colList.length;
 			releasesCount = relList.length;
 			pendingProposals = extractProposals(props, origin, proposalTemplate);
 		} else if (detected.role === 'showrunner-v2') {
 			const [info, channels, playlists, props] = await Promise.all([
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_get_site_info', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_list_channels', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_list_playlists', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'showrunner_list_pending_proposals', arguments: {} }, fetchImpl)
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_get_site_info', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_list_channels', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_list_playlists', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_list_pending_proposals', arguments: {} }, fetchImpl)
 			]);
 			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
 			if (typeof info?.siteDid === 'string' && info.siteDid.trim()) siteDid = info.siteDid.trim();
@@ -427,9 +567,9 @@ export async function hydrateSingleCubiCube(
 			pendingProposals = extractProposals(props, origin, proposalTemplate);
 		} else if (detected.role === 'broadcaster-v2') {
 			const [info, catalog, props] = await Promise.all([
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'broadcaster_get_channel_info', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'broadcaster_list_catalog', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, auth.token, 'tools/call', { name: 'broadcaster_list_pending_proposals', arguments: {} }, fetchImpl)
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'broadcaster_get_channel_info', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'broadcaster_list_catalog', arguments: {} }, fetchImpl),
+				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'broadcaster_list_pending_proposals', arguments: {} }, fetchImpl)
 			]);
 			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
 			if (typeof info?.broadcasterDid === 'string' && info.broadcasterDid.trim()) siteDid = info.broadcasterDid.trim();
@@ -663,15 +803,16 @@ export async function setCreatorCubiArchetype(
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
+	const liveAuth: PluginCubiAuthContext = { ...auth };
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const result = await callCubiMcp(
 		origin,
-		auth.token,
+		liveAuth,
 		'tools/call',
 		{
 			name: 'cubi_set_archetype',
 			arguments: {
-				archetypeId: payload.archetypeId,
+				archetype: payload.archetypeId,
 				...(payload.modules ? { modules: payload.modules } : {})
 			}
 		},

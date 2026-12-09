@@ -11,12 +11,14 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
 	assertPathWithinMediaRoots,
 	assertSafePathSegment,
-	resolveMediaRoots
+	MediaRootError,
+	resolveMediaRoots,
+	type MediaRootEntry
 } from '@open-creator-studio/desktop-shell';
 import { findInModels, findInToolbox, findModelsSubdir } from '$lib/server/model-registry';
 import {
@@ -32,9 +34,63 @@ import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import type { LocalAssetRecord } from '$lib/studio/types';
 
 function ensureAssetDir(projectSlug: string, sub: string): string {
-	const dir = join(resolveMediaRoot(), 'projects', projectSlug, 'assets', sub);
+	const safeSlug = assertSafePathSegment(projectSlug, 'projectSlug');
+	const safeSub = assertSafePathSegment(sub, 'assetSubdir');
+	const dir = join(resolveMediaRoot(), 'projects', safeSlug, 'assets', safeSub);
 	mkdirSync(dir, { recursive: true });
 	return dir;
+}
+
+function assertOutputPathWithinMediaRoots(
+	targetPath: string,
+	roots: ReadonlyArray<MediaRootEntry>
+): string {
+	if (!targetPath || typeof targetPath !== 'string' || targetPath.includes('\0')) {
+		throw new MediaRootError('media_root_path_invalid', 'Audio output path is invalid.', 400);
+	}
+	const abs = resolve(targetPath);
+
+	let probe = abs;
+	while (!existsSync(probe)) {
+		try {
+			const st = lstatSync(probe);
+			if (st.isSymbolicLink()) {
+				throw new MediaRootError(
+					'media_root_escape_refused',
+					`Dangling symlink refused in audio output path: ${probe}`,
+					403
+				);
+			}
+		} catch (err) {
+			if (err instanceof MediaRootError) throw err;
+		}
+		const parent = dirname(probe);
+		if (parent === probe) break;
+		probe = parent;
+	}
+
+	const checkedAncestor = assertPathWithinMediaRoots(probe, roots);
+	if (probe === abs) {
+		return checkedAncestor.realPath;
+	}
+	const rel = relative(probe, abs);
+	if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+		throw new MediaRootError(
+			'media_root_escape_refused',
+			`Resolved audio output path escapes configured media roots: ${abs}`,
+			403
+		);
+	}
+	const safeTarget = join(checkedAncestor.realPath, rel);
+	const verifyRel = relative(checkedAncestor.realPath, safeTarget);
+	if (verifyRel.startsWith('..') || isAbsolute(verifyRel)) {
+		throw new MediaRootError(
+			'media_root_escape_refused',
+			`Resolved audio output path escapes configured media roots: ${safeTarget}`,
+			403
+		);
+	}
+	return safeTarget;
 }
 
 function probeDurationSeconds(filePath: string): number {
@@ -150,13 +206,17 @@ export async function upscaleAudioFlashSr(options: {
 		throw new Error(`input_audio_not_found:${options.inputAudioPath}`);
 	}
 
+	const rawOutPath =
+		options.outputPath?.trim() ||
+		checked.realPath.replace(/\.(?:wav|mp3|flac|m4a)$/iu, '-48k.wav');
+	const outPath = assertOutputPathWithinMediaRoots(rawOutPath, roots);
+
 	const scriptBin = findInToolbox(join('audio-ai', 'bin', 'flashsr-upscale.py'));
 	const modelPath = findInModels(join('flashsr', 'onnx', 'model.onnx'), 100_000);
 	if (!scriptBin || !modelPath) {
 		throw new Error('flashsr_not_installed: install flashsr-upscale.py and flashsr/onnx/model.onnx.');
 	}
 
-	const outPath = options.outputPath ?? checked.realPath.replace(/\.(?:wav|mp3|flac|m4a)$/iu, '-48k.wav');
 	mkdirSync(dirname(outPath), { recursive: true });
 
 	const { stdout, elapsedSeconds } = await runWorkerCommand(

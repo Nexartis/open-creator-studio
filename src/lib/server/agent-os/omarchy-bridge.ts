@@ -196,6 +196,7 @@ export function evaluateAcpPermission(
 
 export interface AcpPromptResult {
 	ok: boolean;
+	aborted?: boolean;
 	reply?: string;
 	error?: string;
 	blockedTools?: string[];
@@ -203,15 +204,24 @@ export interface AcpPromptResult {
 
 /**
  * Spawns a single-turn scoped `agy acp` process over stdio JSON-RPC if `os_agent_acp` consent is granted.
+ * Immediately terminates the child process if `signal` aborts.
  */
-export async function runScopedAgyAcpTurn(options: {
-	prompt: string;
-	consentGranted: boolean;
-	cwd?: string;
-	timeoutMs?: number;
-}): Promise<AcpPromptResult> {
+export async function runScopedAgyAcpTurn(
+	options: {
+		prompt: string;
+		consentGranted: boolean;
+		cwd?: string;
+		timeoutMs?: number;
+		signal?: AbortSignal;
+	},
+	extra?: { signal?: AbortSignal }
+): Promise<AcpPromptResult> {
 	if (!options.consentGranted) {
 		return { ok: false, error: 'consent_required:os_agent_acp' };
+	}
+	const abortSignal = options.signal ?? extra?.signal;
+	if (abortSignal?.aborted) {
+		return { ok: false, aborted: true, error: 'acp_aborted', blockedTools: [] };
 	}
 	const agy = probeOsAgentHarnesses().find((h) => h.id === 'agy');
 	if (!agy?.available || !agy.path) {
@@ -234,23 +244,44 @@ export async function runScopedAgyAcpTurn(options: {
 		let stdoutBuf = '';
 		let replyText = '';
 		let settled = false;
-		const finish = (res: AcpPromptResult) => {
+		const finish = (res: AcpPromptResult, forceKill = false) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			if (abortSignal) {
+				abortSignal.removeEventListener('abort', onAbort);
+			}
 			try {
 				child.kill('SIGTERM');
 			} catch {
 				// already exited
 			}
+			if (forceKill) {
+				const killTimer = setTimeout(() => {
+					try {
+						child.kill('SIGKILL');
+					} catch {
+						// already exited
+					}
+				}, 500);
+				killTimer.unref();
+			}
 			resolvePromise(res);
 		};
+
+		const onAbort = () => {
+			finish({ ok: false, aborted: true, error: 'acp_aborted', blockedTools }, true);
+		};
+		if (abortSignal) {
+			abortSignal.addEventListener('abort', onAbort, { once: true });
+		}
 
 		const timer = setTimeout(() => {
 			finish(
 				replyText
 					? { ok: true, reply: replyText.trim(), blockedTools }
-					: { ok: false, error: 'acp_timeout', blockedTools }
+					: { ok: false, error: 'acp_timeout', blockedTools },
+				true
 			);
 		}, timeoutMs);
 

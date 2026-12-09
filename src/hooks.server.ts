@@ -7,7 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { sequence, type Handle, type HandleServerError } from '@sveltejs/kit/hooks';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { attachOperatorNonceCookie, guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { createLogger, redactLogText, studioLog } from '$lib/server/logger';
 import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
 import { getStudioStore } from '$lib/server/studio-store';
@@ -41,6 +41,19 @@ const loopbackGuardHandle: Handle = async ({ event, resolve }) => {
 		event.locals.log.warn('loopback_request_blocked', { status: blocked.status });
 		return blocked;
 	}
+
+	const accept = event.request.headers.get('accept');
+	const isTopLevelHtmlGet =
+		event.request.method === 'GET' &&
+		!pathname.startsWith('/api/') &&
+		!pathname.startsWith('/.well-known/') &&
+		!pathname.startsWith('/_app/') &&
+		!/\.[a-z0-9]{1,8}$/i.test(pathname) &&
+		(accept === null || accept.includes('text/html') || accept.includes('*/*'));
+	if (isTopLevelHtmlGet) {
+		attachOperatorNonceCookie(event);
+	}
+
 	return resolve(event);
 };
 

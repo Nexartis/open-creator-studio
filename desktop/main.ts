@@ -185,7 +185,12 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		'DISPLAY',
 		'WAYLAND_DISPLAY',
 		'OPEN_CREATOR_TOOLBOX_DIR',
+		'OPEN_CREATOR_TOOLBOX_ROOT',
+		'OPEN_CREATOR_EXTRA_TOOLBOX_DIRS',
 		'OPEN_CREATOR_MODELS_ROOT',
+		'OPEN_CREATOR_EXTRA_MODEL_DIRS',
+		'OPEN_CREATOR_ENGINES_DIRS',
+		'OPEN_CREATOR_LOW_VRAM',
 		'OPEN_CREATOR_MEDIA_ROOTS',
 		'NEXARTIS_MEDIA_ROOTS',
 		'OPEN_CREATOR_FFMPEG_PATH',
@@ -205,7 +210,8 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		PATH: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
 		PORT: String(BUNDLED_RUNTIME_PORT),
 		HOST: '127.0.0.1',
-		ORIGIN: bundledOrigin,
+		HOST_HEADER: 'x-forwarded-host',
+		PROTOCOL_HEADER: 'x-forwarded-proto',
 		BODY_SIZE_LIMIT: '32M',
 		OPEN_CREATOR_DATA_DIR: dataDir,
 		OPEN_CREATOR_RUNTIME_ROOT: plan.runtimeRoot,
@@ -287,12 +293,14 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 
 		const upstreamUrl = new URL(`${url.pathname}${url.search}`, targetOrigin);
 		const headers = new Headers(req.headers);
-		// Safe to rewrite Host/Origin ONLY AFTER validateGatewayRequest verified loopback Host + matching Origin.
+		// Safe to forward validated loopback Host/Origin ONLY AFTER validateGatewayRequest verified
+		// loopback Host + matching Origin. Keep Origin aligned with X-Forwarded-Host so SvelteKit's
+		// adapter-node CSRF check (which derives url.origin from X-Forwarded-Host/Proto) matches.
 		headers.set('host', new URL(targetOrigin).host);
 		headers.set('x-forwarded-host', guard.host);
 		headers.set('x-forwarded-proto', 'http');
 		if (req.headers.has('origin')) {
-			headers.set('origin', targetOrigin);
+			headers.set('origin', `http://${guard.host}`);
 		}
 		headers.delete('accept-encoding');
 		headers.delete('connection');

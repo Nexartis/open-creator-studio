@@ -11,14 +11,18 @@
 import { createHash } from 'node:crypto';
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { assertSafeOutboundUrl } from '$lib/server/net-guard';
+import { resolveMediaRoot } from '$lib/server/studio-store';
 
 export type WorkspaceTrackMode = 'managed_core_cubi' | 'universal_app';
 
@@ -120,14 +124,121 @@ function sha256Hex(buf: Buffer | string): string {
 	return createHash('sha256').update(buf).digest('hex');
 }
 
-function normalizeControlPlaneUrl(raw?: string): string {
-	let url = (raw?.trim() || process.env.CUBICUBE_CONTROL_PLANE_URL?.trim() || DEFAULT_CUBICUBE_CONTROL_PLANE);
+async function normalizeControlPlaneUrl(
+	raw?: string,
+	options?: { resolveDns?: boolean }
+): Promise<string> {
+	let url =
+		raw?.trim() ||
+		process.env.CUBICUBE_CONTROL_PLANE_URL?.trim() ||
+		DEFAULT_CUBICUBE_CONTROL_PLANE;
 	while (url.endsWith('/')) url = url.slice(0, -1);
-	const parsed = new URL(url);
-	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-		throw new Error(`Invalid controlPlaneUrl protocol: ${parsed.protocol}`);
+	const parsed = await assertSafeOutboundUrl(url, {
+		allowLoopbackHttp: false,
+		resolveDns: options?.resolveDns ?? true
+	});
+	return parsed.toString().replace(/\/+$/u, '');
+}
+
+async function safeWorkspaceFetch(
+	fetchFn: typeof globalThis.fetch,
+	targetUrl: string,
+	init: RequestInit,
+	resolveDns: boolean
+): Promise<Response> {
+	const safe = await assertSafeOutboundUrl(targetUrl, {
+		allowLoopbackHttp: false,
+		resolveDns
+	});
+	return fetchFn(safe.toString(), {
+		...init,
+		redirect: 'error'
+	});
+}
+
+function resolveAllowedWorkspaceRoots(): Array<{ path: string; requireSubdir: boolean }> {
+	const roots: Array<{ path: string; requireSubdir: boolean }> = [
+		{ path: join(homedir(), 'Cubicubes'), requireSubdir: false },
+		{ path: resolveMediaRoot(), requireSubdir: false }
+	];
+	const explicitRoot = process.env.OPEN_CREATOR_WORKSPACE_ROOT?.trim();
+	if (explicitRoot) {
+		roots.push({ path: resolve(explicitRoot), requireSubdir: false });
 	}
-	return url;
+	if (process.env.VITEST === 'true') {
+		roots.push({ path: tmpdir(), requireSubdir: true });
+	}
+	return roots;
+}
+
+function resolveDirRealpath(dirPath: string): string {
+	const abs = resolve(dirPath);
+	if (existsSync(abs)) {
+		try {
+			return realpathSync(abs);
+		} catch {
+			return abs;
+		}
+	}
+	let probe = abs;
+	while (!existsSync(probe)) {
+		const parent = dirname(probe);
+		if (parent === probe) break;
+		probe = parent;
+	}
+	const realAnc = existsSync(probe) ? realpathSync(probe) : probe;
+	return probe === abs ? realAnc : join(realAnc, relative(probe, abs));
+}
+
+/**
+ * Jails `workspaceDir` via realpath containment strictly under `~/Cubicubes`, `resolveMediaRoot()`,
+ * `OPEN_CREATOR_WORKSPACE_ROOT`, or (in Vitest unit tests only) a subdirectory of `os.tmpdir()`.
+ * Blocks `/etc`, `~/.ssh`, `~/.aws`, symlink escapes, and dangling symlinks.
+ */
+export function assertWorkspaceDirInJail(rawDir: string): string {
+	const trimmed = typeof rawDir === 'string' ? rawDir.trim() : '';
+	if (!trimmed || trimmed.includes('\0')) {
+		throw new Error('workspace_dir_invalid');
+	}
+	const expanded =
+		trimmed === '~'
+			? homedir()
+			: trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+				? join(homedir(), trimmed.slice(2))
+				: trimmed;
+	const abs = resolve(expanded);
+
+	// Reject dangling symlinks along non-existent tail components
+	let probe = abs;
+	while (!existsSync(probe)) {
+		try {
+			const st = lstatSync(probe);
+			if (st.isSymbolicLink()) {
+				throw new Error(`workspace_dir_dangling_symlink:${probe}`);
+			}
+		} catch (err) {
+			if (err instanceof Error && err.message.startsWith('workspace_dir_')) throw err;
+		}
+		const parent = dirname(probe);
+		if (parent === probe) break;
+		probe = parent;
+	}
+
+	const realAnc = existsSync(probe) ? realpathSync(probe) : probe;
+	const candidateReal = probe === abs ? realAnc : join(realAnc, relative(probe, abs));
+
+	for (const entry of resolveAllowedWorkspaceRoots()) {
+		const realRoot = resolveDirRealpath(entry.path);
+		const rel = relative(realRoot, candidateReal);
+		const inside = entry.requireSubdir
+			? rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+			: rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+		if (inside) {
+			return candidateReal;
+		}
+	}
+
+	throw new Error(`workspace_dir_outside_allowed_roots:${abs}`);
 }
 
 function resolveAgentToken(explicit?: string): string {
@@ -166,11 +277,20 @@ function assertSafeChildPath(rootDir: string, relPosix: string): string {
 	if (target !== rootResolved && !target.startsWith(rootResolved + sep)) {
 		throw new Error(`Resolved path escapes workspace root: ${relPosix}`);
 	}
+	try {
+		const st = lstatSync(target);
+		if (st.isSymbolicLink()) {
+			throw new Error(`Symlink rejected in workspace path: ${relPosix}`);
+		}
+	} catch (err) {
+		if (err instanceof Error && err.message.startsWith('Symlink rejected')) throw err;
+	}
 	return target;
 }
 
 export function readLocalWorkspaceMeta(workspaceDir: string): WorkspaceSyncMeta | null {
-	const metaPath = join(resolve(workspaceDir), '.cubi-sync.json');
+	const safeDir = assertWorkspaceDirInJail(workspaceDir);
+	const metaPath = join(safeDir, '.cubi-sync.json');
 	if (!existsSync(metaPath)) return null;
 	try {
 		return JSON.parse(readFileSync(metaPath, 'utf8')) as WorkspaceSyncMeta;
@@ -263,10 +383,15 @@ export async function cubiCodePull(options: {
 	fetchFn?: typeof globalThis.fetch;
 }) {
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
-	const baseUrl = normalizeControlPlaneUrl(options.controlPlaneUrl);
+	const resolveDns = !options.fetchFn;
+	if (options.workspaceDir) {
+		assertWorkspaceDirInJail(options.workspaceDir);
+	}
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
 	const token = resolveAgentToken(options.agentToken);
 
-	const res = await fetchFn(
+	const res = await safeWorkspaceFetch(
+		fetchFn,
 		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/pull`,
 		{
 			method: 'POST',
@@ -278,7 +403,8 @@ export async function cubiCodePull(options: {
 				...(options.mode ? { mode: options.mode } : {}),
 				...(options.preferSource ? { preferSource: options.preferSource } : {})
 			})
-		}
+		},
+		resolveDns
 	);
 	const payload = (await res.json().catch(() => ({}))) as {
 		ok?: boolean;
@@ -297,9 +423,9 @@ export async function cubiCodePull(options: {
 	}
 
 	const domainName = payload.domainName || options.domainId;
-	const workspaceDir = options.workspaceDir
-		? resolve(options.workspaceDir)
-		: defaultWorkspaceDirForDomain(domainName);
+	const workspaceDir = assertWorkspaceDirInJail(
+		options.workspaceDir ? options.workspaceDir : defaultWorkspaceDirForDomain(domainName)
+	);
 	mkdirSync(workspaceDir, { recursive: true });
 
 	const snapshotDir = snapshotExistingWorkspace(workspaceDir);
@@ -352,7 +478,7 @@ export function cubiCodeValidate(options: {
 	workspaceDir: string;
 	mode?: WorkspaceTrackMode;
 }): WorkspaceValidateResult {
-	const workspaceDir = resolve(options.workspaceDir);
+	const workspaceDir = assertWorkspaceDirInJail(options.workspaceDir);
 	if (!existsSync(workspaceDir)) {
 		return {
 			ok: false,
@@ -468,13 +594,17 @@ export async function cubiCodePushPreview(options: {
 	fetchFn?: typeof globalThis.fetch;
 }) {
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
-	const workspaceDir = resolve(options.workspaceDir);
+	const resolveDns = !options.fetchFn;
+	const workspaceDir = assertWorkspaceDirInJail(options.workspaceDir);
 	const meta = readLocalWorkspaceMeta(workspaceDir);
 	const domainId = options.domainId?.trim() || meta?.domainId;
 	if (!domainId) {
 		throw new Error('domainId is required (pass domainId or pull workspace first to create .cubi-sync.json).');
 	}
-	const baseUrl = normalizeControlPlaneUrl(options.controlPlaneUrl || meta?.controlPlaneUrl);
+	const baseUrl = await normalizeControlPlaneUrl(
+		options.controlPlaneUrl || meta?.controlPlaneUrl,
+		{ resolveDns }
+	);
 	const token = resolveAgentToken(options.agentToken);
 
 	const validated = cubiCodeValidate({ workspaceDir, mode: options.mode });
@@ -495,23 +625,33 @@ export async function cubiCodePushPreview(options: {
 
 	for (const asset of binaryAssets) {
 		const assetUrl = `${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/assets/${asset.sha256}`;
-		const headRes = await fetchFn(assetUrl, {
-			method: 'HEAD',
-			headers: { Authorization: `Bearer ${token}` }
-		});
+		const headRes = await safeWorkspaceFetch(
+			fetchFn,
+			assetUrl,
+			{
+				method: 'HEAD',
+				headers: { Authorization: `Bearer ${token}` }
+			},
+			resolveDns
+		);
 		if (headRes.ok) {
 			skippedAssets += 1;
 			continue;
 		}
 		const bytes = readFileSync(asset.absPath);
-		const putRes = await fetchFn(assetUrl, {
-			method: 'PUT',
-			headers: {
-				Authorization: `Bearer ${token}`,
-				'Content-Type': asset.contentType
+		const putRes = await safeWorkspaceFetch(
+			fetchFn,
+			assetUrl,
+			{
+				method: 'PUT',
+				headers: {
+					Authorization: `Bearer ${token}`,
+					'Content-Type': asset.contentType
+				},
+				body: bytes
 			},
-			body: bytes
-		});
+			resolveDns
+		);
 		if (!putRes.ok) {
 			const errBody = await putRes.text().catch(() => '');
 			throw new Error(`Failed uploading R2 asset "${asset.path}" (${putRes.status}): ${errBody}`);
@@ -519,7 +659,8 @@ export async function cubiCodePushPreview(options: {
 		uploadedAssets += 1;
 	}
 
-	const previewRes = await fetchFn(
+	const previewRes = await safeWorkspaceFetch(
+		fetchFn,
 		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/preview`,
 		{
 			method: 'POST',
@@ -542,7 +683,8 @@ export async function cubiCodePushPreview(options: {
 							}
 				)
 			})
-		}
+		},
+		resolveDns
 	);
 	const previewPayload = (await previewRes.json().catch(() => ({}))) as {
 		ok?: boolean;
@@ -615,15 +757,18 @@ export async function cubiCodePreviewStatus(options: {
 	fetchFn?: typeof globalThis.fetch;
 }): Promise<WorkspacePreviewStatusResult> {
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
-	const baseUrl = normalizeControlPlaneUrl(options.controlPlaneUrl);
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
 	const token = resolveAgentToken(options.agentToken);
 
-	const res = await fetchFn(
+	const res = await safeWorkspaceFetch(
+		fetchFn,
 		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/previews/${encodeURIComponent(options.previewId)}`,
 		{
 			method: 'GET',
 			headers: { Authorization: `Bearer ${token}` }
-		}
+		},
+		resolveDns
 	);
 	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
 	if (!res.ok || !data.ok) {

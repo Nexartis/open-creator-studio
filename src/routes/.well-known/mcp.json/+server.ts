@@ -21,11 +21,20 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	const origin = url.origin.replace(/\/+$/, '');
 	const tools = listMcpToolDefinitions();
 	const fingerprint = computeStudioToolSurfaceFingerprint(tools);
+	const humanInTheLoop = {
+		riskContract: 'agentic-ui-contract/v1',
+		contract: 'oaei-codrive/v1',
+		humanPriorityLaw: true,
+		toolFingerprintSpec: 'ozzydev-tool-fingerprint/v1',
+		toolSurfaceFingerprint: fingerprint
+	};
 
 	return json(
 		{
 			schema: 'oaei-mcp-discovery/v1',
+			schemaVersion: '1.0',
 			name: 'open-creator-studio',
+			serverName: 'open-creator-studio',
 			version: STUDIO_VERSION,
 			license: 'MIT',
 			protocolVersion: MCP_PROTOCOL_VERSION,
@@ -38,12 +47,11 @@ export const GET: RequestHandler = async ({ request, url }) => {
 			},
 			capabilities: {
 				tools: { listChanged: true },
-				humanInTheLoop: {
-					contract: 'oaei-codrive/v1',
-					humanPriorityLaw: true,
-					toolSurfaceFingerprint: fingerprint
-				}
+				resources: true,
+				prompts: true,
+				humanInTheLoop
 			},
+			humanInTheLoop,
 			toolCount: tools.length
 		},
 		{
@@ -53,4 +61,22 @@ export const GET: RequestHandler = async ({ request, url }) => {
 			}
 		}
 	);
+};
+
+export const OPTIONS: RequestHandler = async ({ request }) => {
+	const blocked = guardLoopbackRequest(request, { pathname: '/.well-known/mcp.json', isMcp: true });
+	if (blocked) return blocked;
+	const origin = request.headers.get('origin');
+	const headers: Record<string, string> = {
+		'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+		allow: 'GET, OPTIONS',
+		'access-control-allow-methods': 'GET, OPTIONS',
+		'access-control-allow-headers': 'Content-Type, Mcp-Protocol-Version',
+		'access-control-expose-headers': 'Mcp-Protocol-Version'
+	};
+	if (origin) {
+		headers['access-control-allow-origin'] = origin;
+		headers.vary = 'Origin';
+	}
+	return new Response(null, { status: 204, headers });
 };

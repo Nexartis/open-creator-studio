@@ -30,6 +30,7 @@ const KEYRING_SERVICE = 'open-creator-studio-cubi';
 const KEYRING_ACCOUNT = 'sentinel-bearer';
 const KEYRING_REFRESH_ACCOUNT = 'sentinel-refresh';
 const PAIRED_CUBI_EMAIL_META_KEY = 'paired_cubi_email_v1';
+const MCP_PROTOCOL_VERSION = '2025-06-18';
 
 export interface CubiAuthStatus {
 	configured: boolean;
@@ -466,7 +467,7 @@ export async function startSentinelLogin(
 			body: JSON.stringify({
 				email: cleanEmail,
 				rememberMe: options?.rememberMe !== false,
-				redirectTo: options?.redirectTo || '/dashboard'
+				redirectTo: options?.redirectTo || '/workspace'
 			}),
 			signal: ctrl.signal
 		});
@@ -889,6 +890,7 @@ export async function callCubiMcpTool(
 				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
+					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
 					authorization: `Bearer ${bearer}`
 				},
 				body: JSON.stringify({
@@ -1007,6 +1009,7 @@ export async function probeCreatorCubiSite(
 				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
+					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
 					authorization: `Bearer ${token}`
 				},
 				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
@@ -2675,6 +2678,7 @@ export async function uploadAndPublishToOcme(options: {
 	invitationsSent?: number;
 	pendingCollaboratorEmails?: string[];
 	invitationWarning?: string;
+	visibilityWarning?: string;
 	renditionsAttached?: string[];
 	derivationsCount?: number;
 	attributionSegmentsCount?: number;
@@ -3138,15 +3142,22 @@ export async function uploadAndPublishToOcme(options: {
 		options.remixLicense && (options.remixLicense.enabled || options.remixLicense.remixEnabled)
 	);
 	let remixLicenseApplied = false;
+	let visibilityWarning: string | undefined;
 	if (wantRemix && options.remixLicense) {
 		if (/^[a-f0-9]{64}$/i.test(fileHash)) {
 			// Ensure remix-enabled release is marked public so it surfaces in /api/remix-catalog
-			await callCubiMcpTool(
+			const visRes = await callCubiMcpTool(
 				origin,
 				'cubi_set_content_visibility',
-				{ fileHash, isPublic: true },
+				{ contentDid, fileHash, isPublic: true },
 				{ token, fetchImpl }
-			).catch(() => null);
+			);
+			if (!visRes.ok) {
+				visibilityWarning = `Failed to mark remix-enabled release public (${visRes.error || `HTTP ${visRes.status}`})`;
+			}
+		} else {
+			visibilityWarning =
+				'Skipped cubi_set_content_visibility because master fileHash is not a 64-character SHA-256 hex digest.';
 		}
 		const rlRes = await setOcmeRemixLicense(
 			origin,
@@ -3208,6 +3219,7 @@ export async function uploadAndPublishToOcme(options: {
 		invitationsSent,
 		pendingCollaboratorEmails,
 		invitationWarning,
+		...(visibilityWarning ? { visibilityWarning } : {}),
 		renditionsAttached,
 		...(mergedDerivations.length > 0 ? { derivationsCount: mergedDerivations.length } : {}),
 		...(mergedAttributionSegments.length > 0

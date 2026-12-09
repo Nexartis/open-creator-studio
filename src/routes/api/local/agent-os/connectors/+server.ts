@@ -4,7 +4,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAgentOsConsentStore } from '$lib/server/agent-os/hub';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import {
 	assertValidStudioMcpEndpoint,
 	installExternalConnector,
@@ -44,9 +44,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request, url }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/connectors' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/connectors' });
 	if (blocked) return blocked;
+	const { request, url } = event;
 	const consent = getAgentOsConsentStore();
 	let body: Record<string, unknown>;
 	try {
@@ -61,7 +62,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	}
 
 	const action = body.action === 'uninstall' ? 'uninstall' : 'install';
-	if (action === 'install' && !consent.isGranted('external_mcp_register')) {
+	if (!consent.isGranted('external_mcp_register')) {
 		return json(
 			{
 				ok: false,

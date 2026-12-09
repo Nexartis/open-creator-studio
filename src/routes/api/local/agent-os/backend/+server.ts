@@ -16,7 +16,7 @@ import {
 	type AgentProviderId
 } from '$lib/server/agent-os/agent-backend';
 import { probeOsAgentHarnesses } from '$lib/server/agent-os/omarchy-bridge';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 
 export const GET: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/backend' });
@@ -28,9 +28,10 @@ export const GET: RequestHandler = async ({ request }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/backend' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/backend' });
 	if (blocked) return blocked;
+	const { request } = event;
 	let body: Record<string, unknown>;
 	try {
 		body = (await request.json()) as Record<string, unknown>;

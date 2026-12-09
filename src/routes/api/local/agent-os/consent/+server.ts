@@ -5,7 +5,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAgentOsConsentStore } from '$lib/server/agent-os/hub';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import {
 	ALL_CONSENT_CAPABILITIES,
 	type ConsentCapability
@@ -20,9 +20,10 @@ export const GET: RequestHandler = async ({ request }) => {
 	return json({ ok: true, consent: store.getState() });
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/consent' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/consent' });
 	if (blocked) return blocked;
+	const { request } = event;
 	const store = getAgentOsConsentStore();
 	let body: Record<string, unknown>;
 	try {

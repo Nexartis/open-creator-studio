@@ -28,7 +28,8 @@ import { auditAndGcMediaRoot } from '$lib/server/media-gc';
 import {
 	importOcmeRemixAsset,
 	searchOcmeRemixCatalog,
-	type OcmeRemixCatalogItem
+	type OcmeRemixCatalogItem,
+	type OcmeRemixPurpose
 } from '$lib/server/ocme-remix-catalog';
 import {
 	animateStillToMotion,
@@ -142,6 +143,17 @@ function normalizeCollectionKind(kind?: string, legacyType?: string): CubiCollec
 	if (candidate === 'podcast') return 'podcast_show';
 	return 'album';
 }
+
+const OCME_SEARCH_PURPOSE_ALIASES: Record<string, OcmeRemixPurpose> = {
+	any: 'any',
+	dj_set_derivative: 'dj_set_derivative',
+	music_video_sync: 'music_video_sync',
+	ocme_broadcast: 'ocme_broadcast',
+	lossless_download: 'lossless_download',
+	dj_set: 'dj_set_derivative',
+	music_video: 'music_video_sync',
+	broadcast: 'ocme_broadcast'
+};
 
 export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
@@ -292,6 +304,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
@@ -323,6 +337,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
@@ -356,6 +372,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			customShaderPath: z.string().optional(),
@@ -596,7 +614,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			cubiSiteUrl: z.string().optional(),
 			sites: z.array(z.string()).optional(),
 			mediaType: z.enum(['all', 'audio', 'video']).optional(),
-			purpose: z.enum(['any', 'dj_set', 'music_video', 'broadcast']).optional(),
+			purpose: z
+				.enum([
+					'any',
+					'dj_set_derivative',
+					'music_video_sync',
+					'ocme_broadcast',
+					'lossless_download',
+					'dj_set',
+					'music_video',
+					'broadcast'
+				])
+				.optional(),
 			genre: z.string().optional(),
 			bpmMin: z.number().min(20).max(300).optional(),
 			bpmMax: z.number().min(20).max(300).optional(),
@@ -610,7 +639,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				cubiSiteUrl: args.cubiSiteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				sites: args.sites,
 				mediaType: args.mediaType,
-				purpose: args.purpose,
+				purpose: args.purpose ? OCME_SEARCH_PURPOSE_ALIASES[args.purpose] : undefined,
 				genre: args.genre,
 				bpmMin: args.bpmMin,
 				bpmMax: args.bpmMax,
@@ -651,6 +680,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			siteUrl: z.string().optional(),
 			projectId: z.string().min(1),
@@ -700,6 +731,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			siteUrl: z.string().optional(),
 			projectId: z.string().min(1),
@@ -820,7 +853,13 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			];
 
 			let showrunnerProposal: unknown = null;
-			const nextActions: Array<{ label: string; url?: string; tool?: string }> = [];
+			const nextActions: Array<{
+				label: string;
+				url?: string;
+				tool?: string;
+				target?: 'studio' | 'remote_cubi';
+				note?: string;
+			}> = [];
 
 			if (publishRes.ok && publishRes.contentDid) {
 				nextActions.push({
@@ -843,9 +882,11 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				});
 				if (prop.ok && prop.approvalUrl) {
 					nextActions.push({
-						label: 'Approve Showrunner distribution in browser',
+						label: 'Approve Showrunner distribution in browser (poll status via paired Creator Cubi MCP)',
 						url: prop.approvalUrl,
-						tool: 'cubi_get_proposal_status'
+						tool: 'cubi_get_proposal_status',
+						target: 'remote_cubi',
+						note: 'Runs on the paired Creator Cubi MCP server rather than local Open Creator Studio.'
 					});
 				}
 			}
@@ -951,6 +992,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			siteUrl: z.string().optional(),
 			folderPath: z.string().min(1),
@@ -984,6 +1027,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			domainId: z.string().min(1),
 			agentToken: z.string().optional(),
@@ -1073,6 +1117,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().min(1),
 			sceneId: z.string().min(1),
@@ -1096,6 +1143,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().min(1),
 			sceneId: z.string().min(1),
@@ -1116,6 +1164,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			inputAudioPath: z.string().min(1),
 			outputPath: z.string().optional(),
@@ -1131,6 +1180,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().min(1),
 			sceneId: z.string().min(1),
@@ -1159,6 +1211,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().min(1),
 			sceneId: z.string().min(1),
@@ -1176,6 +1229,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().min(1),
 			sceneId: z.string().min(1),
@@ -1205,6 +1259,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().min(1),
 			styleTheme: z.enum([
@@ -1281,6 +1338,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		mutates: true,
 		authorityTier: 'operator_confirm',
 		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			engineId: z.string().min(1),
 			params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),

@@ -55,6 +55,12 @@ import {
 	type RawExplicitOcmeAllocation
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+import {
+	cubiCodePreviewStatus,
+	cubiCodePull,
+	cubiCodePushPreview,
+	cubiCodeValidate
+} from '$lib/server/cubicube-workspace-client';
 
 function resolveRenderRenditions(
 	projectId: string,
@@ -955,5 +961,83 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				allocations: validatedSplits.allocations
 			});
 		}
+	}),
+	defineAction({
+		name: 'cubi_code_pull',
+		description:
+			'Pull sanitized editable CubiCube workspace files and _context/CUBI_AGENT_GUIDE.md locally (zero local git/node/wrangler required; auto-snapshots existing files).',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional(),
+			workspaceDir: z.string().optional(),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional(),
+			preferSource: z.enum(['auto', 'latest_manifest', 'github_branch']).optional()
+		}),
+		run: (args) => cubiCodePull(args)
+	}),
+	defineAction({
+		name: 'cubi_code_validate',
+		description:
+			'Validate a local CubiCube workspace against track boundaries (managed_core_cubi vs universal_app), case collisions, package.json supply-chain rules, and 25 MiB static asset ceilings.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			workspaceDir: z.string().min(1),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
+		}),
+		run: (args) => {
+			const res = cubiCodeValidate(args);
+			return {
+				ok: res.ok,
+				mode: res.mode,
+				workspaceDir: res.workspaceDir,
+				textFileCount: res.textFileCount,
+				binaryAssetCount: res.binaryAssetCount,
+				totalCodeBytes: res.totalCodeBytes,
+				totalAssetBytes: res.totalAssetBytes,
+				errors: res.errors
+			};
+		}
+	}),
+	defineAction({
+		name: 'cubi_code_push_preview',
+		description:
+			'Upload deduplicated binary assets to R2 CAS and submit an isolated private preview build for a local CubiCube workspace. Never promotes to live production (human approval on cubicube.com required).',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		alwaysConfirm: true,
+		schema: z.object({
+			workspaceDir: z.string().min(1),
+			domainId: z.string().optional(),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional(),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
+		}),
+		run: (args) => cubiCodePushPreview(args)
+	}),
+	defineAction({
+		name: 'cubi_code_preview_status',
+		description:
+			'Poll CubiCube isolated preview build status, private previewUrl, verified artifactSha256, and structured build diagnostics for auto-repair.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().min(1),
+			previewId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodePreviewStatus(args)
 	})
 ];

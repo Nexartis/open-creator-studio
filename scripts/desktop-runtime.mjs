@@ -50,6 +50,21 @@ for (const scriptName of ['kokoro-tts.py', 'audio-pro-master.py']) {
 	const srcScript = join(REPO, 'scripts', scriptName);
 	if (existsSync(srcScript)) cpSync(srcScript, join(scriptsOut, scriptName));
 }
+const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+writeFileSync(
+	join(OUT, 'package.json'),
+	`${JSON.stringify(
+		{
+			name: pkg.name,
+			version: pkg.version,
+			license: pkg.license ?? 'MIT',
+			type: pkg.type ?? 'module'
+		},
+		null,
+		2
+	)}\n`,
+	'utf8'
+);
 for (const dir of ['static/fonts', 'static/assets', 'static/brand', 'drizzle']) {
 	const src = join(REPO, dir);
 	if (existsSync(src)) cpSync(src, join(OUT, dir), { recursive: true });
@@ -149,8 +164,11 @@ if (VERIFY) {
 					if (availableShaders < 6) {
 						throw new Error(`packaged_shaders_missing: expected 6, got ${availableShaders}`);
 					}
+					if (health.version !== pkg.version) {
+						throw new Error(`packaged_version_mismatch: expected ${pkg.version}, got ${health.version}`);
+					}
 					console.log(
-						`verified: ${origin} healthy (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length}, shaders=${availableShaders}/6)`
+						`verified: ${origin} healthy v${health.version} (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length}, shaders=${availableShaders}/6)`
 					);
 					ok = true;
 					break;

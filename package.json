@@ -1,6 +1,6 @@
 {
 	"name": "open-creator-studio",
-	"version": "0.1.0",
+	"version": "0.2.2",
 	"description": "Open-source cross-platform desktop media studio (macOS Apple Silicon, Linux/Omarchy ARM64/x86_64, Windows 11) built for Creator Cubi v2",
 	"license": "MIT",
 	"private": true,

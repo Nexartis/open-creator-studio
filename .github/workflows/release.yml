@@ -44,6 +44,24 @@ jobs:
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Verify release tag matches package.json and PKGBUILD
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VER="${RELEASE_TAG#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          PKGBUILD_VER="$(grep -E "^pkgver=" packaging/arch/PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\"")"
+          if [[ "${TAG_VER}" != "${PKG_VER}" ]]; then
+            echo "Error: Release tag ${RELEASE_TAG} (${TAG_VER}) does not match package.json version (${PKG_VER})" >&2
+            exit 1
+          fi
+          if [[ "${TAG_VER}" != "${PKGBUILD_VER}" ]]; then
+            echo "Error: Release tag ${RELEASE_TAG} (${TAG_VER}) does not match packaging/arch/PKGBUILD pkgver (${PKGBUILD_VER})" >&2
+            exit 1
+          fi
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -173,8 +191,8 @@ jobs:
 
       - name: Build macOS Apple Silicon DMG
         env:
-          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
-          APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
         run: pnpm run package:macos
 
       - name: Upload macOS DMG artifacts
@@ -251,8 +269,10 @@ jobs:
         run: |
           set -euo pipefail
           PKGVER="${RELEASE_TAG#v}"
+          REPO_URL="https://github.com/Nexartis/open-creator-studio"
           cp packaging/arch/PKGBUILD release-assets/PKGBUILD
-          sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" release-assets/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver='${PKGVER}'/" release-assets/PKGBUILD
+          sed -i "s|^source=.*|source=(\"\${pkgname}-\${pkgver}-source.zip::${REPO_URL}/releases/download/${RELEASE_TAG}/open-creator-studio-source.zip\")|" release-assets/PKGBUILD
           SRC_SHA=$(sha256sum release-assets/open-creator-studio-source.zip | awk '{print $1}')
           sed -i "s/^sha256sums=.*/sha256sums=('${SRC_SHA}')/" release-assets/PKGBUILD
 
@@ -279,7 +299,7 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## Open Creator Studio
 
-          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Creator Cubi v2** with a unified **80+ tool MCP registry**, **Drizzle ORM SQLite WAL persistence**, **`@open-creator-studio/plugin-sdk` (7 open registries)**, **OpenTimelineIO (`.otio`) interchange**, **persistent Undo/Redo**, **MIT Agent-OS Co-Drive**, and **federated OCME Remix Search**.
+          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Creator Cubi v2** with a unified **81-tool MCP registry** (`74` built-in + `7` CubiCube add-on), **Drizzle ORM SQLite WAL persistence**, **`@open-creator-studio/plugin-sdk` (7 open registries)**, **OpenTimelineIO (`.otio`) interchange**, **persistent Undo/Redo**, **MIT Agent-OS Co-Drive**, and **federated OCME Remix Search**.
 
           ### Direct Downloads
 

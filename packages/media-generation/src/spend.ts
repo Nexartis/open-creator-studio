@@ -98,7 +98,7 @@ export function createSpendLedger(
 				...(row.note !== undefined ? { note: row.note } : {})
 			};
 			mkdirSync(dataDir, { recursive: true });
-			appendFileSync(ledgerPath, JSON.stringify(entry) + '\n', 'utf8');
+			appendFileSync(ledgerPath, `${JSON.stringify(entry)}\n`, 'utf8');
 			return entry;
 		},
 		listSpend,

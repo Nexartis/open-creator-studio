@@ -47,7 +47,7 @@ export function auditAndGcMediaRoot(options?: {
 	const referenced = new Set<string>();
 
 	const addRef = (p: string | null | undefined) => {
-		if (p && p.trim()) referenced.add(resolve(p));
+		if (p?.trim()) referenced.add(resolve(p));
 	};
 
 	const projects = store.listProjects({ limit: 500 });

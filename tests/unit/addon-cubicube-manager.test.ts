@@ -2,7 +2,7 @@
 // End-to-end unit & integration tests for External Add-On Package Management
 // and the default-installed `@open-creator-studio/addon-cubicube-manager` package.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';

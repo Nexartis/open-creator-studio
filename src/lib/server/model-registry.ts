@@ -518,8 +518,11 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 
 function interpolateManifestVars(input: string, toolboxRoot: string, modelsRoot: string): string {
 	return input
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: manifest variable placeholder
 		.replaceAll('${toolboxRoot}', toolboxRoot)
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: manifest variable placeholder
 		.replaceAll('${modelsRoot}', modelsRoot)
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: manifest variable placeholder
 		.replaceAll('${mediaRoot}', resolveMediaRoot());
 }
 

@@ -7,9 +7,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-11
+
+### Added
+- **Release & Packaging Parity:** Aligned `package.json`, `PKGBUILD`, `StudioRuntime`, and `release.yml` version verification so release tags, artifact filenames, and `/api/health` always match; added `NOTICE`, Start Menu/Desktop shortcuts, strict `-CubiUrl` validation, and `uninstall.ps1` to Windows 11 bundles.
+- **Open-Source Contributor Polish:** Added `.env.example` (with source ZIP allowlisting), `THIRD-PARTY-NOTICES.md`, prerequisites and Creator Cubi v2 pairing docs in `README.md`, and aligned `CONTRIBUTING.md` checks with CI.
+
+### Fixed
+- Aligned macOS codesigning/notarization environment variable names between `.github/workflows/release.yml` and `packaging/macos/build-dmg.sh`.
+- Corrected MCP tool count documentation across docs (`81` tools: `74` built-in + `7` CubiCube Manager add-on) and resolved all Biome lint warnings.
+
+## [0.2.1] - 2026-12-10
+
+### Added
+- **1-Click Cubi AEAD Pairing & OAEI Security Hardening:** Ephemeral AES-256-GCM pairing handoff via loopback `#fragment`, Streamable HTTP `/api/mcp` (`2025-06-18`), WebMCP discovery, and workspace sync (`cubi_code_promote_preview`).
+- **Studio Arsenal & Mastering QC:** 14-model open-weight registry, Audio AI Suite, 10 V5 Director Presets, `engines.d` runner, and Master QC.
+
+## [0.2.0] - 2026-12-09
+
+### Added
+- **Self-Contained Cross-Platform Installers:** Portable Node.js bundling for macOS Apple Silicon (`.dmg`), Linux/Omarchy (`ARM64` & `x86_64` `.tar.gz` + `PKGBUILD`), Windows 11 (`.zip`), and reproducible MIT source archives.
+
+## [0.1.0] - 2026-12-08
+
 ### Added
 - **Drizzle ORM + SQLite WAL Persistence:** 15-table relational schema (`projects`, `scenes`, `project_splits`, `timelines`, `studio_jobs`, `project_events`, `agent_receipts`, `runtime_locks`, and more), versioned SQL migrations in `drizzle/`, pre-migrate backups, optimistic CAS revisions, and safe orphan media GC.
-- **Unified 50-Tool MCP Registry:** Single Zod-typed `defineAction(...)` registry serving both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) with automatic JSON Schema generation, authority tiers, and SQLite audit receipts.
+- **Unified 81-Tool MCP Registry:** Single Zod-typed `defineAction(...)` registry serving both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) with automatic JSON Schema generation, authority tiers, and SQLite audit receipts.
 - **Plugin SDK & 7 Open Extension Registries (`@open-creator-studio/plugin-sdk`):** Zod-validated `plugin.json` manifests, explicit capability permissions, filesystem discovery for plugins (`<mediaRoot>/plugins/`), custom GLSL shaders (`<mediaRoot>/shaders/`), custom JSON skins (`<mediaRoot>/skins/`), and `/api/plugins`, `/api/skins`, `/api/shaders` endpoints.
 - **OpenTimelineIO (`.otio`) Interchange & Persistent Undo/Redo:** Export/import `Timeline.1` JSON via `GET/POST /api/timeline/otio` and SQLite-backed `POST /api/timeline/undo` + `POST /api/timeline/redo` (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Async Job Queue & SSE Replay:** SQLite-backed `studioJobRunner` with bounded concurrency lanes (`gpu=1`, `ffmpeg=2`), `AbortController` cancellation (`/api/jobs`), cross-process `runtime_locks`, and `Last-Event-ID` ring-buffer replay on `/api/local/agent-os/stream`.

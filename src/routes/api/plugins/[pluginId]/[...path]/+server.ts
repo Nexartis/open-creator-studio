@@ -20,7 +20,7 @@ async function handlePluginRequest(
 		query[k] = v;
 	}
 
-	let body: unknown = undefined;
+	let body: unknown ;
 	if (event.request.method !== 'GET' && event.request.method !== 'HEAD') {
 		body = await event.request.json().catch(() => ({}));
 	}

@@ -15,7 +15,16 @@
 // Usage: node scripts/v5-kinetic-compositor.mjs --manifest /path/to/manifest.json
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	createReadStream,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -46,8 +55,8 @@ if (!args.manifest || !existsSync(args.manifest)) {
 const manifest = JSON.parse(readFileSync(args.manifest, 'utf8'));
 const WIDTH = manifest.width ?? 1920;
 const HEIGHT = manifest.height ?? 1080;
-const FPS = manifest.fps ?? 60;
-const OVERLAY_FPS = manifest.overlayFps ?? 30;
+const FPS = Math.max(12, Math.min(60, Number(manifest.fps ?? 60) || 60));
+const OVERLAY_FPS = Math.max(12, Math.min(60, Number(manifest.overlayFps ?? 30) || 30));
 const OVERLAY_SCALE = Math.max(0.5, Math.min(1.0, Number(manifest.overlayScale ?? 1.0)));
 const OV_WIDTH = OVERLAY_SCALE < 0.999 ? Math.round((WIDTH * OVERLAY_SCALE) / 2) * 2 : WIDTH;
 const OV_HEIGHT = OVERLAY_SCALE < 0.999 ? Math.round((HEIGHT * OVERLAY_SCALE) / 2) * 2 : HEIGHT;
@@ -75,12 +84,13 @@ function resolveFontsDir() {
 	return preferred;
 }
 const FONTS_DIR = resolveFontsDir();
-const AUDIO_PRO_PY = manifest.audioProPython ?? join(homedir(), 'Projects/toolbox/audio-pro/.venv/bin/python');
+const AUDIO_PRO_PY =
+	manifest.audioProPython ?? join(homedir(), 'Projects/toolbox/audio-pro/.venv/bin/python');
 const AUDIO_PRO_SCRIPT = join(STUDIO_ROOT, 'scripts', 'audio-pro-master.py');
 const SQUIRCLE_BIN =
 	manifest.squircleBin ??
-	[join(homedir(), 'Projects/squircle/build/squircle'), join(homedir(), '.local/bin/squircle')].find(
-		(p) => existsSync(p)
+	[join(homedir(), 'Projects/squircle/build/squircle'), join(homedir(), '.local/bin/squircle')].find((p) =>
+		existsSync(p)
 	) ??
 	join(homedir(), '.local/bin/squircle');
 const MASTER_ENGINE = manifest.masterEngine ?? (existsSync(SQUIRCLE_BIN) ? 'squircle-native' : 'pedalboard');
@@ -107,7 +117,8 @@ const resolveShaderPath = () => {
 	if (typeof manifest.shaderPreset === 'string' && SHADER_PRESETS[manifest.shaderPreset]) {
 		return SHADER_PRESETS[manifest.shaderPreset];
 	}
-	const themePreset = typeof manifest.styleTheme === 'string' ? THEME_DEFAULT_SHADER[manifest.styleTheme] : null;
+	const themePreset =
+		typeof manifest.styleTheme === 'string' ? THEME_DEFAULT_SHADER[manifest.styleTheme] : null;
 	if (themePreset && SHADER_PRESETS[themePreset] && existsSync(SHADER_PRESETS[themePreset])) {
 		return SHADER_PRESETS[themePreset];
 	}
@@ -177,7 +188,7 @@ const STYLE_THEMES = {
 		regMarkColor: 'rgba(255, 255, 255, 0.40)',
 		hudFrameStyle: 'monochrome',
 		scanlines: 0,
-		vignette: 0.20,
+		vignette: 0.2,
 		beatgridBar: false
 	},
 	imax: {
@@ -208,17 +219,30 @@ const STYLE_THEMES = {
 		beatgridBar: false
 	}
 };
-const activeThemeKey = typeof manifest.styleTheme === 'string' && STYLE_THEMES[manifest.styleTheme] ? manifest.styleTheme : null;
+const activeThemeKey =
+	typeof manifest.styleTheme === 'string' && STYLE_THEMES[manifest.styleTheme] ? manifest.styleTheme : null;
 const activeTheme = activeThemeKey
 	? STYLE_THEMES[activeThemeKey]
-	: { hudAccent: '#00f6ff', hudSecondary: '#d9ff00', regMarkColor: 'rgba(255,255,255,0.24)', hudFrameStyle: 'default', scanlines: 0, vignette: 0, beatgridBar: false };
+	: {
+			hudAccent: '#00f6ff',
+			hudSecondary: '#d9ff00',
+			regMarkColor: 'rgba(255,255,255,0.24)',
+			hudFrameStyle: 'default',
+			scanlines: 0,
+			vignette: 0,
+			beatgridBar: false
+		};
 
 const hudTopRight = manifest.hudTopRight ?? 'OPEN CREATOR STUDIO · VULKAN 1.4 · $0 LOCAL';
 const hudBottomLeft = manifest.hudBottomLeft ?? 'OPEN CREATOR STUDIO // V5 ENGINE';
 const hudTopLeftLabel = manifest.hudTopLeftLabel ?? 'ON AIR';
 const hudAccent = manifest.hudAccent ?? activeTheme.hudAccent;
 const hudSecondary = manifest.hudSecondary ?? activeTheme.hudSecondary;
-const oscLabel = manifest.oscLabel ?? (MASTER_ENGINE.startsWith('squircle') ? 'ACE-STEP 1.5 XL · SQUIRCLE C++17 DSP · -12.0 LUFS' : 'ACE-STEP 1.5 · PEDALBOARD · -12.0 LUFS');
+const oscLabel =
+	manifest.oscLabel ??
+	(MASTER_ENGINE.startsWith('squircle')
+		? 'ACE-STEP 1.5 XL · SQUIRCLE C++17 DSP · -12.0 LUFS'
+		: 'ACE-STEP 1.5 · PEDALBOARD · -12.0 LUFS');
 
 const OUT_MASTER = manifest.outputMasterPath;
 const OUT_SOCIAL_X = manifest.outputSocialXPath ?? OUT_MASTER.replace(/\.mp4$/u, '-x.mp4');
@@ -245,13 +269,20 @@ function runCapped(cmd, cmdArgs, label, memMax = '4G') {
 		? spawnSync(
 				'systemd-run',
 				[
-					'--user', '--scope', '--quiet',
-					'-p', `MemoryHigh=${memMax === '4G' ? '3G' : memMax}`,
-					'-p', `MemoryMax=${memMax}`,
-					'-p', 'MemorySwapMax=0',
-					'-p', 'OOMPolicy=kill',
+					'--user',
+					'--scope',
+					'--quiet',
+					'-p',
+					`MemoryHigh=${memMax === '4G' ? '3G' : memMax}`,
+					'-p',
+					`MemoryMax=${memMax}`,
+					'-p',
+					'MemorySwapMax=0',
+					'-p',
+					'OOMPolicy=kill',
 					'--',
-					cmd, ...cmdArgs
+					cmd,
+					...cmdArgs
 				],
 				{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
 			)
@@ -270,12 +301,20 @@ function runFfmpeg(ffArgs, label) {
 }
 
 function probeDuration(file) {
-	const r = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', file], { encoding: 'utf8' });
+	const r = spawnSync(
+		'ffprobe',
+		['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', file],
+		{ encoding: 'utf8' }
+	);
 	return Number.parseFloat((r.stdout || '0').trim()) || 0;
 }
 
 function measureLufs(file) {
-	const r = spawnSync('ffmpeg', ['-nostdin', '-hide_banner', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' });
+	const r = spawnSync(
+		'ffmpeg',
+		['-nostdin', '-hide_banner', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'],
+		{ encoding: 'utf8' }
+	);
 	const s = r.stderr || '';
 	const block = s.slice(s.lastIndexOf('Summary:'));
 	const iM = /I:\s+(-?\d+(?:\.\d+)?)\s+LUFS/.exec(block);
@@ -301,7 +340,9 @@ try {
 	for (let i = 1; i < voiceCues.length; i++) {
 		if (voiceCues[i].start < voiceCues[i - 1].end) {
 			const maxPrev = Math.max(0.4, voiceCues[i].start - voiceCues[i - 1].start - 0.14);
-			console.log(`[v5] Guard: trimming voice cue ${voiceCues[i - 1].name} ${voiceCues[i - 1].dur.toFixed(2)}s -> ${maxPrev.toFixed(2)}s`);
+			console.log(
+				`[v5] Guard: trimming voice cue ${voiceCues[i - 1].name} ${voiceCues[i - 1].dur.toFixed(2)}s -> ${maxPrev.toFixed(2)}s`
+			);
 			voiceCues[i - 1].dur = maxPrev;
 			voiceCues[i - 1].end = Number((voiceCues[i - 1].start + maxPrev).toFixed(3));
 		}
@@ -318,23 +359,66 @@ try {
 			const delayMs = Math.round(c.start * 1000);
 			filters.push(
 				`[${i}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,` +
-				`atrim=0:${c.dur.toFixed(3)},asetpts=PTS-STARTPTS,` +
-				`highpass=f=85,equalizer=f=280:t=q:w=1.1:g=-2.2,equalizer=f=3200:t=q:w=1.0:g=3.4,equalizer=f=10500:t=q:w=0.8:g=1.9,` +
-				`volume=${gainDb.toFixed(2)}dB,` +
-				`acompressor=threshold=-15dB:ratio=3.2:attack=6:release=90:makeup=1.5,` +
-				`alimiter=limit=0.89:level=false:attack=2:release=35,` +
-				`adelay=${delayMs}|${delayMs},apad=whole_dur=${TOTAL.toFixed(3)},atrim=0:${TOTAL.toFixed(3)}[v${i}]`
+					`atrim=0:${c.dur.toFixed(3)},asetpts=PTS-STARTPTS,` +
+					`highpass=f=85,equalizer=f=280:t=q:w=1.1:g=-2.2,equalizer=f=3200:t=q:w=1.0:g=3.4,equalizer=f=10500:t=q:w=0.8:g=1.9,` +
+					`volume=${gainDb.toFixed(2)}dB,` +
+					`acompressor=threshold=-15dB:ratio=3.2:attack=6:release=90:makeup=1.5,` +
+					`alimiter=limit=0.89:level=false:attack=2:release=35,` +
+					`adelay=${delayMs}|${delayMs},apad=whole_dur=${TOTAL.toFixed(3)},atrim=0:${TOTAL.toFixed(3)}[v${i}]`
 			);
 			tags.push(`[v${i}]`);
 		});
-		filters.push(`${tags.join('')}amix=inputs=${tags.length}:duration=longest:dropout_transition=0:normalize=0,atrim=0:${TOTAL.toFixed(3)}[vstem]`);
-		runFfmpeg([...inArgs, '-filter_complex', filters.join(';'), '-map', '[vstem]', '-c:a', 'pcm_f32le', '-ar', '48000', '-ac', '2', voiceStemWav], 'Building zero-overlap broadcast voice stem');
+		filters.push(
+			`${tags.join('')}amix=inputs=${tags.length}:duration=longest:dropout_transition=0:normalize=0,atrim=0:${TOTAL.toFixed(3)}[vstem]`
+		);
+		runFfmpeg(
+			[
+				...inArgs,
+				'-filter_complex',
+				filters.join(';'),
+				'-map',
+				'[vstem]',
+				'-c:a',
+				'pcm_f32le',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				voiceStemWav
+			],
+			'Building zero-overlap broadcast voice stem'
+		);
 
-		const sd = spawnSync('ffmpeg', ['-nostdin', '-hide_banner', '-i', voiceStemWav, '-af', 'silencedetect=n=-35dB:d=0.35', '-f', 'null', '-'], { encoding: 'utf8' });
+		const sd = spawnSync(
+			'ffmpeg',
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-i',
+				voiceStemWav,
+				'-af',
+				'silencedetect=n=-35dB:d=0.35',
+				'-f',
+				'null',
+				'-'
+			],
+			{ encoding: 'utf8' }
+		);
 		const gaps = (sd.stderr || '').split('\n').filter((l) => l.includes('silence_end'));
 		console.log(`[v5] Verified ${gaps.length} clean silence gaps between ${voiceCues.length} voice cues.`);
 	} else {
-		runFfmpeg(['-f', 'lavfi', '-i', `anullsrc=r=48000:cl=stereo:d=${TOTAL.toFixed(3)}`, '-c:a', 'pcm_f32le', voiceStemWav], 'Creating silent voice bus');
+		runFfmpeg(
+			[
+				'-f',
+				'lavfi',
+				'-i',
+				`anullsrc=r=48000:cl=stereo:d=${TOTAL.toFixed(3)}`,
+				'-c:a',
+				'pcm_f32le',
+				voiceStemWav
+			],
+			'Creating silent voice bus'
+		);
 	}
 
 	// Build SFX stem
@@ -351,16 +435,45 @@ try {
 			const trimDur = s.duration ?? probeDuration(s.file);
 			filters.push(
 				`[${i}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,` +
-				`atrim=0:${trimDur.toFixed(3)},asetpts=PTS-STARTPTS,` +
-				`afade=t=in:st=0:d=0.015,afade=t=out:st=${Math.max(0.05, trimDur - 0.08).toFixed(3)}:d=0.08,` +
-				`volume=${gainDb.toFixed(1)}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${TOTAL.toFixed(3)},atrim=0:${TOTAL.toFixed(3)}[s${i}]`
+					`atrim=0:${trimDur.toFixed(3)},asetpts=PTS-STARTPTS,` +
+					`afade=t=in:st=0:d=0.015,afade=t=out:st=${Math.max(0.05, trimDur - 0.08).toFixed(3)}:d=0.08,` +
+					`volume=${gainDb.toFixed(1)}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${TOTAL.toFixed(3)},atrim=0:${TOTAL.toFixed(3)}[s${i}]`
 			);
 			tags.push(`[s${i}]`);
 		});
-		filters.push(`${tags.join('')}amix=inputs=${tags.length}:duration=longest:dropout_transition=0:normalize=0,atrim=0:${TOTAL.toFixed(3)}[sstem]`);
-		runFfmpeg([...inArgs, '-filter_complex', filters.join(';'), '-map', '[sstem]', '-c:a', 'pcm_f32le', '-ar', '48000', '-ac', '2', sfxStemWav], `Building SFX stem (${sfxCues.length} tactical cues)`);
+		filters.push(
+			`${tags.join('')}amix=inputs=${tags.length}:duration=longest:dropout_transition=0:normalize=0,atrim=0:${TOTAL.toFixed(3)}[sstem]`
+		);
+		runFfmpeg(
+			[
+				...inArgs,
+				'-filter_complex',
+				filters.join(';'),
+				'-map',
+				'[sstem]',
+				'-c:a',
+				'pcm_f32le',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				sfxStemWav
+			],
+			`Building SFX stem (${sfxCues.length} tactical cues)`
+		);
 	} else {
-		runFfmpeg(['-f', 'lavfi', '-i', `anullsrc=r=48000:cl=stereo:d=${TOTAL.toFixed(3)}`, '-c:a', 'pcm_f32le', sfxStemWav], 'Creating silent SFX bus');
+		runFfmpeg(
+			[
+				'-f',
+				'lavfi',
+				'-i',
+				`anullsrc=r=48000:cl=stereo:d=${TOTAL.toFixed(3)}`,
+				'-c:a',
+				'pcm_f32le',
+				sfxStemWav
+			],
+			'Creating silent SFX bus'
+		);
 	}
 
 	// Mix music (sidechain-ducked smoothly under voice) + SFX + forward voice
@@ -369,17 +482,32 @@ try {
 	const musicGainDb = manifest.musicGainDb ?? -1.5;
 	runFfmpeg(
 		[
-			'-stream_loop', '-1', '-ss', musicTrimStart.toFixed(3), '-i', manifest.musicPath,
-			'-i', voiceStemWav,
-			'-i', sfxStemWav,
+			'-stream_loop',
+			'-1',
+			'-ss',
+			musicTrimStart.toFixed(3),
+			'-i',
+			manifest.musicPath,
+			'-i',
+			voiceStemWav,
+			'-i',
+			sfxStemWav,
 			'-filter_complex',
 			`[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:${TOTAL.toFixed(3)},asetpts=PTS-STARTPTS,` +
-			`afade=t=in:st=0:d=0.25,afade=t=out:st=${(TOTAL - 1.2).toFixed(3)}:d=1.2,volume=${musicGainDb.toFixed(1)}dB[mus];` +
-			`[1:a]asplit=2[vsc][vmix];` +
-			`[mus][vsc]sidechaincompress=threshold=0.016:ratio=5.2:attack=12:release=240:knee=6[mduck];` +
-			`[mduck][2:a]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[bed];` +
-			`[bed][vmix]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,volume=1.18,atrim=0:${TOTAL.toFixed(3)}[sum]`,
-			'-map', '[sum]', '-c:a', 'pcm_f32le', '-ar', '48000', '-ac', '2', premasterWav
+				`afade=t=in:st=0:d=0.25,afade=t=out:st=${(TOTAL - 1.2).toFixed(3)}:d=1.2,volume=${musicGainDb.toFixed(1)}dB[mus];` +
+				`[1:a]asplit=2[vsc][vmix];` +
+				`[mus][vsc]sidechaincompress=threshold=0.016:ratio=5.2:attack=12:release=240:knee=6[mduck];` +
+				`[mduck][2:a]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[bed];` +
+				`[bed][vmix]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,volume=1.18,atrim=0:${TOTAL.toFixed(3)}[sum]`,
+			'-map',
+			'[sum]',
+			'-c:a',
+			'pcm_f32le',
+			'-ar',
+			'48000',
+			'-ac',
+			'2',
+			premasterWav
 		],
 		'Mixing sidechain-ducked ACE-Step 1.5 music + SFX + forward voice'
 	);
@@ -387,25 +515,44 @@ try {
 	// Mastering Chain: Native C++17 `squircle master` (when available & selected) OR Spotify Pedalboard JUCE + Two-Pass EBU R128
 	const targetLufs = manifest.targetLufs ?? -12.0;
 	const targetTp = manifest.targetTruePeak ?? -0.9;
-	if ((MASTER_ENGINE === 'squircle-native' || MASTER_ENGINE === 'squircle-lsp-lv2') && existsSync(SQUIRCLE_BIN)) {
+	if (
+		(MASTER_ENGINE === 'squircle-native' || MASTER_ENGINE === 'squircle-lsp-lv2') &&
+		existsSync(SQUIRCLE_BIN)
+	) {
 		const sqProfile = manifest.squircleProfile ?? 'social-x-punch';
 		const sqArgs = [
 			'master',
-			'--in', premasterWav,
-			'--out', OUT_AUDIO_MASTER,
-			'--engine', MASTER_ENGINE,
-			'--profile', sqProfile,
-			'--target-lufs', String(targetLufs),
-			'--ceiling', String(targetTp),
-			'--sub-warmth', String(manifest.subWarmth ?? 1.4),
-			'--mud-cut', String(manifest.mudCut ?? -1.2),
-			'--air-shelf', String(manifest.airShelf ?? 1.3),
-			'--stereo-width', String(manifest.stereoWidth ?? 1.05),
-			'--tape-drive', String(manifest.tapeDrive ?? 0.65),
-			'--bit-depth', '24',
+			'--in',
+			premasterWav,
+			'--out',
+			OUT_AUDIO_MASTER,
+			'--engine',
+			MASTER_ENGINE,
+			'--profile',
+			sqProfile,
+			'--target-lufs',
+			String(targetLufs),
+			'--ceiling',
+			String(targetTp),
+			'--sub-warmth',
+			String(manifest.subWarmth ?? 1.4),
+			'--mud-cut',
+			String(manifest.mudCut ?? -1.2),
+			'--air-shelf',
+			String(manifest.airShelf ?? 1.3),
+			'--stereo-width',
+			String(manifest.stereoWidth ?? 1.05),
+			'--tape-drive',
+			String(manifest.tapeDrive ?? 0.65),
+			'--bit-depth',
+			'24',
 			'--json'
 		];
-		const mRes = runCapped(SQUIRCLE_BIN, sqArgs, `Applying native C++17 squircle-master DSP (${MASTER_ENGINE} / ${sqProfile})`);
+		const mRes = runCapped(
+			SQUIRCLE_BIN,
+			sqArgs,
+			`Applying native C++17 squircle-master DSP (${MASTER_ENGINE} / ${sqProfile})`
+		);
 		const probeRes = spawnSync(SQUIRCLE_BIN, ['probe', OUT_AUDIO_MASTER, '--json'], { encoding: 'utf8' });
 		if (probeRes.status === 0 && probeRes.stdout.trim()) {
 			console.log(`[v5] squircle probe: ${probeRes.stdout.trim().slice(0, 260)}`);
@@ -418,13 +565,32 @@ try {
 			postGlueWav = join(SCRATCH, 'premaster-pedalboard.wav');
 			runCapped(
 				AUDIO_PRO_PY,
-				[AUDIO_PRO_SCRIPT, 'master', '--input', premasterWav, '--output', postGlueWav, '--mode', 'social-punch'],
+				[
+					AUDIO_PRO_SCRIPT,
+					'master',
+					'--input',
+					premasterWav,
+					'--output',
+					postGlueWav,
+					'--mode',
+					'social-punch'
+				],
 				'Applying Spotify Pedalboard JUCE studio mastering chain'
 			);
 		}
 		const p1 = spawnSync(
 			'ffmpeg',
-			['-nostdin', '-hide_banner', '-i', postGlueWav, '-af', `loudnorm=I=${targetLufs}:TP=${targetTp}:LRA=7.5:print_format=json`, '-f', 'null', '-'],
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-i',
+				postGlueWav,
+				'-af',
+				`loudnorm=I=${targetLufs}:TP=${targetTp}:LRA=7.5:print_format=json`,
+				'-f',
+				'null',
+				'-'
+			],
 			{ encoding: 'utf8' }
 		);
 		const mJson = /\{[\s\S]*"input_i"[\s\S]*\}/.exec(p1.stderr || '');
@@ -434,12 +600,26 @@ try {
 			lnFilter += `:measured_I=${d.input_i}:measured_TP=${d.input_tp}:measured_LRA=${d.input_lra}:measured_thresh=${d.input_thresh}:offset=${d.target_offset}:linear=true`;
 		}
 		runFfmpeg(
-			['-i', postGlueWav, '-af', `${lnFilter},alimiter=limit=0.90:level=false:attack=2:release=40,aresample=48000`, '-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', OUT_AUDIO_MASTER],
+			[
+				'-i',
+				postGlueWav,
+				'-af',
+				`${lnFilter},alimiter=limit=0.90:level=false:attack=2:release=40,aresample=48000`,
+				'-c:a',
+				'pcm_s24le',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				OUT_AUDIO_MASTER
+			],
 			`Two-pass EBU R128 master (${targetLufs} LUFS / ${targetTp} dBTP)`
 		);
 	}
 	const finalLufs = measureLufs(OUT_AUDIO_MASTER);
-	console.log(`[v5] Verified Master Loudness: ${finalLufs.lufs.toFixed(2)} LUFS | True Peak: ${finalLufs.tp.toFixed(2)} dBFS | LRA: ${finalLufs.lra.toFixed(1)} LU`);
+	console.log(
+		`[v5] Verified Master Loudness: ${finalLufs.lufs.toFixed(2)} LUFS | True Peak: ${finalLufs.tp.toFixed(2)} dBFS | LRA: ${finalLufs.lra.toFixed(1)} LU`
+	);
 
 	// -----------------------------------------------------------------------
 	// 2. EXTRACT MULTI-BAND STEM ENVELOPES & WAVEFORMS (MATCHING OVERLAY_FPS)
@@ -449,7 +629,16 @@ try {
 	if (existsSync(AUDIO_PRO_PY) && existsSync(AUDIO_PRO_SCRIPT)) {
 		runCapped(
 			AUDIO_PRO_PY,
-			[AUDIO_PRO_SCRIPT, 'analyze', '--input', OUT_AUDIO_MASTER, '--output', telemetryPath, '--fps', String(OVERLAY_FPS)],
+			[
+				AUDIO_PRO_SCRIPT,
+				'analyze',
+				'--input',
+				OUT_AUDIO_MASTER,
+				'--output',
+				telemetryPath,
+				'--fps',
+				String(OVERLAY_FPS)
+			],
 			`Extracting ${OVERLAY_FPS}fps 4-band stem telemetry (sub/kick/punch/mid/air + waveform)`
 		);
 		telemetry = JSON.parse(readFileSync(telemetryPath, 'utf8'));
@@ -481,11 +670,12 @@ try {
 	for (let i = 0; i < cuts.length; i++) {
 		const c = cuts[i];
 		// If the NEXT cut has an xfade transition into it, extend this cut by nextTrDur so timeline stays 100% beat-locked!
-		const nextTrDur = i + 1 < cuts.length
-			? (cuts[i + 1].transition && cuts[i + 1].transition !== 'cut'
-				? Math.min(0.8, Math.max(0.12, cuts[i + 1].transitionDur ?? 0.30))
-				: 0.02)
-			: 0.05;
+		const nextTrDur =
+			i + 1 < cuts.length
+				? cuts[i + 1].transition && cuts[i + 1].transition !== 'cut'
+					? Math.min(0.8, Math.max(0.12, cuts[i + 1].transitionDur ?? 0.3))
+					: 0.02
+				: 0.05;
 		const renderDur = c.dur + nextTrDur;
 		segRenderDurs.push(renderDur);
 		const outSeg = join(SCRATCH, `cut-${String(i).padStart(2, '0')}.mp4`);
@@ -496,9 +686,24 @@ try {
 			const zoomStep = (0.12 / frames).toFixed(6);
 			runFfmpeg(
 				[
-					'-i', c.src, '-t', renderDur.toFixed(3),
-					'-vf', `scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop=${WIDTH * 2}:${HEIGHT * 2},zoompan=z='min(1.16,1.02+on*${zoomStep})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${WIDTH}x${HEIGHT}:fps=${FPS},setsar=1,unsharp=5:5:0.6:5:5:0.0,format=yuv420p`,
-					'-r', String(FPS), '-an', '-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', outSeg
+					'-i',
+					c.src,
+					'-t',
+					renderDur.toFixed(3),
+					'-vf',
+					`scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop=${WIDTH * 2}:${HEIGHT * 2},zoompan=z='min(1.16,1.02+on*${zoomStep})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${WIDTH}x${HEIGHT}:fps=${FPS},setsar=1,unsharp=5:5:0.6:5:5:0.0,format=yuv420p`,
+					'-r',
+					String(FPS),
+					'-an',
+					'-c:v',
+					'libx264',
+					'-preset',
+					'fast',
+					'-crf',
+					'14',
+					'-pix_fmt',
+					'yuv420p',
+					outSeg
 				],
 				`Rendering editorial image cut ${i + 1}/${cuts.length} (${c.label ?? ''})`
 			);
@@ -507,29 +712,67 @@ try {
 			const persp = c.mode === 'stage3d' ? '36:24:W-16:0:16:H:W-36:H-24' : '16:0:W-36:24:36:H-24:W-16:H';
 			runFfmpeg(
 				[
-					'-stream_loop', '-1', '-ss', ss.toFixed(2), '-i', c.src, '-t', renderDur.toFixed(3),
+					'-stream_loop',
+					'-1',
+					'-ss',
+					ss.toFixed(2),
+					'-i',
+					c.src,
+					'-t',
+					renderDur.toFixed(3),
 					'-filter_complex',
 					`[0:v]setpts=(PTS-STARTPTS)/${spd.toFixed(3)},fps=${FPS},split=2[bg][fg];` +
-					`[bg]scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=increase,crop=${WIDTH}:${HEIGHT},gblur=sigma=28,eq=brightness=-0.20:saturation=1.40[bgb];` +
-					`[fg]scale=1620:912:force_original_aspect_ratio=decrease,pad=1640:932:(ow-iw)/2:(oh-ih)/2:color=0x0d1524@0.92,` +
-					`perspective=${persp}:interpolation=linear:sense=destination,unsharp=5:5:0.6:5:5:0.0[fgp];` +
-					`[bgb][fgp]overlay=(W-w)/2+${xOff}:(H-h)/2,setsar=1,format=yuv420p[vout]`,
-					'-map', '[vout]', '-r', String(FPS), '-an',
-					'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', outSeg
+						`[bg]scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=increase,crop=${WIDTH}:${HEIGHT},gblur=sigma=28,eq=brightness=-0.20:saturation=1.40[bgb];` +
+						`[fg]scale=1620:912:force_original_aspect_ratio=decrease,pad=1640:932:(ow-iw)/2:(oh-ih)/2:color=0x0d1524@0.92,` +
+						`perspective=${persp}:interpolation=linear:sense=destination,unsharp=5:5:0.6:5:5:0.0[fgp];` +
+						`[bgb][fgp]overlay=(W-w)/2+${xOff}:(H-h)/2,setsar=1,format=yuv420p[vout]`,
+					'-map',
+					'[vout]',
+					'-r',
+					String(FPS),
+					'-an',
+					'-c:v',
+					'libx264',
+					'-preset',
+					'fast',
+					'-crf',
+					'14',
+					'-pix_fmt',
+					'yuv420p',
+					outSeg
 				],
 				`Rendering 3D-staged live capture cut ${i + 1}/${cuts.length} (${c.label ?? ''})`
 			);
 		} else if (c.mode === 'contain') {
 			runFfmpeg(
 				[
-					'-stream_loop', '-1', '-ss', ss.toFixed(2), '-i', c.src, '-t', renderDur.toFixed(3),
+					'-stream_loop',
+					'-1',
+					'-ss',
+					ss.toFixed(2),
+					'-i',
+					c.src,
+					'-t',
+					renderDur.toFixed(3),
 					'-filter_complex',
 					`[0:v]setpts=(PTS-STARTPTS)/${spd.toFixed(3)},fps=${FPS},split=2[bg][fg];` +
-					`[bg]scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=increase,crop=${WIDTH}:${HEIGHT},gblur=sigma=32,eq=brightness=-0.26:saturation=1.3[bgb];` +
-					`[fg]scale=1760:990:force_original_aspect_ratio=decrease:flags=lanczos,unsharp=5:5:0.55:5:5:0.0[fgc];` +
-					`[bgb][fgc]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[vout]`,
-					'-map', '[vout]', '-r', String(FPS), '-an',
-					'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', outSeg
+						`[bg]scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=increase,crop=${WIDTH}:${HEIGHT},gblur=sigma=32,eq=brightness=-0.26:saturation=1.3[bgb];` +
+						`[fg]scale=1760:990:force_original_aspect_ratio=decrease:flags=lanczos,unsharp=5:5:0.55:5:5:0.0[fgc];` +
+						`[bgb][fgc]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[vout]`,
+					'-map',
+					'[vout]',
+					'-r',
+					String(FPS),
+					'-an',
+					'-c:v',
+					'libx264',
+					'-preset',
+					'fast',
+					'-crf',
+					'14',
+					'-pix_fmt',
+					'yuv420p',
+					outSeg
 				],
 				`Rendering clean stage capture cut ${i + 1}/${cuts.length} (${c.label ?? ''})`
 			);
@@ -539,12 +782,30 @@ try {
 			const sh = Math.round((HEIGHT * scaleFactor) / 2) * 2;
 			runFfmpeg(
 				[
-					'-stream_loop', '-1', '-ss', ss.toFixed(2), '-i', c.src, '-t', renderDur.toFixed(3),
-					'-vf', `setpts=(PTS-STARTPTS)/${spd.toFixed(3)},fps=${FPS},scale=${sw}:${sh}:force_original_aspect_ratio=increase:flags=lanczos,crop=${WIDTH}:${HEIGHT},setsar=1,unsharp=5:5:0.65:5:5:0.0,format=yuv420p`,
-					'-r', String(FPS), '-an',
-					'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', outSeg
+					'-stream_loop',
+					'-1',
+					'-ss',
+					ss.toFixed(2),
+					'-i',
+					c.src,
+					'-t',
+					renderDur.toFixed(3),
+					'-vf',
+					`setpts=(PTS-STARTPTS)/${spd.toFixed(3)},fps=${FPS},scale=${sw}:${sh}:force_original_aspect_ratio=increase:flags=lanczos,crop=${WIDTH}:${HEIGHT},setsar=1,unsharp=5:5:0.65:5:5:0.0,format=yuv420p`,
+					'-r',
+					String(FPS),
+					'-an',
+					'-c:v',
+					'libx264',
+					'-preset',
+					'fast',
+					'-crf',
+					'14',
+					'-pix_fmt',
+					'yuv420p',
+					outSeg
 				],
-				`Rendering 60fps cinema cut ${i + 1}/${cuts.length} (${c.label ?? ''})`
+				`Rendering ${FPS}fps cinema cut ${i + 1}/${cuts.length} (${c.label ?? ''})`
 			);
 		}
 		segPaths.push(outSeg);
@@ -564,22 +825,38 @@ try {
 		let cursor = cuts[0].dur;
 		for (let i = 1; i < cuts.length; i++) {
 			const tr = cuts[i].transition && cuts[i].transition !== 'cut' ? cuts[i].transition : 'fade';
-			const trDur = cuts[i].transition && cuts[i].transition !== 'cut'
-				? Math.min(0.8, Math.max(0.12, cuts[i].transitionDur ?? 0.30))
-				: 0.02;
+			const trDur =
+				cuts[i].transition && cuts[i].transition !== 'cut'
+					? Math.min(0.8, Math.max(0.12, cuts[i].transitionDur ?? 0.3))
+					: 0.02;
 			const outTag = i === cuts.length - 1 ? 'v1out' : `xf${i}`;
 			const offset = Math.max(0, cursor - (cuts[i].transition && cuts[i].transition !== 'cut' ? 0 : 0.02));
-			xFilters.push(`[${prevTag}][s${i}]xfade=transition=${tr}:duration=${trDur.toFixed(3)}:offset=${offset.toFixed(3)}[${outTag}]`);
+			xFilters.push(
+				`[${prevTag}][s${i}]xfade=transition=${tr}:duration=${trDur.toFixed(3)}:offset=${offset.toFixed(3)}[${outTag}]`
+			);
 			prevTag = outTag;
 			cursor += cuts[i].dur;
 		}
 		runFfmpeg(
 			[
 				...inArgs,
-				'-filter_complex', xFilters.join(';'),
-				'-map', '[v1out]', '-t', TOTAL.toFixed(3),
-				'-r', String(FPS), '-an',
-				'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p',
+				'-filter_complex',
+				xFilters.join(';'),
+				'-map',
+				'[v1out]',
+				'-t',
+				TOTAL.toFixed(3),
+				'-r',
+				String(FPS),
+				'-an',
+				'-c:v',
+				'libx264',
+				'-preset',
+				'fast',
+				'-crf',
+				'14',
+				'-pix_fmt',
+				'yuv420p',
 				v1TimelineMp4
 			],
 			`Compositing V1 multitrack transitions (${cuts.length} cuts with xfade)`
@@ -589,10 +866,25 @@ try {
 		writeFileSync(concatList, `${segPaths.map((p) => `file '${p}'`).join('\n')}\n`);
 		runFfmpeg(
 			[
-				'-f', 'concat', '-safe', '0', '-i', concatList,
-				'-t', TOTAL.toFixed(3),
-				'-r', String(FPS), '-an',
-				'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p',
+				'-f',
+				'concat',
+				'-safe',
+				'0',
+				'-i',
+				concatList,
+				'-t',
+				TOTAL.toFixed(3),
+				'-r',
+				String(FPS),
+				'-an',
+				'-c:v',
+				'libx264',
+				'-preset',
+				'fast',
+				'-crf',
+				'14',
+				'-pix_fmt',
+				'yuv420p',
 				v1TimelineMp4
 			],
 			`Concatenating V1 timeline (${cuts.length} cuts)`
@@ -615,16 +907,16 @@ try {
 			const end = start + dur;
 			const pw = Math.round((v.w ?? 520) / 2) * 2;
 			const ph = Math.round((v.h ?? 292) / 2) * 2;
-			const px = v.x ?? (WIDTH - pw - 68);
+			const px = v.x ?? WIDTH - pw - 68;
 			const py = v.y ?? 118;
 			const borderHex = (v.borderColor ?? hudAccent).replace('#', '0x');
 			inArgs.push('-stream_loop', '-1', '-ss', ss.toFixed(2), '-t', dur.toFixed(3), '-i', v.src);
 			const nextBase = idx === v2Clips.length - 1 ? 'v2final' : `v2m${idx}`;
 			v2Filters.push(
 				`[${inpIdx}:v]fps=${FPS},scale=${pw}:${ph}:force_original_aspect_ratio=increase:flags=lanczos,crop=${pw}:${ph},` +
-				`pad=${pw + 8}:${ph + 8}:4:4:color=${borderHex},format=rgba,` +
-				`fade=t=in:st=0:d=0.28:alpha=1,fade=t=out:st=${Math.max(0.1, dur - 0.28).toFixed(3)}:d=0.28:alpha=1,` +
-				`setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[pip${idx}]`
+					`pad=${pw + 8}:${ph + 8}:4:4:color=${borderHex},format=rgba,` +
+					`fade=t=in:st=0:d=0.28:alpha=1,fade=t=out:st=${Math.max(0.1, dur - 0.28).toFixed(3)}:d=0.28:alpha=1,` +
+					`setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[pip${idx}]`
 			);
 			v2Filters.push(
 				`[${curBase}][pip${idx}]overlay=${px}:${py}:eof_action=pass:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})'[${nextBase}]`
@@ -634,10 +926,23 @@ try {
 		runFfmpeg(
 			[
 				...inArgs,
-				'-filter_complex', v2Filters.join(';'),
-				'-map', `[${curBase}]`, '-t', TOTAL.toFixed(3),
-				'-r', String(FPS), '-an',
-				'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p',
+				'-filter_complex',
+				v2Filters.join(';'),
+				'-map',
+				`[${curBase}]`,
+				'-t',
+				TOTAL.toFixed(3),
+				'-r',
+				String(FPS),
+				'-an',
+				'-c:v',
+				'libx264',
+				'-preset',
+				'fast',
+				'-crf',
+				'14',
+				'-pix_fmt',
+				'yuv420p',
 				preShaderMp4
 			],
 			`Compositing V2 multitrack PiP layer (${v2Clips.length} overlays)`
@@ -648,11 +953,23 @@ try {
 	if (SHADER_PATH && existsSync(SHADER_PATH)) {
 		runFfmpeg(
 			[
-				'-i', preShaderMp4,
-				'-t', TOTAL.toFixed(3),
-				'-vf', `libplacebo=custom_shader_path=${SHADER_PATH},format=yuv420p`,
-				'-r', String(FPS), '-an',
-				'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p',
+				'-i',
+				preShaderMp4,
+				'-t',
+				TOTAL.toFixed(3),
+				'-vf',
+				`libplacebo=custom_shader_path=${SHADER_PATH},format=yuv420p`,
+				'-r',
+				String(FPS),
+				'-an',
+				'-c:v',
+				'libx264',
+				'-preset',
+				'fast',
+				'-crf',
+				'14',
+				'-pix_fmt',
+				'yuv420p',
 				baseShadedMp4
 			],
 			`Running real-time Borealis Vulkan GLSL shader pass (${TOTAL.toFixed(2)}s)`
@@ -660,11 +977,23 @@ try {
 	} else {
 		runFfmpeg(
 			[
-				'-i', preShaderMp4,
-				'-t', TOTAL.toFixed(3),
-				'-vf', 'format=yuv420p',
-				'-r', String(FPS), '-an',
-				'-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p',
+				'-i',
+				preShaderMp4,
+				'-t',
+				TOTAL.toFixed(3),
+				'-vf',
+				'format=yuv420p',
+				'-r',
+				String(FPS),
+				'-an',
+				'-c:v',
+				'libx264',
+				'-preset',
+				'fast',
+				'-crf',
+				'14',
+				'-pix_fmt',
+				'yuv420p',
 				baseShadedMp4
 			],
 			`Finalizing base multitrack video (${TOTAL.toFixed(2)}s)`
@@ -678,35 +1007,111 @@ try {
 	const overlayFilterGraph = needsOverlayScale
 		? `[1:v]scale=${WIDTH}:${HEIGHT}:flags=lanczos[ov];[0:v][ov]overlay=0:0:shortest=1:eof_action=repeat,`
 		: `[0:v][1:v]overlay=0:0:shortest=1:eof_action=repeat,`;
-	console.log(`[v5] Overlay pipeline: ${OV_WIDTH}x${OV_HEIGHT} (scale=${OVERLAY_SCALE.toFixed(4)}) batch=${OVERLAY_BATCH} theme=${activeThemeKey ?? 'default'}${needsOverlayScale ? ` -> lanczos ${WIDTH}x${HEIGHT}` : ''}`);
+	console.log(
+		`[v5] Overlay pipeline: ${OV_WIDTH}x${OV_HEIGHT} (scale=${OVERLAY_SCALE.toFixed(4)}) batch=${OVERLAY_BATCH} theme=${activeThemeKey ?? 'default'}${needsOverlayScale ? ` -> lanczos ${WIDTH}x${HEIGHT}` : ''}`
+	);
 
-	const ffmpegChild = spawn(
-		'systemd-run',
-		[
-			'--user', '--scope', '--quiet',
-			'-p', 'MemoryHigh=3G', '-p', 'MemoryMax=4G', '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill',
-			'--',
-			'ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'warning', '-y',
-			'-i', baseShadedMp4,
-			'-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${OV_WIDTH}x${OV_HEIGHT}`, '-r', String(OVERLAY_FPS), '-i', 'pipe:0',
-			'-i', OUT_AUDIO_MASTER,
-			'-filter_complex',
-			`${overlayFilterGraph}` +
+	const finalFfmpegArgs = [
+		'-nostdin',
+		'-hide_banner',
+		'-loglevel',
+		'warning',
+		'-y',
+		'-i',
+		baseShadedMp4,
+		'-f',
+		'rawvideo',
+		'-pix_fmt',
+		'rgba',
+		'-s',
+		`${OV_WIDTH}x${OV_HEIGHT}`,
+		'-r',
+		String(OVERLAY_FPS),
+		'-i',
+		'pipe:0',
+		'-i',
+		OUT_AUDIO_MASTER,
+		'-filter_complex',
+		`${overlayFilterGraph}` +
 			`scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,` +
 			`setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]`,
-			'-map', '[vout]',
-			'-map', '2:a:0',
-			'-shortest',
-			'-r', String(FPS),
-			'-c:v', 'libx264', '-profile:v', 'high', '-level', '4.2', '-preset', 'medium', '-crf', '18',
-			'-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
-			'-af', 'alimiter=limit=0.841:level=false:attack=1:release=40',
-			'-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-ac', '2',
-			'-movflags', '+faststart+write_colr',
-			OUT_MASTER
-		],
-		{ stdio: ['pipe', 'inherit', 'inherit'] }
-	);
+		'-map',
+		'[vout]',
+		'-map',
+		'2:a:0',
+		'-shortest',
+		'-r',
+		String(FPS),
+		'-c:v',
+		'libx264',
+		'-profile:v',
+		'high',
+		'-level',
+		'4.2',
+		'-preset',
+		'medium',
+		'-crf',
+		'18',
+		'-color_primaries',
+		'bt709',
+		'-color_trc',
+		'bt709',
+		'-colorspace',
+		'bt709',
+		'-color_range',
+		'tv',
+		'-af',
+		'alimiter=limit=0.841:level=false:attack=1:release=40',
+		'-c:a',
+		'aac',
+		'-b:a',
+		'256k',
+		'-ar',
+		'48000',
+		'-ac',
+		'2',
+		'-movflags',
+		'+faststart+write_colr',
+		OUT_MASTER
+	];
+	const ffmpegChild = HAS_SYSTEMD_RUN
+		? spawn(
+				'systemd-run',
+				[
+					'--user',
+					'--scope',
+					'--quiet',
+					'-p',
+					'MemoryHigh=3G',
+					'-p',
+					'MemoryMax=4G',
+					'-p',
+					'MemorySwapMax=0',
+					'-p',
+					'OOMPolicy=kill',
+					'--',
+					'ffmpeg',
+					...finalFfmpegArgs
+				],
+				{ stdio: ['pipe', 'inherit', 'inherit'] }
+			)
+		: spawn('ffmpeg', finalFfmpegArgs, { stdio: ['pipe', 'inherit', 'inherit'] });
+
+	const cleanupOnSignal = () => {
+		try {
+			ffmpegChild.kill('SIGTERM');
+		} catch {
+			// already exited
+		}
+		try {
+			rmSync(SCRATCH, { recursive: true, force: true });
+		} catch {
+			// ignore cleanup error
+		}
+		process.exit(143);
+	};
+	process.once('SIGTERM', cleanupOnSignal);
+	process.once('SIGINT', cleanupOnSignal);
 
 	let ffmpegStdinClosed = false;
 	ffmpegChild.stdin.on('error', (err) => {
@@ -1309,7 +1714,9 @@ window.runStream = async () => {
 			req.on('end', () => {
 				receivedFrames += n;
 				if (receivedFrames % 480 === 0 || receivedFrames >= TOTAL_FRAMES) {
-					console.log(`[v5] Streamed ${receivedFrames}/${TOTAL_FRAMES} 1080p60 RGBA frames...`);
+					console.log(
+						`[v5] Streamed ${receivedFrames}/${TOTAL_FRAMES} ${OV_WIDTH}x${OV_HEIGHT}@${OVERLAY_FPS}fps RGBA frames...`
+					);
 				}
 				res.writeHead(200);
 				res.end('ok');
@@ -1336,7 +1743,9 @@ window.runStream = async () => {
 		await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
 		await page.evaluate(() => window.runStream());
 		overlayStreamSec = (performance.now() - tOverlay) / 1000;
-		console.log(`[v5] Chromium V5 batched stream (${OV_WIDTH}x${OV_HEIGHT}, batch=${OVERLAY_BATCH}) finished ${TOTAL_FRAMES} frames in ${overlayStreamSec.toFixed(1)}s!`);
+		console.log(
+			`[v5] Chromium V5 batched stream (${OV_WIDTH}x${OV_HEIGHT}, batch=${OVERLAY_BATCH}) finished ${TOTAL_FRAMES} frames in ${overlayStreamSec.toFixed(1)}s!`
+		);
 	} finally {
 		await browser.close();
 		server.close();
@@ -1348,11 +1757,37 @@ window.runStream = async () => {
 	// Export X-optimized copy (<45 MB)
 	runFfmpeg(
 		[
-			'-i', OUT_MASTER,
-			'-c:v', 'libx264', '-profile:v', 'high', '-level', '4.2', '-preset', 'medium',
-			'-crf', '21', '-maxrate', '9.5M', '-bufsize', '19M', '-pix_fmt', 'yuv420p',
-			'-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
-			'-c:a', 'copy', '-movflags', '+faststart+write_colr', OUT_SOCIAL_X
+			'-i',
+			OUT_MASTER,
+			'-c:v',
+			'libx264',
+			'-profile:v',
+			'high',
+			'-level',
+			'4.2',
+			'-preset',
+			'medium',
+			'-crf',
+			'21',
+			'-maxrate',
+			'9.5M',
+			'-bufsize',
+			'19M',
+			'-pix_fmt',
+			'yuv420p',
+			'-color_primaries',
+			'bt709',
+			'-color_trc',
+			'bt709',
+			'-colorspace',
+			'bt709',
+			'-color_range',
+			'tv',
+			'-c:a',
+			'copy',
+			'-movflags',
+			'+faststart+write_colr',
+			OUT_SOCIAL_X
 		],
 		'Exporting X-optimized social master (<45 MB)'
 	);
@@ -1364,13 +1799,45 @@ window.runStream = async () => {
 		const webBufsize = manifest.webBufsize ?? '3.4M';
 		runFfmpeg(
 			[
-				'-i', OUT_MASTER,
-				'-r', '30',
-				'-c:v', 'libx264', '-profile:v', 'high', '-level', '4.1', '-preset', 'slow',
-				'-crf', '24', '-maxrate', webMaxrate, '-bufsize', webBufsize, '-pix_fmt', 'yuv420p',
-				'-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
-				'-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
-				'-movflags', '+faststart+write_colr', OUT_WEB
+				'-i',
+				OUT_MASTER,
+				'-r',
+				String(Math.min(30, FPS)),
+				'-c:v',
+				'libx264',
+				'-profile:v',
+				'high',
+				'-level',
+				'4.1',
+				'-preset',
+				'slow',
+				'-crf',
+				'24',
+				'-maxrate',
+				webMaxrate,
+				'-bufsize',
+				webBufsize,
+				'-pix_fmt',
+				'yuv420p',
+				'-color_primaries',
+				'bt709',
+				'-color_trc',
+				'bt709',
+				'-colorspace',
+				'bt709',
+				'-color_range',
+				'tv',
+				'-c:a',
+				'aac',
+				'-b:a',
+				'128k',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				'-movflags',
+				'+faststart+write_colr',
+				OUT_WEB
 			],
 			'Exporting compact web-streaming master (<8 MB BT.709 faststart)'
 		);
@@ -1386,7 +1853,9 @@ window.runStream = async () => {
 		const safeMax = Math.max(safeMin, (studioOutroEv.t1 ?? TOTAL - 0.05) - 0.65);
 		csEnd = Math.min(safeMax, Math.max(safeMin, desiredEnd));
 	}
-	const csTimes = Array.from({ length: 9 }, (_, i) => Number((csStart + ((csEnd - csStart) * i) / 8).toFixed(3)));
+	const csTimes = Array.from({ length: 9 }, (_, i) =>
+		Number((csStart + ((csEnd - csStart) * i) / 8).toFixed(3))
+	);
 	const csInputs = [];
 	const csScaleParts = [];
 	for (let i = 0; i < csTimes.length; i++) {
@@ -1395,13 +1864,7 @@ window.runStream = async () => {
 	}
 	const csFilter = `${csScaleParts.join(';')};[c0][c1][c2][c3][c4][c5][c6][c7][c8]xstack=inputs=9:layout=0_0|640_0|1280_0|0_360|640_360|1280_360|0_720|640_720|1280_720[grid]`;
 	runFfmpeg(
-		[
-			...csInputs,
-			'-filter_complex', csFilter,
-			'-map', '[grid]',
-			'-frames:v', '1',
-			OUT_CONTACT
-		],
+		[...csInputs, '-filter_complex', csFilter, '-map', '[grid]', '-frames:v', '1', OUT_CONTACT],
 		`Generating 3x3 visual QA contact sheet (${csTimes[0].toFixed(2)}s..${csTimes[8].toFixed(2)}s${studioOutroEv ? ', panel 9 = studio_outro' : ''})`
 	);
 
@@ -1410,7 +1873,9 @@ window.runStream = async () => {
 		try {
 			const { registerManifestInStudio } = await import('./register-studio-film.mjs');
 			const reg = await registerManifestInStudio(args.manifest);
-			console.log(`[v5] Auto-registered in Studio DB: set=${reg.setId} chapters=${reg.chapters} receipts+=${reg.receiptsAdded} assets+=${reg.assetsAdded}`);
+			console.log(
+				`[v5] Auto-registered in Studio DB: set=${reg.setId} chapters=${reg.chapters} receipts+=${reg.receiptsAdded} assets+=${reg.assetsAdded}`
+			);
 		} catch (regErr) {
 			console.warn(`[v5] Studio auto-register warning: ${regErr?.message || regErr}`);
 		}
@@ -1424,7 +1889,9 @@ window.runStream = async () => {
 	console.log(`[v5] X Launch Cut    : ${OUT_SOCIAL_X} (${xMb} MB)`);
 	if (webMb) console.log(`[v5] Web Master      : ${OUT_WEB} (${webMb} MB)`);
 	console.log(`[v5] Contact Sheet   : ${OUT_CONTACT}`);
-	console.log(`[v5] Overlay Stream  : ${overlayStreamSec.toFixed(1)}s (${OV_WIDTH}x${OV_HEIGHT}, batch=${OVERLAY_BATCH}, theme=${activeThemeKey ?? 'default'})`);
+	console.log(
+		`[v5] Overlay Stream  : ${overlayStreamSec.toFixed(1)}s (${OV_WIDTH}x${OV_HEIGHT}, batch=${OVERLAY_BATCH}, theme=${activeThemeKey ?? 'default'})`
+	);
 	console.log(`[v5] Loudness        : ${finalLufs.lufs.toFixed(2)} LUFS / ${finalLufs.tp.toFixed(2)} dBFS`);
 } finally {
 	rmSync(SCRATCH, { recursive: true, force: true });

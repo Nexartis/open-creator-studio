@@ -1169,7 +1169,8 @@ export async function refinePromptWithOllama(options: {
 		const refined = (body.response || '').trim();
 		return refined ? { ok: true, refined, model } : { ok: false, error: 'empty_ollama_response' };
 	} catch (err) {
-		return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		const code = err instanceof Error && err.name === 'AbortError' ? 'ollama_timeout' : 'ollama_request_failed';
+		return { ok: false, error: code };
 	} finally {
 		clearTimeout(timer);
 	}

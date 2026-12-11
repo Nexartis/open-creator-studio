@@ -1274,7 +1274,10 @@ export async function uploadRenditionToCreatorCubi(options: {
 		return {
 			ok: false,
 			status: 401,
-			response: { error: 'missing_cubi_bearer_token', hint: 'Sign in with cubi-bridge or store a Sentinel token.' }
+			response: {
+				error: 'missing_cubi_bearer_token',
+				hint: 'Use 1-Click AEAD pairing, Sentinel magic-code login, or store a Sentinel Bearer JWT in your OS keyring.'
+			}
 		};
 	}
 

@@ -905,10 +905,10 @@
 					<!-- Manual JWT / Keyring Fallback -->
 					<div class="space-y-2">
 						<div class="text-[11px] font-semibold text-[var(--ink-bright)]">
-							Manual Sentinel JWT / CLI Bridge
+							Manual Sentinel JWT / Keyring Fallback
 						</div>
 						<p class="text-[10px] text-[var(--ink-label)]">
-							Alternatively run <code>cubi-bridge login</code> (auto-detected from <code>session.json</code>) or paste a Sentinel Bearer JWT directly into the OS keyring.
+							Alternatively use 1-Click AEAD pairing, Sentinel magic-code login above, or paste a Sentinel Bearer JWT directly into the OS keyring.
 						</p>
 						<div class="flex gap-2">
 							<input

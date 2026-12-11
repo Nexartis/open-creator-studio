@@ -43,7 +43,7 @@ const EXCLUDED_REL_DIRS = new Set([
 	'desktop/Open-Creator-Studio'
 ]);
 
-const EXCLUDED_FILE_RE = /^(?:\.DS_Store|\.env(?:\..+)?|.*\.db(?:-shm|-wal)?)$/iu;
+const EXCLUDED_FILE_RE = /^(?:\.DS_Store|\.env(?:\.(?!example$)[^/]+)?|.*\.db(?:-shm|-wal)?)$/iu;
 
 function run(cmd, args, options = {}) {
 	const res = spawnSync(cmd, args, { cwd: REPO, encoding: 'utf8', ...options });
@@ -186,7 +186,7 @@ async function main() {
 	const forbiddenChecks = [
 		{ name: 'node_modules', re: /(?:^|\/)node_modules(?:\/|$)/u },
 		{ name: '.git', re: /(?:^|\/)\.git(?:\/|$)/u },
-		{ name: '.env', re: /(?:^|\/)\.env(?:\.[^/]+)?$/u },
+		{ name: '.env', re: /(?:^|\/)\.env(?:\.(?!example$)[^/]+)?$/u },
 		{ name: '.svelte-kit', re: /(?:^|\/)\.svelte-kit(?:\/|$)/u },
 		{ name: 'root_build', re: new RegExp(`^${prefixSlash.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}build/`, 'u') },
 		{ name: 'root_dist', re: new RegExp(`^${prefixSlash.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}dist/`, 'u') },

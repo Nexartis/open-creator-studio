@@ -172,8 +172,28 @@ export function validateLoopbackRequest(
 		}
 	}
 
-	if (isMutating && secFetchSite === 'cross-site') {
-		return { ok: false, status: 403, error: 'cross_site_mutation_refused' };
+	if (secFetchSite === 'cross-site') {
+		const requestPathname = (() => {
+			try {
+				return new URL(request.url).pathname;
+			} catch {
+				return '';
+			}
+		})();
+		const secFetchMode = request.headers.get('sec-fetch-mode')?.trim().toLowerCase() ?? '';
+		const secFetchDest = request.headers.get('sec-fetch-dest')?.trim().toLowerCase() ?? '';
+		const isTopLevelDocNav =
+			method === 'GET' &&
+			secFetchMode === 'navigate' &&
+			secFetchDest === 'document' &&
+			!requestPathname.startsWith('/api/');
+		if (!isTopLevelDocNav) {
+			return {
+				ok: false,
+				status: 403,
+				error: isMutating ? 'cross_site_mutation_refused' : 'cross_site_request_refused'
+			};
+		}
 	}
 
 	return { ok: true, host };

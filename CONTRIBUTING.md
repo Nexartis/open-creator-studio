@@ -10,8 +10,11 @@ We welcome pull requests, bug reports, packaging improvements, and new visual/au
 4. Run all verification gates before opening a PR:
    ```bash
    pnpm run audit:oss
+   pnpm run lint
+   pnpm run check:boundaries
    pnpm run check
    pnpm run test:unit
+   pnpm run test:desktop
    pnpm run desktop:runtime
    ```
 

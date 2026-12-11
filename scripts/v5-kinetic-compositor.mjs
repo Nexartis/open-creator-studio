@@ -457,7 +457,7 @@ try {
 		const frames = Array.from({ length: TOTAL_FRAMES }, (_, i) => {
 			const t = i / OVERLAY_FPS;
 			const phase = ((t * BPM) / 60) % 1;
-			const pulse = Math.pow(Math.max(0, 1 - phase * 2.2), 2);
+			const pulse = Math.max(0, 1 - phase * 2.2) ** 2;
 			return {
 				t,
 				sub: 0.25 + 0.65 * pulse,
@@ -586,7 +586,7 @@ try {
 		);
 	} else {
 		const concatList = join(SCRATCH, 'cuts.txt');
-		writeFileSync(concatList, segPaths.map((p) => `file '${p}'`).join('\n') + '\n');
+		writeFileSync(concatList, `${segPaths.map((p) => `file '${p}'`).join('\n')}\n`);
 		runFfmpeg(
 			[
 				'-f', 'concat', '-safe', '0', '-i', concatList,

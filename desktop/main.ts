@@ -43,10 +43,25 @@ export function validateGatewayRequest(req: Request): { ok: true; host: string }
 	}
 
 	const method = (req.method || 'GET').toUpperCase();
-	const isMutating = MUTATING_METHODS.has(method);
+	const pathname = (() => {
+		try {
+			return new URL(req.url).pathname;
+		} catch {
+			return '';
+		}
+	})();
 	const secFetchSite = req.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? '';
-	if (isMutating && secFetchSite === 'cross-site') {
-		return { ok: false, status: 403, error: 'cross_site_mutation_refused' };
+	if (secFetchSite === 'cross-site') {
+		const secFetchMode = req.headers.get('sec-fetch-mode')?.trim().toLowerCase() ?? '';
+		const secFetchDest = req.headers.get('sec-fetch-dest')?.trim().toLowerCase() ?? '';
+		const isTopLevelDocNav =
+			method === 'GET' &&
+			secFetchMode === 'navigate' &&
+			secFetchDest === 'document' &&
+			!pathname.startsWith('/api/');
+		if (!isTopLevelDocNav) {
+			return { ok: false, status: 403, error: 'cross_site_request_refused' };
+		}
 	}
 
 	const origin = req.headers.get('origin');

@@ -170,7 +170,7 @@ function writeKeyringSecret(
 
 export function registerPairedCubiEmail(email: string | null | undefined): void {
 	const cleaned = (email ?? '').trim().toLowerCase();
-	if (!cleaned || !cleaned.includes('@')) return;
+	if (!cleaned?.includes('@')) return;
 	try {
 		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, cleaned);
 	} catch {
@@ -181,7 +181,7 @@ export function registerPairedCubiEmail(email: string | null | undefined): void 
 export function readPairedCubiEmail(): string | undefined {
 	try {
 		const val = getStudioStore().getMeta(PAIRED_CUBI_EMAIL_META_KEY)?.trim();
-		return val && val.includes('@') ? val : undefined;
+		return val?.includes('@') ? val : undefined;
 	} catch {
 		return undefined;
 	}
@@ -1385,7 +1385,7 @@ function extractShowrunnerFromSiteDid(siteDid: string): {
 	showrunnerSlug: string | null;
 } {
 	const m = /:showrunner:([^:]+):site:/.exec(siteDid);
-	if (!m || !m[1]) return { showrunnerDid: null, showrunnerSlug: null };
+	if (!m?.[1]) return { showrunnerDid: null, showrunnerSlug: null };
 	const marker = ':site:';
 	const idx = siteDid.indexOf(marker);
 	return {
@@ -1920,7 +1920,7 @@ export async function proposeShowrunnerPublish(
 		(typeof proposalObj?.approvalPath === 'string' && proposalObj.approvalPath.trim()) ||
 		undefined;
 	const safeApprovalPath =
-		rawApprovalPath && rawApprovalPath.startsWith('/') && !rawApprovalPath.startsWith('//')
+		rawApprovalPath?.startsWith('/') && !rawApprovalPath.startsWith('//')
 			? rawApprovalPath
 			: undefined;
 	const rawApprovalUrl =
@@ -2956,7 +2956,7 @@ export async function uploadAndPublishToOcme(options: {
 			};
 		}
 
-		let finData = unwrapGatewayData(finBody);
+		const finData = unwrapGatewayData(finBody);
 		draftDid = String(finData.draftId ?? finData.contentDid ?? finData.did ?? '').trim();
 		mediaDidFromFinalize =
 			typeof finData.mediaDid === 'string' && finData.mediaDid.trim()

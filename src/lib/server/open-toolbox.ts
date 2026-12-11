@@ -14,8 +14,8 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -24,6 +24,15 @@ import {
 	assertSafePathSegment,
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
+import {
+	findInModels,
+	findInToolbox,
+	findModelsSubdir,
+	isLowVramHost,
+	readHostAvailableMemoryGb,
+	resolveModelsRoots,
+	resolveToolboxRoots
+} from '$lib/server/model-registry';
 import { assertSafeLocalServiceUrl, escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import {
@@ -38,42 +47,11 @@ import {
 import type { LocalAssetRecord, OpenToolCapability, OpenToolboxStatus } from '$lib/studio/types';
 
 export function resolveToolboxRoot(): string {
-	const explicit =
-		process.env.OPEN_CREATOR_TOOLBOX_DIR?.trim() || process.env.OPEN_CREATOR_TOOLBOX_ROOT?.trim();
-	if (explicit) return resolve(explicit);
-	const xdgData = process.env.XDG_DATA_HOME?.trim();
-	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
-	const candidates = [
-		join(xdgBase, 'open-creator-studio', 'toolbox'),
-		...(process.platform === 'darwin'
-			? [join(homedir(), 'Library', 'Application Support', 'Open Creator Studio', 'toolbox')]
-			: []),
-		join(homedir(), '.local', 'share', 'open-creator-studio', 'toolbox'),
-		join(homedir(), 'Media', 'open-creator-studio', 'toolbox')
-	];
-	for (const c of candidates) {
-		if (existsSync(c)) return c;
-	}
-	return candidates[0];
+	return resolveToolboxRoots()[0];
 }
 
 export function resolveModelsRoot(): string {
-	const explicit = process.env.OPEN_CREATOR_MODELS_ROOT?.trim();
-	if (explicit) return resolve(explicit);
-	const xdgData = process.env.XDG_DATA_HOME?.trim();
-	const xdgBase = xdgData && xdgData.length > 0 ? xdgData : join(homedir(), '.local', 'share');
-	const candidates = [
-		join(resolveMediaRoot(), 'models'),
-		join(xdgBase, 'open-creator-studio', 'models'),
-		...(process.platform === 'darwin'
-			? [join(homedir(), 'Library', 'Application Support', 'Open Creator Studio', 'models')]
-			: []),
-		join(homedir(), '.local', 'share', 'open-creator-studio', 'models')
-	];
-	for (const c of candidates) {
-		if (existsSync(c)) return c;
-	}
-	return candidates[0];
+	return resolveModelsRoots()[0];
 }
 
 function hasFile(path: string, minBytes = 1024): boolean {
@@ -101,6 +79,8 @@ function resolveVulkanBinary(toolboxRoot: string, name: 'rife-ncnn-vulkan' | 're
 		[
 			join(toolboxRoot, 'ncnn-vulkan', exe),
 			join(toolboxRoot, name, exe),
+			findInToolbox(join('ncnn-vulkan', exe)),
+			findInToolbox(join(name, exe)),
 			whichBin(name)
 		].find((p): p is string => Boolean(p && existsSync(p))) ?? null
 	);
@@ -215,34 +195,49 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 
 	const ffmpegBin = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || whichBin('ffmpeg');
 	const sdBin =
-		[join(toolboxRoot, 'stable-diffusion.cpp', 'build', 'bin', 'sd-cli'), whichBin('sd-cli')].find(
-			(p): p is string => Boolean(p && existsSync(p))
-		) ?? null;
-	const sdModelsDir = join(modelsRoot, 'sd');
+		[
+			findInToolbox(join('stable-diffusion.cpp', 'build', 'bin', 'sd-cli')),
+			join(toolboxRoot, 'stable-diffusion.cpp', 'build', 'bin', 'sd-cli'),
+			whichBin('sd-cli')
+		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
 	const zImageOk =
-		hasFile(join(sdModelsDir, 'z_image_turbo-Q4_K.gguf'), 100_000_000) &&
-		hasFile(join(sdModelsDir, 'ae.safetensors'), 10_000_000);
-	const wanOk =
-		hasFile(join(sdModelsDir, 'Wan2.2-TI2V-5B-Q4_K_M.gguf'), 100_000_000) ||
-		hasFile(join(sdModelsDir, 'wan2.1_t2v_1.3B_fp16.safetensors'), 100_000_000);
+		Boolean(findInModels(join('sd', 'z_image_turbo-Q4_K.gguf'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'ae.safetensors'), 10_000_000));
+	const wanT5Ok = Boolean(findInModels(join('sd', 'umt5-xxl-encoder-Q4_K_M.gguf'), 100_000_000));
+	const wan22Ok =
+		wanT5Ok &&
+		Boolean(findInModels(join('sd', 'Wan2.2-TI2V-5B-Q4_K_M.gguf'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'wan2.2_vae.safetensors'), 50_000_000));
+	const wan21Ok =
+		wanT5Ok &&
+		Boolean(findInModels(join('sd', 'wan2.1_t2v_1.3B_fp16.safetensors'), 100_000_000)) &&
+		Boolean(findInModels(join('sd', 'wan_2.1_vae.safetensors'), 50_000_000));
+	const wanOk = wan22Ok || wan21Ok;
 
 	const sa3Bin =
-		[join(toolboxRoot, 'sa3', 'sa3-generate'), whichBin('sa3-generate')].find((p): p is string =>
-			Boolean(p && existsSync(p))
-		) ?? null;
+		[
+			findInToolbox(join('sa3', 'sa3-generate')),
+			join(toolboxRoot, 'sa3', 'sa3-generate'),
+			whichBin('sa3-generate')
+		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
 	const sa3ModelsOk =
-		hasFile(join(modelsRoot, 'sa3', 'stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf'), 10_000_000) ||
-		hasFile(join(modelsRoot, 'sa3', 'stable-audio-3-small-sfx-dit-0.5B-v1.0-Q8_0.gguf'), 10_000_000);
+		Boolean(findInModels(join('sa3', 'stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf'), 10_000_000)) ||
+		Boolean(findInModels(join('sa3', 'stable-audio-3-small-sfx-dit-0.5B-v1.0-Q8_0.gguf'), 10_000_000));
 
-	const aceLmBin = join(toolboxRoot, 'acestep', 'ace-lm');
-	const aceSynthBin = join(toolboxRoot, 'acestep', 'ace-synth');
+	const aceLmBin = findInToolbox(join('acestep', 'ace-lm')) ?? join(toolboxRoot, 'acestep', 'ace-lm');
+	const aceSynthBin = findInToolbox(join('acestep', 'ace-synth')) ?? join(toolboxRoot, 'acestep', 'ace-synth');
 	const aceBinOk = existsSync(aceLmBin) && existsSync(aceSynthBin);
-	const aceModelsOk = hasFile(join(modelsRoot, 'acestep', 'acestep-v15-turbo-Q8_0.gguf'), 100_000_000);
+	const aceModelsOk =
+		Boolean(findInModels(join('acestep', 'acestep-v15-xl-turbo-Q8_0.gguf'), 100_000_000)) ||
+		Boolean(findInModels(join('acestep', 'acestep-v15-turbo-Q8_0.gguf'), 100_000_000));
 
-	const kokoroPython = join(toolboxRoot, 'kokoro', '.venv', 'bin', 'python');
-	const kokoroModel = join(modelsRoot, 'kokoro', 'kokoro-v1.0.int8.onnx');
+	const kokoroPython =
+		findInToolbox(join('kokoro', '.venv', 'bin', 'python')) ??
+		join(toolboxRoot, 'kokoro', '.venv', 'bin', 'python');
+	const kokoroModel = findInModels(join('kokoro', 'kokoro-v1.0.int8.onnx'), 10_000_000);
 	const kokoroBinOk = existsSync(kokoroPython);
-	const kokoroModelsOk = hasFile(kokoroModel, 10_000_000);
+	const kokoroModelsOk = Boolean(kokoroModel);
 
 	const rifeBin = resolveVulkanBinary(toolboxRoot, 'rife-ncnn-vulkan');
 	const esrganBin = resolveVulkanBinary(toolboxRoot, 'realesrgan-ncnn-vulkan');
@@ -291,7 +286,7 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 			backend: process.platform === 'darwin' ? 'GGML Metal' : 'GGML Vulkan / CPU',
 			notes: zImageOk
 				? 'Local 8-step open-weight keyframe generator ready.'
-				: 'Place z_image_turbo-Q4_K.gguf + ae.safetensors in OPEN_CREATOR_MODELS_ROOT/sd.',
+				: 'Place z_image_turbo-Q4_K.gguf + Qwen3-4B-Instruct-2507-Q4_K_M.gguf + ae.safetensors in OPEN_CREATOR_MODELS_ROOT/sd.',
 			installHint: 'Build stable-diffusion.cpp (`sd-cli`) and download open GGUF weights.'
 		},
 		{
@@ -305,7 +300,7 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 			backend: process.platform === 'darwin' ? 'GGML Metal' : 'GGML Vulkan',
 			notes: wanOk
 				? 'Local open-weight text-to-video & image-to-video ready.'
-				: 'Add Wan2.2-TI2V-5B-Q4_K_M.gguf or Wan2.1 weights to OPEN_CREATOR_MODELS_ROOT/sd.',
+				: 'Add Wan2.2-TI2V-5B-Q4_K_M.gguf + wan2.2_vae.safetensors (or Wan2.1 DiT + wan_2.1_vae.safetensors) and umt5-xxl-encoder-Q4_K_M.gguf to OPEN_CREATOR_MODELS_ROOT/sd.',
 			installHint: 'Uses the same `sd-cli` binary as Z-Image-Turbo.'
 		},
 		{
@@ -417,6 +412,11 @@ export async function generateOpenImage(options: {
 	projectId: string;
 	sceneId: string;
 	prompt: string;
+	negativePrompt?: string;
+	width?: number;
+	height?: number;
+	steps?: number;
+	seed?: number;
 	preferOpenModel?: boolean;
 }): Promise<LocalAssetRecord> {
 	const store = getStudioStore();
@@ -428,19 +428,25 @@ export async function generateOpenImage(options: {
 	const outPath = join(outDir, `${scene?.id ?? 'scene'}-keyframe-${Date.now()}.png`);
 	const t0 = performance.now();
 
-	const toolboxRoot = resolveToolboxRoot();
-	const modelsRoot = resolveModelsRoot();
 	const sdBin =
-		[join(toolboxRoot, 'stable-diffusion.cpp', 'build', 'bin', 'sd-cli'), whichBin('sd-cli')].find(
-			(p): p is string => Boolean(p && existsSync(p))
-		) ?? null;
-	const zDit = join(modelsRoot, 'sd', 'z_image_turbo-Q4_K.gguf');
-	const zLlm = join(modelsRoot, 'sd', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf');
-	const zVae = join(modelsRoot, 'sd', 'ae.safetensors');
+		[
+			findInToolbox(join('stable-diffusion.cpp', 'build', 'bin', 'sd-cli')),
+			whichBin('sd-cli')
+		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
+	const zDit = findInModels(join('sd', 'z_image_turbo-Q4_K.gguf'), 100_000_000);
+	const zLlm = findInModels(join('sd', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf'), 100_000_000);
+	const zVae = findInModels(join('sd', 'ae.safetensors'), 10_000_000);
+
+	const width = Math.max(512, Math.min(1536, Math.round((options.width ?? 1024) / 16) * 16));
+	const height = Math.max(384, Math.min(1024, Math.round((options.height ?? 576) / 16) * 16));
+	const steps = Math.max(4, Math.min(20, Math.round(options.steps ?? 8)));
+	const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
 
 	let engine = 'procedural-keyframe';
-	if (options.preferOpenModel && sdBin && hasFile(zDit, 100_000_000) && hasFile(zLlm, 100_000_000) && hasFile(zVae, 10_000_000)) {
+	if (options.preferOpenModel && sdBin && zDit && zLlm && zVae) {
 		engine = 'z-image-turbo';
+		const vramArgs = isLowVramHost() ? ['--max-vram', '2.8', '--offload-to-cpu', '--vae-tiling'] : [];
+		const negArgs = options.negativePrompt?.trim() ? ['-n', options.negativePrompt.trim()] : [];
 		await withGpuLock(() =>
 			runCommand(
 				sdBin,
@@ -453,14 +459,18 @@ export async function generateOpenImage(options: {
 					zVae,
 					'-p',
 					options.prompt,
+					...negArgs,
 					'-W',
-					'1024',
+					String(width),
 					'-H',
-					'576',
+					String(height),
 					'--steps',
-					'8',
+					String(steps),
 					'--cfg-scale',
 					'1.0',
+					'-s',
+					String(seed),
+					...vramArgs,
 					'-o',
 					outPath
 				],
@@ -514,7 +524,191 @@ export async function generateOpenImage(options: {
 		durationSeconds: 0,
 		elapsedSeconds,
 		hearted: false,
-		meta: { width: 1280, height: 720 },
+		meta: {
+			width: engine === 'z-image-turbo' ? width : 1280,
+			height: engine === 'z-image-turbo' ? height : 720,
+			steps: engine === 'z-image-turbo' ? steps : 0,
+			seed
+		},
+		createdAt: new Date().toISOString()
+	};
+	store.saveLocalAsset(asset);
+	return asset;
+}
+
+/**
+ * Generates an open-weight local AI video clip (T2V or I2V via `--init-img`) using
+ * `stable-diffusion.cpp` (`sd-cli -M vid_gen`) with Wan 2.2 TI2V 5B (preferred) or Wan 2.1 1.3B,
+ * transcoded to broadcast BT.709 H.264 MP4.
+ */
+export async function generateOpenVideo(options: {
+	projectId: string;
+	sceneId: string;
+	prompt: string;
+	negativePrompt?: string;
+	initImagePath?: string;
+	width?: number;
+	height?: number;
+	frames?: number;
+	steps?: number;
+	seed?: number;
+	preferWan21?: boolean;
+}): Promise<LocalAssetRecord> {
+	const store = getStudioStore();
+	const project = store.getProject(options.projectId);
+	if (!project) throw new Error(`project_not_found:${options.projectId}`);
+
+	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
+	const sdBin =
+		[
+			findInToolbox(join('stable-diffusion.cpp', 'build', 'bin', 'sd-cli')),
+			whichBin('sd-cli')
+		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
+	const wan22Dit = findInModels(join('sd', 'Wan2.2-TI2V-5B-Q4_K_M.gguf'), 100_000_000);
+	const wan22Vae = findInModels(join('sd', 'wan2.2_vae.safetensors'), 50_000_000);
+	const wan21Dit = findInModels(join('sd', 'wan2.1_t2v_1.3B_fp16.safetensors'), 100_000_000);
+	const wan21Vae = findInModels(join('sd', 'wan_2.1_vae.safetensors'), 50_000_000);
+	const t5 = findInModels(join('sd', 'umt5-xxl-encoder-Q4_K_M.gguf'), 100_000_000);
+
+	const useWan22 = !options.preferWan21 && Boolean(wan22Dit && wan22Vae);
+	const dit = useWan22 ? wan22Dit : wan21Dit;
+	const vae = useWan22 ? wan22Vae : wan21Vae;
+	if (!sdBin || !dit || !vae || !t5) {
+		throw new Error(
+			'sd_wan_not_installed: install sd-cli and Wan2.2-TI2V-5B or Wan2.1 weights under your models/sd directory.'
+		);
+	}
+
+	let resolvedInitImage: string | null = null;
+	if (useWan22 && options.initImagePath?.trim()) {
+		const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+		const checked = assertPathWithinMediaRoots(options.initImagePath.trim(), roots);
+		if (existsSync(checked.realPath)) resolvedInitImage = checked.realPath;
+	}
+
+	const width = Math.max(416, Math.min(1280, Math.round((options.width ?? (useWan22 ? 832 : 640)) / 16) * 16));
+	const height = Math.max(256, Math.min(720, Math.round((options.height ?? (useWan22 ? 480 : 368)) / 16) * 16));
+	const frames = Math.max(17, Math.min(65, Math.round(options.frames ?? (useWan22 ? 33 : 25))));
+	const steps = Math.max(8, Math.min(30, Math.round(options.steps ?? 16)));
+	const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
+	const outDir = ensureAssetDir(project.slug, 'video');
+	const rawAvi = join(outDir, `${safeSceneId}-${useWan22 ? 'wan22' : 'wan21'}-${randomUUID().slice(0, 8)}.avi`);
+	const outMp4 = rawAvi.replace(/\.avi$/u, '.mp4');
+
+	const neg =
+		options.negativePrompt?.trim() ||
+		'overexposed, blurry, text, watermark, subtitles, static frame, low quality, jpeg artifacts, chaotic clutter';
+	// Always enable spatial+temporal VAE tiling on vid_gen to prevent UMA OOM spikes;
+	// keep text encoder on CPU when host MemAvailable < 22 GiB (avoids --offload-to-cpu scanline artifacts).
+	const availGb = readHostAvailableMemoryGb();
+	const vramArgs: string[] = ['--vae-tiling', '--temporal-tiling'];
+	if (availGb < 22) {
+		vramArgs.push('--backend', 'te=cpu');
+	}
+	if (isLowVramHost()) {
+		vramArgs.push('--max-vram', '2.8', '--offload-to-cpu');
+	}
+
+	const { elapsedSeconds } = await withGpuLock(() =>
+		runCommand(
+			sdBin,
+			[
+				'-M',
+				'vid_gen',
+				'--diffusion-model',
+				dit,
+				'--vae',
+				vae,
+				'--t5xxl',
+				t5,
+				'-p',
+				options.prompt,
+				'-n',
+				neg,
+				...(resolvedInitImage ? ['--init-img', resolvedInitImage] : []),
+				'--cfg-scale',
+				useWan22 ? '5.0' : '6.0',
+				'--sampling-method',
+				'euler',
+				'--flow-shift',
+				'5.0',
+				'--fps',
+				useWan22 ? '24' : '16',
+				'--steps',
+				String(steps),
+				'-W',
+				String(width),
+				'-H',
+				String(height),
+				'--video-frames',
+				String(frames),
+				'-s',
+				String(seed),
+				...vramArgs,
+				'-o',
+				rawAvi
+			],
+			{ timeoutMs: 600_000, memoryCap: defaultGpuWorkerMemoryCap() }
+		)
+	);
+
+	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
+	try {
+		await runCommand(
+			ffmpegPath,
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'warning',
+				'-y',
+				'-i',
+				rawAvi,
+				'-c:v',
+				'libx264',
+				'-pix_fmt',
+				'yuv420p',
+				'-crf',
+				'18',
+				'-color_primaries',
+				'bt709',
+				'-color_trc',
+				'bt709',
+				'-colorspace',
+				'bt709',
+				'-color_range',
+				'tv',
+				'-movflags',
+				'+faststart',
+				outMp4
+			],
+			{ timeoutMs: 180_000, memoryCap: defaultFfmpegMemoryCap() }
+		);
+	} finally {
+		rmSync(rawAvi, { force: true });
+	}
+
+	const asset: LocalAssetRecord = {
+		id: randomUUID(),
+		projectId: project.id,
+		sceneId: options.sceneId,
+		engine: useWan22 ? 'wan2.2-ti2v-5b' : 'wan2.1-t2v-1.3b',
+		kind: 'video',
+		prompt: options.prompt,
+		outputPath: outMp4,
+		sha256: await streamSha256File(outMp4),
+		durationSeconds: probeDurationSeconds(outMp4),
+		elapsedSeconds,
+		hearted: false,
+		meta: {
+			width,
+			height,
+			frames,
+			steps,
+			seed,
+			i2v: Boolean(resolvedInitImage),
+			initImagePath: resolvedInitImage
+		},
 		createdAt: new Date().toISOString()
 	};
 	store.saveLocalAsset(asset);
@@ -626,53 +820,90 @@ export async function generateOpenAudioLoop(options: {
 	bpm: number;
 	durationSeconds?: number;
 	preferOpenModel?: boolean;
+	sa3Model?: 'small-music' | 'small-sfx' | 'medium' | 'foundation-1';
+	steps?: number;
+	seed?: number;
 }): Promise<LocalAssetRecord> {
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
-	const duration = Math.max(2, Math.min(20, options.durationSeconds ?? 6));
+	const duration = Math.max(2, Math.min(47, options.durationSeconds ?? 8));
 	const outDir = ensureAssetDir(project.slug, 'audio');
 	const outWav = join(outDir, `${safeSceneId}-audio-${randomUUID().slice(0, 8)}.wav`);
 
-	const toolboxRoot = resolveToolboxRoot();
-	const modelsRoot = resolveModelsRoot();
 	const sa3Bin =
-		[join(toolboxRoot, 'sa3', 'sa3-generate'), whichBin('sa3-generate')].find((p): p is string =>
-			Boolean(p && existsSync(p))
-		) ?? null;
-	const sa3ModelsDir = join(modelsRoot, 'sa3');
-	const sa3Ready =
-		Boolean(sa3Bin) &&
-		hasFile(join(sa3ModelsDir, 'stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf'), 10_000_000);
+		[
+			findInToolbox(join('sa3', 'sa3-generate')),
+			whichBin('sa3-generate')
+		].find((p): p is string => Boolean(p && existsSync(p))) ?? null;
+
+	const requestedSa3 = options.sa3Model ?? 'small-music';
+	const sa3WeightMap: Record<string, { file: string; conditioner?: string; encoding: string }> = {
+		'small-music': {
+			file: 'stable-audio-3-small-music-dit-0.5B-v1.0-Q8_0.gguf',
+			conditioner: 'stable-audio-3-small-music-conditioner-v1.0-F32.gguf',
+			encoding: 'q8_0'
+		},
+		'small-sfx': {
+			file: 'stable-audio-3-small-sfx-dit-0.5B-v1.0-Q8_0.gguf',
+			conditioner: 'stable-audio-3-small-sfx-conditioner-v1.0-F32.gguf',
+			encoding: 'q8_0'
+		},
+		medium: {
+			file: 'stable-audio-3-medium-dit-1.5B-v1.0-F16.gguf',
+			conditioner: 'stable-audio-3-medium-conditioner-v1.0-F32.gguf',
+			encoding: 'f16'
+		},
+		'foundation-1': {
+			file: 'foundation-1-dit-1.1B-v1.0-F16.gguf',
+			conditioner: 'stable-audio-3-foundation-1-conditioner-v1.0-F32.gguf',
+			encoding: 'f16'
+		}
+	};
+	const fallbackOrder = [requestedSa3, 'medium', 'small-music', 'small-sfx'];
+	let resolvedSa3Model = requestedSa3;
+	let spec = sa3WeightMap['small-music'];
+	let sa3ModelsDir: string | null = null;
+	for (const candidate of fallbackOrder) {
+		const candSpec = sa3WeightMap[candidate];
+		if (!candSpec) continue;
+		const dir = findModelsSubdir('sa3', candSpec.file, 10_000_000);
+		if (dir && (!candSpec.conditioner || hasFile(join(dir, candSpec.conditioner), 1_000_000))) {
+			resolvedSa3Model = candidate as typeof requestedSa3;
+			spec = candSpec;
+			sa3ModelsDir = dir;
+			break;
+		}
+	}
+	const sa3Ready = Boolean(sa3Bin && sa3ModelsDir);
 
 	let engine = 'synth-loop';
 	let elapsedSeconds = 0;
 
-	if (options.preferOpenModel && sa3Bin && sa3Ready) {
-		engine = 'sa3-music';
+	if (options.preferOpenModel && sa3Bin && sa3Ready && sa3ModelsDir) {
+		engine = `sa3-${resolvedSa3Model}`;
+		const steps = Math.max(8, Math.min(50, Math.round(options.steps ?? 20)));
+		const sa3Args = [
+			'--model',
+			resolvedSa3Model,
+			'--encoding',
+			spec.encoding,
+			'--models-dir',
+			sa3ModelsDir,
+			'--prompt',
+			options.prompt,
+			'--duration',
+			String(duration),
+			'--steps',
+			String(steps),
+			...(options.seed !== undefined ? ['--seed', String(options.seed)] : []),
+			'--out',
+			outWav
+		];
 		const res = await withGpuLock(() =>
-			runCommand(
-				sa3Bin,
-				[
-					'--model',
-					'small-music',
-					'--encoding',
-					'q8_0',
-					'--models-dir',
-					sa3ModelsDir,
-					'--prompt',
-					options.prompt,
-					'--duration',
-					String(duration),
-					'--steps',
-					'20',
-					'--out',
-					outWav
-				],
-				{ timeoutMs: 240_000, memoryCap: defaultGpuWorkerMemoryCap() }
-			)
+			runCommand(sa3Bin, sa3Args, { timeoutMs: 240_000, memoryCap: defaultGpuWorkerMemoryCap() })
 		);
 		elapsedSeconds = res.elapsedSeconds;
 	} else {
@@ -731,68 +962,148 @@ export async function generateAceStepSong(options: {
 	lyrics?: string;
 	bpm?: number;
 	durationSeconds?: number;
+	keyscale?: string;
+	vocalLanguage?: string;
+	variant?: 'xl-turbo' | 'xl-sft' | 'xl-base' | 'turbo' | 'sft' | 'base';
+	steps?: number;
+	seed?: number;
 }): Promise<LocalAssetRecord> {
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
-	const toolboxRoot = resolveToolboxRoot();
-	const modelsRoot = resolveModelsRoot();
-	const aceDir = join(toolboxRoot, 'acestep');
-	const aceLmBin = join(aceDir, 'ace-lm');
-	const aceSynthBin = join(aceDir, 'ace-synth');
-	const aceModelsDir = join(modelsRoot, 'acestep');
-	const aceDit = join(aceModelsDir, 'acestep-v15-turbo-Q8_0.gguf');
-	const aceVae = join(aceModelsDir, 'vae-BF16.gguf');
-	const aceEmb = join(aceModelsDir, 'Qwen3-Embedding-0.6B-Q8_0.gguf');
-	const aceLm =
-		['acestep-5Hz-lm-4B-Q8_0.gguf', 'acestep-5Hz-lm-1.7B-Q8_0.gguf', 'acestep-5Hz-lm-0.6B-Q8_0.gguf']
-			.map((f) => join(aceModelsDir, f))
-			.find((p) => hasFile(p, 50_000_000)) ?? '';
+	const aceLmBin = findInToolbox(join('acestep', 'ace-lm'));
+	const aceSynthBin = findInToolbox(join('acestep', 'ace-synth'));
+	const aceDir = aceSynthBin ? dirname(aceSynthBin) : join(resolveToolboxRoot(), 'acestep');
+	const aceModelsDir =
+		findModelsSubdir('acestep', 'vae-BF16.gguf', 50_000_000) ??
+		join(resolveModelsRoot(), 'acestep');
 
-	if (!existsSync(aceLmBin) || !existsSync(aceSynthBin) || !hasFile(aceDit, 100_000_000) || !aceLm) {
-		throw new Error('acestep_not_installed: install acestep.cpp binaries & GGUF weights, or use AethrMusik / built-in synth.');
+	const variantOrder: Array<{ key: string; file: string; defaultSteps: number }> = [
+		{ key: 'xl-turbo', file: 'acestep-v15-xl-turbo-Q8_0.gguf', defaultSteps: 8 },
+		{ key: 'xl-sft', file: 'acestep-v15-xl-sft-Q8_0.gguf', defaultSteps: 28 },
+		{ key: 'xl-base', file: 'acestep-v15-xl-base-Q8_0.gguf', defaultSteps: 28 },
+		{ key: 'turbo', file: 'acestep-v15-turbo-Q8_0.gguf', defaultSteps: 8 },
+		{ key: 'sft', file: 'acestep-v15-sft-Q8_0.gguf', defaultSteps: 28 },
+		{ key: 'base', file: 'acestep-v15-base-Q8_0.gguf', defaultSteps: 28 }
+	];
+	const preferred = options.variant
+		? variantOrder.find((v) => v.key === options.variant)
+		: undefined;
+	const chosenDit =
+		(preferred && hasFile(join(aceModelsDir, preferred.file), 100_000_000) ? preferred : null) ??
+		variantOrder.find((v) => hasFile(join(aceModelsDir, v.file), 100_000_000)) ??
+		null;
+	const lmModel =
+		['acestep-5Hz-lm-4B-Q8_0.gguf', 'acestep-5Hz-lm-1.7B-Q8_0.gguf', 'acestep-5Hz-lm-0.6B-Q8_0.gguf'].find(
+			(f) => hasFile(join(aceModelsDir, f), 50_000_000)
+		) ?? '';
+
+	if (!aceLmBin || !aceSynthBin || !chosenDit || !lmModel) {
+		throw new Error(
+			'acestep_not_installed: install acestep.cpp binaries & GGUF weights, or use AethrMusik / built-in synth.'
+		);
 	}
 
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
-	const duration = Math.max(15, Math.min(180, options.durationSeconds ?? 45));
+	const duration = Math.max(10, Math.min(240, Math.round(options.durationSeconds ?? 30)));
+	const bpm = Math.max(60, Math.min(200, Math.round(options.bpm ?? 124)));
+	const steps = Math.max(4, Math.min(50, Math.round(options.steps ?? chosenDit.defaultSteps)));
+	const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
 	const outDir = ensureAssetDir(project.slug, 'audio');
 	const outWav = join(outDir, `${safeSceneId}-acestep-${randomUUID().slice(0, 8)}.wav`);
+	const runDir = mkdtempSync(join(tmpdir(), 'ocs-acestep-'));
+
+	const isInstrumental = !options.lyrics?.trim() || options.lyrics.trim() === '[Instrumental]';
+	const reqPath = join(runDir, 'request.json');
+	writeFileSync(
+		reqPath,
+		JSON.stringify(
+			{
+				lm_model: lmModel,
+				synth_model: chosenDit.file,
+				caption: options.caption,
+				lyrics: options.lyrics?.trim() || '[Instrumental]',
+				duration,
+				bpm,
+				keyscale: options.keyscale?.trim() || 'C minor',
+				timesignature: '4',
+				vocal_language: isInstrumental ? 'unknown' : options.vocalLanguage?.trim() || 'en',
+				inference_steps: steps,
+				guidance_scale: chosenDit.key.includes('turbo') ? 1.0 : 4.5,
+				shift: 3.0,
+				seed,
+				output_format: 'wav24'
+			},
+			null,
+			2
+		),
+		'utf8'
+	);
+
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH ? `${aceDir}:${process.env.LD_LIBRARY_PATH}` : aceDir
 	};
+	const deviceFlags =
+		process.platform === 'linux' ? ['--device', 'Vulkan0', '--no-fa', '--clamp-fp16'] : [];
 
-	const { elapsedSeconds } = await withGpuLock(() =>
-		runCommand(
-			aceSynthBin,
+	const t0 = performance.now();
+	try {
+		await withGpuLock(async () => {
+			let synthReqPath = reqPath;
+			if (!isInstrumental) {
+				await runCommand(
+					aceLmBin,
+					['--models', aceModelsDir, '--request', reqPath, ...deviceFlags],
+					{ cwd: runDir, env, timeoutMs: 360_000, memoryCap: defaultGpuWorkerMemoryCap() }
+				);
+				const enrichedPath = join(runDir, 'request0.json');
+				if (existsSync(enrichedPath)) synthReqPath = enrichedPath;
+			}
+			await runCommand(
+				aceSynthBin,
+				['--models', aceModelsDir, '--request', synthReqPath, ...deviceFlags],
+				{ cwd: runDir, env, timeoutMs: 360_000, memoryCap: defaultGpuWorkerMemoryCap() }
+			);
+		});
+
+		const generated = readdirSync(runDir)
+			.filter((f) => f.endsWith('.wav') || f.endsWith('.mp3'))
+			.sort()[0];
+		if (!generated) throw new Error('acestep_synth_did_not_emit_audio');
+
+		const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
+		await runCommand(
+			ffmpegPath,
 			[
-				'--dit',
-				aceDit,
-				'--vae',
-				aceVae,
-				'--embedding',
-				aceEmb,
-				'--lm',
-				aceLm,
-				'--caption',
-				options.caption,
-				...(options.lyrics?.trim() ? ['--lyrics', options.lyrics.trim()] : []),
-				...(options.bpm ? ['--bpm', String(options.bpm)] : []),
-				'--duration',
-				String(duration),
-				'--out',
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'error',
+				'-y',
+				'-i',
+				join(runDir, generated),
+				'-c:a',
+				'pcm_s24le',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
 				outWav
 			],
-			{ env, timeoutMs: 420_000, memoryCap: defaultGpuWorkerMemoryCap() }
-		)
-	);
+			{ timeoutMs: 120_000, memoryCap: defaultFfmpegMemoryCap() }
+		);
+	} finally {
+		rmSync(runDir, { recursive: true, force: true });
+	}
 
+	const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
 	const asset: LocalAssetRecord = {
 		id: randomUUID(),
 		projectId: project.id,
 		sceneId: options.sceneId,
-		engine: 'acestep-1.5',
+		engine: `acestep-1.5-${chosenDit.key}`,
 		kind: 'audio',
 		prompt: options.caption,
 		outputPath: outWav,
@@ -800,7 +1111,14 @@ export async function generateAceStepSong(options: {
 		durationSeconds: probeDurationSeconds(outWav) || duration,
 		elapsedSeconds,
 		hearted: false,
-		meta: { bpm: options.bpm ?? 120, hasLyrics: Boolean(options.lyrics?.trim()) },
+		meta: {
+			bpm,
+			steps,
+			seed,
+			ditModel: chosenDit.file,
+			lmModel,
+			hasLyrics: !isInstrumental
+		},
 		createdAt: new Date().toISOString()
 	};
 	store.saveLocalAsset(asset);
@@ -851,7 +1169,8 @@ export async function refinePromptWithOllama(options: {
 		const refined = (body.response || '').trim();
 		return refined ? { ok: true, refined, model } : { ok: false, error: 'empty_ollama_response' };
 	} catch (err) {
-		return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		const code = err instanceof Error && err.name === 'AbortError' ? 'ollama_timeout' : 'ollama_request_failed';
+		return { ok: false, error: code };
 	} finally {
 		clearTimeout(timer);
 	}
@@ -876,23 +1195,26 @@ export async function generateLocalVoice(options: {
 	if (!text) throw new Error('voice_text_required');
 
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
-	const toolboxRoot = resolveToolboxRoot();
-	const modelsRoot = resolveModelsRoot();
 	const repoScript = resolveBundledScript('kokoro-tts.py');
 
+	const pyRel = join(
+		'kokoro',
+		'.venv',
+		process.platform === 'win32' ? 'Scripts' : 'bin',
+		process.platform === 'win32' ? 'python.exe' : 'python'
+	);
 	const pyCandidates = [
-		join(toolboxRoot, 'kokoro', '.venv', process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python'),
+		findInToolbox(pyRel),
 		whichBin(process.platform === 'win32' ? 'python' : 'python3') ?? 'python3'
-	];
+	].filter((p): p is string => Boolean(p));
 	const pythonBin = pyCandidates.find((p) => p === 'python3' || existsSync(p)) ?? 'python3';
 
-	const modelPath = [
-		join(modelsRoot, 'kokoro', 'kokoro-v1.0.int8.onnx'),
-		join(modelsRoot, 'kokoro', 'kokoro-v1.0.onnx')
-	].find((p) => existsSync(p));
-	const voicesPath = join(modelsRoot, 'kokoro', 'voices-v1.0.bin');
+	const modelPath =
+		findInModels(join('kokoro', 'kokoro-v1.0.int8.onnx'), 10_000_000) ??
+		findInModels(join('kokoro', 'kokoro-v1.0.onnx'), 10_000_000);
+	const voicesPath = findInModels(join('kokoro', 'voices-v1.0.bin'), 1_000_000);
 
-	if (!repoScript || !modelPath || !existsSync(voicesPath)) {
+	if (!repoScript || !modelPath || !voicesPath) {
 		throw new Error(
 			'kokoro_not_installed: install kokoro-onnx model & voices-v1.0.bin under your Open Creator models/kokoro directory.'
 		);
@@ -960,6 +1282,7 @@ export async function enhanceVideoVulkan(options: {
 	sceneId: string;
 	inputVideoPath: string;
 	targetFps?: number;
+	rifeModel?: 'rife-v4.6' | 'rife-UHD' | 'rife-HD' | 'rife-anime';
 	upscale2x?: boolean;
 }): Promise<LocalAssetRecord> {
 	const store = getStudioStore();
@@ -996,12 +1319,33 @@ export async function enhanceVideoVulkan(options: {
 	try {
 		await runCommand(
 			ffmpegBin,
-			['-nostdin', '-hide_banner', '-loglevel', 'warning', '-y', '-i', checked.realPath, join(rawFramesDir, '%06d.png')],
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'warning',
+				'-y',
+				'-i',
+				checked.realPath,
+				'-fps_mode',
+				'passthrough',
+				join(rawFramesDir, 'frame_%06d.png')
+			],
 			{ timeoutMs: 120_000, memoryCap: defaultFfmpegMemoryCap() }
 		);
 
-		const rifeModelDir = join(dirname(rifeBin), 'rife-v4.6');
-		const rifeArgs = ['-i', rawFramesDir, '-o', interpFramesDir, '-n', String(totalFrames)];
+		const modelChoice = options.rifeModel ?? 'rife-v4.6';
+		const rifeModelDir = join(dirname(rifeBin), modelChoice);
+		const supportsCustomFrames = modelChoice.startsWith('rife-v4');
+		const rifeArgs = [
+			'-i',
+			rawFramesDir,
+			'-o',
+			interpFramesDir,
+			...(supportsCustomFrames ? ['-n', String(totalFrames)] : []),
+			'-j',
+			'2:2:2'
+		];
 		if (existsSync(rifeModelDir)) rifeArgs.push('-m', rifeModelDir);
 
 		await withGpuLock(() =>
@@ -1017,15 +1361,43 @@ export async function enhanceVideoVulkan(options: {
 			if (esrganBin) {
 				const upDir = join(workDir, 'up');
 				mkdirSync(upDir, { recursive: true });
+				const esrganModels = join(dirname(esrganBin), 'models-esrgan');
 				await withGpuLock(() =>
-					runCommand(esrganBin, ['-i', interpFramesDir, '-o', upDir, '-s', '2'], {
-						timeoutMs: 420_000,
-						memoryCap: defaultGpuWorkerMemoryCap()
-					})
+					runCommand(
+						esrganBin,
+						[
+							'-i',
+							interpFramesDir,
+							'-o',
+							upDir,
+							'-s',
+							'2',
+							...(existsSync(esrganModels) ? ['-m', esrganModels, '-n', 'realesr-animevideov3-x2'] : []),
+							'-j',
+							'2:2:2'
+						],
+						{
+							timeoutMs: 420_000,
+							memoryCap: defaultGpuWorkerMemoryCap()
+						}
+					)
 				);
 				encodeDir = upDir;
 			}
 		}
+
+		// Auto-detect output PNG filename pattern emitted by RIFE / Real-ESRGAN
+		const emittedPngs = readdirSync(encodeDir)
+			.filter((f) => f.endsWith('.png'))
+			.sort();
+		if (emittedPngs.length === 0) {
+			throw new Error('rife_no_frames_emitted');
+		}
+		const firstName = emittedPngs[0];
+		const matchPattern = /^([^0-9]*)(\d+)\.png$/u.exec(firstName);
+		const inputPattern = matchPattern
+			? `${matchPattern[1]}%0${matchPattern[2].length}d.png`
+			: '%08d.png';
 
 		await runCommand(
 			ffmpegBin,
@@ -1038,7 +1410,7 @@ export async function enhanceVideoVulkan(options: {
 				'-framerate',
 				String(targetFps),
 				'-i',
-				join(encodeDir, '%08d.png'),
+				join(encodeDir, inputPattern),
 				'-c:v',
 				'libx264',
 				'-pix_fmt',
@@ -1140,7 +1512,8 @@ export async function scanProjectMediaAssets(options: {
 		if (info.size <= 0) continue;
 		const ext = extname(filePath).toLowerCase();
 		let kind = SCAN_EXTENSIONS[ext];
-		if (kind === 'audio' && filePath.includes('/voice/')) kind = 'voice';
+		const normalizedPath = filePath.replace(/\\/g, '/');
+		if (kind === 'audio' && normalizedPath.includes('/voice/')) kind = 'voice';
 		const dur = kind === 'image' ? 0 : probeDurationSeconds(filePath) || 0;
 		const asset: LocalAssetRecord = {
 			id: randomUUID(),
@@ -1148,7 +1521,7 @@ export async function scanProjectMediaAssets(options: {
 			sceneId: options.sceneId ?? project.scenes[0]?.id ?? null,
 			engine: 'folder-scan',
 			kind,
-			prompt: filePath.split('/').pop() ?? filePath,
+			prompt: normalizedPath.split('/').pop() ?? filePath,
 			outputPath: filePath,
 			sha256: await streamSha256File(filePath),
 			durationSeconds: dur,

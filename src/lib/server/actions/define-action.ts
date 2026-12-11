@@ -11,10 +11,19 @@ import type {
 import type { ScopedToolDescriptor } from '$lib/server/agent-os/agent-backend';
 
 export type ActionAuthorityTier = 'observe' | 'codrive_safe' | 'operator_confirm';
+export type ActionConfirmationClass = 'none' | 'contextual' | 'explicit' | 'two-party';
+
+export interface StudioActionAnnotations {
+	readOnlyHint?: boolean;
+	destructiveHint?: boolean;
+	idempotentHint?: boolean;
+	openWorldHint?: boolean;
+}
 
 export interface ActionRunContext {
 	hub: AgentOsSessionHub;
 	consent: AgentOsConsentStore;
+	signal?: AbortSignal;
 }
 
 export interface StudioActionSpec<T extends z.ZodTypeAny = z.ZodTypeAny> extends ScopedToolDescriptor {
@@ -25,6 +34,10 @@ export interface StudioActionSpec<T extends z.ZodTypeAny = z.ZodTypeAny> extends
 	requiredConsent?: ConsentCapability;
 	alwaysConfirm?: boolean;
 	spotlightTarget?: string;
+	defaultTimeoutMs?: number;
+	maxTimeoutMs?: number;
+	confirmationClass?: ActionConfirmationClass;
+	annotations?: StudioActionAnnotations;
 	run: (args: z.infer<T>, ctx: ActionRunContext) => Promise<unknown> | unknown;
 }
 

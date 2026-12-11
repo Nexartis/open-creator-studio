@@ -75,7 +75,26 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		page,
 		request
 	}) => {
-		// Ensure clean Agent-OS state before exercising Co-Drive controls
+		// Raw loopback POST without operator nonce cookie must fail closed (anti-self-approval guard)
+		const unauthModeRes = await request.post('/api/local/agent-os/mode', {
+			data: { mode: 'autopilot' }
+		});
+		expect(unauthModeRes.status()).toBe(403);
+
+		const unauthChatRes = await request.post('/api/local/agent-os/chat', {
+			data: { message: 'autopilot mode' }
+		});
+		expect(unauthChatRes.status()).toBe(403);
+
+		const unauthSelfDevRes = await request.post('/api/local/agent-os/self-dev', {
+			data: { action: 'studio_dev_status' }
+		});
+		expect(unauthSelfDevRes.status()).toBe(403);
+
+		// Bootstrap operator browser session cookie via GET / before resetting Agent-OS state
+		const bootstrapRes = await request.get('/');
+		expect(bootstrapRes.status()).toBe(200);
+
 		const resetRes = await request.post('/api/local/agent-os/mode', {
 			data: { mode: 'codrive', action: 'resume_wheel' }
 		});

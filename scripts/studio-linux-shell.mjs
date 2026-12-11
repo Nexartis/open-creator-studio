@@ -24,18 +24,31 @@ const STATE_DIR = join(
 const PROFILE_DIR = join(STATE_DIR, 'shell-profile');
 const RUNTIME_JSON = join(STATE_DIR, 'runtime.json');
 
-function pickFreePort() {
-	if (process.env.OPEN_CREATOR_PORT) {
-		return Promise.resolve(Number(process.env.OPEN_CREATOR_PORT));
-	}
+function tryPort(port) {
 	return new Promise((res, rej) => {
 		const srv = createServer();
-		srv.listen(0, '127.0.0.1', () => {
+		srv.listen(port, '127.0.0.1', () => {
 			const addr = srv.address();
 			srv.close(() => res(addr.port));
 		});
 		srv.on('error', rej);
 	});
+}
+
+async function pickFreePort() {
+	if (process.env.OPEN_CREATOR_PORT) {
+		return Number(process.env.OPEN_CREATOR_PORT);
+	}
+	// Prefer canonical 127.0.0.1:5185 so 1-click Creator Cubi v2 pairing and Stdio MCP
+	// forwarding hit the running packaged Studio directly without manual port overrides.
+	for (const candidate of [5185, 0]) {
+		try {
+			return await tryPort(candidate);
+		} catch {
+			// Port busy; fall back cleanly to an ephemeral loopback port
+		}
+	}
+	return tryPort(0);
 }
 
 function findChromiumBinary() {

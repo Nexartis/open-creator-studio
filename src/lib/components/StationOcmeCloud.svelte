@@ -187,6 +187,8 @@
 
 	// Manual rendition attach fallback
 	let manualContentDid = $state('');
+	let manualMasterFileHash = $state('');
+	let renditionValidationError = $state<string | null>(null);
 	let uploadingRendition = $state(false);
 
 	function safeExternalUrl(raw?: string | null): string | null {
@@ -211,20 +213,29 @@
 	let safeShowrunnerApprovalUrl = $derived(safeExternalUrl(showrunnerDispatchResult?.approvalUrl));
 
 	let seededAuthEmail = $state(false);
+	let lastSyncedProjectSiteUrl = $state<string | null>(null);
+	let autoSyncedCloudKey = $state<string | null>(null);
 	$effect(() => {
 		const nextPid = activeProject?.id ?? null;
+		const nextProjectSiteUrl = activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL;
 		if (nextPid !== lastProjectId) {
 			lastProjectId = nextPid;
-			cubiSiteUrl = activeProject?.cubiSiteUrl || DEFAULT_CUBI_SITE_URL;
+			lastSyncedProjectSiteUrl = nextProjectSiteUrl;
+			cubiSiteUrl = nextProjectSiteUrl;
 			selectedReceiptId = receipts[0]?.id ?? '';
 			uploadTitle = activeProject?.title ?? '';
 			uploadDescription = '';
 			ocmeUploadResult = null;
 			showrunnerDispatchResult = null;
 			manualContentDid = '';
+			manualMasterFileHash = '';
+			renditionValidationError = null;
 			showrunnerContentDid = '';
 			remixEnabledOverrides = {};
 			void loadLocalPublishedHistory();
+		} else if (nextProjectSiteUrl !== lastSyncedProjectSiteUrl) {
+			lastSyncedProjectSiteUrl = nextProjectSiteUrl;
+			cubiSiteUrl = nextProjectSiteUrl;
 		}
 		if (!seededAuthEmail && authStatus?.email) {
 			seededAuthEmail = true;
@@ -234,11 +245,20 @@
 		if (!selectedReceiptId && receipts.length > 0) {
 			selectedReceiptId = receipts[0].id;
 		}
+		if (authStatus?.configured && authDrawerOpen && !sentinelLoginSessionId) {
+			authDrawerOpen = false;
+		}
 		if (!didAutoOpenAuth && authStatus !== null) {
 			didAutoOpenAuth = true;
 			if (!authStatus.configured && !sentinelLoginSessionId) {
 				authDrawerOpen = true;
 			}
+		}
+		const cleanSite = cubiSiteUrl.trim();
+		const syncKey = `${nextPid ?? 'global'}::${cleanSite}`;
+		if (authStatus?.configured && cleanSite && autoSyncedCloudKey !== syncKey && !syncing) {
+			autoSyncedCloudKey = syncKey;
+			void connectAndSyncCloud();
 		}
 		if (!selectedShowrunnerSiteDid && cloudSnapshot?.showrunners?.length) {
 			selectedShowrunnerSiteDid = cloudSnapshot.showrunners[0].siteDid;
@@ -448,6 +468,10 @@
 			ocmeUploadResult = res;
 			if (res.ok) {
 				manualContentDid = res.contentDid ?? '';
+				if (typeof res.fileHash === 'string' && /^[a-f0-9]{64}$/i.test(res.fileHash.trim())) {
+					manualMasterFileHash = res.fileHash.trim().toLowerCase();
+				}
+				renditionValidationError = null;
 				showrunnerContentDid = res.contentDid ?? showrunnerContentDid;
 				const inviteMsg =
 					res.invitationsSent > 0
@@ -619,7 +643,7 @@
 		}
 	}
 
-	async function setReleaseVisibility(contentDid: string, visibility: string) {
+	async function setReleaseVisibility(contentDid: string, visibility: string, fileHash?: string) {
 		const res = await fetch('/api/publish/cubi', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -627,6 +651,8 @@
 				action: 'set_visibility',
 				siteUrl: cubiSiteUrl.trim(),
 				contentDid,
+				...(fileHash ? { fileHash } : {}),
+				isPublic: visibility === 'public',
 				visibility
 			})
 		}).then((r) => r.json());
@@ -638,9 +664,46 @@
 		}
 	}
 
+	function resolveMasterFileHashForDid(contentDid: string, receiptHash?: string): string | null {
+		const hex64 = (raw?: unknown): string | null => {
+			if (typeof raw !== 'string') return null;
+			const clean = raw.trim().toLowerCase();
+			return /^[a-f0-9]{64}$/.test(clean) ? clean : null;
+		};
+		const explicit = hex64(manualMasterFileHash);
+		if (explicit) return explicit;
+		if (ocmeUploadResult?.contentDid === contentDid) {
+			const fromUpload = hex64(ocmeUploadResult.fileHash);
+			if (fromUpload) return fromUpload;
+		}
+		const matchingCloud = (cloudSnapshot?.releases ?? []).find(
+			(rel) => String(rel.contentDid ?? rel.did ?? '').trim() === contentDid
+		);
+		if (matchingCloud) {
+			const fromCloud = hex64(matchingCloud.fileHash ?? matchingCloud.file_hash ?? matchingCloud.sha256);
+			if (fromCloud) return fromCloud;
+		}
+		const matchingLocal = publishedReleases.find((pr) => pr.contentDid === contentDid);
+		if (matchingLocal) {
+			const fromLocal = hex64(matchingLocal.provenanceManifestSha256);
+			if (fromLocal) return fromLocal;
+		}
+		return hex64(receiptHash);
+	}
+
 	async function pushRendition(path: string, hint: 'video_proxy' | 'audio_proxy' | 'peaks_json', hash?: string) {
-		if (!manualContentDid.trim()) {
-			onToast('Enter a Content DID first (or run Native OCME Upload above).');
+		renditionValidationError = null;
+		const contentDid = manualContentDid.trim();
+		if (!contentDid) {
+			renditionValidationError = 'Enter a Content DID first (or run Native OCME Upload above).';
+			onToast(renditionValidationError);
+			return;
+		}
+		const masterFileHash = resolveMasterFileHashForDid(contentDid, hash);
+		if (!masterFileHash) {
+			renditionValidationError =
+				'Master fileHash (64-char SHA-256) is required before attaching a rendition so CubiCube binds it to the master release instead of hashing rendition bytes. Sync cloud releases or paste the master SHA-256 hash.';
+			onToast(renditionValidationError);
 			return;
 		}
 		uploadingRendition = true;
@@ -653,8 +716,8 @@
 					siteUrl: cubiSiteUrl.trim(),
 					localFilePath: path,
 					hint,
-					contentDid: manualContentDid.trim(),
-					fileHash: hash
+					contentDid,
+					fileHash: masterFileHash
 				})
 			}).then((r) => r.json());
 			onToast(res.ok ? `Uploaded ${hint} to CubiCube.` : `Upload failed (HTTP ${res.status ?? 400})`);
@@ -842,10 +905,10 @@
 					<!-- Manual JWT / Keyring Fallback -->
 					<div class="space-y-2">
 						<div class="text-[11px] font-semibold text-[var(--ink-bright)]">
-							Manual Sentinel JWT / CLI Bridge
+							Manual Sentinel JWT / Keyring Fallback
 						</div>
 						<p class="text-[10px] text-[var(--ink-label)]">
-							Alternatively run <code>cubi-bridge login</code> (auto-detected from <code>session.json</code>) or paste a Sentinel Bearer JWT directly into the OS keyring.
+							Alternatively use 1-Click AEAD pairing, Sentinel magic-code login above, or paste a Sentinel Bearer JWT directly into the OS keyring.
 						</p>
 						<div class="flex gap-2">
 							<input
@@ -1337,6 +1400,7 @@
 						<div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
 							{#each filteredReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
 								{@const did = String(rel.contentDid ?? rel.did ?? '')}
+								{@const fileHash = String(rel.fileHash ?? rel.file_hash ?? rel.sha256 ?? '').trim().toLowerCase()}
 								{@const isPublic = rel.visibility === 'public' || rel.isPublic === true}
 								{@const remixOn =
 									did in remixEnabledOverrides
@@ -1364,7 +1428,7 @@
 											</button>
 											<button
 												type="button"
-												onclick={() => setReleaseVisibility(did, isPublic ? 'unlisted' : 'public')}
+												onclick={() => setReleaseVisibility(did, isPublic ? 'unlisted' : 'public', fileHash)}
 												class="studio-btn studio-btn-sm"
 											>
 												{isPublic ? 'Set Unlisted' : 'Make Public'}
@@ -1421,13 +1485,31 @@
 				<div class="studio-panel-title">Verified Local Render Receipts ({receipts.length}) · Local Assets ({assets.length})</div>
 				<div class="studio-panel-sub">Attach any local render directly to an existing OCME Content DID on your CubiCube.</div>
 			</div>
-			<input
-				type="text"
-				bind:value={manualContentDid}
-				placeholder="did:webvh:...:content:..."
-				class="studio-input w-72 font-mono"
-			/>
+			<div class="flex flex-wrap items-center gap-2">
+				<input
+					type="text"
+					bind:value={manualContentDid}
+					placeholder="did:webvh:...:content:..."
+					class="studio-input w-72 font-mono"
+				/>
+				<input
+					type="text"
+					bind:value={manualMasterFileHash}
+					placeholder="Master SHA-256 fileHash (auto-resolved)"
+					class="studio-input w-72 font-mono"
+				/>
+			</div>
 		</div>
+
+		{#if renditionValidationError}
+			<div
+				class="rounded-[6px] border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200"
+				role="alert"
+				data-testid="rendition-validation-error"
+			>
+				{renditionValidationError}
+			</div>
+		{/if}
 
 		{#if receipts.length === 0}
 			<div class="rounded-[6px] border border-dashed border-[var(--border-panel)] bg-[var(--bg-inspector)] p-4 text-center text-[11px] text-[var(--ink-label)]">

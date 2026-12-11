@@ -17,7 +17,11 @@ const bundlePath = bundleIdx >= 0 ? args[bundleIdx + 1] : null;
 
 function cmdOutput(cmd, cmdArgs, timeout = 3000) {
 	try {
-		const res = spawnSync(cmd, cmdArgs, { encoding: 'utf8', timeout });
+		const res = spawnSync(cmd, cmdArgs, {
+			encoding: 'utf8',
+			timeout,
+			shell: process.platform === 'win32' && cmd === 'pnpm'
+		});
 		return {
 			ok: res.status === 0,
 			stdout: (res.stdout || '').trim(),

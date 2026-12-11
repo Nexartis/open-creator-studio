@@ -138,6 +138,38 @@ function isInstalledInToml(content: string): boolean {
 	return /\[mcp_servers\.(?:"open-creator-studio"|open-creator-studio)\]/m.test(content);
 }
 
+export function buildCursorDeepLink(endpointUrl: string): string {
+	const safeUrl = assertValidStudioMcpEndpoint(endpointUrl);
+	const payload = Buffer.from(JSON.stringify({ type: 'http', url: safeUrl }), 'utf8').toString('base64');
+	return `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(SERVER_KEY)}&config=${encodeURIComponent(payload)}`;
+}
+
+export function buildConnectorEntry(
+	id: ExternalConnectorId,
+	endpointUrl: string
+): Record<string, unknown> {
+	const safeUrl = assertValidStudioMcpEndpoint(endpointUrl);
+	switch (id) {
+		case 'gemini-cli':
+			return { httpUrl: safeUrl };
+		case 'antigravity':
+		case 'windsurf':
+			return { serverUrl: safeUrl };
+		case 'vscode':
+		case 'cursor':
+		case 'claude-code':
+			return { type: 'http', url: safeUrl };
+		case 'claude-desktop':
+			return {
+				command: 'npx',
+				args: ['-y', 'mcp-remote', safeUrl],
+				url: safeUrl
+			};
+		default:
+			return { type: 'streamable-http', url: safeUrl };
+	}
+}
+
 export function listExternalConnectors(options?: {
 	homeDir?: string;
 	platform?: NodeJS.Platform;
@@ -171,7 +203,8 @@ export function listExternalConnectors(options?: {
 			configPath,
 			detected: fileExists || dirExists,
 			installed,
-			endpointUrl
+			endpointUrl,
+			...(spec.id === 'cursor' ? { deepLinkUrl: buildCursorDeepLink(endpointUrl) } : {})
 		};
 	});
 }
@@ -259,13 +292,10 @@ export function installExternalConnector(
 				? { ...(parsed[bucketKey] as Record<string, unknown>) }
 				: {};
 
-		existingBucket[SERVER_KEY] =
-			spec.id === 'vscode'
-				? { type: 'http', url: endpointUrl }
-				: { type: 'streamable-http', url: endpointUrl };
+		existingBucket[SERVER_KEY] = buildConnectorEntry(spec.id, endpointUrl);
 
 		parsed[bucketKey] = existingBucket;
-		const backupPath = atomicWriteWithBackup(configPath, JSON.stringify(parsed, null, 2) + '\n');
+		const backupPath = atomicWriteWithBackup(configPath, `${JSON.stringify(parsed, null, 2)}\n`);
 		return { ok: true, id, configPath, backupPath, installed: true };
 	} catch (err) {
 		return {
@@ -320,7 +350,7 @@ export function uninstallExternalConnector(
 			delete nextBucket[SERVER_KEY];
 			parsed[bucketKey] = nextBucket;
 		}
-		const backupPath = atomicWriteWithBackup(configPath, JSON.stringify(parsed, null, 2) + '\n');
+		const backupPath = atomicWriteWithBackup(configPath, `${JSON.stringify(parsed, null, 2)}\n`);
 		return { ok: true, id, configPath, backupPath, installed: false };
 	} catch (err) {
 		return {

@@ -2,6 +2,7 @@
 // Creative, Media Generation, Timeline, Mastering, USB, Shaders & OCME Cloud Studio Actions.
 // Shared single source of truth mounted by both Streamable HTTP `/api/mcp` and Stdio `mcp/server.ts`.
 
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
@@ -27,7 +28,8 @@ import { auditAndGcMediaRoot } from '$lib/server/media-gc';
 import {
 	importOcmeRemixAsset,
 	searchOcmeRemixCatalog,
-	type OcmeRemixCatalogItem
+	type OcmeRemixCatalogItem,
+	type OcmeRemixPurpose
 } from '$lib/server/ocme-remix-catalog';
 import {
 	animateStillToMotion,
@@ -36,9 +38,23 @@ import {
 	generateLocalVoice,
 	generateOpenAudioLoop,
 	generateOpenImage,
+	generateOpenVideo,
 	probeOpenToolbox,
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
+import { getStudioModelRegistryReport } from '$lib/server/model-registry';
+import {
+	generateDiaDialogue,
+	generateQwenTtsVoice,
+	generateTangoFluxFoley,
+	rankAudioTakesClap,
+	separateAudioStems,
+	upscaleAudioFlashSr
+} from '$lib/server/audio-ai-suite';
+import { listDirectorPresets } from '$lib/server/director-presets';
+import { renderDirectorCut } from '$lib/server/compositor-service';
+import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
+import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -49,7 +65,96 @@ import {
 } from '$lib/server/usb-export-service';
 import { STUDIO_VERSION } from '$lib/server/version';
 import { renderSceneProof } from '$lib/server/visual-engines';
+import {
+	validateExplicitOcmeAllocations,
+	type RawExplicitOcmeAllocation
+} from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+import {
+	cubiCodePreviewStatus,
+	cubiCodePromotePreview,
+	cubiCodePull,
+	cubiCodePushPreview,
+	cubiCodeValidate
+} from '$lib/server/cubicube-workspace-client';
+
+function resolveRenderRenditions(
+	projectId: string,
+	filePath: string,
+	explicitAudioProxyPath?: string,
+	explicitPeaksPath?: string
+): { audioProxyPath?: string; peaksPath?: string; renderReceiptId?: string } {
+	let audioProxyPath = explicitAudioProxyPath?.trim() || undefined;
+	let peaksPath = explicitPeaksPath?.trim() || undefined;
+	let renderReceiptId: string | undefined;
+
+	try {
+		const targetResolved = resolve(filePath);
+		const receipts = getStudioStore().listRenderReceipts(projectId);
+		const match = receipts.find((r) => {
+			if (!r.outputPath) return false;
+			if (r.outputPath === filePath) return true;
+			try {
+				return resolve(r.outputPath) === targetResolved;
+			} catch {
+				return false;
+			}
+		});
+		if (match) {
+			renderReceiptId = match.id;
+			if (!audioProxyPath && match.audioProxyPath) audioProxyPath = match.audioProxyPath;
+			if (!peaksPath && match.peaksPath) peaksPath = match.peaksPath;
+		}
+	} catch {
+		// Best-effort lookup; explicit paths still apply
+	}
+
+	return { audioProxyPath, peaksPath, renderReceiptId };
+}
+
+const CUBI_COLLECTION_KINDS = [
+	'album',
+	'ep',
+	'single',
+	'mix',
+	'podcast_show',
+	'video_series',
+	'gallery',
+	'playlist'
+] as const;
+
+type CubiCollectionKind = (typeof CUBI_COLLECTION_KINDS)[number];
+
+function slugifyCollectionTitle(raw: string): string {
+	const slug = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.slice(0, 64);
+	return slug || `collection-${Date.now()}`;
+}
+
+function normalizeCollectionKind(kind?: string, legacyType?: string): CubiCollectionKind {
+	const candidate = (kind ?? legacyType ?? 'album').trim().toLowerCase();
+	if ((CUBI_COLLECTION_KINDS as readonly string[]).includes(candidate)) {
+		return candidate as CubiCollectionKind;
+	}
+	if (candidate === 'video' || candidate === 'series') return 'video_series';
+	if (candidate === 'podcast') return 'podcast_show';
+	return 'album';
+}
+
+const OCME_SEARCH_PURPOSE_ALIASES: Record<string, OcmeRemixPurpose> = {
+	any: 'any',
+	dj_set_derivative: 'dj_set_derivative',
+	music_video_sync: 'music_video_sync',
+	ocme_broadcast: 'ocme_broadcast',
+	lossless_download: 'lossless_download',
+	dj_set: 'dj_set_derivative',
+	music_video: 'music_video_sync',
+	broadcast: 'ocme_broadcast'
+};
 
 export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
@@ -200,6 +305,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
@@ -231,6 +338,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
@@ -264,6 +373,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'codrive_safe',
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			customShaderPath: z.string().optional(),
@@ -435,21 +546,27 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			title: z.string().min(1),
 			slug: z.string().optional(),
 			description: z.string().optional(),
+			kind: z.enum(CUBI_COLLECTION_KINDS).optional(),
 			collectionType: z.string().optional(),
-			visibility: z.string().optional()
+			visibility: z.enum(['draft', 'scheduled', 'public', 'unlisted', 'fans_only']).optional()
 		}),
-		run: async (args) =>
-			callCubiMcpTool(
+		run: async (args) => {
+			const slug = args.slug?.trim()
+				? slugifyCollectionTitle(args.slug)
+				: slugifyCollectionTitle(args.title);
+			const kind = normalizeCollectionKind(args.kind, args.collectionType);
+			return callCubiMcpTool(
 				args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				'cubi_upsert_collection',
 				{
 					title: args.title,
-					slug: args.slug,
+					slug,
+					kind,
 					description: args.description,
-					collectionType: args.collectionType,
 					visibility: args.visibility
 				}
-			)
+			);
+		}
 	}),
 	defineAction({
 		name: 'studio_search_creators',
@@ -498,6 +615,23 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			cubiSiteUrl: z.string().optional(),
 			sites: z.array(z.string()).optional(),
 			mediaType: z.enum(['all', 'audio', 'video']).optional(),
+			purpose: z
+				.enum([
+					'any',
+					'dj_set_derivative',
+					'music_video_sync',
+					'ocme_broadcast',
+					'lossless_download',
+					'dj_set',
+					'music_video',
+					'broadcast'
+				])
+				.optional(),
+			genre: z.string().optional(),
+			bpmMin: z.number().min(20).max(300).optional(),
+			bpmMax: z.number().min(20).max(300).optional(),
+			musicalKey: z.string().optional(),
+			revShareMode: z.enum(['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated']).optional(),
 			limit: z.number().min(1).max(100).optional()
 		}),
 		run: async (args) =>
@@ -506,6 +640,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				cubiSiteUrl: args.cubiSiteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				sites: args.sites,
 				mediaType: args.mediaType,
+				purpose: args.purpose ? OCME_SEARCH_PURPOSE_ALIASES[args.purpose] : undefined,
+				genre: args.genre,
+				bpmMin: args.bpmMin,
+				bpmMax: args.bpmMax,
+				musicalKey: args.musicalKey,
+				revShareMode: args.revShareMode,
 				limit: args.limit
 			})
 	}),
@@ -541,26 +681,228 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			siteUrl: z.string().optional(),
 			projectId: z.string().min(1),
 			filePath: z.string().min(1),
+			audioProxyPath: z.string().optional(),
+			peaksPath: z.string().optional(),
 			title: z.string().min(1),
 			description: z.string().optional(),
 			genre: z.string().optional(),
 			collectionSlug: z.string().optional(),
 			allocations: z.array(z.record(z.string(), z.unknown())).min(1)
 		}),
-		run: async (args) =>
-			uploadAndPublishToOcme({
+		run: async (args) => {
+			const validatedSplits = validateExplicitOcmeAllocations(
+				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
+			const renditions = resolveRenderRenditions(
+				args.projectId,
+				args.filePath,
+				args.audioProxyPath,
+				args.peaksPath
+			);
+			return uploadAndPublishToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				projectId: args.projectId,
+				renderReceiptId: renditions.renderReceiptId,
 				localFilePath: args.filePath,
+				audioProxyPath: renditions.audioProxyPath,
+				peaksPath: renditions.peaksPath,
 				title: args.title,
 				description: args.description,
 				genre: args.genre,
-				allocations: args.allocations as unknown as Parameters<typeof uploadAndPublishToOcme>[0]['allocations']
-			})
+				collectionSlug: args.collectionSlug,
+				allocations: validatedSplits.allocations
+			});
+		}
+	}),
+	defineAction({
+		name: 'studio_publish_release_pipeline',
+		description:
+			'1-intent end-to-end release pipeline: validate 10,000-bps splits, upload & mint OCME Content DID, attach proxy/peaks, sync Cubi manifest, safely append to collection, optionally enable remix licensing, and optionally stage a 2-phase Showrunner proposal — returning a linked OAEI ho-resumable/v1 receipt chain.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			projectId: z.string().min(1),
+			filePath: z.string().min(1),
+			audioProxyPath: z.string().optional(),
+			peaksPath: z.string().optional(),
+			title: z.string().min(1),
+			description: z.string().optional(),
+			genre: z.string().optional(),
+			collectionSlug: z.string().optional(),
+			collectionTitle: z.string().optional(),
+			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
+			remixLicense: z
+				.object({
+					enabled: z.boolean().default(true),
+					allowDjSetDerivative: z.boolean().default(true),
+					allowMusicVideoSync: z.boolean().default(true),
+					allowOcmeBroadcast: z.boolean().default(true),
+					revShareMode: z
+						.enum(['pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated'])
+						.default('pro_rata_audible'),
+					minAudioPoolBps: z.number().int().min(0).max(10000).optional(),
+					minVisualPoolBps: z.number().int().min(0).max(10000).optional()
+				})
+				.optional(),
+			showrunnerTarget: z
+				.object({
+					siteDid: z.string().min(1),
+					showrunnerLabel: z.string().optional()
+				})
+				.optional()
+		}),
+		run: async (args) => {
+			const siteUrl = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			const validatedSplits = validateExplicitOcmeAllocations(
+				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
+
+			const renditions = resolveRenderRenditions(
+				args.projectId,
+				args.filePath,
+				args.audioProxyPath,
+				args.peaksPath
+			);
+			const publishRes = await uploadAndPublishToOcme({
+				siteUrl,
+				projectId: args.projectId,
+				renderReceiptId: renditions.renderReceiptId,
+				localFilePath: args.filePath,
+				audioProxyPath: renditions.audioProxyPath,
+				peaksPath: renditions.peaksPath,
+				title: args.title,
+				description: args.description,
+				genre: args.genre,
+				collectionSlug: args.collectionSlug,
+				collectionTitle: args.collectionTitle,
+				remixLicense: args.remixLicense
+					? {
+							...args.remixLicense,
+							remixEnabled: args.remixLicense.enabled
+						}
+					: undefined,
+				syncManifest: true,
+				attachRenditions: true,
+				allocations: validatedSplits.allocations
+			});
+
+			const tasks: Array<{
+				step: string;
+				state: 'verified' | 'awaiting-approval' | 'skipped' | 'failed';
+				detail?: string;
+			}> = [
+				{
+					step: 'split_sheet_10k_bps',
+					state: 'verified',
+					detail: `${validatedSplits.allocations.length} collaborator(s), 10000 bps`
+				},
+				{
+					step: 'ric_upload_and_mint',
+					state: publishRes.ok ? 'verified' : 'failed',
+					detail: publishRes.contentDid || publishRes.error
+				},
+				{
+					step: 'renditions_attach',
+					state: publishRes.ok
+						? (publishRes.renditionsAttached?.length ?? 0) > 0
+							? 'verified'
+							: 'skipped'
+						: 'skipped',
+					detail: publishRes.renditionsAttached?.join(', ') || undefined
+				},
+				{
+					step: 'remix_license',
+					state: args.remixLicense
+						? publishRes.remixLicenseApplied
+							? 'verified'
+							: publishRes.ok
+								? 'failed'
+								: 'skipped'
+						: 'skipped'
+				},
+				{
+					step: 'cubi_manifest_sync',
+					state: publishRes.manifestSynced ? 'verified' : 'skipped'
+				},
+				{
+					step: 'collection_bind',
+					state: args.collectionSlug
+						? publishRes.collectionBound
+							? 'verified'
+							: 'failed'
+						: 'skipped',
+					detail: args.collectionSlug
+				}
+			];
+
+			let showrunnerProposal: unknown = null;
+			const nextActions: Array<{
+				label: string;
+				url?: string;
+				tool?: string;
+				target?: 'studio' | 'remote_cubi';
+				note?: string;
+			}> = [];
+
+			if (publishRes.ok && publishRes.contentDid) {
+				nextActions.push({
+					label: 'View release in Creator Cubi workspace',
+					url: `${siteUrl.replace(/\/+$/, '')}/workspace`
+				});
+			}
+
+			if (publishRes.ok && publishRes.contentDid && args.showrunnerTarget) {
+				const prop = await proposeShowrunnerPublish(siteUrl, {
+					contentDid: publishRes.contentDid,
+					siteDid: args.showrunnerTarget.siteDid,
+					showrunnerLabel: args.showrunnerTarget.showrunnerLabel
+				});
+				showrunnerProposal = prop;
+				tasks.push({
+					step: 'showrunner_proposal',
+					state: prop.ok ? 'awaiting-approval' : 'failed',
+					detail: prop.approvalUrl || prop.error
+				});
+				if (prop.ok && prop.approvalUrl) {
+					nextActions.push({
+						label: 'Approve Showrunner distribution in browser (poll status via paired Creator Cubi MCP)',
+						url: prop.approvalUrl,
+						tool: 'cubi_get_proposal_status',
+						target: 'remote_cubi',
+						note: 'Runs on the paired Creator Cubi MCP server rather than local Open Creator Studio.'
+					});
+				}
+			}
+
+			return {
+				ok: publishRes.ok,
+				schemaVersion: 'ho-resumable/v1',
+				siteUrl,
+				contentDid: publishRes.contentDid,
+				publish: publishRes,
+				showrunnerProposal,
+				tasks,
+				next: nextActions
+			};
+		}
 	}),
 	defineAction({
 		name: 'studio_publish_showrunner',
@@ -651,6 +993,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({
 			siteUrl: z.string().optional(),
 			folderPath: z.string().min(1),
@@ -662,12 +1006,383 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			if (!args.execute) {
 				return scanLocalFolderForBulkPort(args.folderPath);
 			}
+			const validatedSplits = validateExplicitOcmeAllocations(
+				(args.allocations ?? []) as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
+			);
+			if (!validatedSplits.ok) {
+				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
+			}
 			return bulkPortLocalFilesToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				folderPath: args.folderPath,
 				collectionSlug: args.collectionSlug,
-				allocations: (args.allocations ?? []) as unknown as Parameters<typeof bulkPortLocalFilesToOcme>[0]['allocations']
+				allocations: validatedSplits.allocations
 			});
 		}
+	}),
+	defineAction({
+		name: 'cubi_code_pull',
+		description:
+			'Pull sanitized editable CubiCube workspace files and _context/CUBI_AGENT_GUIDE.md locally (zero local git/node/wrangler required; auto-snapshots existing files).',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			domainId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional(),
+			workspaceDir: z.string().optional(),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional(),
+			preferSource: z.enum(['auto', 'latest_manifest', 'github_branch']).optional()
+		}),
+		run: (args) => cubiCodePull(args)
+	}),
+	defineAction({
+		name: 'cubi_code_validate',
+		description:
+			'Validate a local CubiCube workspace against track boundaries (managed_core_cubi vs universal_app), case collisions, package.json supply-chain rules, and 25 MiB static asset ceilings.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			workspaceDir: z.string().min(1),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
+		}),
+		run: (args) => {
+			const res = cubiCodeValidate(args);
+			return {
+				ok: res.ok,
+				mode: res.mode,
+				workspaceDir: res.workspaceDir,
+				textFileCount: res.textFileCount,
+				binaryAssetCount: res.binaryAssetCount,
+				totalCodeBytes: res.totalCodeBytes,
+				totalAssetBytes: res.totalAssetBytes,
+				errors: res.errors
+			};
+		}
+	}),
+	defineAction({
+		name: 'cubi_code_push_preview',
+		description:
+			'Upload deduplicated binary assets to R2 CAS and submit an isolated private preview build for a local CubiCube workspace.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			workspaceDir: z.string().min(1),
+			domainId: z.string().optional(),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional(),
+			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
+		}),
+		run: (args) => cubiCodePushPreview(args)
+	}),
+	defineAction({
+		name: 'cubi_code_preview_status',
+		description:
+			'Poll CubiCube isolated preview build status, private previewUrl, verified artifactSha256, and structured build diagnostics for auto-repair.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().min(1),
+			previewId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodePreviewStatus(args)
+	}),
+	defineAction({
+		name: 'cubi_code_promote_preview',
+		description:
+			'Promote a cryptographically verified CubiCube preview build (matching exact 64-char artifactSha256) to live production when directed by the Operator.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			domainId: z.string().min(1),
+			previewId: z.string().min(1),
+			artifactSha256: z.string().regex(/^[a-f0-9]{64}$/i),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodePromotePreview(args)
+	}),
+	defineAction({
+		name: 'studio_model_registry',
+		description:
+			'Inspect the live Declarative Model & Engine Registry (14 curated local Vulkan/ONNX/Python models + drop-in engines.d/*.json plugins) with multi-root readiness status.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => getStudioModelRegistryReport()
+	}),
+	defineAction({
+		name: 'studio_generate_video',
+		description:
+			'Generate an open-weight local AI video clip (T2V or I2V via initImagePath) using Wan 2.2 TI2V 5B or Wan 2.1 1.3B via stable-diffusion.cpp (sd-cli), transcoded to broadcast BT.709 H.264 MP4.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			prompt: z.string().min(1),
+			negativePrompt: z.string().optional(),
+			initImagePath: z.string().optional(),
+			width: z.number().int().min(416).max(1280).optional(),
+			height: z.number().int().min(256).max(720).optional(),
+			frames: z.number().int().min(17).max(65).optional(),
+			steps: z.number().int().min(8).max(30).optional(),
+			seed: z.number().int().optional(),
+			preferWan21: z.boolean().optional()
+		}),
+		run: (args) => generateOpenVideo(args)
+	}),
+	defineAction({
+		name: 'studio_generate_qwen_voice',
+		description:
+			'Synthesize directed local studio voice via Qwen3-TTS 1.7B Vulkan (VoiceDesign --instruct or CustomVoice) with automatic FlashSR 48 kHz 24-bit upscaling.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			text: z.string().min(1),
+			mode: z.enum(['voicedesign', 'customvoice']).optional(),
+			instruct: z.string().optional(),
+			speaker: z.string().optional(),
+			language: z.string().optional(),
+			seed: z.number().int().optional(),
+			upscale48k: z.boolean().optional()
+		}),
+		run: (args) => generateQwenTtsVoice(args)
+	}),
+	defineAction({
+		name: 'studio_upscale_audio_48k',
+		description: 'Upscale a 16/24 kHz voice or audio WAV to broadcast 48 kHz 24-bit PCM via FlashSR ONNX.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			inputAudioPath: z.string().min(1),
+			outputPath: z.string().optional(),
+			projectId: z.string().optional(),
+			sceneId: z.string().optional()
+		}),
+		run: (args) => upscaleAudioFlashSr(args)
+	}),
+	defineAction({
+		name: 'studio_separate_stems',
+		description: 'Separate vocals, 4-stem, 6-stem, or dereverb an audio track via Mel-Band RoFormer / HTDemucs.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			inputAudioPath: z.string().min(1),
+			mode: z.enum(['vocals', '4stem', '6stem', 'dereverb']).optional()
+		}),
+		run: (args) => separateAudioStems(args)
+	}),
+	defineAction({
+		name: 'studio_rank_audio_clap',
+		description: 'Rank candidate audio takes against a text prompt using LAION-CLAP 512-dim semantic cosine similarity.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			audioPaths: z.array(z.string().min(1)).min(1),
+			prompt: z.string().min(1)
+		}),
+		run: (args) => rankAudioTakesClap(args)
+	}),
+	defineAction({
+		name: 'studio_generate_foley_tangoflux',
+		description: 'Generate cinematic acoustic foley & environmental SFX via TangoFlux 515M flow-matching.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			prompt: z.string().min(1),
+			durationSeconds: z.number().min(2).max(30).optional(),
+			steps: z.number().int().min(10).max(50).optional(),
+			seed: z.number().int().optional()
+		}),
+		run: (args) => generateTangoFluxFoley(args)
+	}),
+	defineAction({
+		name: 'studio_generate_dialogue_dia',
+		description: 'Generate natural two-speaker [S1]/[S2] studio banter via Dia 1.6B with optional FlashSR 48 kHz polish.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().min(1),
+			script: z.string().min(1),
+			maxTokens: z.number().int().min(256).max(3072).optional(),
+			seed: z.number().int().optional(),
+			upscale48k: z.boolean().optional()
+		}),
+		run: (args) => generateDiaDialogue(args)
+	}),
+	defineAction({
+		name: 'studio_list_director_presets',
+		description:
+			'List all 10 multi-genre Video Director Presets (cyber, noir, vhs, monochrome, goldcel, swiss, brutalist, miniature, imax, beatgrid) with their shaders, HUD palettes, and mastering targets.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => listDirectorPresets()
+	}),
+	defineAction({
+		name: 'studio_render_director_cut',
+		description:
+			'Render a 1080p V5 Kinetic Typography, Keycap HUD & Vulkan GLSL Shader Director Cut with dual archival/social exports, 3x3 QA contact sheet, and Master QC.',
+		category: 'render',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			projectId: z.string().min(1),
+			styleTheme: z.enum([
+				'goldcel',
+				'noir',
+				'swiss',
+				'cyber',
+				'vhs',
+				'miniature',
+				'monochrome',
+				'imax',
+				'beatgrid',
+				'brutalist'
+			]),
+			title: z.string().optional(),
+			bpm: z.number().min(50).max(220).optional(),
+			durationSeconds: z.number().min(2).max(180),
+			width: z.number().int().min(640).max(3840).optional(),
+			height: z.number().int().min(360).max(2160).optional(),
+			fps: z.number().int().min(24).max(60).optional(),
+			overlayFps: z.number().int().min(15).max(60).optional(),
+			musicPath: z.string().min(1),
+			musicGainDb: z.number().min(-24).max(12).optional(),
+			cuts: z
+				.array(
+					z.object({
+						file: z.string().min(1),
+						duration: z.number().positive(),
+						trimStart: z.number().min(0).optional(),
+						mode: z.enum(['full', 'zoom', 'stage3d', 'stage3dR']).optional(),
+						transition: z.enum(['cut', 'fade', 'dissolve', 'wipeleft', 'wiperight', 'slideright']).optional(),
+						transitionDuration: z.number().min(0).max(3).optional()
+					})
+				)
+				.min(1),
+			voiceCues: z
+				.array(z.object({ name: z.string(), file: z.string().min(1), start: z.number().min(0) }))
+				.optional(),
+			sfxCues: z
+				.array(
+					z.object({
+						file: z.string().min(1),
+						start: z.number().min(0),
+						duration: z.number().positive().optional(),
+						gainDb: z.number().min(-30).max(12).optional()
+					})
+				)
+				.optional(),
+			captions: z
+				.array(
+					z.object({
+						start: z.number().min(0),
+						end: z.number().positive(),
+						text: z.string().min(1),
+						subtext: z.string().optional(),
+						style: z.enum(['massive', 'split', 'keycap', 'hud', 'invert', 'lyric']).optional()
+					})
+				)
+				.optional(),
+			shaderPreset: z.string().optional(),
+			hudTopRight: z.string().optional(),
+			hudBottomLeft: z.string().optional(),
+			hudTopLeftLabel: z.string().optional(),
+			outputSlug: z.string().optional(),
+			runMasterQc: z.boolean().optional()
+		}),
+		run: (args) => renderDirectorCut(args)
+	}),
+	defineAction({
+		name: 'studio_run_engine_plugin',
+		description:
+			'Execute any installed declarative engines.d/*.json plugin (ocs.engine.v1 / squircle.engine.v1) safely with GPU lock & memory cgroup caps.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			engineId: z.string().min(1),
+			params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+			extraArgs: z.array(z.string()).optional(),
+			timeoutMs: z.number().int().min(1000).max(600_000).optional()
+		}),
+		run: (args) => runDeclarativeEnginePlugin(args)
+	}),
+	defineAction({
+		name: 'studio_verify_master_pack',
+		description:
+			'Run full broadcast Master QC (-xerror decode, BT.709 color, PTS/A-V sync, EBU R128 loudness) and emit a 3x3 visual contact sheet + SHA-256 provenance digest.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			videoPath: z.string().min(1),
+			targetLufs: z.number().min(-30).max(-5).optional(),
+			requireBt709: z.boolean().optional(),
+			generateContactSheet: z.boolean().optional(),
+			contactSheetPath: z.string().optional()
+		}),
+		run: (args) => verifyMasterPack(args)
 	})
 ];

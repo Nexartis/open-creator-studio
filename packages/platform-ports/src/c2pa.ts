@@ -236,7 +236,7 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 	}
 
 	const createdAt = input.createdAt ?? new Date().toISOString();
-	const claimGenerator = input.claimGenerator ?? 'Open Creator Studio/0.1.0 (MIT)';
+	const claimGenerator = input.claimGenerator ?? 'Open Creator Studio/0.2.2 (MIT)';
 	const softBindingAlg = input.softBindingAlg ?? 'org.open-creator-studio.soft-binding.v1';
 	const softBindingFingerprint =
 		input.softBindingFingerprint ??
@@ -300,7 +300,7 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 		claim_generator_info: [
 			{
 				name: 'Open Creator Studio',
-				version: '0.1.0',
+				version: '0.2.2',
 				license: 'MIT'
 			}
 		],

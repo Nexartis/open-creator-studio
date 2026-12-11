@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { spawnSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 
 test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E', () => {
@@ -144,19 +145,56 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
 		await expect(page.getByText(/Mastered .* BT\.709 timeline/i)).toBeVisible({ timeout: 30_000 });
 
-		// 5. Verify mastered <video> plays at 1280px width
+		// 5. Verify mastered <video> renders, streams HTTP 200/206 video/mp4, and encodes real 1280x720 BT.709 H.264
 		const video = page.locator('video').first();
 		await expect(video).toBeVisible();
-		const width = await video.evaluate(async (el: HTMLVideoElement) => {
-			if (el.readyState < 1) {
+		const src = await video.getAttribute('src');
+		expect(src).toMatch(/^\/api\/media\?path=/);
+
+		const mediaRes = await page.request.get(src!, { headers: { Range: 'bytes=0-65535' } });
+		expect([200, 206]).toContain(mediaRes.status());
+		expect(mediaRes.headers()['content-type'] ?? '').toContain('video/mp4');
+
+		const mediaUrl = new URL(src!, 'http://127.0.0.1:5185');
+		const outputFilePath = mediaUrl.searchParams.get('path') ?? '';
+		expect(outputFilePath.endsWith('.mp4')).toBe(true);
+		const probe = spawnSync(
+			'ffprobe',
+			[
+				'-v',
+				'error',
+				'-select_streams',
+				'v:0',
+				'-show_entries',
+				'stream=codec_name,width,height,color_space',
+				'-of',
+				'json',
+				outputFilePath
+			],
+			{ encoding: 'utf8', timeout: 10_000 }
+		);
+		expect(probe.status).toBe(0);
+		const probed = JSON.parse(probe.stdout) as {
+			streams?: Array<{ codec_name?: string; width?: number; height?: number; color_space?: string }>;
+		};
+		expect(probed.streams?.[0]?.width).toBe(1280);
+		expect(probed.streams?.[0]?.height).toBe(720);
+		expect(probed.streams?.[0]?.codec_name).toBe('h264');
+
+		// When Chromium ships proprietary H.264 decode, also assert browser decoded videoWidth === 1280
+		const playback = await video.evaluate(async (el: HTMLVideoElement) => {
+			const supportsH264 = el.canPlayType('video/mp4; codecs="avc1.42E01E"') !== '';
+			if (supportsH264 && el.readyState < 1) {
 				await new Promise<void>((r) => {
 					el.addEventListener('loadedmetadata', () => r(), { once: true });
 					setTimeout(() => r(), 5000);
 				});
 			}
-			return el.videoWidth;
+			return { supportsH264, videoWidth: el.videoWidth };
 		});
-		expect(width).toBe(1280);
+		if (playback.supportsH264 && playback.videoWidth > 0) {
+			expect(playback.videoWidth).toBe(1280);
+		}
 
 		// 6. Verify Station 3 Audio & Waveform peaks.json
 		await page.getByTestId('station-tab-audio').click();
@@ -166,5 +204,48 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		// 7. Verify Station 5 OCME Cloud shows verified BT.709 timeline-master receipt
 		await page.getByTestId('station-tab-publish').click();
 		await expect(page.locator('span', { hasText: /timeline-master/i }).first()).toBeVisible();
+	});
+
+	test('1-click AEAD pairing handoff scrubs #fragment immediately, renders WCAG modal, and closes on Escape', async ({
+		page
+	}) => {
+		const fakeKey = 'A'.repeat(43);
+		const fakeCode = `pair_${'a'.repeat(48)}`;
+		await page.goto(
+			`/?pair=1#site=${encodeURIComponent('https://creatorcubi.link')}&code=${fakeCode}&k=${fakeKey}`
+		);
+
+		// Confirmation modal must render with exact origin
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeVisible();
+		await expect(page.getByTestId('cubi-pairing-origin')).toContainText('https://creatorcubi.link');
+		await expect(page.getByTestId('cubi-pairing-approve')).toBeEnabled();
+
+		// URL fragment and query param must be scrubbed immediately from window.location
+		const afterUrl = await page.evaluate(() => ({
+			hash: window.location.hash,
+			search: window.location.search
+		}));
+		expect(afterUrl.hash).toBe('');
+		expect(afterUrl.search).toBe('');
+
+		// Closes cleanly on Escape
+		await page.keyboard.press('Escape');
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeHidden();
+
+		// Custom creator domain requires explicit operator trust checkbox before Approve unlocks
+		await page.goto(
+			`/?pair=1#site=${encodeURIComponent('https://custom-creator.example')}&code=${fakeCode}&k=${fakeKey}`
+		);
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeVisible();
+		await expect(page.getByTestId('cubi-pairing-approve')).toBeDisabled();
+		await page.getByTestId('cubi-pairing-trust-custom').check();
+		await expect(page.getByTestId('cubi-pairing-approve')).toBeEnabled();
+		await page.keyboard.press('Escape');
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeHidden();
+
+		// Unsafe javascript: scheme in pairing fragment must be ignored (modal must NOT open)
+		await page.goto(`/?pair=1#site=${encodeURIComponent('javascript:alert(1)')}&code=${fakeCode}&k=${fakeKey}`);
+		await expect(page.getByTestId('studio-header')).toBeVisible();
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeHidden();
 	});
 });

@@ -17,8 +17,9 @@ import {
 describe('PR 1: Project modes, mastering profiles & Pioneer/Rekordbox USB safety gates', () => {
 	it('creates dj-set and short-film projects with mode-appropriate LUFS defaults', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'ocs-pr1-store-'));
+		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
 		try {
-			const store = createIsolatedStudioStore(join(dir, 'test.db'));
+			store = createIsolatedStudioStore(join(dir, 'test.db'));
 			const dj = store.createProject({ title: 'Sunset Warehouse Mix', category: 'dj-set' });
 			expect(dj.targetLufs).toBe(-9);
 			expect(dj.scenes[0].category).toBe('dj-set');
@@ -28,6 +29,7 @@ describe('PR 1: Project modes, mastering profiles & Pioneer/Rekordbox USB safety
 			expect(film.targetLufs).toBe(-14);
 			expect(film.scenes[0].category).toBe('short-film');
 		} finally {
+			store?.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -41,8 +43,9 @@ describe('PR 1: Project modes, mastering profiles & Pioneer/Rekordbox USB safety
 
 	it('plans, applies, verifies SHA-256 readback, and enforces UUID/PDB/rollback guards on USB export', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'ocs-pr1-usb-'));
+		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
 		try {
-			const store = createIsolatedStudioStore(join(dir, 'usb.db'));
+			store = createIsolatedStudioStore(join(dir, 'usb.db'));
 			const usbMount = join(dir, 'usb-stick');
 			mkdirSync(join(usbMount, 'PIONEER', 'rekordbox'), { recursive: true });
 			writeFileSync(join(usbMount, 'PIONEER', 'rekordbox', 'export.pdb'), 'pdb-v1');
@@ -127,6 +130,7 @@ describe('PR 1: Project modes, mastering profiles & Pioneer/Rekordbox USB safety
 			expect(applied.writtenFiles).toHaveLength(1);
 			expect(existsSync(applied.writtenFiles[0].targetPath)).toBe(true);
 		} finally {
+			store?.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

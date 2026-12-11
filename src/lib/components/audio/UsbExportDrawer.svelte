@@ -1,6 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import type { LocalAssetRecord, UsbExportPlanRecord } from '$lib/studio/types';
 	import { apiJson, postJson } from '$lib/studio/api';
 	import { shortHash } from '$lib/studio/format';
@@ -46,8 +45,11 @@
 		}
 	}
 
-	onMount(() => {
-		void refreshUsb();
+	$effect(() => {
+		const activeProjectId = projectId;
+		if (activeProjectId) {
+			void refreshUsb();
+		}
 	});
 
 	async function createUsbPlan() {

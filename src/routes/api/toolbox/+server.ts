@@ -9,10 +9,18 @@ import {
 	generateLocalVoice,
 	generateOpenAudioLoop,
 	generateOpenImage,
+	generateOpenVideo,
 	probeOpenToolbox,
 	refinePromptWithOllama,
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
+import {
+	generateQwenTtsVoice,
+	rankAudioTakesClap,
+	separateAudioStems
+} from '$lib/server/audio-ai-suite';
+import { listDirectorPresets } from '$lib/server/director-presets';
+import { getStudioModelRegistryReport } from '$lib/server/model-registry';
 
 const ToolboxActionSchema = z.discriminatedUnion('action', [
 	z.object({
@@ -76,12 +84,54 @@ const ToolboxActionSchema = z.discriminatedUnion('action', [
 		action: z.literal('refine_prompt'),
 		prompt: z.string().max(4000).default(''),
 		goal: z.enum(['video', 'music', 'caption']).default('video')
+	}),
+	z.object({
+		action: z.literal('generate_video'),
+		projectId: z.string().trim().min(1).default('proj-creator-launch'),
+		sceneId: z.string().trim().min(1).default('sc-01-music-video'),
+		prompt: z.string().min(1).max(2000),
+		negativePrompt: z.string().max(1000).optional(),
+		initImagePath: z.string().trim().optional(),
+		width: z.coerce.number().int().min(416).max(1280).optional(),
+		height: z.coerce.number().int().min(256).max(720).optional(),
+		frames: z.coerce.number().int().min(17).max(65).optional(),
+		steps: z.coerce.number().int().min(8).max(30).optional(),
+		seed: z.coerce.number().int().optional()
+	}),
+	z.object({
+		action: z.literal('generate_qwen_voice'),
+		projectId: z.string().trim().min(1).default('proj-creator-launch'),
+		sceneId: z.string().trim().min(1).default('sc-01-music-video'),
+		text: z.string().min(1).max(4000),
+		mode: z.enum(['voicedesign', 'customvoice']).optional(),
+		instruct: z.string().max(1000).optional(),
+		speaker: z.string().max(120).optional(),
+		upscale48k: z.boolean().optional()
+	}),
+	z.object({
+		action: z.literal('separate_stems'),
+		projectId: z.string().trim().min(1).default('proj-creator-launch'),
+		sceneId: z.string().trim().min(1).default('sc-01-music-video'),
+		inputAudioPath: z.string().trim().min(1),
+		mode: z.enum(['vocals', '4stem', '6stem', 'dereverb']).optional()
+	}),
+	z.object({
+		action: z.literal('rank_audio_clap'),
+		audioPaths: z.array(z.string().trim().min(1)).min(1),
+		prompt: z.string().min(1).max(1000)
 	})
 ]);
 
 export const GET: RequestHandler = async ({ locals }) => {
 	const status = await probeOpenToolbox();
-	return apiOk({ ...status }, { requestId: locals?.requestId });
+	return apiOk(
+		{
+			...status,
+			modelRegistry: getStudioModelRegistryReport(),
+			directorPresets: listDirectorPresets()
+		},
+		{ requestId: locals?.requestId }
+	);
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -132,12 +182,33 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}
 			case 'refine_prompt': {
 				const res = await refinePromptWithOllama(body);
-				return res.ok
-					? apiOk({ refined: res.refined, model: res.model }, { requestId: locals?.requestId })
-					: new Response(JSON.stringify(res), {
-							status: 503,
-							headers: { 'content-type': 'application/json' }
-						});
+				if (res.ok) {
+					return apiOk({ refined: res.refined, model: res.model }, { requestId: locals?.requestId });
+				}
+				const safeError =
+					typeof res.error === 'string' && /^[a-z0-9_]+$/u.test(res.error)
+						? res.error
+						: 'ollama_unavailable';
+				return new Response(JSON.stringify({ ok: false, error: safeError }), {
+					status: 503,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			case 'generate_video': {
+				const asset = await generateOpenVideo(body);
+				return apiOk({ asset }, { requestId: locals?.requestId });
+			}
+			case 'generate_qwen_voice': {
+				const asset = await generateQwenTtsVoice(body);
+				return apiOk({ asset }, { requestId: locals?.requestId });
+			}
+			case 'separate_stems': {
+				const res = await separateAudioStems(body);
+				return apiOk({ ...res }, { requestId: locals?.requestId });
+			}
+			case 'rank_audio_clap': {
+				const res = await rankAudioTakesClap(body);
+				return apiOk({ ...res }, { requestId: locals?.requestId });
 			}
 		}
 	} catch (err) {

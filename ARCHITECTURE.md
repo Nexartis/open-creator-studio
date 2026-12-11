@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Open Creator Studio — Architecture Reference
 
-Open Creator Studio is designed as a **reference-grade, local-first hexagonal media studio** that runs seamlessly across **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11**, while exposing a unified **49-tool MCP surface** and **7 open extension registries**.
+Open Creator Studio is designed as a **reference-grade, local-first hexagonal media studio** that runs seamlessly across **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11**, while exposing a unified **81-tool MCP surface** and **7 open extension registries**.
 
 ---
 
@@ -26,7 +26,7 @@ flowchart TD
     subgraph CORE["Unified Action & Job Plane"]
         MCP_HTTP["Streamable HTTP /api/mcp"]
         MCP_STDIO["Stdio mcp/server.ts"]
-        ACTIONS["Unified 49-Tool Registry (defineAction + Zod JSON Schema)"]
+        ACTIONS["Unified 81-Tool Registry (defineAction + Zod JSON Schema)"]
         JOBS["SQLite Job Runner (GPU=1, FFmpeg=2, runtime_locks)"]
     end
 

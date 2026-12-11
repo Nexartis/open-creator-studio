@@ -28,7 +28,7 @@ import {
 	defaultFfmpegMemoryCap,
 	streamSha256File
 } from '$lib/server/process-guard';
-import { buildWaveformPeaks, escapeFfmpegFilterValue } from '$lib/server/visual-engines';
+import { escapeFfmpegFilterValue } from '$lib/server/visual-engines';
 import { parseLoudnormJson, verifyMasterFile, type LoudnormMeasurements, type MasterQcReport } from '$lib/server/master-qc';
 import { parseGlslShaderMetadata } from '$lib/skins/registry';
 import type { CustomShaderDescriptor } from '$lib/skins/types';
@@ -329,7 +329,7 @@ export function buildClipFxChain(
 			);
 		} else if (style === 'hud') {
 			chain.push(
-				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.03)}:fontcolor=#9EC5FF:box=1:boxcolor=black@0.55:boxborderw=10:x=48:y=42`
+				`drawtext=${fontArg}text=${safeText}:expansion=none:fontsize=${Math.round(height * 0.038)}:fontcolor=#E0F2FE:box=1:boxcolor=black@0.68:boxborderw=14:x=48:y=44`
 			);
 		} else {
 			chain.push(
@@ -470,7 +470,10 @@ export async function renderProjectTimeline(
 		if (activeAudio.length > 0) {
 			const inputArgs: string[] = [];
 			const filters: string[] = [];
-			const mixLabels: string[] = [];
+			const musicLabels: string[] = [];
+			const voiceLabels: string[] = [];
+			const sfxLabels: string[] = [];
+
 			activeAudio.forEach((clip, idx) => {
 				const src = assertSafeMediaPath(clip.sourcePath);
 				inputArgs.push('-i', src);
@@ -481,17 +484,59 @@ export async function renderProjectTimeline(
 				const fadeIn = Math.max(0, Math.min(3, clip.fadeInSeconds ?? 0.03));
 				const fadeOut = Math.max(0, Math.min(3, clip.fadeOutSeconds ?? 0.1));
 				const fadeOutStart = Math.max(0, dur - fadeOut);
-				const voiceHp = clip.bus === 'voice' ? ',highpass=f=85' : '';
+				const voiceChain =
+					clip.bus === 'voice'
+						? ',highpass=f=85,equalizer=f=3200:t=q:w=1.4:g=2.5,acompressor=threshold=-18dB:ratio=3:attack=8:release=110'
+						: '';
 
 				filters.push(
-					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceHp},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs}[a${idx}]`
+					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceChain},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[a${idx}]`
 				);
-				mixLabels.push(`[a${idx}]`);
+				if (clip.bus === 'voice') voiceLabels.push(`[a${idx}]`);
+				else if (clip.bus === 'sfx') sfxLabels.push(`[a${idx}]`);
+				else musicLabels.push(`[a${idx}]`);
 			});
+
+			const busOutputs: string[] = [];
+			let musicBusLabel: string | null = null;
+			if (musicLabels.length === 1) {
+				musicBusLabel = musicLabels[0];
+			} else if (musicLabels.length > 1) {
+				filters.push(`${musicLabels.join('')}amix=inputs=${musicLabels.length}:normalize=0[mbus]`);
+				musicBusLabel = '[mbus]';
+			}
+
+			let voiceBusLabel: string | null = null;
+			if (voiceLabels.length === 1) {
+				voiceBusLabel = voiceLabels[0];
+			} else if (voiceLabels.length > 1) {
+				filters.push(`${voiceLabels.join('')}amix=inputs=${voiceLabels.length}:normalize=0[vbus]`);
+				voiceBusLabel = '[vbus]';
+			}
+
+			if (sfxLabels.length === 1) {
+				busOutputs.push(sfxLabels[0]);
+			} else if (sfxLabels.length > 1) {
+				filters.push(`${sfxLabels.join('')}amix=inputs=${sfxLabels.length}:normalize=0[sbus]`);
+				busOutputs.push('[sbus]');
+			}
+
+			// Automatic broadcast sidechain ducking when both music and voice are active
+			if (musicBusLabel && voiceBusLabel) {
+				filters.push(`${voiceBusLabel}asplit=2[vsc][vout]`);
+				filters.push(
+					`${musicBusLabel}[vsc]sidechaincompress=threshold=0.025:ratio=4.5:attack=15:release=220[mduck]`
+				);
+				busOutputs.push('[mduck]', '[vout]');
+			} else {
+				if (musicBusLabel) busOutputs.push(musicBusLabel);
+				if (voiceBusLabel) busOutputs.push(voiceBusLabel);
+			}
+
 			const amix =
-				mixLabels.length === 1
-					? `${mixLabels[0]}apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
-					: `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
+				busOutputs.length === 1
+					? `${busOutputs[0]}atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
+					: `${busOutputs.join('')}amix=inputs=${busOutputs.length}:normalize=0,atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
 
 			await runFfmpeg([
 				...inputArgs,
@@ -541,12 +586,13 @@ export async function renderProjectTimeline(
 		);
 		const measured = parseLoudnormJson(pass1.stderr);
 
-		// EBU R128 Pass 2: Apply exact linear mastering filter
+		// EBU R128 Pass 2: Apply exact linear mastering filter + transparent -1.5 dBFS pre-AAC brickwall ceiling
+		// so lossy AAC inter-sample peaks never breach -1.0 dBTP Master QC limits.
 		await runFfmpeg([
 			'-i',
 			preMasterWav,
 			'-af',
-			buildTwoPassLoudnormFilter(preset, measured),
+			`${buildTwoPassLoudnormFilter(preset, measured)},alimiter=limit=0.84:level=false:attack=2:release=40`,
 			'-c:a',
 			'pcm_s24le',
 			'-ar',
@@ -645,9 +691,9 @@ export async function renderProjectTimeline(
 			const concatList = join(scratch, 'concat.txt');
 			writeFileSync(
 				concatList,
-				segSpecs
+				`${segSpecs
 					.map((s) => `file '${s.path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''")}'`)
-					.join('\n') + '\n',
+					.join('\n')}\n`,
 				'utf8'
 			);
 			await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', joinedVideo]);

@@ -479,9 +479,7 @@ export function mergeUpstreamCreatorIntoSplits(
 				Math.round(
 					Number(grant.minAudioPoolBps) > 0
 						? Number(grant.minAudioPoolBps)
-						: Number(grant.minVisualPoolBps) > 0
-							? Number(grant.minVisualPoolBps)
-							: 0
+						: Math.max(0, Number(grant.minVisualPoolBps) || 0)
 				)
 			)
 		);

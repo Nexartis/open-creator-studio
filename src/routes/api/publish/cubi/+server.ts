@@ -39,6 +39,7 @@ import {
 	validateRemixMediaUrl,
 	type OcmeRemixCatalogItem
 } from '$lib/server/ocme-remix-catalog';
+import { completeCubiPairingHandoff } from '$lib/server/studio-pairing-client';
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
@@ -173,13 +174,17 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	if (action === 'upsert_collection') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
-		const slug = String(body.slug ?? '').trim();
+		const rawSlug = String(body.slug ?? '').trim();
+		const slug = rawSlug
+			.toLowerCase()
+			.replace(/[^a-z0-9-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
 		const title = String(body.title ?? '').trim();
 		const kind = String(body.kind ?? 'video_series');
 		const visibility = String(body.visibility ?? 'draft');
 		const description = typeof body.description === 'string' ? body.description : undefined;
 		if (!siteUrl || !slug || !title) {
-			return json({ ok: false, error: 'siteUrl, slug, and title are required' }, { status: 400 });
+			return json({ ok: false, error: 'siteUrl, valid slug, and title are required' }, { status: 400 });
 		}
 		const res = await callCubiMcpTool(siteUrl, 'cubi_upsert_collection', {
 			slug,
@@ -223,16 +228,70 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 	}
 
+	if (action === 'complete_pairing') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const pairCode = String(body.pairCode ?? '').trim();
+		const ephemeralKey = String(body.ephemeralKey ?? '').trim();
+		const allowCustomOrigin = body.allowCustomOrigin === true;
+		const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+		if (!siteUrl || !pairCode || !ephemeralKey) {
+			return json(
+				{ ok: false, error: 'siteUrl, pairCode, and ephemeralKey are required' },
+				{ status: 400, headers: { 'cache-control': 'no-store' } }
+			);
+		}
+		try {
+			const result = await completeCubiPairingHandoff({
+				siteUrl,
+				pairCode,
+				ephemeralKey,
+				allowCustomOrigin
+			});
+			if (result.ok && projectId) {
+				try {
+					const existing = store.getProject(projectId);
+					if (existing) {
+						store.updateProjectMeta(projectId, existing.revision, { cubiSiteUrl: result.siteUrl });
+					}
+				} catch {
+					// Best-effort project URL sync; OS keyring is already updated.
+				}
+			}
+			return json(result, {
+				status: result.ok ? 200 : 400,
+				headers: { 'cache-control': 'no-store' }
+			});
+		} catch (err) {
+			return json(
+				{ ok: false, error: err instanceof Error ? err.message : String(err) },
+				{ status: 500, headers: { 'cache-control': 'no-store' } }
+			);
+		}
+	}
+
 	if (action === 'set_visibility') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const contentDid = String(body.contentDid ?? '').trim();
-		const visibility = String(body.visibility ?? 'public');
+		const fileHash = String(body.fileHash ?? '').trim().toLowerCase();
+		const isPublic =
+			typeof body.isPublic === 'boolean'
+				? body.isPublic
+				: String(body.visibility ?? 'public').trim().toLowerCase() === 'public';
+		const isFeatured = typeof body.isFeatured === 'boolean' ? body.isFeatured : undefined;
 		if (!siteUrl || !contentDid) {
 			return json({ ok: false, error: 'siteUrl and contentDid are required' }, { status: 400 });
 		}
+		if (!/^[a-f0-9]{64}$/.test(fileHash)) {
+			return json(
+				{ ok: false, error: 'fileHash (64-character lowercase SHA-256 hex) is required' },
+				{ status: 400 }
+			);
+		}
 		const res = await callCubiMcpTool(siteUrl, 'cubi_set_content_visibility', {
 			contentDid,
-			visibility
+			fileHash,
+			isPublic,
+			...(isFeatured !== undefined ? { isFeatured } : {})
 		});
 		return json(res, { status: res.ok ? 200 : res.status });
 	}

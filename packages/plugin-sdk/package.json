@@ -9,9 +9,10 @@
 		".": "./src/index.ts",
 		"./manifest": "./src/manifest.ts",
 		"./registries": "./src/registries.ts",
+		"./lifecycle": "./src/lifecycle.ts",
 		"./loader": "./src/loader.ts"
 	},
 	"dependencies": {
-		"zod": "^4.3.6"
+		"zod": "^4.6.7"
 	}
 }

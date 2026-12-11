@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: MIT
+// Default-Installed External Add-On Package: CubiCube Full-Stack Manager
+// Exercises Open Creator Studio's external plugin SDK:
+// - Registers UI Station (`cubicubes`)
+// - Registers 7 agentic MCP actions (`cubicube_*`)
+// - Registers Copilot skill (`cubicube-fullstack-builder`)
+// - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
+
+import { z } from 'zod';
+import {
+	PluginManifestSchema,
+	type PluginHostContext,
+	type PluginHttpRequest,
+	type PluginHttpResponse,
+	type StudioPluginModule
+} from '@open-creator-studio/plugin-sdk';
+import {
+	DEFAULT_CONTROL_PLANE_URL,
+	deployFullStackCubiCube,
+	fetchControlPlaneFleet,
+	fetchControlPlaneTemplates,
+	hydrateSingleCubiCube,
+	normalizeSafeCubiOrigin,
+	pollCubiCubeDeployment,
+	setCreatorCubiArchetype
+} from './client.ts';
+import {
+	CREATOR_ARCHETYPE_IDS,
+	type CreatorModuleFlagKey,
+	type CubiCubeFleetState,
+	type HydratedCubiCubeRecord
+} from './types.ts';
+
+export * from './types.ts';
+export * from './client.ts';
+
+const FLEET_META_KEY = 'addon_cubicube_manager_fleet_v1';
+
+export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
+	id: 'cubicube-manager',
+	name: 'CubiCube Full-Stack Manager',
+	version: '0.2.2',
+	apiVersion: '1.0',
+	license: 'MIT',
+	description:
+		'Connect, hydrate, inspect, and deploy your full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, and custom SvelteKit Workers) directly from Open Creator Studio.',
+	author: 'Nexartis Open Creator Studio',
+	packageName: '@open-creator-studio/addon-cubicube-manager',
+	entry: './src/index.ts',
+	defaultEnabled: true,
+	capabilities: ['network:domain', 'ui:station', 'mcp:tool', 'skill:register'],
+	allowedDomains: [
+		'cubicube.com',
+		'creatorcubi.link',
+		'cubicubes.ai',
+		'*.cubicube.com',
+		'*.creatorcubi.link',
+		'*.cubicubes.ai'
+	],
+	contributes: {
+		engines: [],
+		shaders: [],
+		skins: [],
+		exporters: [],
+		stations: ['cubicubes'],
+		mcpTools: [
+			'cubicube_list_fleet',
+			'cubicube_hydrate_fleet',
+			'cubicube_connect_site',
+			'cubicube_inspect_stack',
+			'cubicube_list_templates',
+			'cubicube_set_archetype',
+			'cubicube_deploy_stack'
+		],
+		skills: ['cubicube-fullstack-builder']
+	}
+});
+
+function readFleetState(host: PluginHostContext): CubiCubeFleetState {
+	const cfg = host.getConfig<{ controlPlaneUrl?: string }>();
+	const defaultControlPlane =
+		typeof cfg.controlPlaneUrl === 'string' && cfg.controlPlaneUrl.trim()
+			? cfg.controlPlaneUrl.trim()
+			: DEFAULT_CONTROL_PLANE_URL;
+
+	const raw = host.getMeta(FLEET_META_KEY);
+	if (raw) {
+		try {
+			const parsed = JSON.parse(raw) as Partial<CubiCubeFleetState>;
+			if (parsed && typeof parsed === 'object') {
+				return {
+					controlPlaneUrl: parsed.controlPlaneUrl || defaultControlPlane,
+					connectedControlPlane: Boolean(parsed.connectedControlPlane),
+					controlPlaneEmail: parsed.controlPlaneEmail ?? null,
+					lastFleetHydrationAt: parsed.lastFleetHydrationAt ?? null,
+					lastControlPlaneError: parsed.lastControlPlaneError ?? null,
+					cubicubes: Array.isArray(parsed.cubicubes) ? parsed.cubicubes : [],
+					activeDeployments: Array.isArray(parsed.activeDeployments) ? parsed.activeDeployments : [],
+					templates: Array.isArray(parsed.templates) ? parsed.templates : []
+				};
+			}
+		} catch {
+			// Fall through to clean state
+		}
+	}
+
+	return {
+		controlPlaneUrl: defaultControlPlane,
+		connectedControlPlane: false,
+		controlPlaneEmail: null,
+		lastFleetHydrationAt: null,
+		lastControlPlaneError: null,
+		cubicubes: [],
+		activeDeployments: [],
+		templates: []
+	};
+}
+
+function writeFleetState(host: PluginHostContext, state: CubiCubeFleetState): void {
+	host.setMeta(FLEET_META_KEY, JSON.stringify(state));
+}
+
+function upsertFleetRecord(
+	list: HydratedCubiCubeRecord[],
+	record: HydratedCubiCubeRecord
+): HydratedCubiCubeRecord[] {
+	const idx = list.findIndex((item) => item.origin === record.origin);
+	if (idx === -1) return [record, ...list];
+	const next = [...list];
+	next[idx] = record;
+	return next;
+}
+
+export function createCubiCubeManagerPlugin(options?: {
+	fetchImpl?: typeof fetch;
+}): StudioPluginModule {
+	const fetchImpl = options?.fetchImpl ?? fetch;
+
+	async function hydrateFleet(
+		host: PluginHostContext,
+		params?: { controlPlaneUrl?: string; includeActiveProject?: boolean }
+	): Promise<CubiCubeFleetState> {
+		const prev = readFleetState(host);
+		const controlPlaneUrl = normalizeSafeCubiOrigin(
+			params?.controlPlaneUrl || prev.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+		);
+		const cpAuth = host.getCubiAuth(controlPlaneUrl);
+		const cpResult = await fetchControlPlaneFleet(controlPlaneUrl, cpAuth, { fetchImpl });
+
+		const existingByOrigin = new Map(prev.cubicubes.map((c) => [c.origin, c]));
+		const targets = new Map<
+			string,
+			{ existing?: Partial<HydratedCubiCubeRecord>; source: HydratedCubiCubeRecord['source'] }
+		>();
+
+		// Seed from previously connected/manual CubiCubes
+		for (const item of prev.cubicubes) {
+			targets.set(item.origin, { existing: item, source: item.source });
+		}
+
+		// Merge CubiCubes discovered from cubicube.com control plane
+		for (const cpItem of cpResult.cubicubes) {
+			const mergedExisting = {
+				...existingByOrigin.get(cpItem.origin),
+				...cpItem
+			};
+			targets.set(cpItem.origin, { existing: mergedExisting, source: 'control-plane' });
+		}
+
+		// Optionally include active project's Cubi URL so even zero-control-plane setups hydrate immediately
+		if (params?.includeActiveProject !== false) {
+			const activeSite = host.getActiveCubiSiteUrl()?.trim();
+			if (activeSite) {
+				try {
+					const activeOrigin = normalizeSafeCubiOrigin(activeSite);
+					if (!targets.has(activeOrigin)) {
+						targets.set(activeOrigin, { source: 'active-project' });
+					}
+				} catch {
+					// Ignore invalid active URL
+				}
+			}
+		}
+
+		const hydratedList = await Promise.all(
+			Array.from(targets.entries()).map(async ([siteOrigin, meta]) => {
+				const siteAuth = host.getCubiAuth(siteOrigin);
+				return hydrateSingleCubiCube(siteOrigin, siteAuth, {
+					existing: meta.existing,
+					source: meta.source,
+					fetchImpl
+				});
+			})
+		);
+
+		hydratedList.sort((a, b) => a.domainName.localeCompare(b.domainName));
+
+		const nextState: CubiCubeFleetState = {
+			controlPlaneUrl,
+			connectedControlPlane: cpResult.connected,
+			controlPlaneEmail: cpAuth.email ?? prev.controlPlaneEmail ?? null,
+			lastFleetHydrationAt: new Date().toISOString(),
+			lastControlPlaneError: cpResult.error ?? null,
+			cubicubes: hydratedList,
+			activeDeployments: cpResult.activeDeployments,
+			templates: cpResult.templates.length > 0 ? cpResult.templates : prev.templates
+		};
+
+		writeFleetState(host, nextState);
+		return nextState;
+	}
+
+	async function connectAndHydrateSite(
+		host: PluginHostContext,
+		siteUrl: string
+	): Promise<{ record: HydratedCubiCubeRecord; state: CubiCubeFleetState }> {
+		const origin = normalizeSafeCubiOrigin(siteUrl);
+		const prev = readFleetState(host);
+		const existing = prev.cubicubes.find((c) => c.origin === origin);
+		const auth = host.getCubiAuth(origin);
+		const record = await hydrateSingleCubiCube(origin, auth, {
+			existing,
+			source: existing?.source ?? 'manual',
+			fetchImpl
+		});
+		const nextState: CubiCubeFleetState = {
+			...prev,
+			cubicubes: upsertFleetRecord(prev.cubicubes, record)
+		};
+		writeFleetState(host, nextState);
+		return { record, state: nextState };
+	}
+
+	return {
+		manifest: CUBICUBE_MANAGER_MANIFEST,
+		activate(host: PluginHostContext) {
+			// 1. Register dedicated Studio UI Station
+			host.registerStation({
+				id: 'cubicubes',
+				label: 'CubiCubes',
+				shortLabel: 'CubiCubes',
+				key: '6',
+				hint: 'Connect, hydrate, inspect, and deploy full-stack CubiCubes (Creator, Showrunner, Broadcaster & custom SvelteKit Workers)',
+				order: 5,
+				componentKey: 'cubicube-manager',
+				badge: 'Add-On'
+			});
+
+			// 2. Register Copilot Skill so Co-Drive understands full-stack CubiCube workflows
+			host.registerSkill({
+				id: 'cubicube-fullstack-builder',
+				name: 'CubiCube Full-Stack Manager & Builder',
+				description:
+					'End-to-end operator and agent workflows for connecting, hydrating, configuring, and deploying full-stack CubiCubes from Open Creator Studio.',
+				stationIds: ['cubicubes', 'publish'],
+				keywords: [
+					'cubicube',
+					'cubicubes',
+					'full stack',
+					'fullstack',
+					'fleet',
+					'hydrate',
+					'archetype',
+					'template',
+					'deploy stack',
+					'showrunner',
+					'broadcaster'
+				],
+				instructions: [
+					'You have the CubiCube Full-Stack Manager add-on active.',
+					'Every CubiCube is a full-stack SvelteKit + Cloudflare Workers application (D1, R2, Queues, Sentinel auth, Remote MCP 2025-06-18).',
+					'Workflow for connecting and hydrating CubiCubes:',
+					'1. Call `cubicube_list_fleet` to inspect already-connected CubiCubes or `cubicube_hydrate_fleet` to discover and live-hydrate all owned CubiCubes from cubicube.com plus the active project site.',
+					'2. Call `cubicube_connect_site` to attach and hydrate any individual CubiCube URL (Creator v2, Showrunner v2, Broadcaster v2, or custom full-stack Worker).',
+					'3. Call `cubicube_inspect_stack` to inspect D1/R2 readiness, archetype/module flags, exposed MCP tools, and pending HITL proposals.',
+					'4. Call `cubicube_list_templates` to browse curated full-stack Core Cubi templates before proposing a new build via `cubicube_deploy_stack` (approval-gated).',
+					'5. Never attempt to self-approve remote HITL proposals; surface the proposal approvalUrl to the operator.'
+				].join('\n'),
+				commands: [
+					{
+						phrase: 'open cubicubes',
+						description: 'Switch workspace to the CubiCubes full-stack manager station',
+						stationId: 'cubicubes'
+					},
+					{
+						phrase: 'hydrate cubicubes',
+						description: 'Sync and hydrate all connected full-stack CubiCubes',
+						stationId: 'cubicubes'
+					}
+				]
+			});
+
+			// 3. Register 7 Agentic MCP Tools
+			host.registerAction({
+				name: 'cubicube_list_fleet',
+				description:
+					'List all connected and hydrated full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, custom stacks), active Pegasus builds, and cached templates.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({}),
+				run: () => {
+					const state = readFleetState(host);
+					const auth = host.getCubiAuth(state.controlPlaneUrl);
+					return {
+						...state,
+						authConfigured: Boolean(auth.token),
+						authEmail: auth.email ?? state.controlPlaneEmail ?? null,
+						activeProjectSiteUrl: host.getActiveCubiSiteUrl()
+					};
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_hydrate_fleet',
+				description:
+					'Connect to the cubicube.com control plane and live-hydrate health, D1/R2 readiness, stack role, archetype, MCP tools, and pending HITL proposals for all your CubiCubes.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'codrive_safe',
+				riskLevel: 'low',
+				requiredConsent: 'safe_local_writes',
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					includeActiveProject: z.boolean().optional()
+				}),
+				run: async (args) => hydrateFleet(host, args)
+			});
+
+			host.registerAction({
+				name: 'cubicube_connect_site',
+				description:
+					'Connect an individual full-stack CubiCube by URL or domain, auto-detect its stack template (Creator v2, Showrunner v2, Broadcaster v2, SvelteKit), hydrate its live MCP/health state, and persist it in your fleet.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'codrive_safe',
+				riskLevel: 'low',
+				requiredConsent: 'safe_local_writes',
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					siteUrl: z.string().min(3)
+				}),
+				run: async (args) => connectAndHydrateSite(host, args.siteUrl)
+			});
+
+			host.registerAction({
+				name: 'cubicube_inspect_stack',
+				description:
+					'Live-inspect a single CubiCube full stack: D1/R2/Sentinel readiness, gitSha, stack role, composable archetype & module flags, collections/channels, MCP tools, and pending HITL proposals.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					siteUrl: z.string().min(3)
+				}),
+				run: async (args) => {
+					const origin = normalizeSafeCubiOrigin(args.siteUrl);
+					const prev = readFleetState(host);
+					const existing = prev.cubicubes.find((c) => c.origin === origin);
+					const auth = host.getCubiAuth(origin);
+					return hydrateSingleCubiCube(origin, auth, {
+						existing,
+						source: existing?.source ?? 'manual',
+						fetchImpl
+					});
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_list_templates',
+				description:
+					'List curated full-stack Core Cubi templates available on cubicube.com (e.g. core-cubi-creator-v2, core-cubi-showrunner-v2, core-cubi-broadcaster-v2, core-cubi-sveltekit-v1).',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional()
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const res = await fetchControlPlaneTemplates(cpUrl, { fetchImpl });
+					if (res.ok && res.templates.length > 0) {
+						writeFleetState(host, { ...state, templates: res.templates });
+					}
+					return res;
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_set_archetype',
+				description:
+					'Configure a Creator v2 CubiCube composable archetype (universal, music-dj, filmmaker, action-sports, writer-podcaster, visual-artist, agent-persona) and module flags over MCP.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'medium',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					siteUrl: z.string().min(3),
+					archetypeId: z.enum(CREATOR_ARCHETYPE_IDS),
+					modules: z.record(z.string(), z.boolean()).optional()
+				}),
+				run: async (args) => {
+					const origin = normalizeSafeCubiOrigin(args.siteUrl);
+					const auth = host.getCubiAuth(origin);
+					const res = await setCreatorCubiArchetype(
+						origin,
+						auth,
+						{
+							archetypeId: args.archetypeId,
+							modules: args.modules as Partial<Record<CreatorModuleFlagKey, boolean>> | undefined
+						},
+						{ fetchImpl }
+					);
+					if (res.ok) {
+						await connectAndHydrateSite(host, origin).catch(() => null);
+					}
+					return res;
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_deploy_stack',
+				description:
+					'Provision a platform subdomain (optional) and queue a full-stack CubiCube build/deploy on cubicube.com via Pegasus.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					subdomainName: z.string().optional(),
+					platformDomain: z.enum(['cubicube.com', 'cubicubes.ai']).optional(),
+					domainId: z.string().optional(),
+					domainName: z.string().optional(),
+					coreCubiId: z.string().min(1),
+					aiPrompt: z.string().max(4000).optional(),
+					addonCubeIds: z.array(z.string().min(1)).optional()
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return deployFullStackCubiCube(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
+			// 4. Register Plugin HTTP Sub-Handler (`/api/plugins/cubicube-manager/*`)
+			host.registerHttpHandler(async (req: PluginHttpRequest): Promise<PluginHttpResponse> => {
+				const routePath = req.path.replace(/^\/+|\/+$/g, '');
+				const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+					string,
+					unknown
+				>;
+
+				try {
+					if (req.method === 'GET' && (routePath === '' || routePath === 'state')) {
+						const state = readFleetState(host);
+						const auth = host.getCubiAuth(state.controlPlaneUrl);
+						return {
+							status: 200,
+							body: {
+								ok: true,
+								state,
+								auth: {
+									configured: Boolean(auth.token),
+									email: auth.email ?? state.controlPlaneEmail ?? null,
+									source: auth.source,
+									hasRefreshToken: auth.hasRefreshToken
+								},
+								activeProjectSiteUrl: host.getActiveCubiSiteUrl()
+							}
+						};
+					}
+
+					if (req.method === 'POST' && routePath === 'hydrate') {
+						const state = await hydrateFleet(host, {
+							controlPlaneUrl:
+								typeof body.controlPlaneUrl === 'string' ? body.controlPlaneUrl : undefined,
+							includeActiveProject: body.includeActiveProject !== false
+						});
+						return { status: 200, body: { ok: true, state } };
+					}
+
+					if (req.method === 'POST' && routePath === 'connect') {
+						const siteUrl = String(body.siteUrl ?? '').trim();
+						if (!siteUrl) {
+							return { status: 400, body: { ok: false, error: 'siteUrl is required' } };
+						}
+						const result = await connectAndHydrateSite(host, siteUrl);
+						return { status: 200, body: { ok: true, ...result } };
+					}
+
+					if (req.method === 'POST' && routePath === 'remove') {
+						const origin = normalizeSafeCubiOrigin(String(body.siteUrl ?? body.origin ?? ''));
+						const prev = readFleetState(host);
+						const nextState: CubiCubeFleetState = {
+							...prev,
+							cubicubes: prev.cubicubes.filter((c) => c.origin !== origin)
+						};
+						writeFleetState(host, nextState);
+						return { status: 200, body: { ok: true, state: nextState } };
+					}
+
+					if (req.method === 'POST' && routePath === 'inspect') {
+						const siteUrl = String(body.siteUrl ?? '').trim();
+						if (!siteUrl) {
+							return { status: 400, body: { ok: false, error: 'siteUrl is required' } };
+						}
+						const result = await connectAndHydrateSite(host, siteUrl);
+						return { status: 200, body: { ok: true, ...result } };
+					}
+
+					if (req.method === 'GET' && routePath === 'templates') {
+						const state = readFleetState(host);
+						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const res = await fetchControlPlaneTemplates(cpUrl, { fetchImpl });
+						if (res.ok && res.templates.length > 0) {
+							writeFleetState(host, { ...state, templates: res.templates });
+						}
+						return { status: res.ok ? 200 : 502, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'archetype') {
+						const siteUrl = String(body.siteUrl ?? '').trim();
+						const archetypeId = String(body.archetypeId ?? '').trim();
+						if (!siteUrl || !CREATOR_ARCHETYPE_IDS.includes(archetypeId as (typeof CREATOR_ARCHETYPE_IDS)[number])) {
+							return { status: 400, body: { ok: false, error: 'Valid siteUrl and archetypeId are required' } };
+						}
+						const origin = normalizeSafeCubiOrigin(siteUrl);
+						const auth = host.getCubiAuth(origin);
+						const res = await setCreatorCubiArchetype(
+							origin,
+							auth,
+							{
+								archetypeId: archetypeId as (typeof CREATOR_ARCHETYPE_IDS)[number],
+								modules:
+									body.modules && typeof body.modules === 'object'
+										? (body.modules as Partial<Record<CreatorModuleFlagKey, boolean>>)
+										: undefined
+							},
+							{ fetchImpl }
+						);
+						if (!res.ok) {
+							return { status: 400, body: res };
+						}
+						const refreshed = await connectAndHydrateSite(host, origin);
+						return { status: 200, body: { ok: true, ...refreshed } };
+					}
+
+					if (req.method === 'POST' && routePath === 'deploy') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const coreCubiId = String(body.coreCubiId ?? '').trim();
+						if (!coreCubiId) {
+							return { status: 400, body: { ok: false, error: 'coreCubiId is required' } };
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await deployFullStackCubiCube(
+							cpUrl,
+							auth,
+							{
+								subdomainName: typeof body.subdomainName === 'string' ? body.subdomainName : undefined,
+								platformDomain:
+									body.platformDomain === 'cubicubes.ai' ? 'cubicubes.ai' : 'cubicube.com',
+								domainId: typeof body.domainId === 'string' ? body.domainId : undefined,
+								domainName: typeof body.domainName === 'string' ? body.domainName : undefined,
+								coreCubiId,
+								aiPrompt: typeof body.aiPrompt === 'string' ? body.aiPrompt : undefined,
+								addonCubeIds: Array.isArray(body.addonCubeIds)
+									? body.addonCubeIds.map((x) => String(x))
+									: undefined
+							},
+							{ fetchImpl }
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'GET' && routePath === 'deployment') {
+						const id = String(req.query.id ?? '').trim();
+						const state = readFleetState(host);
+						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await pollCubiCubeDeployment(cpUrl, auth, id, { fetchImpl });
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					return { status: 404, body: { ok: false, error: `unknown_plugin_route:${req.method}:${routePath}` } };
+				} catch (err) {
+					return {
+						status: 400,
+						body: { ok: false, error: err instanceof Error ? err.message : String(err) }
+					};
+				}
+			});
+		}
+	};
+}
+
+export const CUBICUBE_MANAGER_PLUGIN: StudioPluginModule = createCubiCubeManagerPlugin();

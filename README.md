@@ -13,7 +13,7 @@ Generate your own media locally with **open-source AI models and built-in `$0` e
 - **MIT Agent-OS Co-Drive (`@open-creator-studio/agent-os`):**
   - Live **Observe / Co-Drive / Autopilot** rail with **Human Priority Law** (instant human yield), single-use SHA-256 approvals, L1/L2/L3 execution receipts, and loopback-guarded Streamable HTTP `/api/mcp` (`2025-06-18`).
   - 1-click IDE & agent MCP connectors (Antigravity, Claude Code, Codex, Cursor, Windsurf, Omarchy Agent OS), isolated git-worktree self-evolution (`studio_dev_*`) with mandatory verification digest & MIT SPDX gate, plus hot-reloadable **Skins** & custom **GLSL shaders**.
-- **Unified 49-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
+- **Unified 81-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
   - One Zod-typed action registry (`defineAction`) powers both stdio MCP and Streamable HTTP `/api/mcp` with automatic JSON Schema generation, covering local open-model generation, AethrMusik MCP, ACE-Step 1.5, multitrack timeline mastering, OpenTimelineIO (`.otio`) interchange, 10,000-bps Hamilton split sheets, federated OCME Remix Catalog search & import, Creator Cubi v2 cloud collections, collaborator onboarding invites, and isolated self-dev worktrees.
 - **Open Extension SDK (`@open-creator-studio/plugin-sdk`):**
   - 7 runtime-extensible registries (**Engines**, **Shaders**, **Video FX**, **Mastering Profiles**, **Export Targets**, **Skins**, **Stations**) with Zod-validated `plugin.json` manifests, explicit capability permissions, JSON Schemas (`schemas/*.schema.json`), and 1-command scaffolding (`pnpm run new:engine`, `new:shader`, `new:skin`, `new:exporter`).
@@ -36,7 +36,7 @@ Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](htt
 | Platform | Asset | Install |
 |---|---|---|
 | **macOS (Apple Silicon)** | `open-creator-studio-macos-arm64.dmg` | Open `.dmg` and drag **Open Creator Studio** to `/Applications` |
-| **Windows 11 (x64)** | `open-creator-studio-win32-x64.zip` | Unzip & run `Open-Creator-Studio.cmd` or `.\install.ps1` (portable `node.exe` included) |
+| **Windows 11 (x64)** | `open-creator-studio-win32-x64.zip` | Unzip & run `Open-Creator-Studio.cmd` or `.\install.ps1` (`uninstall.ps1` included; portable `node.exe` bundled) |
 | **Linux / Omarchy (ARM64)** | `open-creator-studio-linux-arm64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
 | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
 | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
@@ -53,6 +53,14 @@ cd open-creator-studio-*-linux-*
 
 Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback `http://`) and saves `OPEN_CREATOR_STUDIO_CUBI_URL` into `~/.config/open-creator-studio/env` (`chmod 600`) so the app launcher opens pre-paired to your Cubi.
 
+### Pairing with Creator Cubi v2
+
+You can connect Open Creator Studio to any Creator Cubi v2 site in three ways:
+
+1. **1-Click AEAD Browser Pairing (Recommended):** Launch Open Creator Studio (default `http://127.0.0.1:5185`), open **`/workspace/studio`** in your Creator Cubi v2 site, and click **1-Click Pair Desktop Studio**. Your Cubi creates a 60-second single-use AES-256-GCM handoff whose ephemeral key stays strictly in the URL `#fragment`, then Open Creator Studio verifies and stores the Sentinel session tokens in your OS Keyring (`Keychain` / `secret-tool` / `Windows DPAPI`).
+2. **In-App Sentinel Magic-Code Login:** Open **Station 5 (`Alt+5`)** in Open Creator Studio, enter your Creator Cubi v2 URL and email, and confirm the passwordless Sentinel login code.
+3. **Environment Variable / Local Session File:** Set `CREATOR_CUBI_URL` and `CREATOR_CUBI_TOKEN` in `.env` (or store a Sentinel Bearer JWT directly in your OS Keyring via Station 5).
+
 ## Build From Source with an AI Agent
 
 Want **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS** to install, verify, and connect Open Creator Studio for you?
@@ -60,6 +68,13 @@ Want **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or *
 See the copy-paste prompts in [**`docs/AI_AGENT_INSTALL_PROMPT.md`**](./docs/AI_AGENT_INSTALL_PROMPT.md).
 
 ## Quick Start (From Source)
+
+### Prerequisites
+- **Node.js** `>= 22.17` and **pnpm** `10+`
+- **FFmpeg / FFprobe** on `PATH` (for local BT.709 rendering, EBU R128 mastering, and hardware acceleration)
+- **Optional:** **Deno** `v2.x` (for the native WebView desktop shell & `pnpm run test:desktop`), OS Secret Service (`libsecret` / `secret-tool` on Linux), and local AI engines (`stable-diffusion.cpp`, `acestep.cpp`, `Ollama`, `ComfyUI`)
+
+Copy `.env.example` to `.env` if you want to customize ports, media roots, or external engine paths.
 
 ### Turnkey Install (macOS & Linux / Omarchy)
 ```bash

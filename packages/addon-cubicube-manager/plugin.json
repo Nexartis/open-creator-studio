@@ -1,0 +1,43 @@
+{
+	"id": "cubicube-manager",
+	"name": "CubiCube Full-Stack Manager",
+	"version": "0.2.2",
+	"apiVersion": "1.0",
+	"license": "MIT",
+	"description": "Connect, hydrate, inspect, and deploy your full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, and custom SvelteKit Workers) directly from Open Creator Studio.",
+	"author": "Nexartis Open Creator Studio",
+	"packageName": "@open-creator-studio/addon-cubicube-manager",
+	"entry": "./src/index.ts",
+	"defaultEnabled": true,
+	"capabilities": [
+		"network:domain",
+		"ui:station",
+		"mcp:tool",
+		"skill:register"
+	],
+	"allowedDomains": [
+		"cubicube.com",
+		"creatorcubi.link",
+		"cubicubes.ai",
+		"*.cubicube.com",
+		"*.creatorcubi.link",
+		"*.cubicubes.ai"
+	],
+	"contributes": {
+		"engines": [],
+		"shaders": [],
+		"skins": [],
+		"exporters": [],
+		"stations": ["cubicubes"],
+		"mcpTools": [
+			"cubicube_list_fleet",
+			"cubicube_hydrate_fleet",
+			"cubicube_connect_site",
+			"cubicube_inspect_stack",
+			"cubicube_list_templates",
+			"cubicube_set_archetype",
+			"cubicube_deploy_stack"
+		],
+		"skills": ["cubicube-fullstack-builder"]
+	}
+}

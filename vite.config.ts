@@ -9,6 +9,7 @@ export default defineConfig({
 	ssr: {
 		external: ['better-sqlite3', 'sharp'],
 		noExternal: [
+			'@open-creator-studio/addon-cubicube-manager',
 			'@open-creator-studio/agent-os',
 			'@open-creator-studio/desktop-shell',
 			'@open-creator-studio/media-engine',

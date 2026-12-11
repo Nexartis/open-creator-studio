@@ -1,65 +1,411 @@
 #!/usr/bin/env tsx
 // SPDX-License-Identifier: MIT
 // Stdio MCP server for Open Creator Studio (`open-creator-studio`).
-// Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`,
-// ensuring 100% schema/tool parity and SQLite-persisted OAEI audit receipts across both transports.
+// Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`.
+// When the local Open Creator Studio HTTP daemon (`127.0.0.1:5185`) is running, forwards `tools/call`
+// over Streamable HTTP so Stdio agents share live Co-Drive UI approvals (zero approval deadlocks!),
+// Human Priority Law state, SQLite OAEI receipts, and GPU/FFmpeg job semaphores.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import {
+	deriveMcpToolAnnotations,
 	executeStudioAction,
-	listAllStudioActions,
-	STUDIO_ACTIONS
+	listAllStudioActions
 } from '../src/lib/server/agent-os/studio-actions';
+import { collectStudioLiveContext } from '../src/lib/server/agent-os/context-builder';
+import {
+	ensurePluginsBootstrapped,
+	listActiveCopilotSkills,
+	listInstalledPlugins
+} from '../src/lib/server/plugins/manager';
 import { STUDIO_VERSION } from '../src/lib/server/version';
 
-const server = new McpServer({
-	name: 'open-creator-studio',
-	version: STUDIO_VERSION
-});
+const MCP_PROTOCOL_VERSION = '2025-06-18';
 
-// Stdio MCP is spawned directly by the operator's local CLI/IDE harness.
-// Default to autopilot for local stdio invocation while still validating via Zod and recording OAEI receipts.
+const MCP_INSTRUCTIONS = [
+	'Open Creator Studio (OAEI 2.0) local-first media production & CubiCube full-stack MCP server.',
+	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, and approvals.',
+	'Use `studio_search_tools` to discover core and add-on tools (including CubiCube full-stack manager tools when activated).',
+	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
+	'When a mutating tool returns `blockedBy: "approval_required"`, wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
+].join(' ');
+
+const server = new McpServer(
+	{
+		name: 'open-creator-studio',
+		version: STUDIO_VERSION
+	},
+	{
+		instructions: MCP_INSTRUCTIONS
+	}
+);
+
+const STDIO_SESSION_ID = `ocs_stdio_${randomUUID().slice(0, 12)}`;
+
+// Fallback embedded hub when the Studio desktop daemon is not running locally.
 const stdioHub = new AgentOsSessionHub({ initialMode: 'autopilot' });
 const stdioConsent = new AgentOsConsentStore(null);
 stdioConsent.setConsent('safe_local_writes', true);
 
-for (const action of listAllStudioActions()) {
-	const shape =
-		action.schema instanceof z.ZodObject
-			? (action.schema.shape as Record<string, z.ZodTypeAny>)
-			: {};
+export function resolveLoopbackStudioBaseUrl(rawOverride?: string): string | null {
+	if (rawOverride === undefined && process.env.OPEN_CREATOR_MCP_FORCE_EMBEDDED === '1') return null;
+	const raw = (rawOverride ?? process.env.OPEN_CREATOR_STUDIO_URL ?? 'http://127.0.0.1:5185').trim();
+	try {
+		const parsed = new URL(raw);
+		const normalizedHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+		if (
+			parsed.protocol === 'http:' &&
+			!parsed.username &&
+			!parsed.password &&
+			(normalizedHost === '127.0.0.1' || normalizedHost === 'localhost' || normalizedHost === '::1')
+		) {
+			return parsed.origin;
+		}
+	} catch {
+		// ignore malformed override
+	}
+	return null;
+}
 
-	server.tool(action.name, action.description, shape, async (args) => {
-		const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
-		const approvalPromptId =
-			typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
-		const cleanedArgs = { ...rawArgs };
-		delete cleanedArgs._approvalPromptId;
+function isConnectionUnavailableError(err: unknown): boolean {
+	if (!(err instanceof Error)) return false;
+	const msg = `${err.message} ${String((err as { cause?: { code?: string; message?: string } }).cause?.code ?? '')} ${String((err as { cause?: { message?: string } }).cause?.message ?? '')}`;
+	return /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|fetch failed/i.test(msg);
+}
 
-		const res = await executeStudioAction(action.name, cleanedArgs, {
-			hub: stdioHub,
-			consent: stdioConsent,
-			approvalPromptId
+export async function forwardStdioCallToDaemon(
+	toolName: string,
+	args: Record<string, unknown>,
+	options?: { baseUrl?: string | null; fetchImpl?: typeof fetch; timeoutMs?: number }
+): Promise<{
+	forwarded: boolean;
+	isError?: boolean;
+	text?: string;
+	structuredContent?: Record<string, unknown>;
+}> {
+	const baseUrl = options?.baseUrl !== undefined ? options.baseUrl : resolveLoopbackStudioBaseUrl();
+	if (!baseUrl) return { forwarded: false };
+	const fetchFn = options?.fetchImpl ?? fetch;
+	const timeoutMs = options?.timeoutMs ?? 180_000;
+
+	try {
+		const res = await fetchFn(`${baseUrl}/api/mcp`, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				origin: baseUrl,
+				'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
+				'mcp-session-id': STDIO_SESSION_ID
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: `stdio_${Date.now()}`,
+				method: 'tools/call',
+				params: { name: toolName, arguments: args }
+			}),
+			signal: AbortSignal.timeout(timeoutMs)
 		});
-
+		if (!res.ok) {
+			const detail = await res.text().catch(() => '');
+			return {
+				forwarded: true,
+				isError: true,
+				text: JSON.stringify(
+					{
+						ok: false,
+						error: `studio_daemon_http_${res.status}`,
+						detail: detail.slice(0, 400)
+					},
+					null,
+					2
+				)
+			};
+		}
+		const json = (await res.json()) as {
+			error?: { code?: number; message?: string };
+			result?: {
+				isError?: boolean;
+				content?: Array<{ type: string; text?: string }>;
+				structuredContent?: unknown;
+			};
+		};
+		if (json.error) {
+			return {
+				forwarded: true,
+				isError: true,
+				text: JSON.stringify({ ok: false, error: json.error.message || 'rpc_error', code: json.error.code }, null, 2)
+			};
+		}
+		if (!json.result) return { forwarded: false };
+		const firstText = json.result.content?.find((c) => typeof c.text === 'string')?.text;
+		const structuredContent =
+			json.result.structuredContent &&
+			typeof json.result.structuredContent === 'object' &&
+			!Array.isArray(json.result.structuredContent)
+				? (json.result.structuredContent as Record<string, unknown>)
+				: undefined;
 		return {
-			isError: !res.ok,
-			content: [
+			forwarded: true,
+			isError: Boolean(json.result.isError),
+			text: firstText ?? JSON.stringify(structuredContent ?? json.result, null, 2),
+			...(structuredContent ? { structuredContent } : {})
+		};
+	} catch (err) {
+		// Only fall back to embedded hub when the loopback daemon is genuinely unreachable.
+		// Never double-execute a mutating tool on timeout after the daemon already accepted it!
+		if (isConnectionUnavailableError(err)) {
+			return { forwarded: false };
+		}
+		return {
+			forwarded: true,
+			isError: true,
+			text: JSON.stringify(
 				{
-					type: 'text' as const,
-					text: JSON.stringify(res, null, 2)
+					ok: false,
+					error: err instanceof Error ? err.message : String(err),
+					hint: 'Studio daemon call timed out or aborted; check the running Open Creator Studio UI before retrying mutating actions.'
+				},
+				null,
+				2
+			)
+		};
+	}
+}
+
+async function readStdioResourceText(uri: string): Promise<string> {
+	const baseUrl = resolveLoopbackStudioBaseUrl();
+	if (baseUrl) {
+		try {
+			const res = await fetch(`${baseUrl}/api/mcp`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					origin: baseUrl,
+					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
+					'mcp-session-id': STDIO_SESSION_ID
+				},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: `stdio_res_${Date.now()}`,
+					method: 'resources/read',
+					params: { uri }
+				}),
+				signal: AbortSignal.timeout(10_000)
+			});
+			if (res.ok) {
+				const body = (await res.json().catch(() => null)) as {
+					result?: { contents?: Array<{ text?: string }> };
+				} | null;
+				const text = body?.result?.contents?.[0]?.text;
+				if (typeof text === 'string') return text;
+			}
+		} catch {
+			// Fall back to embedded hub when daemon is not running
+		}
+	}
+
+	if (uri === 'studio://codrive/state') {
+		return JSON.stringify(collectStudioLiveContext(stdioHub), null, 2);
+	}
+	if (uri === 'studio://codrive/receipts') {
+		const snap = stdioHub.getSnapshot();
+		return JSON.stringify(
+			{
+				sessionId: snap.sessionId,
+				receiptDepth: snap.receiptDepth,
+				count: snap.recentReceipts.length,
+				receipts: snap.recentReceipts
+			},
+			null,
+			2
+		);
+	}
+	if (uri === 'studio://plugins/skills') {
+		return JSON.stringify(
+			{
+				plugins: listInstalledPlugins().map((p) => ({
+					id: p.id,
+					name: p.name,
+					version: p.version,
+					enabled: p.enabled,
+					status: p.status,
+					activeMcpTools: p.activeMcpTools,
+					activeSkills: p.activeSkills
+				})),
+				skills: listActiveCopilotSkills()
+			},
+			null,
+			2
+		);
+	}
+	if (uri === 'studio://cubicubes/fleet') {
+		const listRes = await executeStudioAction(
+			'cubicube_list_fleet',
+			{},
+			{ hub: stdioHub, consent: stdioConsent, approvalSource: 'mcp' }
+		);
+		return JSON.stringify(
+			listRes.ok ? listRes.data : { active: false, message: listRes.error ?? 'cubicube_addon_not_active' },
+			null,
+			2
+		);
+	}
+	return JSON.stringify({ ok: false, error: `resource_not_found:${uri}` }, null, 2);
+}
+
+function extractZodObjectShape(schema: z.ZodTypeAny): Record<string, z.ZodTypeAny> {
+	let current: unknown = schema;
+	for (let depth = 0; depth < 6; depth++) {
+		if (current instanceof z.ZodObject) {
+			return { ...(current.shape as Record<string, z.ZodTypeAny>) };
+		}
+		const inner =
+			current && typeof current === 'object' && '_def' in current
+				? ((current as { _def?: { schema?: unknown; innerType?: unknown; in?: unknown } })._def
+						?.schema ??
+					(current as { _def?: { innerType?: unknown } })._def?.innerType ??
+					(current as { _def?: { in?: unknown } })._def?.in)
+				: undefined;
+		if (!inner || inner === current) break;
+		current = inner;
+	}
+	return {};
+}
+
+export function buildStdioToolInputShape(action: {
+	schema: z.ZodTypeAny;
+	mutates: boolean;
+}): Record<string, z.ZodTypeAny> {
+	const shape = extractZodObjectShape(action.schema);
+	if (action.mutates) {
+		shape._approvalPromptId = z
+			.string()
+			.optional()
+			.describe(
+				'Single-use operator approval prompt ID returned after approval in Studio Co-Drive.'
+			);
+	}
+	return shape;
+}
+
+await ensurePluginsBootstrapped();
+
+const STUDIO_STDIO_RESOURCES = [
+	{
+		name: 'Co-Drive Live State',
+		uri: 'studio://codrive/state',
+		description: 'Live OAEI 2.0 session snapshot: autonomy mode, wheel lock, active project, telemetry, pending approvals, and choices.',
+		mimeType: 'application/json'
+	},
+	{
+		name: 'Co-Drive Receipts',
+		uri: 'studio://codrive/receipts',
+		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Open Creator Studio.',
+		mimeType: 'application/json'
+	},
+	{
+		name: 'Installed Plugins & Copilot Skills',
+		uri: 'studio://plugins/skills',
+		description: 'Active external/default add-on packages and their registered Copilot skill instructions.',
+		mimeType: 'application/json'
+	},
+	{
+		name: 'CubiCube Fleet Snapshot',
+		uri: 'studio://cubicubes/fleet',
+		description: 'Current status of the CubiCube Full-Stack Manager add-on and hydrated CubiCube fleet (when activated).',
+		mimeType: 'application/json'
+	}
+] as const;
+
+for (const resSpec of STUDIO_STDIO_RESOURCES) {
+	server.registerResource(
+		resSpec.name,
+		resSpec.uri,
+		{
+			description: resSpec.description,
+			mimeType: resSpec.mimeType
+		},
+		async (uri) => ({
+			contents: [
+				{
+					uri: uri.href,
+					mimeType: resSpec.mimeType,
+					text: await readStdioResourceText(uri.href)
 				}
 			]
-		};
-	});
+		})
+	);
+}
+
+for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCompare(b.name))) {
+	const shape = buildStdioToolInputShape(action);
+
+	server.registerTool(
+		action.name,
+		{
+			description: action.description,
+			inputSchema: shape,
+			annotations: deriveMcpToolAnnotations(action)
+		},
+		async (args) => {
+			const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+
+			// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
+			const proxied = await forwardStdioCallToDaemon(action.name, rawArgs, {
+				timeoutMs: action.defaultTimeoutMs ?? (action.mutates ? 180_000 : 30_000)
+			});
+			if (proxied.forwarded && proxied.text !== undefined) {
+				return {
+					isError: Boolean(proxied.isError),
+					content: [{ type: 'text' as const, text: proxied.text }],
+					...(proxied.structuredContent ? { structuredContent: proxied.structuredContent } : {})
+				};
+			}
+
+			const approvalPromptId =
+				typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
+			const cleanedArgs = { ...rawArgs };
+			delete cleanedArgs._approvalPromptId;
+
+			const res = await executeStudioAction(action.name, cleanedArgs, {
+				hub: stdioHub,
+				consent: stdioConsent,
+				approvalPromptId,
+				approvalSource: 'mcp'
+			});
+
+			const enriched =
+				res.blockedBy === 'approval_required'
+					? {
+							...res,
+							hint: 'Start Open Creator Studio (`http://127.0.0.1:5185`) so approval cards appear interactively in the Co-Drive rail and can be confirmed in 1 click.'
+						}
+					: res;
+
+			return {
+				isError: !res.ok,
+				content: [
+					{
+						type: 'text' as const,
+						text: JSON.stringify(enriched, null, 2)
+					}
+				],
+				structuredContent: enriched as unknown as Record<string, unknown>
+			};
+		}
+	);
 }
 
 export const STUDIO_MCP_SERVER = server;
-export const STUDIO_MCP_TOOL_NAMES: readonly string[] = STUDIO_ACTIONS.map((a) => a.name);
+export const STUDIO_MCP_TOOL_NAMES: readonly string[] = [...listAllStudioActions()]
+	.map((a) => a.name)
+	.sort((a, b) => a.localeCompare(b));
+export const STUDIO_MCP_RESOURCE_URIS: readonly string[] = STUDIO_STDIO_RESOURCES.map((r) => r.uri);
 
 const isDirectEntry =
 	typeof process !== 'undefined' &&

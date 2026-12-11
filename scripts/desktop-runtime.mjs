@@ -15,7 +15,11 @@ const VERIFY = process.argv.includes('--verify');
 const NATIVE_PACKAGES = ['better-sqlite3', 'sharp'];
 
 console.log('== 1. Building Open Creator Studio (adapter-node) ==');
-const build = spawnSync('pnpm', ['run', 'build'], { cwd: REPO, stdio: 'inherit' });
+const build = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build'], {
+	cwd: REPO,
+	stdio: 'inherit',
+	shell: process.platform === 'win32'
+});
 if (build.status !== 0) process.exit(build.status ?? 1);
 
 console.log(`== 2. Staging self-contained StudioRuntime -> ${OUT} ==`);
@@ -46,6 +50,21 @@ for (const scriptName of ['kokoro-tts.py', 'audio-pro-master.py']) {
 	const srcScript = join(REPO, 'scripts', scriptName);
 	if (existsSync(srcScript)) cpSync(srcScript, join(scriptsOut, scriptName));
 }
+const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+writeFileSync(
+	join(OUT, 'package.json'),
+	`${JSON.stringify(
+		{
+			name: pkg.name,
+			version: pkg.version,
+			license: pkg.license ?? 'MIT',
+			type: pkg.type ?? 'module'
+		},
+		null,
+		2
+	)}\n`,
+	'utf8'
+);
 for (const dir of ['static/fonts', 'static/assets', 'static/brand', 'drizzle']) {
 	const src = join(REPO, dir);
 	if (existsSync(src)) cpSync(src, join(OUT, dir), { recursive: true });
@@ -145,8 +164,11 @@ if (VERIFY) {
 					if (availableShaders < 6) {
 						throw new Error(`packaged_shaders_missing: expected 6, got ${availableShaders}`);
 					}
+					if (health.version !== pkg.version) {
+						throw new Error(`packaged_version_mismatch: expected ${pkg.version}, got ${health.version}`);
+					}
 					console.log(
-						`verified: ${origin} healthy (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length}, shaders=${availableShaders}/6)`
+						`verified: ${origin} healthy v${health.version} (${health.platform}/${health.arch} ${health.hardwareAcceleration}, projects=${projects.projects.length}, shaders=${availableShaders}/6)`
 					);
 					ok = true;
 					break;
@@ -159,7 +181,20 @@ if (VERIFY) {
 		}
 		if (!ok) throw new Error('runtime_verification_failed');
 	} finally {
+		const closed = new Promise((resolveClose) => {
+			if (child.exitCode !== null || child.killed) {
+				resolveClose(undefined);
+				return;
+			}
+			child.once('close', () => resolveClose(undefined));
+			globalThis.setTimeout(() => resolveClose(undefined), 3000);
+		});
 		child.kill('SIGTERM');
-		rmSync(scratch, { recursive: true, force: true });
+		await closed;
+		try {
+			rmSync(scratch, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+		} catch {
+			// best-effort temp cleanup on Windows file locks
+		}
 	}
 }

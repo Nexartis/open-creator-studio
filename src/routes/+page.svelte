@@ -16,6 +16,11 @@
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
 	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import PluginManagerModal from '$lib/components/PluginManagerModal.svelte';
+	import CubiCubeManagerStation from '$lib/components/CubiCubeManagerStation.svelte';
+	import CubiPairingModal, {
+		type PendingCubiPairing
+	} from '$lib/components/CubiPairingModal.svelte';
 	import { getStudioSkinStore } from '$lib/skins/store.svelte';
 	import type { HotSkinId } from '$lib/skins/types';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
@@ -25,6 +30,7 @@
 		type OperatorTelemetryController
 	} from '@open-creator-studio/agent-os/client-telemetry';
 	import type {
+		ActiveTurnState,
 		AgentOsEvent,
 		AgentOsSnapshot,
 		AgentPresence,
@@ -32,6 +38,7 @@
 		ApprovalPrompt,
 		AutonomyMode,
 		CoDriveMessage,
+		InteractiveChoicePrompt,
 		OaeiReceipt,
 		OperatorTelemetry,
 		ReceiptDepth
@@ -45,6 +52,7 @@
 		type RenderReceipt,
 		type SplitCollaborator,
 		type StationId,
+		type StationMeta,
 		type StudioTimeline
 	} from '$lib/studio/types';
 
@@ -63,6 +71,12 @@
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
+	let pluginManagerOpen = $state(false);
+	let pluginStations = $state<StationMeta[]>([]);
+	let activeAddonsCount = $state(0);
+	let pendingPairing = $state<PendingCubiPairing | null>(null);
+	let pairingBusy = $state(false);
+	let pairingError = $state<string | null>(null);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
 	let agentStreamConnected = $state(false);
 	let selfDevBranch = $state<string | null>(null);
@@ -178,8 +192,12 @@
 	let pendingApprovalsCount = $derived(
 		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length
 	);
-	let activeStationIndex = $derived(Math.max(1, STATIONS.findIndex((s) => s.id === activeStation) + 1));
-	let activeStationMeta = $derived(STATIONS.find((s) => s.id === activeStation) ?? STATIONS[1]);
+	let allStations = $derived<StationMeta[]>([...STATIONS, ...pluginStations]);
+	let activeStationIndex = $derived(Math.max(1, allStations.findIndex((s) => s.id === activeStation) + 1));
+	let activeStationMeta = $derived(allStations.find((s) => s.id === activeStation) ?? allStations[1] ?? STATIONS[1]);
+	let activePluginStation = $derived(
+		pluginStations.find((s) => s.id === activeStation) ?? null
+	);
 
 	function showToast(msg: string) {
 		statusToast = msg;
@@ -200,11 +218,15 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.pluginsChanged') {
+			void loadPlugins();
+			return;
+		}
 		if (command === 'studio.navigateStation') {
 			const station = String(args.station ?? '') as StationId;
-			if (STATIONS.some((s) => s.id === station)) {
+			if (allStations.some((s) => s.id === station)) {
 				activeStation = station;
-				const meta = STATIONS.find((s) => s.id === station);
+				const meta = allStations.find((s) => s.id === station);
 				showToast(`Co-Drive navigated to ${meta?.label ?? station}`);
 			}
 			return;
@@ -220,8 +242,14 @@
 			showToast('Co-Drive opened Federated OCME Remix Search');
 			return;
 		}
-		if (command === 'studio.transport') {
+		if (command === 'studio.transport' || command === 'studio.player') {
 			const action = String(args.action ?? '');
+			const seekSec =
+				typeof args.seconds === 'number'
+					? args.seconds
+					: typeof args.timeSec === 'number'
+						? args.timeSec
+						: undefined;
 			const media =
 				typeof document !== 'undefined'
 					? (document.querySelector('main video, main audio') as HTMLMediaElement | null)
@@ -237,17 +265,19 @@
 				} else if (action === 'toggle') {
 					if (media.paused) void media.play().catch(() => {});
 					else media.pause();
-				} else if (action === 'seek' && typeof args.seconds === 'number' && Number.isFinite(args.seconds)) {
-					media.currentTime = Math.max(0, args.seconds);
+				} else if (action === 'seek' && typeof seekSec === 'number' && Number.isFinite(seekSec)) {
+					media.currentTime = Math.max(0, seekSec);
 				}
 			}
 			showToast(
-				action === 'seek' && typeof args.seconds === 'number'
-					? `Co-Drive seeked to ${args.seconds.toFixed(1)}s`
+				action === 'seek' && typeof seekSec === 'number'
+					? `Co-Drive seeked to ${seekSec.toFixed(1)}s`
 					: `Co-Drive transport: ${action}`
 			);
 		}
 	}
+
+	let lastUiCommandSeq = 0;
 
 	function applyAgentOsEvent(evt: AgentOsEvent) {
 		const evtType = String(evt.type ?? '');
@@ -256,6 +286,9 @@
 			return;
 		}
 		if (evtType === 'UI_COMMAND') {
+			const seq = typeof evt.seq === 'number' ? evt.seq : 0;
+			if (seq > 0 && seq <= lastUiCommandSeq) return;
+			if (seq > 0) lastUiCommandSeq = seq;
 			handleAgentUiCommand(
 				String(evt.payload.command ?? ''),
 				(evt.payload.args as Record<string, unknown>) ?? {}
@@ -337,6 +370,30 @@
 			};
 			return;
 		}
+		if (evtType === 'TURN_STATE') {
+			agentSnapshot = {
+				...agentSnapshot,
+				activeTurn: (evt.payload.activeTurn as ActiveTurnState | null) ?? null
+			};
+			return;
+		}
+		if (evtType === 'HISTORY_CLEARED') {
+			agentSnapshot = {
+				...agentSnapshot,
+				messages: []
+			};
+			return;
+		}
+		if ((evtType === 'CHOICE_REQUESTED' || evtType === 'CHOICE_ANSWERED') && evt.payload.choice) {
+			const choice = evt.payload.choice as InteractiveChoicePrompt;
+			const others = (agentSnapshot.pendingChoices ?? []).filter((c) => c.id !== choice.id);
+			const nextChoices = choice.status === 'pending' ? [...others, choice] : others;
+			agentSnapshot = {
+				...agentSnapshot,
+				pendingChoices: nextChoices
+			};
+			return;
+		}
 		if (evtType === 'TEXT_MESSAGE' && evt.payload.message) {
 			const message = evt.payload.message as CoDriveMessage;
 			const nextMessages = [
@@ -382,6 +439,10 @@
 			'TELEMETRY_UPDATE',
 			'APPROVAL_REQUESTED',
 			'APPROVAL_DECIDED',
+			'CHOICE_REQUESTED',
+			'CHOICE_ANSWERED',
+			'TURN_STATE',
+			'HISTORY_CLEARED',
 			'RECEIPT',
 			'TEXT_MESSAGE',
 			'UI_COMMAND'
@@ -480,8 +541,8 @@
 			if (!genPrompt.trim()) genPrompt = activeScene.audioPrompt;
 			if (activeScene.peaksPath) {
 				void loadPeaks(activeScene.peaksPath);
-			} else if (receipts[0]?.peaksPath) {
-				void loadPeaks(receipts[0].peaksPath);
+			} else if (projectReceipts[0]?.peaksPath) {
+				void loadPeaks(projectReceipts[0].peaksPath);
 			} else {
 				peaksPreview = [];
 			}
@@ -504,13 +565,38 @@
 		}
 	}
 
+	async function loadPlugins() {
+		try {
+			const res = await fetch('/api/plugins');
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				installedPlugins?: Array<{ enabled?: boolean }>;
+				registries?: {
+					stations?: Array<StationMeta & { order?: number }>;
+				};
+			};
+			const rawStations = data.registries?.stations ?? [];
+			const nextPluginStations = rawStations.filter((st) => st.source === 'plugin');
+			pluginStations = nextPluginStations;
+			activeAddonsCount = (data.installedPlugins ?? []).filter((p) => p.enabled).length;
+
+			const validIds = new Set([...STATIONS.map((s) => s.id), ...nextPluginStations.map((s) => s.id)]);
+			if (!validIds.has(activeStation)) {
+				activeStation = 'editor';
+			}
+		} catch {
+			// Ignore transient plugin load failure
+		}
+	}
+
 	async function loadAll() {
 		try {
 			const [hRes, pRes, tRes, aRes] = await Promise.all([
 				fetch('/api/health').then((r) => r.json()),
 				fetch('/api/projects').then((r) => r.json()),
 				fetch('/api/toolbox').then((r) => r.json()),
-				fetch('/api/assets').then((r) => r.json())
+				fetch('/api/assets').then((r) => r.json()),
+				loadPlugins()
 			]);
 			health = hRes;
 			projects = pRes.projects ?? [];
@@ -754,13 +840,30 @@
 	}
 
 	async function saveTimeline(next: StudioTimeline) {
+		const previous = timeline;
 		timeline = next;
-		const res = await fetch('/api/timeline', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ timeline: next })
-		}).then((r) => r.json());
-		if (res.ok && res.timeline) timeline = res.timeline;
+		try {
+			const res = await fetch('/api/timeline', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ timeline: next })
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				timeline?: StudioTimeline;
+				error?: string;
+				message?: string;
+			};
+			if (res.ok && data.ok && data.timeline) {
+				timeline = data.timeline;
+			} else {
+				timeline = previous;
+				showToast(`Timeline save failed: ${data.message || data.error || `HTTP ${res.status}`}`);
+			}
+		} catch {
+			timeline = previous;
+			showToast('Unable to save timeline changes.');
+		}
 	}
 
 	async function addAssetToTimeline(asset: LocalAssetRecord) {
@@ -963,7 +1066,7 @@
 			paletteOpen = !paletteOpen;
 			return;
 		}
-		if (paletteOpen || connectAgentOpen) return;
+		if (paletteOpen || connectAgentOpen || pluginManagerOpen) return;
 
 		if (e.key === 'Escape') {
 			if (isCompactViewport && leftRailOpen) {
@@ -990,6 +1093,13 @@
 				return;
 			}
 		}
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !typing && e.key.toLowerCase() === 'y') {
+			if (activeStation === 'editor' && activeProject) {
+				e.preventDefault();
+				void redoTimeline();
+				return;
+			}
+		}
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'b') {
 			e.preventDefault();
 			setLeftRailOpen(!leftRailOpen);
@@ -1007,9 +1117,9 @@
 		}
 		if (e.altKey && !e.ctrlKey && !e.metaKey) {
 			const idx = Number(e.key) - 1;
-			if (idx >= 0 && idx < STATIONS.length) {
+			if (idx >= 0 && idx < allStations.length) {
 				e.preventDefault();
-				activeStation = STATIONS[idx].id;
+				activeStation = allStations[idx].id;
 				return;
 			}
 		}
@@ -1055,7 +1165,129 @@
 		}
 	}
 
+	async function exportTimelineOtio() {
+		if (!activeProject) return;
+		try {
+			const res = await fetch(`/api/timeline/otio?projectId=${encodeURIComponent(activeProject.id)}`);
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				otio?: unknown;
+				error?: string;
+			};
+			if (!res.ok || !data.ok || !data.otio) {
+				showToast(`OTIO export failed: ${data.error || `HTTP ${res.status}`}`);
+				return;
+			}
+			const blob = new Blob([JSON.stringify(data.otio, null, 2)], { type: 'application/json' });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = `${activeProject.slug || activeProject.id}.otio`;
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			URL.revokeObjectURL(url);
+			showToast(`Exported ${activeProject.slug || activeProject.id}.otio`);
+		} catch {
+			showToast('Unable to export OpenTimelineIO file.');
+		}
+	}
+
+	async function importTimelineOtio(file: File) {
+		if (!activeProject) return;
+		try {
+			const text = await file.text();
+			const parsed = JSON.parse(text) as Record<string, unknown>;
+			const res = await fetch('/api/timeline/otio', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ projectId: activeProject.id, otio: parsed })
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				timeline?: StudioTimeline;
+				error?: string;
+				message?: string;
+			};
+			if (!res.ok || !data.ok || !data.timeline) {
+				showToast(`OTIO import failed: ${data.message || data.error || `HTTP ${res.status}`}`);
+				return;
+			}
+			timeline = data.timeline;
+			showToast(`Imported OpenTimelineIO cut from ${file.name}`);
+		} catch (err) {
+			showToast(`Invalid .otio JSON: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	function isSafePairingSiteUrl(raw: string): boolean {
+		try {
+			const parsed = new URL(raw);
+			if (parsed.username || parsed.password) return false;
+			if (parsed.protocol === 'https:') return true;
+			const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+			return parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+		} catch {
+			return false;
+		}
+	}
+
+	async function approveCubiPairing(opts?: { allowCustomOrigin?: boolean }) {
+		if (!pendingPairing || pairingBusy) return;
+		pairingBusy = true;
+		pairingError = null;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'complete_pairing',
+					siteUrl: pendingPairing.siteUrl,
+					pairCode: pendingPairing.pairCode,
+					ephemeralKey: pendingPairing.ephemeralKey,
+					allowCustomOrigin: Boolean(opts?.allowCustomOrigin),
+					projectId: activeProject?.id ?? undefined
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				siteUrl?: string;
+				error?: string;
+			};
+			if (!res.ok || !data.ok) {
+				pairingError = data.error || 'Pairing failed. Click 1-Click Pair in your Cubi again.';
+				return;
+			}
+			const pairedSite = data.siteUrl || pendingPairing.siteUrl;
+			pendingPairing = null;
+			await loadAll();
+			activeStation = 'publish';
+			showToast(`Paired with ${pairedSite} (saved to OS Keyring)`);
+		} catch (err) {
+			pairingError = err instanceof Error ? err.message : 'Network error completing pairing';
+		} finally {
+			pairingBusy = false;
+		}
+	}
+
 	onMount(() => {
+		// Detect 1-click Browser -> Open Creator Studio pairing handoff (`/?pair=1#site=...&code=...&k=...`)
+		// Immediately scrub URL #fragment so the ephemeral key never stays in browser history.
+		try {
+			const currentUrl = new URL(window.location.href);
+			if (currentUrl.searchParams.get('pair') === '1' && currentUrl.hash.length > 1) {
+				const frag = new URLSearchParams(currentUrl.hash.slice(1));
+				const siteUrl = frag.get('site')?.trim() ?? '';
+				const pairCode = frag.get('code')?.trim() ?? '';
+				const ephemeralKey = frag.get('k')?.trim() ?? '';
+				window.history.replaceState(null, '', currentUrl.pathname);
+				if (siteUrl && pairCode && ephemeralKey && isSafePairingSiteUrl(siteUrl)) {
+					pendingPairing = { siteUrl, pairCode, ephemeralKey };
+				}
+			}
+		} catch {
+			// Ignore malformed pairing hash
+		}
 		viewportWidth = window.innerWidth;
 		try {
 			const savedHot = localStorage.getItem('ocs.hot-skin.v1');
@@ -1090,8 +1322,11 @@
 		}
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
-		if (st && STATIONS.some((s) => s.id === st)) activeStation = st;
-		void loadAll();
+		void loadAll().then(() => {
+			if (st && allStations.some((s) => s.id === st)) {
+				activeStation = st;
+			}
+		});
 	});
 </script>
 
@@ -1100,6 +1335,7 @@
 <div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-body)] text-[var(--ink-main)]">
 	{#if !focusMode}
 		<StudioHeader
+			stations={allStations}
 			{activeStation}
 			onSelectStation={(id) => (activeStation = id)}
 			{skinId}
@@ -1110,10 +1346,12 @@
 			{coDriveOpen}
 			wheelHeld={agentSnapshot?.wheelHeldByOperator ?? false}
 			{pendingApprovalsCount}
+			{activeAddonsCount}
 			onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
 			onToggleFocus={() => (focusMode = !focusMode)}
 			onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 			onOpenConnectAgent={() => (connectAgentOpen = true)}
+			onOpenPlugins={() => (pluginManagerOpen = true)}
 			onOpenPalette={() => (paletteOpen = true)}
 		/>
 	{:else}
@@ -1129,6 +1367,18 @@
 					{activeProject.title}
 				</span>
 			{/if}
+			{#if pendingApprovalsCount > 0}
+				<button
+					type="button"
+					onclick={() => {
+						focusMode = false;
+						coDriveOpen = true;
+					}}
+					class="rounded-full border border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-warn-ink)]"
+				>
+					{pendingApprovalsCount} Approval{pendingApprovalsCount === 1 ? '' : 's'} Pending
+				</button>
+			{/if}
 			<button
 				type="button"
 				onclick={() => (focusMode = false)}
@@ -1141,6 +1391,7 @@
 
 	<CommandPalette
 		open={paletteOpen}
+		stations={allStations}
 		{skinId}
 		{projects}
 		{activeProject}
@@ -1159,6 +1410,7 @@
 		onToggleFocus={() => (focusMode = !focusMode)}
 		onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
 		onOpenConnectAgent={() => (connectAgentOpen = true)}
+		onOpenPlugins={() => (pluginManagerOpen = true)}
 		onOpenRemixSearch={() => {
 			activeStation = 'lab';
 			labRemixSearchOpen = true;
@@ -1171,6 +1423,26 @@
 		open={connectAgentOpen}
 		onClose={() => (connectAgentOpen = false)}
 	/>
+
+	<PluginManagerModal
+		open={pluginManagerOpen}
+		onClose={() => (pluginManagerOpen = false)}
+		onPluginsUpdated={loadPlugins}
+		onNavigateStation={(id) => (activeStation = id)}
+	/>
+
+	{#if pendingPairing}
+		<CubiPairingModal
+			pending={pendingPairing}
+			busy={pairingBusy}
+			error={pairingError}
+			onApprove={approveCubiPairing}
+			onCancel={() => {
+				pendingPairing = null;
+				pairingError = null;
+			}}
+		/>
+	{/if}
 
 	<AgentPresenceOverlay presence={agentSnapshot?.presence ?? null} />
 
@@ -1319,11 +1591,15 @@
 								rendering={renderingTimeline}
 								onSaveTimeline={saveTimeline}
 								onRenderTimeline={renderTimelineMaster}
+								onUndo={undoTimeline}
+								onRedo={redoTimeline}
+								onExportOtio={exportTimelineOtio}
+								onImportOtio={importTimelineOtio}
 							/>
 						</div>
 
 						<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
-						<ScreeningRoomReview {receipts} />
+						<ScreeningRoomReview receipts={projectReceipts} />
 
 						<!-- Live Beat Stage & Active Scene Deck (Collapsible for Focus) -->
 						<div class="studio-panel">
@@ -1368,8 +1644,8 @@
 					<StationAudioMastering
 						{activeProject}
 						{activeScene}
-						{assets}
-						{receipts}
+						assets={projectAssets}
+						receipts={projectReceipts}
 						{peaksPreview}
 						onAssetsChanged={() => void loadAll()}
 					/>
@@ -1405,6 +1681,43 @@
 							onRefreshAuth={loadAll}
 						/>
 					</div>
+
+				{:else if activePluginStation}
+					{#if activePluginStation.componentKey === 'cubicube-manager'}
+						<CubiCubeManagerStation
+							{activeProject}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onOpenPlugins={() => (pluginManagerOpen = true)}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
+						/>
+					{:else}
+						<div class="space-y-4">
+							<StationHeader
+								title={activePluginStation.label}
+								subtitle={activePluginStation.hint}
+							>
+								{#snippet badges()}
+									<span class="studio-pill studio-pill-accent">
+										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
+									</span>
+								{/snippet}
+								{#snippet actions()}
+									<button
+										type="button"
+										onclick={() => (pluginManagerOpen = true)}
+										class="studio-btn studio-btn-sm"
+									>
+										Manage Add-Ons
+									</button>
+								{/snippet}
+							</StationHeader>
+							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
+								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
+							</div>
+						</div>
+					{/if}
 
 				{:else}
 					<div class="studio-empty mx-auto my-12 max-w-md space-y-2">
@@ -1449,6 +1762,43 @@
 						onChange={setCoDriveWidth}
 						onReset={() => setCoDriveWidth(340)}
 					/>
+				{:else if activePluginStation}
+					{#if activePluginStation.componentKey === 'cubicube-manager'}
+						<CubiCubeManagerStation
+							{activeProject}
+							authStatus={health?.cubiAuth ?? null}
+							onSaveSiteUrl={saveCubiSiteUrl}
+							onOpenPlugins={() => (pluginManagerOpen = true)}
+							onGoToPublish={() => (activeStation = 'publish')}
+							onToast={showToast}
+						/>
+					{:else}
+						<div class="space-y-4">
+							<StationHeader
+								title={activePluginStation.label}
+								subtitle={activePluginStation.hint}
+							>
+								{#snippet badges()}
+									<span class="studio-pill studio-pill-accent">
+										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
+									</span>
+								{/snippet}
+								{#snippet actions()}
+									<button
+										type="button"
+										onclick={() => (pluginManagerOpen = true)}
+										class="studio-btn studio-btn-sm"
+									>
+										Manage Add-Ons
+									</button>
+								{/snippet}
+							</StationHeader>
+							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
+								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
+							</div>
+						</div>
+					{/if}
+
 				{:else}
 					<SplitHandle
 						orientation="horizontal"
@@ -1465,6 +1815,7 @@
 					bind:dock={coDriveDock}
 					bind:snapshot={agentSnapshot}
 					connected={agentStreamConnected}
+					{activeStation}
 					{selfDevBranch}
 					{selfDevVerified}
 					isDrawer={coDriveDock === 'side' && isCompactViewport}

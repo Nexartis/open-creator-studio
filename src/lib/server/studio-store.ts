@@ -208,6 +208,27 @@ class OpenCreatorStore {
 		});
 	}
 
+	getMeta(key: string): string | null {
+		const row = this.drizzleDb
+			.select({ value: schema.studioMeta.value })
+			.from(schema.studioMeta)
+			.where(eq(schema.studioMeta.key, key))
+			.get();
+		return row?.value ?? null;
+	}
+
+	setMeta(key: string, value: string): void {
+		const now = new Date().toISOString();
+		this.drizzleDb
+			.insert(schema.studioMeta)
+			.values({ key, value, updatedAt: now })
+			.onConflictDoUpdate({
+				target: schema.studioMeta.key,
+				set: { value, updatedAt: now }
+			})
+			.run();
+	}
+
 	listProjects(options?: ListPaginationOptions): CreatorProject[] {
 		const limit = Math.max(1, Math.min(500, options?.limit ?? 200));
 		const offset = Math.max(0, options?.offset ?? 0);
@@ -1409,6 +1430,7 @@ export type StudioStore = OpenCreatorStore;
 
 let singleton: OpenCreatorStore | null = null;
 let shutdownHookRegistered = false;
+const trackedIsolatedStores = new Set<OpenCreatorStore>();
 
 export function getStudioStore(): OpenCreatorStore {
 	if (!singleton) {
@@ -1433,10 +1455,25 @@ export function resetStudioStoreSingleton(): void {
 		singleton.close();
 		singleton = null;
 	}
+	for (const st of trackedIsolatedStores) {
+		try {
+			st.close();
+		} catch {
+			// ignore double-close
+		}
+	}
+	trackedIsolatedStores.clear();
 }
 
 export function createIsolatedStudioStore(dbPath: string): OpenCreatorStore {
-	return new OpenCreatorStore(dbPath);
+	const store = new OpenCreatorStore(dbPath);
+	trackedIsolatedStores.add(store);
+	const origClose = store.close.bind(store);
+	store.close = () => {
+		trackedIsolatedStores.delete(store);
+		origClose();
+	};
+	return store;
 }
 
 export function checkMediaRootStatus(): { path: string; exists: boolean } {

@@ -19,7 +19,7 @@ import {
 	writeFileSync
 } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { resolveStudioDataDir } from '$lib/server/studio-store';
+import { getStudioStore, resolveStudioDataDir } from '$lib/server/studio-store';
 
 export const PROTECTED_BRANCHES = new Set([
 	'main',
@@ -103,7 +103,7 @@ export function assertSafeRepoPath(rootDir: string, relPath: string): string {
 				throw err;
 			}
 		}
-		if (stat && stat.isSymbolicLink()) {
+		if (stat?.isSymbolicLink()) {
 			let realTarget: string;
 			try {
 				realTarget = realpathSync(cursor);
@@ -157,7 +157,7 @@ export function assertAllowedSelfDevRoot(
 ): string {
 	const primaryRoot = resolvePrimaryRepoRoot();
 	const worktreeBase = resolveSelfDevWorktreeBaseDir();
-	if (!candidatePath || !candidatePath.trim()) {
+	if (!candidatePath?.trim()) {
 		if (options?.allowPrimaryRepo === false) {
 			throw new Error('self_dev_worktree_path_required');
 		}
@@ -247,10 +247,40 @@ export interface SelfDevVerificationReceipt {
 	verifiedAt: string;
 }
 
+const SELF_DEV_RECEIPT_META_KEY = 'self_dev_last_verification_v1';
 let lastVerificationReceipt: SelfDevVerificationReceipt | null = null;
+let loadedVerificationReceiptFromDb = false;
+
+function readPersistedVerificationReceipt(): SelfDevVerificationReceipt | null {
+	if (lastVerificationReceipt) return lastVerificationReceipt;
+	if (loadedVerificationReceiptFromDb) return null;
+	loadedVerificationReceiptFromDb = true;
+	try {
+		const raw = getStudioStore().getMeta(SELF_DEV_RECEIPT_META_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as SelfDevVerificationReceipt;
+		if (parsed && typeof parsed.treeSha256 === 'string' && typeof parsed.worktreePath === 'string') {
+			lastVerificationReceipt = parsed;
+			return parsed;
+		}
+	} catch {
+		// best effort
+	}
+	return null;
+}
+
+function saveVerificationReceipt(receipt: SelfDevVerificationReceipt | null): void {
+	lastVerificationReceipt = receipt;
+	loadedVerificationReceiptFromDb = true;
+	try {
+		getStudioStore().setMeta(SELF_DEV_RECEIPT_META_KEY, receipt ? JSON.stringify(receipt) : '');
+	} catch {
+		// best effort
+	}
+}
 
 export function clearLastVerificationReceiptForTest(): void {
-	lastVerificationReceipt = null;
+	saveVerificationReceipt(null);
 }
 
 export function studioDevStatus(repoRoot?: string) {
@@ -277,7 +307,7 @@ export function studioDevStatus(repoRoot?: string) {
 		protectedBranch: isProtectedBranch(branch),
 		dirtyFiles: status.ok && status.stdout ? status.stdout.split(/\r?\n/).filter(Boolean) : [],
 		worktrees,
-		lastVerification: lastVerificationReceipt
+		lastVerification: readPersistedVerificationReceipt()
 	};
 }
 
@@ -580,7 +610,7 @@ export function studioDevVerify(options: {
 		checks: results,
 		verifiedAt: new Date().toISOString()
 	};
-	lastVerificationReceipt = receipt;
+	saveVerificationReceipt(receipt);
 	return receipt;
 }
 
@@ -635,7 +665,7 @@ export async function studioDevVerifyAsync(options: {
 		checks: results,
 		verifiedAt: new Date().toISOString()
 	};
-	lastVerificationReceipt = receipt;
+	saveVerificationReceipt(receipt);
 	return receipt;
 }
 
@@ -655,18 +685,19 @@ export function studioDevCommit(options: {
 	}
 
 	const actualTreeSha256 = computeWorktreeTreeSha256(worktreePath);
-	if (!lastVerificationReceipt || !lastVerificationReceipt.ok) {
+	const receipt = readPersistedVerificationReceipt();
+	if (!receipt?.ok) {
 		throw new Error('verification_receipt_required:run_studio_dev_verify_first');
 	}
-	const verifiedRoot = existsSync(lastVerificationReceipt.worktreePath)
-		? realpathSync(lastVerificationReceipt.worktreePath)
-		: resolve(lastVerificationReceipt.worktreePath);
+	const verifiedRoot = existsSync(receipt.worktreePath)
+		? realpathSync(receipt.worktreePath)
+		: resolve(receipt.worktreePath);
 	if (verifiedRoot !== worktreePath) {
 		throw new Error('verification_receipt_worktree_mismatch');
 	}
-	if (lastVerificationReceipt.treeSha256 !== actualTreeSha256) {
+	if (receipt.treeSha256 !== actualTreeSha256) {
 		throw new Error(
-			`verification_receipt_stale:verified_${lastVerificationReceipt.treeSha256}_got_${actualTreeSha256}`
+			`verification_receipt_stale:verified_${receipt.treeSha256}_got_${actualTreeSha256}`
 		);
 	}
 	if (options.expectedTreeSha256 && options.expectedTreeSha256 !== actualTreeSha256) {

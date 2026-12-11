@@ -8,7 +8,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
-import { STUDIO_ACTIONS } from '$lib/server/agent-os/studio-actions';
+import { listAllStudioActions, } from '$lib/server/agent-os/studio-actions';
+import { studioRegistries } from '$lib/server/plugins/registry';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 export type OsHarnessId = 'agy' | 'claude' | 'codex' | 'opencode' | 'pi';
@@ -89,9 +90,9 @@ const READONLY_ACP_TOOLS = new Set([
 	'grep_search'
 ]);
 
-const READONLY_STUDIO_ACP_TOOLS = new Set<string>(
-	STUDIO_ACTIONS.filter((a) => !a.mutates).map((a) => a.name)
-);
+function isReadOnlyStudioAcpTool(toolName: string): boolean {
+	return listAllStudioActions().some((a) => !a.mutates && a.name === toolName);
+}
 
 const ACP_PATH_ARG_KEYS = [
 	'path',
@@ -182,13 +183,12 @@ export function evaluateAcpPermission(
 		return { allowed: true, reason: 'readonly_allowlisted' };
 	}
 
-	const mcpMatch = /^(?:mcp__open-creator-studio__)?(studio_[a-z0-9_]+)$/i.exec(name);
-	if (mcpMatch) {
-		const normalizedStudioTool = mcpMatch[1].toLowerCase();
-		if (READONLY_STUDIO_ACP_TOOLS.has(normalizedStudioTool)) {
-			return { allowed: true, reason: 'studio_mcp_readonly_allowlisted' };
-		}
-		return { allowed: false, reason: `denied_high_risk_studio_tool:${normalizedStudioTool}` };
+	const normalizedCandidate = name.replace(/^mcp__open-creator-studio__/i, '').toLowerCase();
+	if (isReadOnlyStudioAcpTool(normalizedCandidate)) {
+		return { allowed: true, reason: 'studio_mcp_readonly_allowlisted' };
+	}
+	if (listAllStudioActions().some((a) => a.name === normalizedCandidate)) {
+		return { allowed: false, reason: `denied_high_risk_studio_tool:${normalizedCandidate}` };
 	}
 
 	return { allowed: false, reason: `not_in_studio_acp_allowlist:${name}` };
@@ -196,6 +196,7 @@ export function evaluateAcpPermission(
 
 export interface AcpPromptResult {
 	ok: boolean;
+	aborted?: boolean;
 	reply?: string;
 	error?: string;
 	blockedTools?: string[];
@@ -203,15 +204,24 @@ export interface AcpPromptResult {
 
 /**
  * Spawns a single-turn scoped `agy acp` process over stdio JSON-RPC if `os_agent_acp` consent is granted.
+ * Immediately terminates the child process if `signal` aborts.
  */
-export async function runScopedAgyAcpTurn(options: {
-	prompt: string;
-	consentGranted: boolean;
-	cwd?: string;
-	timeoutMs?: number;
-}): Promise<AcpPromptResult> {
+export async function runScopedAgyAcpTurn(
+	options: {
+		prompt: string;
+		consentGranted: boolean;
+		cwd?: string;
+		timeoutMs?: number;
+		signal?: AbortSignal;
+	},
+	extra?: { signal?: AbortSignal }
+): Promise<AcpPromptResult> {
 	if (!options.consentGranted) {
 		return { ok: false, error: 'consent_required:os_agent_acp' };
+	}
+	const abortSignal = options.signal ?? extra?.signal;
+	if (abortSignal?.aborted) {
+		return { ok: false, aborted: true, error: 'acp_aborted', blockedTools: [] };
 	}
 	const agy = probeOsAgentHarnesses().find((h) => h.id === 'agy');
 	if (!agy?.available || !agy.path) {
@@ -234,23 +244,44 @@ export async function runScopedAgyAcpTurn(options: {
 		let stdoutBuf = '';
 		let replyText = '';
 		let settled = false;
-		const finish = (res: AcpPromptResult) => {
+		const finish = (res: AcpPromptResult, forceKill = false) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			if (abortSignal) {
+				abortSignal.removeEventListener('abort', onAbort);
+			}
 			try {
 				child.kill('SIGTERM');
 			} catch {
 				// already exited
 			}
+			if (forceKill) {
+				const killTimer = setTimeout(() => {
+					try {
+						child.kill('SIGKILL');
+					} catch {
+						// already exited
+					}
+				}, 500);
+				killTimer.unref();
+			}
 			resolvePromise(res);
 		};
+
+		const onAbort = () => {
+			finish({ ok: false, aborted: true, error: 'acp_aborted', blockedTools }, true);
+		};
+		if (abortSignal) {
+			abortSignal.addEventListener('abort', onAbort, { once: true });
+		}
 
 		const timer = setTimeout(() => {
 			finish(
 				replyText
 					? { ok: true, reply: replyText.trim(), blockedTools }
-					: { ok: false, error: 'acp_timeout', blockedTools }
+					: { ok: false, error: 'acp_timeout', blockedTools },
+				true
 			);
 		}, timeoutMs);
 
@@ -392,6 +423,25 @@ export function routeLocalDeterministicCommand(rawInput: string): DeterministicR
 			args: { mode: rawMode },
 			reply: `Switched Co-Drive autonomy mode to ${rawMode}.`
 		};
+	}
+
+	// Dynamic plugin stations & skill command phrases (e.g. "open cubicubes")
+	const dynamicStations = studioRegistries.stations
+		.list()
+		.filter((s) => s.source === 'plugin');
+	for (const st of dynamicStations) {
+		const escapedId = st.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const escapedLabel = st.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const re = new RegExp(`\\b(open|go to|switch to|show)\\s+(the\\s+)?(${escapedId}|${escapedLabel})\\b`, 'i');
+		if (re.test(lower)) {
+			return {
+				matched: true,
+				intent: 'navigate_station',
+				uiCommand: 'studio.navigateStation',
+				args: { station: st.id },
+				reply: `Navigated to ${st.label}.`
+			};
+		}
 	}
 
 	// Station navigation

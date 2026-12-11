@@ -4,6 +4,7 @@
 // Enforces Observe Mode, Human Priority Law (`wheelHeldByOperator`), consent gates,
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { getStudioStore } from '$lib/server/studio-store';
 import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
@@ -36,6 +37,8 @@ import {
 	type StudioActionSpec
 } from '$lib/server/actions/define-action';
 import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
+import { listActiveCopilotSkills } from '$lib/server/plugins/manager';
+import { collectStudioLiveContext } from '$lib/server/agent-os/context-builder';
 
 export {
 	defineAction,
@@ -58,6 +61,7 @@ export interface StudioActionResult {
 		| 'consent_required'
 		| 'validation_error';
 	approvalPrompt?: ApprovalPrompt;
+	retryWith?: Record<string, unknown>;
 	receipt?: OaeiReceipt;
 }
 
@@ -128,6 +132,194 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 		run: (args, { hub }) => {
 			hub.emitUiCommand('studio.setSkin', { skinId: args.skinId });
 			return { skinId: args.skinId };
+		}
+	}),
+	defineAction({
+		name: 'studio_codrive_get_state',
+		description: 'Inspect live OAEI 2.0 Co-Drive state: autonomy mode, operator wheel lock, station, active project, pending approvals, pending choices, and active add-on skills.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: (_args, { hub }) => ({
+			...collectStudioLiveContext(hub),
+			activeSkills: listActiveCopilotSkills().map((s) => ({
+				id: s.id,
+				name: s.name,
+				description: s.description
+			}))
+		})
+	}),
+	defineAction({
+		name: 'studio_codrive_wait_signal',
+		description: 'Wait for the next Co-Drive operator event, approval decision, choice answer, or UI signal (long-poll up to 25s).',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			timeoutMs: z.number().int().min(250).max(25_000).optional(),
+			sinceSeq: z.number().int().min(0).optional(),
+			types: z
+				.array(
+					z.enum([
+						'APPROVAL_DECIDED',
+						'CHOICE_ANSWERED',
+						'TEXT_MESSAGE',
+						'WHEEL_STATE',
+						'MODE_CHANGED',
+						'TELEMETRY_UPDATE',
+						'SIGNAL'
+					])
+				)
+				.optional()
+		}),
+		run: (args, { hub }) =>
+			hub.waitForSignal({
+				timeoutMs: args.timeoutMs ?? 10_000,
+				sinceSeq: args.sinceSeq,
+				types: args.types
+			})
+	}),
+	defineAction({
+		name: 'studio_codrive_point',
+		description: 'Point the Co-Drive presence spotlight at a UI target anchor (e.g., station-nav, scene-inspector, timeline-workbench, station-cubicubes) with an optional label.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		requiredConsent: 'live_telemetry_spotlight',
+		schema: z.object({
+			target: z.string().min(1).max(80),
+			label: z.string().max(120).optional(),
+			itemId: z.string().max(80).optional(),
+			active: z.boolean().optional()
+		}),
+		run: (args, { hub }) => {
+			const spotlight = hub.setSpotlight({
+				target: args.target,
+				label: args.label ?? args.target,
+				itemId: args.itemId ?? null,
+				active: args.active ?? true
+			});
+			return { spotlight };
+		}
+	}),
+	defineAction({
+		name: 'studio_codrive_player',
+		description: 'Control the studio timeline preview transport (play, pause, toggle, stop, or seek to timeSec).',
+		category: 'timeline',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		spotlightTarget: 'timeline-workbench',
+		schema: z.object({
+			action: z.enum(['play', 'pause', 'toggle', 'stop', 'seek']),
+			timeSec: z.number().min(0).max(86_400).optional()
+		}),
+		run: (args, { hub }) => {
+			if (hub.isWheelHeldByOperator()) {
+				throw new Error('operator_holds_wheel');
+			}
+			hub.emitUiCommand('studio.player', {
+				action: args.action,
+				...(typeof args.timeSec === 'number' ? { timeSec: args.timeSec } : {})
+			});
+			return { action: args.action, timeSec: args.timeSec ?? null };
+		}
+	}),
+	defineAction({
+		name: 'studio_codrive_say',
+		description: 'Post a concise message directly into the Co-Drive thread for the operator.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			text: z.string().min(1).max(2000)
+		}),
+		run: (args, { hub }) => {
+			const message = hub.addMessage({ role: 'agent', text: args.text.trim() });
+			return { messageId: message.id, timestamp: message.timestamp };
+		}
+	}),
+	defineAction({
+		name: 'studio_codrive_ask',
+		description: 'Ask the operator a structured multiple-choice question with clickable option buttons in Co-Drive.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			question: z.string().min(1).max(400),
+			options: z
+				.array(
+					z.object({
+						id: z.string().min(1).max(64),
+						label: z.string().min(1).max(120),
+						description: z.string().max(240).optional(),
+						value: z.string().max(240).optional()
+					})
+				)
+				.min(2)
+				.max(6)
+		}),
+		run: (args, { hub }) => {
+			const choice = hub.requestChoice({
+				question: args.question,
+				options: args.options
+			});
+			return { choice };
+		}
+	}),
+	defineAction({
+		name: 'studio_search_tools',
+		description: 'Search all registered core and add-on studio tools and Copilot skills by keyword or category.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			query: z.string().max(120).optional(),
+			category: z.string().max(40).optional()
+		}),
+		run: (args) => {
+			const q = (args.query ?? '').trim().toLowerCase();
+			const cat = (args.category ?? '').trim().toLowerCase();
+			const tools = listAllStudioActions()
+				.filter((t) => {
+					if (cat && t.category.toLowerCase() !== cat) return false;
+					if (!q) return true;
+					return (
+						t.name.toLowerCase().includes(q) ||
+						t.description.toLowerCase().includes(q) ||
+						t.category.toLowerCase().includes(q)
+					);
+				})
+				.map((t) => ({
+					name: t.name,
+					category: t.category,
+					mutates: t.mutates,
+					authorityTier: t.authorityTier,
+					riskLevel: t.riskLevel,
+					description: t.description
+				}));
+			const skills = listActiveCopilotSkills()
+				.filter((s) => {
+					if (!q) return true;
+					return (
+						s.id.toLowerCase().includes(q) ||
+						s.name.toLowerCase().includes(q) ||
+						s.description.toLowerCase().includes(q)
+					);
+				})
+				.map((s) => ({
+					id: s.id,
+					name: s.name,
+					description: s.description
+				}));
+			return { toolCount: tools.length, tools, skills };
 		}
 	}),
 	defineAction({
@@ -296,6 +488,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 		mutates: true,
 		riskLevel: 'medium',
 		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		schema: z.object({ worktreePath: z.string().min(1) }),
 		run: (args) => studioDevVerifyAsync(args)
 	}),
@@ -344,12 +538,167 @@ export function getStudioAction(name: string): StudioActionDefinition | undefine
 	return listAllStudioActions().find((a) => a.name === name);
 }
 
-export function listMcpToolDefinitions() {
-	return listAllStudioActions().map((a) => ({
-		name: a.name,
-		description: a.description,
-		inputSchema: a.jsonSchema
-	}));
+export interface StudioMcpToolAnnotations {
+	readOnlyHint: boolean;
+	destructiveHint: boolean;
+	idempotentHint: boolean;
+	openWorldHint: boolean;
+}
+
+export interface StudioMcpToolDefinition {
+	name: string;
+	description: string;
+	inputSchema: Record<string, unknown>;
+	annotations: StudioMcpToolAnnotations;
+}
+
+export interface StudioToolSurfaceFingerprint {
+	spec: 'ozzydev-tool-fingerprint/v1';
+	toolCount: number;
+	surfaceSha256: string;
+	tools: Record<string, string>;
+}
+
+function canonicalJson(value: unknown): string {
+	if (value === null || typeof value !== 'object') {
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) {
+		return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+	}
+	const obj = value as Record<string, unknown>;
+	const keys = Object.keys(obj)
+		.filter((k) => obj[k] !== undefined)
+		.sort();
+	return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+function sha256Hex(input: string): string {
+	return createHash('sha256').update(input, 'utf8').digest('hex');
+}
+
+const FORBIDDEN_MCP_TOOL_PATTERNS: readonly RegExp[] = [
+	/^.*_(commit|approve)_proposal$/i,
+	/decide_approval/i
+];
+
+export function assertNoForbiddenMcpTools(actions: ReadonlyArray<{ name: string }>): void {
+	for (const action of actions) {
+		if (FORBIDDEN_MCP_TOOL_PATTERNS.some((re) => re.test(action.name))) {
+			throw new Error(`forbidden_mcp_tool_exposed:${action.name}`);
+		}
+	}
+}
+
+const UI_SIDE_EFFECT_TOOLS = new Set([
+	'studio_codrive_say',
+	'studio_codrive_ask',
+	'studio_codrive_player',
+	'studio_navigate_station',
+	'studio_switch_skin',
+	'studio_codrive_point'
+]);
+
+const OPEN_WORLD_TOOLS = new Set([
+	'studio_aethr_status',
+	'studio_aethr_quote',
+	'studio_search_creators',
+	'studio_resend_collab_invites',
+	'studio_search_ocme_catalog',
+	'studio_import_ocme_asset',
+	'cubi_code_pull',
+	'cubi_code_push_preview',
+	'cubi_code_preview_status',
+	'cubi_code_promote_preview'
+]);
+
+const LOCAL_ONLY_TOOLS = new Set([
+	'studio_list_connectors',
+	'studio_usb_volumes',
+	'studio_usb_plan',
+	'studio_usb_apply',
+	'cubi_code_validate'
+]);
+
+const DESTRUCTIVE_TOOLS = new Set(['studio_gc_media']);
+
+export function deriveMcpToolAnnotations(action: StudioActionDefinition): StudioMcpToolAnnotations {
+	const isUiSideEffect = UI_SIDE_EFFECT_TOOLS.has(action.name);
+	const isLocalOnly = LOCAL_ONLY_TOOLS.has(action.name) || action.name.startsWith('studio_usb_');
+	const defaultReadOnly = isUiSideEffect ? false : !action.mutates;
+	const defaultDestructive =
+		DESTRUCTIVE_TOOLS.has(action.name) ||
+		action.riskLevel === 'high' ||
+		action.riskLevel === 'critical';
+	const defaultIdempotent = !action.mutates && !isUiSideEffect;
+	const defaultOpenWorld = isLocalOnly
+		? false
+		: action.name.startsWith('cubicube_') ||
+			action.name.startsWith('studio_aethr_') ||
+			OPEN_WORLD_TOOLS.has(action.name) ||
+			action.category === 'publish' ||
+			action.category === 'connectors';
+
+	return {
+		readOnlyHint: action.annotations?.readOnlyHint ?? defaultReadOnly,
+		destructiveHint: action.annotations?.destructiveHint ?? defaultDestructive,
+		idempotentHint: action.annotations?.idempotentHint ?? defaultIdempotent,
+		openWorldHint: action.annotations?.openWorldHint ?? defaultOpenWorld
+	};
+}
+
+export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
+	const actions = [...listAllStudioActions()].sort((a, b) => a.name.localeCompare(b.name));
+	assertNoForbiddenMcpTools(actions);
+	return actions.map((a) => {
+		let inputSchema = a.jsonSchema;
+		if (a.mutates && inputSchema && typeof inputSchema === 'object') {
+			const existingProps =
+				inputSchema.properties && typeof inputSchema.properties === 'object'
+					? (inputSchema.properties as Record<string, unknown>)
+					: {};
+			inputSchema = {
+				...inputSchema,
+				properties: {
+					...existingProps,
+					_approvalPromptId: {
+						type: 'string',
+						description:
+							'Optional single-use approval prompt ID returned after operator confirmation in Studio Co-Drive.'
+					}
+				}
+			};
+		}
+		return {
+			name: a.name,
+			description: a.description,
+			inputSchema,
+			annotations: deriveMcpToolAnnotations(a)
+		};
+	});
+}
+
+export function computeStudioToolSurfaceFingerprint(
+	definitions: readonly StudioMcpToolDefinition[] = listMcpToolDefinitions()
+): StudioToolSurfaceFingerprint {
+	assertNoForbiddenMcpTools(definitions);
+	const sorted = [...definitions].sort((a, b) => a.name.localeCompare(b.name));
+	const tools: Record<string, string> = {};
+	for (const d of sorted) {
+		tools[d.name] = sha256Hex(
+			canonicalJson({
+				name: d.name,
+				description: d.description,
+				inputSchema: d.inputSchema
+			})
+		);
+	}
+	return {
+		spec: 'ozzydev-tool-fingerprint/v1',
+		toolCount: sorted.length,
+		surfaceSha256: sha256Hex(canonicalJson(tools)),
+		tools
+	};
 }
 
 function persistReceiptBestEffort(receipt: OaeiReceipt): void {
@@ -373,6 +722,10 @@ export async function executeStudioAction(
 		hub?: AgentOsSessionHub;
 		consent?: AgentOsConsentStore;
 		approvalPromptId?: string;
+		approvalSource?: 'ui' | 'mcp';
+		agentId?: string;
+		timeoutMs?: number;
+		signal?: AbortSignal;
 	}
 ): Promise<StudioActionResult> {
 	const hub = options?.hub ?? getAgentOsHub();
@@ -397,7 +750,12 @@ export async function executeStudioAction(
 	const validatedArgs = parsed.data as Record<string, unknown>;
 
 	// 2. Human Priority Law: operator wheel preemption blocks mutating & UI-driving actions
-	if (hub.isWheelHeldByOperator() && (def.mutates || def.category === 'navigation')) {
+	const isUiDrivingAction =
+		actionName === 'studio_navigate_station' ||
+		actionName === 'studio_switch_skin' ||
+		actionName === 'studio_codrive_point' ||
+		actionName === 'studio_codrive_player';
+	if (hub.isWheelHeldByOperator() && (def.mutates || isUiDrivingAction)) {
 		const receipt = hub.recordReceipt({
 			actionName,
 			ok: false,
@@ -467,17 +825,29 @@ export async function executeStudioAction(
 				actionName,
 				summary: `${def.name}: ${def.description}`,
 				args: validatedArgs,
-				riskLevel: def.riskLevel
+				riskLevel: def.riskLevel,
+				source: options?.approvalSource ?? 'ui',
+				agentId: options?.agentId
 			});
 			return {
 				ok: false,
 				actionName,
 				blockedBy: 'approval_required',
-				error: 'Operator confirmation required before executing this action.',
-				approvalPrompt: prompt
+				error:
+					'Operator confirmation required before executing this action. After the operator approves the card in Studio Co-Drive, retry this exact tool call with `_approvalPromptId`.',
+				approvalPrompt: prompt,
+				retryWith: {
+					...validatedArgs,
+					_approvalPromptId: prompt.id
+				}
 			};
 		}
-		const consumed = hub.consumeApprovedPrompt(options.approvalPromptId, actionName, validatedArgs);
+		const consumed = hub.consumeApprovedPrompt(
+			options.approvalPromptId,
+			actionName,
+			validatedArgs,
+			options?.agentId
+		);
 		if (!consumed.ok) {
 			return {
 				ok: false,
@@ -488,15 +858,56 @@ export async function executeStudioAction(
 		}
 	}
 
-	// 6. Execute action with live presence + spotlight
+	// 6. Execute action with live presence, spotlight, and per-tool timeout/abort guard
 	hub.updatePresence({ status: 'acting', activeTool: actionName, message: `Running ${actionName}` });
 	if (def.spotlightTarget && consent.isGranted('live_telemetry_spotlight')) {
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
 	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: validatedArgs });
 
+	const maxTimeoutCeiling = Math.max(
+		30_000,
+		Math.min(600_000, def.maxTimeoutMs ?? Math.max(180_000, def.defaultTimeoutMs ?? 180_000))
+	);
+	const requestedTimeoutMs = options?.timeoutMs ?? def.defaultTimeoutMs ?? 30_000;
+	const timeoutMs = Math.max(250, Math.min(maxTimeoutCeiling, requestedTimeoutMs));
+	const runWithGuards = async (): Promise<unknown> => {
+		if (options?.signal?.aborted) {
+			throw new Error('action_aborted');
+		}
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		let abortHandler: (() => void) | null = null;
+		const guardPromise = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => {
+				const timeoutError = new Error(`tool_timeout:${actionName}:${timeoutMs}ms`);
+				controller.abort(timeoutError);
+				reject(timeoutError);
+			}, timeoutMs);
+			if (options?.signal) {
+				abortHandler = () => {
+					const abortError = new Error('action_aborted');
+					controller.abort(abortError);
+					reject(abortError);
+				};
+				options.signal.addEventListener('abort', abortHandler, { once: true });
+			}
+		});
+		try {
+			return await Promise.race([
+				Promise.resolve(def.run(validatedArgs, { hub, consent, signal: controller.signal })),
+				guardPromise
+			]);
+		} finally {
+			if (timer) clearTimeout(timer);
+			if (abortHandler && options?.signal) {
+				options.signal.removeEventListener('abort', abortHandler);
+			}
+		}
+	};
+
 	try {
-		const data = await def.run(validatedArgs, { hub, consent });
+		const data = await runWithGuards();
 		const durationMs = performance.now() - t0;
 		const receipt = hub.recordReceipt({
 			actionName,

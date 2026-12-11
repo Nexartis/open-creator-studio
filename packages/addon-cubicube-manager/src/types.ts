@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT
+// Client-safe TypeScript contracts for the CubiCube Full-Stack Manager Add-On.
+
+export type CubiCubeStackRole =
+	| 'creator-v2'
+	| 'showrunner-v2'
+	| 'broadcaster-v2'
+	| 'fullstack-sveltekit'
+	| 'unknown';
+
+export const CREATOR_ARCHETYPE_IDS = [
+	'universal',
+	'music-dj',
+	'filmmaker',
+	'action-sports',
+	'writer-podcaster',
+	'visual-artist',
+	'agent-persona'
+] as const;
+
+export type CreatorArchetypeId = (typeof CREATOR_ARCHETYPE_IDS)[number];
+
+export const CREATOR_MODULE_FLAG_KEYS = [
+	'storefront',
+	'clipVault',
+	'sponsorKit',
+	'gearLocker',
+	'eventCalendar',
+	'telemetryHud',
+	'reviewRooms',
+	'remixCatalog',
+	'podcastFeed',
+	'audioPlayerBar'
+] as const;
+
+export type CreatorModuleFlagKey = (typeof CREATOR_MODULE_FLAG_KEYS)[number];
+
+export interface CubiCubeStackReadiness {
+	status: 'healthy' | 'degraded' | 'offline' | 'unknown';
+	version?: string | null;
+	gitSha?: string | null;
+	environment?: string | null;
+	d1LatencyMs?: number | null;
+	dbOk?: boolean | null;
+	r2Bound?: boolean | null;
+	commerceMode?: string | null;
+	sentinelConfigured?: boolean | null;
+	siteOwnerConfigured?: boolean | null;
+}
+
+export interface CubiCubeProposalSummary {
+	proposalId: string;
+	actionName: string;
+	status: string;
+	summary?: string;
+	approvalUrl?: string;
+	createdAt?: string;
+}
+
+export interface CubiCubeDeploymentSummary {
+	deploymentId: string;
+	domainName?: string;
+	domainId?: string;
+	status: string;
+	aiMode?: string | null;
+	workerUrl?: string | null;
+	githubRunUrl?: string | null;
+	errorMessage?: string | null;
+	startedAt?: string | null;
+	completedAt?: string | null;
+	createdAt?: string | null;
+	phases?: Array<{ name?: string; phase?: string; status?: string; detail?: string }>;
+}
+
+export interface CubiCubeTemplateSummary {
+	id: string;
+	slug: string;
+	displayName: string;
+	description: string;
+	category: string;
+	tags: string[];
+	repoUrl?: string;
+	branchName?: string;
+	version?: string;
+	isFeatured?: boolean;
+	isBeta?: boolean;
+}
+
+export interface HydratedCubiCubeRecord {
+	id: string;
+	origin: string;
+	domainName: string;
+	title: string;
+	description?: string;
+	stackRole: CubiCubeStackRole;
+	templateName?: string | null;
+	mcpServerName?: string | null;
+	mcpEndpoint?: string | null;
+	mcpProtocolVersion?: string | null;
+	proposalApprovalTemplate?: string | null;
+	siteDid?: string | null;
+	source: 'control-plane' | 'manual' | 'active-project';
+	domainId?: string | null;
+	repoUrl?: string | null;
+	branchName?: string | null;
+	deploymentCount?: number;
+	readiness: CubiCubeStackReadiness;
+	archetypeId?: string | null;
+	moduleFlags?: Partial<Record<CreatorModuleFlagKey, boolean>>;
+	collectionsCount?: number;
+	releasesCount?: number;
+	channelsCount?: number;
+	playlistsCount?: number;
+	mcpTools: Array<{ name: string; description?: string }>;
+	pendingProposals: CubiCubeProposalSummary[];
+	lastDeployment?: CubiCubeDeploymentSummary | null;
+	hydratedAt: string;
+	hydrationError?: string | null;
+}
+
+export interface CubiCubeFleetState {
+	controlPlaneUrl: string;
+	connectedControlPlane: boolean;
+	controlPlaneEmail?: string | null;
+	lastFleetHydrationAt: string | null;
+	lastControlPlaneError?: string | null;
+	cubicubes: HydratedCubiCubeRecord[];
+	activeDeployments: CubiCubeDeploymentSummary[];
+	templates: CubiCubeTemplateSummary[];
+}

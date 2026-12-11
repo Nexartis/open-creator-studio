@@ -256,7 +256,7 @@ export function importTimelineFromOtio(
 	otio: OtioTimeline,
 	defaults: { projectId: string; id?: string }
 ): PortableTimeline {
-	if (!otio || otio.OTIO_SCHEMA !== 'Timeline.1' || !otio.tracks || !Array.isArray(otio.tracks.children)) {
+	if (otio?.OTIO_SCHEMA !== 'Timeline.1' || !otio.tracks || !Array.isArray(otio.tracks.children)) {
 		throw new Error('invalid_otio_timeline');
 	}
 
@@ -269,7 +269,7 @@ export function importTimelineFromOtio(
 	let aIdx = 0;
 
 	for (const track of otio.tracks.children) {
-		if (!track || track.OTIO_SCHEMA !== 'Track.1' || !Array.isArray(track.children)) continue;
+		if (track?.OTIO_SCHEMA !== 'Track.1' || !Array.isArray(track.children)) continue;
 		const trackMeta = ((track.metadata?.openCreatorStudio as Record<string, unknown> | undefined) ?? {});
 		let cursor = 0;
 

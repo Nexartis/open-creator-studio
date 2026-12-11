@@ -5,7 +5,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { assertSafePathSegment } from '@open-creator-studio/desktop-shell';
 import { writeFileAtomic } from './db/atomic-fs';

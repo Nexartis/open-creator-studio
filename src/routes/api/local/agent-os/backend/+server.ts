@@ -1,26 +1,22 @@
 // SPDX-License-Identifier: MIT
-// BYOK Provider, loopback-only Ollama, and OS agent harness status/configuration endpoint.
+// BYOK Provider (12 modes), loopback-only Ollama probe, live connection test,
+// and OS agent harness status/configuration endpoint.
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	clearProviderApiKey,
 	getAgentBackendStatus,
+	isAgentProviderId,
+	loadAgentBackendConfig,
+	probeOllamaModels,
 	saveAgentBackendConfig,
 	saveProviderApiKey,
+	testAgentBackendConnection,
 	type AgentProviderId
 } from '$lib/server/agent-os/agent-backend';
 import { probeOsAgentHarnesses } from '$lib/server/agent-os/omarchy-bridge';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
-
-const VALID_PROVIDERS = new Set<AgentProviderId>([
-	'local-offline',
-	'ollama',
-	'openrouter',
-	'anthropic',
-	'openai',
-	'gemini'
-]);
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 
 export const GET: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/backend' });
@@ -32,9 +28,10 @@ export const GET: RequestHandler = async ({ request }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/backend' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/local/agent-os/backend' });
 	if (blocked) return blocked;
+	const { request } = event;
 	let body: Record<string, unknown>;
 	try {
 		body = (await request.json()) as Record<string, unknown>;
@@ -43,10 +40,40 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	try {
-		const provider =
-			typeof body.provider === 'string' && VALID_PROVIDERS.has(body.provider as AgentProviderId)
-				? (body.provider as AgentProviderId)
-				: undefined;
+		// Probe local loopback Ollama `/api/tags`
+		if (body.action === 'probe_ollama') {
+			const probe = await probeOllamaModels(
+				typeof body.ollamaBaseUrl === 'string' ? body.ollamaBaseUrl : undefined
+			);
+			return json(probe, { status: 200 });
+		}
+
+		// Live connection & latency test
+		if (body.action === 'test') {
+			const current = loadAgentBackendConfig();
+			const provider: AgentProviderId = isAgentProviderId(body.provider)
+				? body.provider
+				: current.provider;
+			const model =
+				typeof body.model === 'string' && body.model.trim() ? body.model.trim() : current.model;
+			const ollamaBaseUrl =
+				typeof body.ollamaBaseUrl === 'string' && body.ollamaBaseUrl.trim()
+					? body.ollamaBaseUrl.trim()
+					: current.ollamaBaseUrl;
+			const testResult = await testAgentBackendConnection({
+				config: {
+					provider,
+					model,
+					ollamaBaseUrl,
+					updatedAt: current.updatedAt
+				}
+			});
+			return json(testResult, { status: 200 });
+		}
+
+		const provider: AgentProviderId | undefined = isAgentProviderId(body.provider)
+			? body.provider
+			: undefined;
 
 		if (body.clearApiKey === true && provider) {
 			clearProviderApiKey(provider);

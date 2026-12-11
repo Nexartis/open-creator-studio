@@ -52,17 +52,13 @@ import {
 	upscaleAudioFlashSr
 } from '$lib/server/audio-ai-suite';
 import { listDirectorPresets } from '$lib/server/director-presets';
-import { renderDirectorCut } from '$lib/server/compositor-service';
+import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
 import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
 import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
-import {
-	applyUsbExportPlan,
-	discoverRemovableVolumes,
-	planUsbExport
-} from '$lib/server/usb-export-service';
+import { applyUsbExportPlan, discoverRemovableVolumes, planUsbExport } from '$lib/server/usb-export-service';
 import { STUDIO_VERSION } from '$lib/server/version';
 import { renderSceneProof } from '$lib/server/visual-engines';
 import {
@@ -159,7 +155,8 @@ const OCME_SEARCH_PURPOSE_ALIASES: Record<string, OcmeRemixPurpose> = {
 export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_health',
-		description: 'Check Open Creator Studio local runtime health, SQLite WAL status, media root, and Cubi auth.',
+		description:
+			'Check Open Creator Studio local runtime health, SQLite WAL status, media root, and Cubi auth.',
 		category: 'project',
 		mutates: false,
 		authorityTier: 'observe',
@@ -181,7 +178,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_toolbox_status',
-		description: 'Probe locally installed open-source AI models and media engines (sd.cpp, ACE-Step, SA3, Kokoro, Ollama, ComfyUI, Vulkan).',
+		description:
+			'Probe locally installed open-source AI models and media engines (sd.cpp, ACE-Step, SA3, Kokoro, Ollama, ComfyUI, Vulkan).',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
@@ -191,7 +189,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_list_models',
-		description: 'List supported open-weight and generation models from @open-creator-studio/media-generation.',
+		description:
+			'List supported open-weight and generation models from @open-creator-studio/media-generation.',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
@@ -211,7 +210,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_create_project',
-		description: 'Create a new creator project (music-video, dj-set, short-film, action-sports, audio-release, channel-promo).',
+		description:
+			'Create a new creator project (music-video, dj-set, short-film, action-sports, audio-release, channel-promo).',
 		category: 'project',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -230,7 +230,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_generate_image',
-		description: 'Generate a local 16:9 keyframe image into the project take bin ($0 built-in or local sd.cpp).',
+		description:
+			'Generate a local 16:9 keyframe image into the project take bin ($0 built-in or local sd.cpp).',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -299,7 +300,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_enhance_video',
-		description: 'Interpolate a local video clip to 60fps via rife-ncnn-vulkan (with optional 2x Real-ESRGAN upscale).',
+		description:
+			'Interpolate a local video clip to 60fps via rife-ncnn-vulkan (with optional 2x Real-ESRGAN upscale).',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -367,7 +369,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_render_timeline',
-		description: 'Assemble and master the project multitrack timeline into a BT.709 H.264 MP4 + AAC proxy + peaks.json.',
+		description:
+			'Assemble and master the project multitrack timeline into a BT.709 H.264 MP4 + AAC proxy + peaks.json.',
 		category: 'timeline',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -390,7 +393,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_review_layers',
-		description: 'Run packet-exact layer-by-layer video/audio diff review between a baseline and candidate render.',
+		description:
+			'Run packet-exact layer-by-layer video/audio diff review between a baseline and candidate render.',
 		category: 'timeline',
 		mutates: false,
 		authorityTier: 'observe',
@@ -410,7 +414,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_allocate_splits',
-		description: 'Compute exact 10,000 basis-point Hamilton split-sheet allocations with zero rounding drift.',
+		description:
+			'Compute exact 10,000 basis-point Hamilton split-sheet allocations with zero rounding drift.',
 		category: 'splits',
 		mutates: false,
 		authorityTier: 'observe',
@@ -434,7 +439,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_usb_volumes',
-		description: 'Discover mounted removable Pioneer/Rekordbox USB volumes and list saved DJ USB export plans.',
+		description:
+			'Discover mounted removable Pioneer/Rekordbox USB volumes and list saved DJ USB export plans.',
 		category: 'publish',
 		mutates: false,
 		authorityTier: 'observe',
@@ -456,7 +462,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({
 			projectId: z.string().min(1),
 			volumeId: z.string().min(1),
-			tracks: z.array(z.object({ id: z.string().min(1), title: z.string().min(1), sourcePath: z.string().min(1) })).min(1)
+			tracks: z
+				.array(z.object({ id: z.string().min(1), title: z.string().min(1), sourcePath: z.string().min(1) }))
+				.min(1)
 		}),
 		run: async (args) => ({ plan: await planUsbExport(args) })
 	}),
@@ -474,7 +482,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_gc_media',
-		description: 'Audit project media root for missing files or unreferenced orphan artifacts (dryRun defaults to true).',
+		description:
+			'Audit project media root for missing files or unreferenced orphan artifacts (dryRun defaults to true).',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'operator_confirm',
@@ -498,7 +507,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_aethr_quote',
-		description: 'Request a price/credit quote from AethrMusik MCP before generating a full vocal or instrumental song.',
+		description:
+			'Request a price/credit quote from AethrMusik MCP before generating a full vocal or instrumental song.',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
@@ -519,8 +529,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({ siteUrl: z.string().optional() }),
-		run: async (args) =>
-			probeCreatorCubiSite(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
+		run: async (args) => probeCreatorCubiSite(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
 	}),
 	defineAction({
 		name: 'studio_cloud_snapshot',
@@ -530,8 +539,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({ siteUrl: z.string().optional() }),
-		run: async (args) =>
-			fetchCubiCloudSnapshot(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
+		run: async (args) => fetchCubiCloudSnapshot(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
 	}),
 	defineAction({
 		name: 'studio_cloud_upsert_collection',
@@ -551,9 +559,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			visibility: z.enum(['draft', 'scheduled', 'public', 'unlisted', 'fans_only']).optional()
 		}),
 		run: async (args) => {
-			const slug = args.slug?.trim()
-				? slugifyCollectionTitle(args.slug)
-				: slugifyCollectionTitle(args.title);
+			const slug = args.slug?.trim() ? slugifyCollectionTitle(args.slug) : slugifyCollectionTitle(args.title);
 			const kind = normalizeCollectionKind(args.kind, args.collectionType);
 			return callCubiMcpTool(
 				args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
@@ -631,7 +637,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			bpmMin: z.number().min(20).max(300).optional(),
 			bpmMax: z.number().min(20).max(300).optional(),
 			musicalKey: z.string().optional(),
-			revShareMode: z.enum(['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated']).optional(),
+			revShareMode: z
+				.enum(['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated'])
+				.optional(),
 			limit: z.number().min(1).max(100).optional()
 		}),
 		run: async (args) =>
@@ -651,7 +659,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_import_ocme_asset',
-		description: 'Download a remix-cleared OCME asset, persist its attribution grant, merge 10,000-bps splits, and optionally add to timeline.',
+		description:
+			'Download a remix-cleared OCME asset, persist its attribution grant, merge 10,000-bps splits, and optionally add to timeline.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -675,7 +684,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_ocme_upload_publish',
-		description: 'Upload a rendered master to OCME R2/RIC gateway, mint Content DID, and publish with split allocations.',
+		description:
+			'Upload a rendered master to OCME R2/RIC gateway, mint Content DID, and publish with split allocations.',
 		category: 'publish',
 		mutates: true,
 		authorityTier: 'operator_confirm',
@@ -844,11 +854,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				},
 				{
 					step: 'collection_bind',
-					state: args.collectionSlug
-						? publishRes.collectionBound
-							? 'verified'
-							: 'failed'
-						: 'skipped',
+					state: args.collectionSlug ? (publishRes.collectionBound ? 'verified' : 'failed') : 'skipped',
 					detail: args.collectionSlug
 				}
 			];
@@ -1194,7 +1200,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_separate_stems',
-		description: 'Separate vocals, 4-stem, 6-stem, or dereverb an audio track via Mel-Band RoFormer / HTDemucs.',
+		description:
+			'Separate vocals, 4-stem, 6-stem, or dereverb an audio track via Mel-Band RoFormer / HTDemucs.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -1212,7 +1219,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_rank_audio_clap',
-		description: 'Rank candidate audio takes against a text prompt using LAION-CLAP 512-dim semantic cosine similarity.',
+		description:
+			'Rank candidate audio takes against a text prompt using LAION-CLAP 512-dim semantic cosine similarity.',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
@@ -1243,7 +1251,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_generate_dialogue_dia',
-		description: 'Generate natural two-speaker [S1]/[S2] studio banter via Dia 1.6B with optional FlashSR 48 kHz polish.',
+		description:
+			'Generate natural two-speaker [S1]/[S2] studio banter via Dia 1.6B with optional FlashSR 48 kHz polish.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -1273,7 +1282,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_render_director_cut',
 		description:
-			'Render a 1080p V5 Kinetic Typography, Keycap HUD & Vulkan GLSL Shader Director Cut with dual archival/social exports, 3x3 QA contact sheet, and Master QC.',
+			'Render a 1080p V5 Kinetic Typography, Keycap HUD & Vulkan GLSL Shader Director Cut with configurable fps (defaults to 15 fps fast preset; pass fps=30/60 or renderPreset="master" for full framerate), optional non-blocking async job mode, dual archival/social exports, 3x3 QA contact sheet, and Master QC.',
 		category: 'render',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -1300,8 +1309,11 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			durationSeconds: z.number().min(2).max(180),
 			width: z.number().int().min(640).max(3840).optional(),
 			height: z.number().int().min(360).max(2160).optional(),
-			fps: z.number().int().min(24).max(60).optional(),
+			fps: z.number().int().min(15).max(60).optional(),
 			overlayFps: z.number().int().min(15).max(60).optional(),
+			renderPreset: z.enum(['fast', 'master']).optional(),
+			async: z.boolean().optional(),
+			timeoutMs: z.number().int().min(5_000).max(600_000).optional(),
 			musicPath: z.string().min(1),
 			musicGainDb: z.number().min(-24).max(12).optional(),
 			cuts: z
@@ -1347,7 +1359,30 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			outputSlug: z.string().optional(),
 			runMasterQc: z.boolean().optional()
 		}),
-		run: (args) => renderDirectorCut(args)
+		run: (args, ctx) => {
+			if (args.async) {
+				const { job } = startDirectorCutJob(args);
+				return { ok: true, async: true, job };
+			}
+			return renderDirectorCut(args, { signal: ctx.signal });
+		}
+	}),
+	defineAction({
+		name: 'studio_get_job',
+		description:
+			'Inspect status, progress percentage, and output of an async studio render/media job by jobId.',
+		category: 'render',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			jobId: z.string().min(1)
+		}),
+		run: ({ jobId }) => {
+			const job = getDirectorCutJob(jobId);
+			if (!job) throw new Error(`job_not_found:${jobId}`);
+			return { ok: true, job };
+		}
 	}),
 	defineAction({
 		name: 'studio_run_engine_plugin',

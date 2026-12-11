@@ -10,6 +10,9 @@
 		"url": "https://github.com/Nexartis/open-creator-studio.git"
 	},
 	"homepage": "https://github.com/Nexartis/open-creator-studio",
+	"bugs": {
+		"url": "https://github.com/Nexartis/open-creator-studio/issues"
+	},
 	"engines": {
 		"node": ">=22.17"
 	},

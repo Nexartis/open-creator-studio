@@ -59,7 +59,7 @@ You can connect Open Creator Studio to any Creator Cubi v2 site in three ways:
 
 1. **1-Click AEAD Browser Pairing (Recommended):** Launch Open Creator Studio (default `http://127.0.0.1:5185`), open **`/workspace/studio`** in your Creator Cubi v2 site, and click **1-Click Pair Desktop Studio**. Your Cubi creates a 60-second single-use AES-256-GCM handoff whose ephemeral key stays strictly in the URL `#fragment`, then Open Creator Studio verifies and stores the Sentinel session tokens in your OS Keyring (`Keychain` / `secret-tool` / `Windows DPAPI`).
 2. **In-App Sentinel Magic-Code Login:** Open **Station 5 (`Alt+5`)** in Open Creator Studio, enter your Creator Cubi v2 URL and email, and confirm the passwordless Sentinel login code.
-3. **CLI Bridge Fallback (`cubi-bridge`):** Run `npx @nexartis/cubi-bridge login --site https://your-cubi-domain.example`; Open Creator Studio detects `~/.config/nexartis-cubi-bridge/session.json` automatically.
+3. **Environment Variable / Local Session File:** Set `CREATOR_CUBI_URL` and `CREATOR_CUBI_TOKEN` in `.env` (or store a Sentinel Bearer JWT directly in your OS Keyring via Station 5).
 
 ## Build From Source with an AI Agent
 

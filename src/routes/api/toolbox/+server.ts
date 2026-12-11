@@ -182,12 +182,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}
 			case 'refine_prompt': {
 				const res = await refinePromptWithOllama(body);
-				return res.ok
-					? apiOk({ refined: res.refined, model: res.model }, { requestId: locals?.requestId })
-					: new Response(JSON.stringify(res), {
-							status: 503,
-							headers: { 'content-type': 'application/json' }
-						});
+				if (res.ok) {
+					return apiOk({ refined: res.refined, model: res.model }, { requestId: locals?.requestId });
+				}
+				const safeError =
+					typeof res.error === 'string' && /^[a-z0-9_]+$/u.test(res.error)
+						? res.error
+						: 'ollama_unavailable';
+				return new Response(JSON.stringify({ ok: false, error: safeError }), {
+					status: 503,
+					headers: { 'content-type': 'application/json' }
+				});
 			}
 			case 'generate_video': {
 				const asset = await generateOpenVideo(body);

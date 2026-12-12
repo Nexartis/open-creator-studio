@@ -2284,7 +2284,19 @@
 							</button>
 						{/if}
 					</div>
-					<h1 class="bc-display text-[clamp(2rem,4vw,2.75rem)]">{workflowTitle}</h1>
+					<h1 class="bc-display text-[clamp(2rem,4vw,2.75rem)]">
+						{#if messages.length > 0 || activeTurn}
+							{workflowTitle}
+						{:else if directBuild}
+							Customize My Site
+						{:else if directSyncJob}
+							Publish &amp; Distribution
+						{:else if pendingApprovals.length > 0}
+							Action Confirmation
+						{:else}
+							{workflowTitle}
+						{/if}
+					</h1>
 					<hr class="bc-hairline" />
 				</header>
 
@@ -2680,8 +2692,8 @@
 		</div>
 	</main>
 
-	<!-- Bottom Composer (shown once workflow has messages) -->
-	{#if !isEmptyCanvas}
+	<!-- Bottom Chat Composer (only shown inside an active LLM conversation thread) -->
+	{#if !isEmptyCanvas && (messages.length > 0 || Boolean(activeTurn))}
 		<div class="shrink-0 border-t border-[#1e1e1e] bg-[#060606] px-6 py-4">
 			<form
 				onsubmit={(e) => {

@@ -882,13 +882,23 @@
 				})
 			}).then((r) => r.json());
 
-			const outPath = String(res?.outputPath ?? res?.masterPath ?? '').trim();
+			const receiptObj = (res?.receipt && typeof res.receipt === 'object' ? res.receipt : null) as Record<string, unknown> | null;
+			const timelineObj = (res?.timeline && typeof res.timeline === 'object' ? res.timeline : null) as Record<string, unknown> | null;
+			const outPath = String(
+				receiptObj?.outputPath ?? timelineObj?.lastMasterPath ?? res?.outputPath ?? res?.masterPath ?? ''
+			).trim();
+			const durSec =
+				typeof receiptObj?.durationSeconds === 'number'
+					? receiptObj.durationSeconds
+					: typeof res?.durationSeconds === 'number'
+						? res.durationSeconds
+						: totalDuration;
 			if (res?.ok && outPath) {
 				autoCutResult = {
 					outputPath: outPath,
-					audioProxyPath: typeof res.audioProxyPath === 'string' ? res.audioProxyPath : null,
-					peaksPath: typeof res.peaksPath === 'string' ? res.peaksPath : null,
-					durationSeconds: typeof res.durationSeconds === 'number' ? res.durationSeconds : totalDuration,
+					audioProxyPath: typeof receiptObj?.audioProxyPath === 'string' ? receiptObj.audioProxyPath : typeof res.audioProxyPath === 'string' ? res.audioProxyPath : null,
+					peaksPath: typeof receiptObj?.peaksPath === 'string' ? receiptObj.peaksPath : typeof res.peaksPath === 'string' ? res.peaksPath : null,
+					durationSeconds: durSec,
 					clipCount: visuals.length
 				};
 				onAssetGenerated?.({
@@ -897,11 +907,11 @@
 					sceneId: activeSceneId || 'sc-01-music-video',
 					kind: 'video',
 					engine: 'timeline-master',
-					prompt: `Auto-Cut Master (${visuals.length} clips · ${totalDuration.toFixed(0)}s)`,
+					prompt: `Auto-Cut Master (${visuals.length} clips · ${durSec.toFixed(0)}s)`,
 					outputPath: outPath,
-					sha256: typeof res.sha256 === 'string' ? res.sha256 : '',
-					durationSeconds: typeof res.durationSeconds === 'number' ? res.durationSeconds : totalDuration,
-					elapsedSeconds: typeof res.elapsedSeconds === 'number' ? res.elapsedSeconds : 0,
+					sha256: typeof receiptObj?.sha256 === 'string' ? receiptObj.sha256 : typeof res.sha256 === 'string' ? res.sha256 : '',
+					durationSeconds: durSec,
+					elapsedSeconds: typeof receiptObj?.elapsedSeconds === 'number' ? receiptObj.elapsedSeconds : typeof res.elapsedSeconds === 'number' ? res.elapsedSeconds : 0,
 					createdAt: new Date().toISOString(),
 					hearted: true,
 					meta: {

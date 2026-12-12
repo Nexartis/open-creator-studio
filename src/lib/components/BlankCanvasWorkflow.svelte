@@ -1543,35 +1543,8 @@
 							{/each}
 						</div>
 
-						<!-- Quiet Local Upload & Custom Prompt Strip -->
-						<div class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] pt-4">
-							<div class="flex flex-wrap items-center gap-4">
-								<button
-									type="button"
-									disabled={importingFiles}
-									data-testid="workflow-add-files-btn"
-									onclick={() => multiFileInputEl?.click()}
-									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
-								>
-									+ Add Files
-								</button>
-								<button
-									type="button"
-									disabled={importingFiles}
-									data-testid="workflow-open-folder-btn"
-									onclick={() => folderInputEl?.click()}
-									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
-								>
-									+ Open Folder
-								</button>
-								<button
-									type="button"
-									onclick={onToggleAssetsTray}
-									class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
-								>
-									{localAssets.length} Local {localAssets.length === 1 ? 'File' : 'Files'} →
-								</button>
-							</div>
+						<!-- Quiet Escape Hatch for Freeform Agent Prompts -->
+						<div class="mt-5 flex items-center justify-end border-t border-[#181818] pt-4">
 							<button
 								type="button"
 								data-testid="open-custom-prompt-btn"
@@ -1581,7 +1554,7 @@
 								}}
 								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
 							>
-								Custom Prompt / Ask Agent →
+								Ask Agent →
 							</button>
 						</div>
 					</section>

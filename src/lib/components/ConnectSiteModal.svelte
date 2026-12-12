@@ -198,8 +198,17 @@
 		try {
 			if (!forceHydrate) {
 				const stateRes = await fetch('/api/plugins/cubicube-manager/state').then((r) => r.json());
-				if (stateRes?.ok && stateRes.state?.cubicubes) {
-					ownedCubis = mapFleetRecords(stateRes.state.cubicubes);
+				if (stateRes?.ok && stateRes.state) {
+					if (
+						typeof stateRes.state.controlPlaneUrl === 'string' &&
+						stateRes.state.controlPlaneUrl.trim() &&
+						!siteInput.toLowerCase().includes('.cubicubes.ai')
+					) {
+						controlPlaneUrl = stateRes.state.controlPlaneUrl.trim();
+					}
+					if (stateRes.state.cubicubes) {
+						ownedCubis = mapFleetRecords(stateRes.state.cubicubes);
+					}
 				}
 			}
 			const hydrateRes = await fetch('/api/plugins/cubicube-manager/hydrate', {
@@ -240,7 +249,7 @@
 	async function connectSelectedFleetCubi() {
 		if (!selectedFleetOrigin) return;
 		siteInput = selectedFleetOrigin;
-		await saveDomainAndProbe();
+		await saveDomainAndProbe(true);
 	}
 
 	async function loadUsbVolumes() {
@@ -279,7 +288,7 @@
 		return `https://${trimmed.replace(/\/+$/, '')}`;
 	}
 
-	async function saveDomainAndProbe() {
+	async function saveDomainAndProbe(preserveControlPlane = false) {
 		const normalized = normalizeSiteInput(siteInput);
 		if (!normalized) {
 			errorMessage = 'Enter your deployed Creator Cubi domain (for example, yourname.link).';
@@ -290,7 +299,9 @@
 		statusMessage = null;
 		try {
 			siteInput = normalized;
-			controlPlaneUrl = inferControlPlaneUrl(normalized);
+			if (!preserveControlPlane) {
+				controlPlaneUrl = inferControlPlaneUrl(normalized);
+			}
 			await onSaveSiteUrl(normalized);
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',
@@ -314,9 +325,7 @@
 	}
 
 	async function sendMagicLink() {
-		const candidateSite = normalizeSiteInput(siteInput);
-		const normalized =
-			candidateSite && !isPlaceholderSite(candidateSite) ? candidateSite : controlPlaneUrl;
+		const authOrigin = controlPlaneUrl;
 		const email = emailInput.trim();
 		if (!email) {
 			errorMessage = 'Enter the email address you use on CubiCube / Sentinel.';
@@ -326,16 +335,12 @@
 		errorMessage = null;
 		statusMessage = null;
 		try {
-			if (siteInput.trim() && !isPlaceholderSite(siteInput)) {
-				siteInput = normalized;
-				await onSaveSiteUrl(normalized);
-			}
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					action: 'sentinel_start_login',
-					siteUrl: normalized,
+					siteUrl: authOrigin,
 					email,
 					rememberMe: true
 				})
@@ -345,7 +350,7 @@
 				return;
 			}
 			loginSessionId = res.loginSessionId ?? res.transactionId ?? 'pending';
-			statusMessage = `Magic link sent to ${email} via ${new URL(normalized).host}. Click Sign In in your email — Studio will detect it automatically.`;
+			statusMessage = `Magic link sent to ${email} via ${new URL(authOrigin).host}. Click Sign In in your email — Studio will detect it automatically.`;
 		} catch (err) {
 			errorMessage = err instanceof Error ? err.message : 'Network error starting sign-in.';
 		} finally {
@@ -354,9 +359,7 @@
 	}
 
 	async function verifyMagicLink(silent = false) {
-		const candidateSite = normalizeSiteInput(siteInput);
-		const normalized =
-			candidateSite && !isPlaceholderSite(candidateSite) ? candidateSite : controlPlaneUrl;
+		const authOrigin = controlPlaneUrl;
 		verifyingLink = true;
 		if (!silent) errorMessage = null;
 		try {
@@ -365,7 +368,7 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					action: 'sentinel_verify',
-					siteUrl: normalized,
+					siteUrl: authOrigin,
 					trustOrigin: true,
 					loginSessionId: loginSessionId && loginSessionId !== 'pending' ? loginSessionId : undefined
 				})
@@ -427,6 +430,9 @@
 
 	async function disconnectSite() {
 		disconnecting = true;
+		loginSessionId = null;
+		sessionExpired = false;
+		showReauthForm = false;
 		errorMessage = null;
 		statusMessage = null;
 		try {
@@ -437,7 +443,9 @@
 			}).then((r) => r.json());
 			if (res.ok) {
 				siteInput = '';
-				loginSessionId = null;
+				selectedFleetOrigin = '';
+				ownedCubis = [];
+				fleetError = null;
 				snapshotSummary = null;
 				statusMessage = 'Site disconnected.';
 				onToast('Disconnected site');

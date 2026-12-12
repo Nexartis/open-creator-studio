@@ -312,24 +312,32 @@
 			onOpenConnectSite();
 			return;
 		}
-		const cpUrl = inferControlPlaneForDomain(cubiDomain);
+		let cpUrl = inferControlPlaneForDomain(cubiDomain);
+		let domainId: string | undefined;
+		let templateSlug = 'core-cubi-creator-v2';
+
 		directBuild = {
 			domain: cubiDomain,
 			controlPlaneUrl: cpUrl,
 			prompt: userPrompt,
 			deploymentId: null,
 			status: 'submitting',
-			detail: `Sending your customization prompt to Pegasus on ${new URL(cpUrl).host}…`,
+			detail: 'Resolving your connected CubiCube environment…',
 			phases: [],
 			liveUrl: `https://${cubiDomain}`
 		};
 
 		try {
-			// Look up domainId + templateSlug from hydrated fleet state if available
-			let domainId: string | undefined;
-			let templateSlug = 'core-cubi-creator-v2';
+			// Look up authoritative controlPlaneUrl, domainId, and templateSlug from hydrated fleet state
 			try {
 				const stateRes = await fetch('/api/plugins/cubicube-manager/state').then((r) => r.json());
+				if (
+					typeof stateRes?.state?.controlPlaneUrl === 'string' &&
+					stateRes.state.controlPlaneUrl.trim() &&
+					!cubiDomain.toLowerCase().endsWith('.cubicubes.ai')
+				) {
+					cpUrl = stateRes.state.controlPlaneUrl.trim();
+				}
 				const records = Array.isArray(stateRes?.state?.cubicubes)
 					? (stateRes.state.cubicubes as Array<Record<string, unknown>>)
 					: [];
@@ -345,8 +353,14 @@
 					}
 				}
 			} catch {
-				// proceed with domainName + default templateSlug
+				// proceed with inferred controlPlaneUrl + domainName + default templateSlug
 			}
+
+			directBuild = {
+				...directBuild,
+				controlPlaneUrl: cpUrl,
+				detail: `Sending your customization prompt to Pegasus on ${new URL(cpUrl).host}…`
+			};
 
 			const res = await fetch('/api/plugins/cubicube-manager/deploy', {
 				method: 'POST',

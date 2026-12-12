@@ -950,7 +950,18 @@ try {
 	}
 
 	const baseShadedMp4 = join(SCRATCH, 'base-vulkan-shaded.mp4');
-	if (SHADER_PATH && existsSync(SHADER_PATH)) {
+	const hasLibplacebo = (() => {
+		try {
+			const res = spawnSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 3000 });
+			return res.status === 0 && /\blibplacebo\b/u.test(res.stdout || '');
+		} catch {
+			return false;
+		}
+	})();
+	if (SHADER_PATH && existsSync(SHADER_PATH) && !hasLibplacebo) {
+		console.log('[v5] Skipping Vulkan GLSL shader pass (ffmpeg built without libplacebo); continuing with BT.709 pass.');
+	}
+	if (SHADER_PATH && existsSync(SHADER_PATH) && hasLibplacebo) {
 		runFfmpeg(
 			[
 				'-i',

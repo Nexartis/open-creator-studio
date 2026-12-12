@@ -19,9 +19,9 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isTrustedCubiTokenOrigin, resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
 import { assertSafeOutboundUrl } from '$lib/server/net-guard';
 import { resolveMediaRoot } from '$lib/server/studio-store';
-import { resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
 
 export type WorkspaceTrackMode = 'managed_core_cubi' | 'universal_app';
 
@@ -34,13 +34,12 @@ const IGNORED_DIRS = new Set(['.git', '.snapshots', '_context', 'node_modules', 
 const IGNORED_FILES = new Set(['.cubi-sync.json', '.DS_Store', 'Thumbs.db']);
 
 const ALWAYS_FORBIDDEN_PATH_RE =
-	/^(?:\.git|\.github|\.npmrc|\.wrangler|node_modules|wrangler\.(?:json|jsonc|toml)|cube\.jsonc|cubicube\.jsonc?)(?:\/|$)/i;
+	/(?:^|\/)(?:\.git|\.github|\.npmrc|\.dev\.vars(?:\.[^/]+)?|\.env(?:\.[^/]+)?|\.wrangler|node_modules|wrangler\.(?:json|jsonc|toml)|cube\.jsonc|cubicube\.jsonc?)(?:\/|$)/i;
 
 const MANAGED_CORE_SERVER_RE =
-	/(?:^src\/hooks\.server\.[tj]s$|^src\/lib\/(?:server|auth|db|logger|kraken|core)\/|^src\/routes\/(?:api|auth|workspace|\.well-known|content|embed|media|review)\/|(?:^|\/)\+(?:page|layout)?\.server\.[tj]s$|(?:^|\/)\+server\.[tj]s$|^drizzle\/|^scripts\/|^vite\.config\.[tj]s$|^svelte\.config\.[cm]?[tj]s$|^tsconfig\.json$|^eslint\.config\.[cm]?[tj]s$|^static\/sw\.js$|^static\/onboarding\/)/i;
+	/(?:^src\/hooks(?:\.server)?\.[cm]?[tj]s$|^src\/service-worker\.[cm]?[tj]s$|^src\/params\/|^src\/lib\/(?:server|auth|db|logger|kraken|core)\/|^src\/routes\/(?:api|auth|workspace|\.well-known|content|embed|media|review)\/|(?:^|\/)\+(?:page|layout)?\.server\.[cm]?[tj]s$|(?:^|\/)\+server\.[cm]?[tj]s$|^drizzle\/|^scripts\/|^vite\.config\.[cm]?[tj]s$|^svelte\.config\.[cm]?[tj]s$|^postcss\.config\.[cm]?[tj]s$|^tailwind\.config\.[cm]?[tj]s$|^tsconfig\.json$|^eslint\.config\.[cm]?[tj]s$|^static\/\.well-known\/|^static\/_worker\.js$|^static\/_routes\.json$|^static\/sw\.js$|^static\/onboarding\/)/i;
 
-const UNSAFE_DEP_SPEC_RE =
-	/^(?:file:|link:|portal:|patch:|git\+|github:|gitlab:|bitbucket:|https?:)/i;
+const UNSAFE_DEP_SPEC_RE = /^(?:file:|link:|portal:|patch:|git\+|github:|gitlab:|bitbucket:|https?:)/i;
 
 const FORBIDDEN_LIFECYCLE_SCRIPTS = new Set([
 	'preinstall',
@@ -123,17 +122,15 @@ function sha256Hex(buf: Buffer | string): string {
 	return createHash('sha256').update(buf).digest('hex');
 }
 
-async function normalizeControlPlaneUrl(
-	raw?: string,
-	options?: { resolveDns?: boolean }
-): Promise<string> {
-	let url =
-		raw?.trim() ||
-		process.env.CUBICUBE_CONTROL_PLANE_URL?.trim() ||
-		DEFAULT_CUBICUBE_CONTROL_PLANE;
+function isLocalCubiCubeHttpAllowed(): boolean {
+	return process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP === '1';
+}
+
+async function normalizeControlPlaneUrl(raw?: string, options?: { resolveDns?: boolean }): Promise<string> {
+	let url = raw?.trim() || process.env.CUBICUBE_CONTROL_PLANE_URL?.trim() || DEFAULT_CUBICUBE_CONTROL_PLANE;
 	while (url.endsWith('/')) url = url.slice(0, -1);
 	const parsed = await assertSafeOutboundUrl(url, {
-		allowLoopbackHttp: false,
+		allowLoopbackHttp: isLocalCubiCubeHttpAllowed(),
 		resolveDns: options?.resolveDns ?? true
 	});
 	return parsed.toString().replace(/\/+$/u, '');
@@ -146,7 +143,7 @@ async function safeWorkspaceFetch(
 	resolveDns: boolean
 ): Promise<Response> {
 	const safe = await assertSafeOutboundUrl(targetUrl, {
-		allowLoopbackHttp: false,
+		allowLoopbackHttp: isLocalCubiCubeHttpAllowed(),
 		resolveDns
 	});
 	return fetchFn(safe.toString(), {
@@ -241,12 +238,21 @@ export function assertWorkspaceDirInJail(rawDir: string): string {
 }
 
 function resolveAgentToken(explicit?: string, controlPlaneUrl?: string): string {
+	const explicitToken = explicit?.trim() || '';
+	if (explicitToken) return explicitToken;
+
+	if (controlPlaneUrl && !isTrustedCubiTokenOrigin(controlPlaneUrl)) {
+		throw new Error(
+			`Refusing to send stored or ambient CubiCube credentials to untrusted origin: ${controlPlaneUrl}`
+		);
+	}
+
+	const envToken = process.env.CUBICUBE_AGENT_TOKEN?.trim() || '';
 	const fallbackBearer =
 		controlPlaneUrl && process.env.VITEST !== 'true'
 			? resolveCubiBearerToken(controlPlaneUrl).token?.trim() || ''
 			: '';
-	const token =
-		explicit?.trim() || process.env.CUBICUBE_AGENT_TOKEN?.trim() || fallbackBearer;
+	const token = envToken || fallbackBearer;
 	if (!token) {
 		throw new Error(
 			'Authentication token required. Pass `agentToken` (`cubi_dev_...` or Sentinel JWT), set CUBICUBE_AGENT_TOKEN, or pair your CubiCube account in Open Creator Studio.'
@@ -256,11 +262,13 @@ function resolveAgentToken(explicit?: string, controlPlaneUrl?: string): string 
 }
 
 export function sanitizeSlug(input: string): string {
-	return input
-		.toLowerCase()
-		.replace(/[^a-z0-9.-]+/g, '-')
-		.replace(/^-+|-+$/g, '')
-		.slice(0, 64) || 'workspace';
+	return (
+		input
+			.toLowerCase()
+			.replace(/[^a-z0-9.-]+/g, '-')
+			.replace(/^-+|-+$/g, '')
+			.slice(0, 64) || 'workspace'
+	);
 }
 
 export function defaultWorkspaceDirForDomain(domainNameOrId: string, baseDir?: string): string {
@@ -448,8 +456,7 @@ export async function cubiCodePull(options: {
 		writeFileSync(dest, ctx.content, 'utf8');
 	}
 
-	const mode: WorkspaceTrackMode =
-		payload.mode === 'universal_app' ? 'universal_app' : 'managed_core_cubi';
+	const mode: WorkspaceTrackMode = payload.mode === 'universal_app' ? 'universal_app' : 'managed_core_cubi';
 	writeLocalWorkspaceMeta(workspaceDir, {
 		schema: 'cubi-local-sync/v1',
 		controlPlaneUrl: baseUrl,
@@ -603,12 +610,13 @@ export async function cubiCodePushPreview(options: {
 	const meta = readLocalWorkspaceMeta(workspaceDir);
 	const domainId = options.domainId?.trim() || meta?.domainId;
 	if (!domainId) {
-		throw new Error('domainId is required (pass domainId or pull workspace first to create .cubi-sync.json).');
+		throw new Error(
+			'domainId is required (pass domainId or pull workspace first to create .cubi-sync.json).'
+		);
 	}
-	const baseUrl = await normalizeControlPlaneUrl(
-		options.controlPlaneUrl || meta?.controlPlaneUrl,
-		{ resolveDns }
-	);
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl || meta?.controlPlaneUrl, {
+		resolveDns
+	});
 	const token = resolveAgentToken(options.agentToken, baseUrl);
 
 	const validated = cubiCodeValidate({ workspaceDir, mode: options.mode });
@@ -623,9 +631,7 @@ export async function cubiCodePushPreview(options: {
 	// Deduplicated R2 CAS upload for binary assets
 	let uploadedAssets = 0;
 	let skippedAssets = 0;
-	const binaryAssets = validated.files.filter(
-		(f): f is LocalScannedBinaryAsset => f.kind === 'r2_asset'
-	);
+	const binaryAssets = validated.files.filter((f): f is LocalScannedBinaryAsset => f.kind === 'r2_asset');
 
 	for (const asset of binaryAssets) {
 		const assetUrl = `${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/assets/${asset.sha256}`;
@@ -839,6 +845,122 @@ export async function cubiCodePromotePreview(options: {
 	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
 	if (!res.ok || !data.ok) {
 		throw new Error(String(data.error || `Preview promotion failed (${res.status})`));
+	}
+
+	return {
+		...data,
+		ok: true
+	};
+}
+
+export interface WorkspaceStatusResult {
+	ok: boolean;
+	domainId?: string;
+	domainName?: string;
+	domainStatus?: string;
+	workerUrl?: string | null;
+	mode?: WorkspaceTrackMode;
+	lineage?: Record<string, unknown> | null;
+	activeRelease?: Record<string, unknown> | null;
+	rollbackTarget?: Record<string, unknown> | null;
+	recentReleases?: Array<Record<string, unknown>>;
+	latestPreview?: Record<string, unknown> | null;
+	recentPreviews?: Array<Record<string, unknown>>;
+	[key: string]: unknown;
+}
+
+/**
+ * 6. Fetch authoritative workspace status, Core Cubi provisioning lineage,
+ * active/rollbackable durable releases, and recent preview builds.
+ */
+export async function cubiCodeStatus(options: {
+	domainId: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspaceStatusResult> {
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/status`,
+		{
+			method: 'GET',
+			headers: { Authorization: `Bearer ${token}` }
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Workspace status check failed (${res.status})`));
+	}
+
+	return {
+		...data,
+		ok: true
+	};
+}
+
+export interface WorkspaceRollbackResult {
+	ok: boolean;
+	rollbackReleaseId?: string;
+	targetReleaseId?: string;
+	targetArtifactSha256?: string;
+	releaseKey?: string;
+	deploymentId?: string | null;
+	queued?: boolean;
+	domainId?: string;
+	domainName?: string;
+	status?: string;
+	[key: string]: unknown;
+}
+
+/**
+ * 7. Roll back production to a verified prior durable R2 release bundle (`targetArtifactSha256`)
+ * when explicitly confirmed by the Operator (`alwaysConfirm: true`).
+ */
+export async function cubiCodeRollback(options: {
+	domainId: string;
+	targetArtifactSha256: string;
+	targetReleaseId?: string;
+	reason?: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspaceRollbackResult> {
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const digest = options.targetArtifactSha256.trim().toLowerCase();
+	if (!/^[a-f0-9]{64}$/.test(digest)) {
+		throw new Error('Exact 64-character verified targetArtifactSha256 is required to roll back a release.');
+	}
+
+	const payload: Record<string, string> = { targetArtifactSha256: digest };
+	if (options.targetReleaseId?.trim()) payload.targetReleaseId = options.targetReleaseId.trim();
+	if (options.reason?.trim()) payload.reason = options.reason.trim();
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/rollback`,
+		{
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify(payload)
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Workspace release rollback failed (${res.status})`));
 	}
 
 	return {

@@ -207,7 +207,7 @@ export async function planUsbExport(
 			throw new UsbExportError('usb_source_refused', 'Track source path is outside allowed media roots.', 403);
 		}
 		const info = await stat(confinedPath).catch(() => null);
-		if (!info || !info.isFile() || info.size <= 0) {
+		if (!info?.isFile() || info.size <= 0) {
 			throw new UsbExportError('usb_source_missing', `Track source missing or empty: ${confinedPath}`, 404);
 		}
 		boundTracks.push({

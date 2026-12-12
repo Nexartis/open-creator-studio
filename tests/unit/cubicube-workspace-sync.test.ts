@@ -2,15 +2,33 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+	executeStudioAction,
+	listMcpToolDefinitions,
+	STUDIO_ACTIONS
+} from '$lib/server/agent-os/studio-actions';
+import {
+	clearCubiAuthTokens,
+	resolveCubiBearerToken,
+	saveCubiBearerToken
+} from '$lib/server/creator-cubi-client';
 import {
 	cubiCodePreviewStatus,
 	cubiCodePromotePreview,
 	cubiCodePull,
 	cubiCodePushPreview,
+	cubiCodeRollback,
+	cubiCodeStatus,
 	cubiCodeValidate
 } from '$lib/server/cubicube-workspace-client';
-import { listMcpToolDefinitions } from '$lib/server/agent-os/studio-actions';
+import { getOperatorNonce, OPERATOR_NONCE_HEADER } from '$lib/server/loopback-guard';
+import {
+	GET as pluginSubrouterGet,
+	POST as pluginSubrouterPost
+} from '../../src/routes/api/plugins/[pluginId]/[...path]/+server';
+import { POST as cubiPublishPost } from '../../src/routes/api/publish/cubi/+server';
 
 const createdDirs: string[] = [];
 
@@ -28,7 +46,7 @@ afterEach(() => {
 });
 
 describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', () => {
-	it('exposes all 5 cubi_code_* tools including Operator-directed cubi_code_promote_preview', async () => {
+	it('exposes all 7 cubi_code_* tools including Operator-directed promote, status & rollback', async () => {
 		const tools = listMcpToolDefinitions();
 		const names = tools.map((t) => t.name);
 		expect(names).toContain('cubi_code_pull');
@@ -36,10 +54,18 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		expect(names).toContain('cubi_code_push_preview');
 		expect(names).toContain('cubi_code_preview_status');
 		expect(names).toContain('cubi_code_promote_preview');
+		expect(names).toContain('cubi_code_status');
+		expect(names).toContain('cubi_code_rollback');
 		const validateTool = tools.find((t) => t.name === 'cubi_code_validate');
 		expect(validateTool?.annotations?.readOnlyHint).toBe(true);
 		const promoteTool = tools.find((t) => t.name === 'cubi_code_promote_preview');
 		expect(promoteTool?.annotations?.openWorldHint).toBe(true);
+		const statusTool = tools.find((t) => t.name === 'cubi_code_status');
+		expect(statusTool?.annotations?.readOnlyHint).toBe(true);
+		expect(statusTool?.annotations?.openWorldHint).toBe(true);
+		const rollbackTool = tools.find((t) => t.name === 'cubi_code_rollback');
+		expect(rollbackTool?.annotations?.openWorldHint).toBe(true);
+		expect(rollbackTool?.annotations?.destructiveHint).toBe(true);
 
 		// Verify cubiCodePromotePreview enforces exact 64-char artifactSha256 and posts cleanly
 		await expect(
@@ -64,7 +90,12 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 				expect(init?.method).toBe('POST');
 				expect(JSON.parse(String(init?.body))).toEqual({ artifactSha256: 'a'.repeat(64) });
 				return new Response(
-					JSON.stringify({ ok: true, previewId: 'prv-1', status: 'promoting', artifactSha256: 'a'.repeat(64) }),
+					JSON.stringify({
+						ok: true,
+						previewId: 'prv-1',
+						status: 'promoting',
+						artifactSha256: 'a'.repeat(64)
+					}),
 					{ status: 202, headers: { 'content-type': 'application/json' } }
 				);
 			}
@@ -88,13 +119,9 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 					mode: 'managed_core_cubi',
 					source: 'latest_manifest',
 					baseCommitSha: 'a'.repeat(40),
-					editableFiles: [
-						{ path: 'src/routes/+page.svelte', content: '<h1>Hello Nova</h1>\n' }
-					],
+					editableFiles: [{ path: 'src/routes/+page.svelte', content: '<h1>Hello Nova</h1>\n' }],
 					r2Assets: [],
-					contextFiles: [
-						{ path: '_context/CUBI_AGENT_GUIDE.md', content: '# Guide\n' }
-					]
+					contextFiles: [{ path: '_context/CUBI_AGENT_GUIDE.md', content: '# Guide\n' }]
 				}),
 				{ status: 200, headers: { 'Content-Type': 'application/json' } }
 			);
@@ -232,5 +259,261 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		});
 		expect(status.status).toBe('ready');
 		expect(status.promoteGuidance).toContain('Approve & promote to live');
+	});
+
+	it('requires operator_confirm + alwaysConfirm on cubi_code_promote_preview even in autopilot mode', async () => {
+		const actionDef = STUDIO_ACTIONS.find((a) => a.name === 'cubi_code_promote_preview');
+		expect(actionDef).toBeDefined();
+		expect(actionDef?.authorityTier).toBe('operator_confirm');
+		expect(actionDef?.riskLevel).toBe('high');
+		expect(actionDef?.alwaysConfirm).toBe(true);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+		consent.setConsent('safe_local_writes', true, 'operator');
+		const res = await executeStudioAction(
+			'cubi_code_promote_preview',
+			{
+				domainId: 'dom-123',
+				previewId: 'prv-1',
+				artifactSha256: 'a'.repeat(64)
+			},
+			{ hub, consent }
+		);
+		expect(res.ok).toBe(false);
+		expect(res.blockedBy).toBe('approval_required');
+		expect(res.approvalPrompt?.id).toBeTruthy();
+	});
+
+	it('implements cubi_code_status (observe) and requires operator_confirm + alwaysConfirm on cubi_code_rollback even in autopilot mode', async () => {
+		const statusRes = await cubiCodeStatus({
+			domainId: 'dom-777',
+			agentToken: 'hdr.pay.sig',
+			controlPlaneUrl: 'https://cubicube.com',
+			fetchFn: async (input, init) => {
+				expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-777/status');
+				expect(init?.method).toBe('GET');
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						domainId: 'dom-777',
+						mode: 'managed_core_cubi',
+						activeRelease: { id: 'rel_2', artifactSha256: 'b'.repeat(64) },
+						rollbackTarget: { id: 'rel_1', artifactSha256: 'a'.repeat(64) }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+		});
+		expect(statusRes.ok).toBe(true);
+		expect(statusRes.mode).toBe('managed_core_cubi');
+
+		await expect(
+			cubiCodeRollback({
+				domainId: 'dom-777',
+				targetArtifactSha256: 'bad-sha',
+				agentToken: 'hdr.pay.sig',
+				controlPlaneUrl: 'https://cubicube.com',
+				fetchFn: async () => new Response('{}', { status: 200 })
+			})
+		).rejects.toThrow(/64-character/);
+
+		const rollbackRes = await cubiCodeRollback({
+			domainId: 'dom-777',
+			targetArtifactSha256: 'A'.repeat(64),
+			targetReleaseId: 'rel_1',
+			reason: 'Revert regression',
+			agentToken: 'hdr.pay.sig',
+			controlPlaneUrl: 'https://cubicube.com',
+			fetchFn: async (input, init) => {
+				expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-777/rollback');
+				expect(init?.method).toBe('POST');
+				expect(JSON.parse(String(init?.body))).toEqual({
+					targetArtifactSha256: 'a'.repeat(64),
+					targetReleaseId: 'rel_1',
+					reason: 'Revert regression'
+				});
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						targetReleaseId: 'rel_1',
+						status: 'rolling_back',
+						targetArtifactSha256: 'a'.repeat(64)
+					}),
+					{ status: 202, headers: { 'content-type': 'application/json' } }
+				);
+			}
+		});
+		expect(rollbackRes.ok).toBe(true);
+		expect(rollbackRes.status).toBe('rolling_back');
+
+		const actionDef = STUDIO_ACTIONS.find((a) => a.name === 'cubi_code_rollback');
+		expect(actionDef).toBeDefined();
+		expect(actionDef?.authorityTier).toBe('operator_confirm');
+		expect(actionDef?.riskLevel).toBe('high');
+		expect(actionDef?.alwaysConfirm).toBe(true);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+		consent.setConsent('safe_local_writes', true, 'operator');
+		const blocked = await executeStudioAction(
+			'cubi_code_rollback',
+			{
+				domainId: 'dom-777',
+				targetArtifactSha256: 'a'.repeat(64)
+			},
+			{ hub, consent }
+		);
+		expect(blocked.ok).toBe(false);
+		expect(blocked.blockedBy).toBe('approval_required');
+		expect(blocked.approvalPrompt?.id).toBeTruthy();
+	});
+
+	it('enforces loopback + operator nonce guards on plugin HTTP sub-routes', async () => {
+		const badOriginGet = await pluginSubrouterGet({
+			params: { pluginId: 'cubicube-manager', path: 'fleet' },
+			url: new URL('http://127.0.0.1:5185/api/plugins/cubicube-manager/fleet'),
+			request: new Request('http://127.0.0.1:5185/api/plugins/cubicube-manager/fleet', {
+				method: 'GET',
+				headers: { host: '127.0.0.1:5185', origin: 'https://evil.example' }
+			})
+		} as Parameters<typeof pluginSubrouterGet>[0]);
+		expect(badOriginGet.status).toBe(403);
+
+		const badNoncePost = await pluginSubrouterPost({
+			params: { pluginId: 'cubicube-manager', path: 'deploy' },
+			url: new URL('http://127.0.0.1:5185/api/plugins/cubicube-manager/deploy'),
+			request: new Request('http://127.0.0.1:5185/api/plugins/cubicube-manager/deploy', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					[OPERATOR_NONCE_HEADER]: 'invalid-nonce',
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({ coreCubiId: 'core-cubi-broadcaster-v2' })
+			})
+		} as Parameters<typeof pluginSubrouterPost>[0]);
+		expect(badNoncePost.status).toBe(403);
+		expect(await badNoncePost.json()).toMatchObject({ ok: false, error: 'operator_nonce_required' });
+
+		const validNonceGet = await pluginSubrouterPost({
+			params: { pluginId: 'cubicube-manager', path: 'nonexistent-route' },
+			url: new URL('http://127.0.0.1:5185/api/plugins/cubicube-manager/nonexistent-route'),
+			request: new Request('http://127.0.0.1:5185/api/plugins/cubicube-manager/nonexistent-route', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					[OPERATOR_NONCE_HEADER]: getOperatorNonce(),
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({})
+			})
+		} as Parameters<typeof pluginSubrouterPost>[0]);
+		expect(validNonceGet.status).toBe(404);
+	});
+
+	it('gates loopback HTTP behind OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP=1 and supports clear_token disconnect', async () => {
+		const prevAllowHttp = process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+		const prevDataDir = process.env.OPEN_CREATOR_DATA_DIR;
+		const prevDisableKeyring = process.env.OPEN_CREATOR_DISABLE_OS_KEYRING;
+		const prevXdgConfig = process.env.XDG_CONFIG_HOME;
+		const prevBearerEnv = process.env.CUBI_BEARER_TOKEN;
+		const isolatedDir = makeTempDir('ocs-cubi-clear-');
+		process.env.OPEN_CREATOR_DATA_DIR = isolatedDir;
+		process.env.XDG_CONFIG_HOME = join(isolatedDir, 'xdg');
+		process.env.OPEN_CREATOR_DISABLE_OS_KEYRING = '1';
+		delete process.env.CUBI_BEARER_TOKEN;
+		delete process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+
+		try {
+			await expect(
+				cubiCodePull({
+					domainId: 'dom-local',
+					agentToken: 'hdr.pay.sig',
+					controlPlaneUrl: 'http://127.0.0.1:5173',
+					workspaceDir: makeTempDir('ocs-ws-denied-'),
+					fetchFn: async () => new Response('{}', { status: 200 })
+				})
+			).rejects.toThrow(/outbound_url_loopback_refused/);
+
+			process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP = '1';
+			const wsDir = makeTempDir('ocs-ws-allowed-');
+			const pulled = await cubiCodePull({
+				domainId: 'dom-local',
+				agentToken: 'hdr.pay.sig',
+				controlPlaneUrl: 'http://127.0.0.1:5173',
+				workspaceDir: wsDir,
+				fetchFn: async (input) => {
+					expect(String(input)).toBe('http://127.0.0.1:5173/api/v1/workspace/dom-local/pull');
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							domainId: 'dom-local',
+							domainName: 'local.test',
+							mode: 'universal_app',
+							editableFiles: [{ path: 'index.html', content: '<h1>Local</h1>' }]
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+			});
+			expect(pulled.ok).toBe(true);
+
+			const saved = saveCubiBearerToken('sentinel-test-jwt-1234567890abcdef');
+			expect(saved.ok).toBe(true);
+			expect(resolveCubiBearerToken('https://cubicube.com').status.configured).toBe(true);
+
+			const cleared = clearCubiAuthTokens('https://cubicube.com');
+			expect(cleared.ok).toBe(true);
+			expect(cleared.clearedKeyring).toBe(true);
+			expect(cleared.fallbackRemaining).toBe(false);
+			expect(resolveCubiBearerToken('https://cubicube.com').status.configured).toBe(false);
+
+			const routeRes = await cubiPublishPost({
+				request: new Request('http://127.0.0.1:5185/api/publish/cubi', {
+					method: 'POST',
+					headers: {
+						host: '127.0.0.1:5185',
+						[OPERATOR_NONCE_HEADER]: getOperatorNonce(),
+						'content-type': 'application/json'
+					},
+					body: JSON.stringify({ action: 'disconnect', siteUrl: 'https://cubicube.com' })
+				})
+			} as Parameters<typeof cubiPublishPost>[0]);
+			expect(routeRes.status).toBe(200);
+			expect(await routeRes.json()).toMatchObject({ ok: true, clearedKeyring: true });
+		} finally {
+			if (prevAllowHttp === undefined) delete process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+			else process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP = prevAllowHttp;
+			if (prevDataDir === undefined) delete process.env.OPEN_CREATOR_DATA_DIR;
+			else process.env.OPEN_CREATOR_DATA_DIR = prevDataDir;
+			if (prevDisableKeyring === undefined) delete process.env.OPEN_CREATOR_DISABLE_OS_KEYRING;
+			else process.env.OPEN_CREATOR_DISABLE_OS_KEYRING = prevDisableKeyring;
+			if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = prevXdgConfig;
+			if (prevBearerEnv !== undefined) process.env.CUBI_BEARER_TOKEN = prevBearerEnv;
+		}
+	});
+
+	it('refuses to send ambient CUBICUBE_AGENT_TOKEN to untrusted control-plane origins', async () => {
+		const prevAgentToken = process.env.CUBICUBE_AGENT_TOKEN;
+		process.env.CUBICUBE_AGENT_TOKEN = 'cubi_dev_ambient_secret_token';
+		let fetched = false;
+		try {
+			await expect(
+				cubiCodeStatus({
+					domainId: 'dom-1',
+					controlPlaneUrl: 'https://evil.example',
+					fetchFn: async () => {
+						fetched = true;
+						return new Response('{}', { status: 200 });
+					}
+				})
+			).rejects.toThrow(/untrusted origin/i);
+			expect(fetched).toBe(false);
+		} finally {
+			if (prevAgentToken === undefined) delete process.env.CUBICUBE_AGENT_TOKEN;
+			else process.env.CUBICUBE_AGENT_TOKEN = prevAgentToken;
+		}
 	});
 });

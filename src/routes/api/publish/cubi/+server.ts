@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { json } from '@sveltejs/kit';
-import type { RequestHandler } from './$types';
-import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
-import {
-	validateExplicitOcmeAllocations,
-	type RawExplicitOcmeAllocation
-} from '$lib/studio/split-validation';
-import { getStudioStore } from '$lib/server/studio-store';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import {
 	bindReleaseToCubiCollection,
 	bulkPortLocalFilesToOcme,
 	callCubiMcpTool,
+	clearCubiAuthTokens,
 	clearCubiSession,
 	fetchCubiCloudSnapshot,
 	normalizeCubiOrigin,
+	type OcmeAttributionSegmentInput,
+	type OcmeDerivationInput,
+	type OcmeRemixLicenseInput,
 	pollOrVerifySentinelSession,
 	probeCreatorCubiSite,
 	proposeShowrunnerPublish,
@@ -30,21 +26,26 @@ import {
 	startSentinelLogin,
 	syncCubiManifest,
 	uploadAndPublishToOcme,
-	uploadRenditionToCreatorCubi,
-	type OcmeAttributionSegmentInput,
-	type OcmeDerivationInput,
-	type OcmeRemixLicenseInput
+	uploadRenditionToCreatorCubi
 } from '$lib/server/creator-cubi-client';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import {
 	importOcmeRemixAsset,
+	type OcmeRemixCatalogItem,
 	searchOcmeRemixCatalog,
-	validateRemixMediaUrl,
-	type OcmeRemixCatalogItem
+	validateRemixMediaUrl
 } from '$lib/server/ocme-remix-catalog';
 import {
 	completeCubiPairingHandoff,
 	consumeAutoConnectBootstrapFile
 } from '$lib/server/studio-pairing-client';
+import { getStudioStore } from '$lib/server/studio-store';
+import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
+import {
+	type RawExplicitOcmeAllocation,
+	validateExplicitOcmeAllocations
+} from '$lib/studio/split-validation';
+import type { RequestHandler } from './$types';
 
 /**
  * Seed batch Showrunner dispatch with the release's existing placements so a new
@@ -77,9 +78,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/publish/cubi' });
 	if (blocked) return blocked;
+	const { request } = event;
 	let body: Record<string, unknown>;
 	try {
 		body = (await request.json()) as Record<string, unknown>;
@@ -93,6 +95,12 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (action === 'save_token') {
 		const res = saveCubiBearerToken(String(body.token ?? ''));
 		return json(res, { status: res.ok ? 200 : 400 });
+	}
+
+	if (action === 'clear_token' || action === 'disconnect') {
+		const siteUrl = typeof body.siteUrl === 'string' && body.siteUrl.trim() ? body.siteUrl.trim() : undefined;
+		const res = clearCubiAuthTokens(siteUrl);
+		return json(res, { status: res.ok ? 200 : 500 });
 	}
 
 	if (action === 'disconnect_site') {
@@ -335,11 +343,15 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (action === 'set_visibility') {
 		const siteUrl = String(body.siteUrl ?? '').trim();
 		const contentDid = String(body.contentDid ?? '').trim();
-		const fileHash = String(body.fileHash ?? '').trim().toLowerCase();
+		const fileHash = String(body.fileHash ?? '')
+			.trim()
+			.toLowerCase();
 		const isPublic =
 			typeof body.isPublic === 'boolean'
 				? body.isPublic
-				: String(body.visibility ?? 'public').trim().toLowerCase() === 'public';
+				: String(body.visibility ?? 'public')
+						.trim()
+						.toLowerCase() === 'public';
 		const isFeatured = typeof body.isFeatured === 'boolean' ? body.isFeatured : undefined;
 		if (!siteUrl || !contentDid) {
 			return json({ ok: false, error: 'siteUrl and contentDid are required' }, { status: 400 });
@@ -371,22 +383,17 @@ export const POST: RequestHandler = async ({ request }) => {
 				remixEnabled: body.remixEnabled !== false,
 				allowDjSetDerivative:
 					typeof body.allowDjSetDerivative === 'boolean' ? body.allowDjSetDerivative : true,
-				allowMusicVideoSync:
-					typeof body.allowMusicVideoSync === 'boolean' ? body.allowMusicVideoSync : true,
-				allowOcmeBroadcast:
-					typeof body.allowOcmeBroadcast === 'boolean' ? body.allowOcmeBroadcast : true,
+				allowMusicVideoSync: typeof body.allowMusicVideoSync === 'boolean' ? body.allowMusicVideoSync : true,
+				allowOcmeBroadcast: typeof body.allowOcmeBroadcast === 'boolean' ? body.allowOcmeBroadcast : true,
 				allowLosslessDownload: Boolean(body.allowLosslessDownload),
 				allowAiTraining: Boolean(body.allowAiTraining),
 				revShareMode:
 					typeof body.revShareMode === 'string'
 						? (body.revShareMode as OcmeRemixLicenseInput['revShareMode'])
 						: 'pro_rata_audible',
-				minAudioPoolBps:
-					typeof body.minAudioPoolBps === 'number' ? body.minAudioPoolBps : 5000,
-				minVisualPoolBps:
-					typeof body.minVisualPoolBps === 'number' ? body.minVisualPoolBps : 2500,
-				territoryScope:
-					typeof body.territoryScope === 'string' ? body.territoryScope : 'global',
+				minAudioPoolBps: typeof body.minAudioPoolBps === 'number' ? body.minAudioPoolBps : 5000,
+				minVisualPoolBps: typeof body.minVisualPoolBps === 'number' ? body.minVisualPoolBps : 2500,
+				territoryScope: typeof body.territoryScope === 'string' ? body.territoryScope : 'global',
 				attributionTemplate:
 					typeof body.attributionTemplate === 'string' ? body.attributionTemplate : undefined
 			};
@@ -430,10 +437,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		const key = String(body.id ?? body.origin ?? '').trim();
 		if (!key) return json({ ok: false, error: 'id_or_origin_required' }, { status: 400 });
 		const site = store.setCatalogSiteEnabled(key, Boolean(body.enabled));
-		return json(
-			{ ok: Boolean(site), site, sites: store.listCatalogSites() },
-			{ status: site ? 200 : 404 }
-		);
+		return json({ ok: Boolean(site), site, sites: store.listCatalogSites() }, { status: site ? 200 : 404 });
 	}
 
 	if (action === 'search_remix_catalog') {
@@ -441,7 +445,12 @@ export const POST: RequestHandler = async ({ request }) => {
 			const res = await searchOcmeRemixCatalog({
 				query: typeof body.query === 'string' ? body.query : typeof body.q === 'string' ? body.q : '',
 				sites: Array.isArray(body.sites) ? (body.sites as string[]) : undefined,
-				cubiSiteUrl: typeof body.cubiSiteUrl === 'string' ? body.cubiSiteUrl : typeof body.siteUrl === 'string' ? body.siteUrl : undefined,
+				cubiSiteUrl:
+					typeof body.cubiSiteUrl === 'string'
+						? body.cubiSiteUrl
+						: typeof body.siteUrl === 'string'
+							? body.siteUrl
+							: undefined,
 				mediaType: typeof body.mediaType === 'string' ? body.mediaType : 'all',
 				purpose: typeof body.purpose === 'string' ? body.purpose : 'any',
 				genre: typeof body.genre === 'string' ? body.genre : undefined,
@@ -470,8 +479,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				sceneId: typeof body.sceneId === 'string' ? body.sceneId : null,
 				item,
 				addToTimeline: Boolean(body.addToTimeline),
-				targetBus:
-					body.targetBus === 'voice' || body.targetBus === 'sfx' ? body.targetBus : 'music',
+				targetBus: body.targetBus === 'voice' || body.targetBus === 'sfx' ? body.targetBus : 'music',
 				store
 			});
 			return json(res, { status: res.ok ? 200 : 400 });
@@ -572,10 +580,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		const siteDid = String(body.siteDid ?? '').trim();
 		const targetAction = body.targetAction === 'unpublish' ? 'unpublish' : 'publish';
 		if (!contentDid || !siteDid) {
-			return json(
-				{ ok: false, error: 'contentDid and concrete siteDid are required' },
-				{ status: 400 }
-			);
+			return json({ ok: false, error: 'contentDid and concrete siteDid are required' }, { status: 400 });
 		}
 		try {
 			const res = await publishContentToOcmeShowrunnerTarget({
@@ -586,9 +591,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				action: targetAction,
 				showrunnerDid: typeof body.showrunnerDid === 'string' ? body.showrunnerDid : undefined,
 				showrunnerSlug: typeof body.showrunnerSlug === 'string' ? body.showrunnerSlug : undefined,
-				publishedSites: Array.isArray(body.publishedSites)
-					? (body.publishedSites as string[])
-					: undefined,
+				publishedSites: Array.isArray(body.publishedSites) ? (body.publishedSites as string[]) : undefined,
 				reason: typeof body.reason === 'string' ? body.reason : undefined,
 				requesterEmail: typeof body.requesterEmail === 'string' ? body.requesterEmail : undefined
 			});
@@ -606,10 +609,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		const contentDid = String(body.contentDid ?? '').trim();
 		const siteDid = String(body.siteDid ?? '').trim();
 		if (!contentDid || !siteDid) {
-			return json(
-				{ ok: false, error: 'contentDid and concrete siteDid are required' },
-				{ status: 400 }
-			);
+			return json({ ok: false, error: 'contentDid and concrete siteDid are required' }, { status: 400 });
 		}
 		try {
 			const res = await proposeShowrunnerPublish(siteUrl, {

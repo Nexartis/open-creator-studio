@@ -21,9 +21,9 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
-import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { streamSha256File } from '$lib/server/process-guard';
+import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 
 const KEYRING_SERVICE = 'open-creator-studio-cubi';
@@ -78,9 +78,7 @@ function extractSetCookies(headers: Headers): string[] {
 		const single = headers.get('set-cookie');
 		if (single) rawList.push(single);
 	}
-	return rawList
-		.map((c) => c.split(';')[0]?.trim() || '')
-		.filter((pair) => pair.includes('='));
+	return rawList.map((c) => c.split(';')[0]?.trim() || '').filter((pair) => pair.includes('='));
 }
 
 function extractCookieValue(cookiePairs: string[], names: string[]): string | null {
@@ -170,7 +168,7 @@ function writeKeyringSecret(
 
 export function registerPairedCubiEmail(email: string | null | undefined): void {
 	const cleaned = (email ?? '').trim().toLowerCase();
-	if (!cleaned || !cleaned.includes('@')) return;
+	if (!cleaned?.includes('@')) return;
 	try {
 		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, cleaned);
 	} catch {
@@ -181,7 +179,7 @@ export function registerPairedCubiEmail(email: string | null | undefined): void 
 export function readPairedCubiEmail(): string | undefined {
 	try {
 		const val = getStudioStore().getMeta(PAIRED_CUBI_EMAIL_META_KEY)?.trim();
-		return val && val.includes('@') ? val : undefined;
+		return val?.includes('@') ? val : undefined;
 	} catch {
 		return undefined;
 	}
@@ -286,6 +284,30 @@ export function saveCubiRefreshToken(rawToken: string): { ok: boolean; backend: 
 	);
 }
 
+export function clearCubiAuthTokens(siteUrl?: string): {
+	ok: boolean;
+	clearedKeyring: boolean;
+	fallbackRemaining: boolean;
+	remainingSource: CubiAuthStatus['source'];
+	sessionHint?: string;
+} {
+	const accessCleared = deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
+	const refreshCleared = deleteKeyringSecret(KEYRING_SERVICE, KEYRING_REFRESH_ACCOUNT);
+	try {
+		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, '');
+	} catch {
+		// Best-effort metadata cleanup
+	}
+	const after = resolveCubiBearerToken(siteUrl);
+	return {
+		ok: accessCleared.ok && refreshCleared.ok,
+		clearedKeyring: accessCleared.ok && refreshCleared.ok,
+		fallbackRemaining: after.status.configured,
+		remainingSource: after.status.source,
+		...(after.status.sessionHint ? { sessionHint: after.status.sessionHint } : {})
+	};
+}
+
 function isLoopbackHostname(hostname: string): boolean {
 	const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
 	return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
@@ -385,11 +407,25 @@ export function registerTrustedCubiOrigin(origin: string): void {
 	}
 }
 
+const TRUSTED_CANONICAL_CUBI_HOSTS = new Set([
+	'cubicube.com',
+	'www.cubicube.com',
+	'dev.cubicube.com',
+	'cubicubes.ai',
+	'www.cubicubes.ai',
+	'creatorcubi.link',
+	'www.creatorcubi.link',
+	'cubisync.link',
+	'www.cubisync.link',
+	'creatorcubi.test',
+	'www.creatorcubi.test'
+]);
+
 /**
  * Returns true if `origin` is trusted to automatically receive the stored Sentinel Bearer JWT
  * during an unauthenticated probe (loopback, configured default Cubi origin, explicit allowlist env,
- * operator-paired custom origins persisted in SQLite, or canonical CubiCube/CreatorCubi domains).
- * Prevents leaking Sentinel tokens to arbitrary domains.
+ * operator-paired custom origins persisted in SQLite, or exact canonical control-plane domains).
+ * Explicitly rejects `--preview.` workers and arbitrary tenant subdomains.
  */
 export function isTrustedCubiTokenOrigin(origin: string): boolean {
 	let parsed: URL;
@@ -399,6 +435,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 		return false;
 	}
 	const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	if (host.includes('--preview.')) return false;
 	if (isLoopbackHostname(host)) return true;
 	try {
 		const defOrigin = new URL(resolveDefaultCubiSiteUrl()).origin;
@@ -424,15 +461,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 			// ignore invalid stored entry
 		}
 	}
-	return (
-		host === 'creatorcubi.link' ||
-		host.endsWith('.creatorcubi.link') ||
-		host === 'cubicube.com' ||
-		host.endsWith('.cubicube.com') ||
-		host === 'creatorcubi.test' ||
-		host.endsWith('.cubicube.test') ||
-		host.endsWith('.theric.link')
-	);
+	return TRUSTED_CANONICAL_CUBI_HOSTS.has(host);
 }
 
 export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string): string {
@@ -707,9 +736,7 @@ export async function pollOrVerifySentinelSession(
 				extractCookieValue(claimCookies, ['sentinel_refresh_token', 'refresh_token']) ||
 				refreshToken;
 			if (!accessToken && (!claimRes.ok || claimBody.success === false)) {
-				claimError = String(
-					claimBody.error || claimBody.message || `sentinel_claim_http_${claimRes.status}`
-				);
+				claimError = String(claimBody.error || claimBody.message || `sentinel_claim_http_${claimRes.status}`);
 			}
 		}
 
@@ -745,7 +772,10 @@ export async function pollOrVerifySentinelSession(
 			};
 		}
 
-		if (pollRes.ok && (pollState === 'pending' || pollBody.pending === true || pollBody.status === 'waiting')) {
+		if (
+			pollRes.ok &&
+			(pollState === 'pending' || pollBody.pending === true || pollBody.status === 'waiting')
+		) {
 			return {
 				ok: true,
 				authenticated: false,
@@ -960,10 +990,7 @@ export async function callCubiMcpTool(
 			| undefined;
 		const parsed = parseMcpToolResult(body);
 		if (rpcResult?.isError) {
-			const msg =
-				typeof parsed === 'string'
-					? parsed
-					: JSON.stringify(parsed ?? rpcResult);
+			const msg = typeof parsed === 'string' ? parsed : JSON.stringify(parsed ?? rpcResult);
 			return {
 				ok: false,
 				status: res.status === 200 ? 400 : res.status,
@@ -1215,7 +1242,10 @@ export async function fetchOcmeShowrunners(
 	}
 }
 
-export async function fetchCubiCloudSnapshot(siteUrl: string, explicitGateway?: string): Promise<{
+export async function fetchCubiCloudSnapshot(
+	siteUrl: string,
+	explicitGateway?: string
+): Promise<{
 	ok: boolean;
 	origin: string;
 	gatewayUrl: string;
@@ -1293,7 +1323,10 @@ export async function uploadRenditionToCreatorCubi(options: {
 		return {
 			ok: false,
 			status: 401,
-			response: { error: 'missing_cubi_bearer_token', hint: 'Sign in with cubi-bridge or store a Sentinel token.' }
+			response: {
+				error: 'missing_cubi_bearer_token',
+				hint: 'Use 1-Click AEAD pairing, Sentinel magic-code login, or store a Sentinel Bearer JWT in your OS keyring.'
+			}
 		};
 	}
 
@@ -1310,7 +1343,8 @@ export async function uploadRenditionToCreatorCubi(options: {
 	}
 
 	const bytes = readFileSync(resolvedPath);
-	const computedHash = options.fileHash?.trim().toLowerCase() || createHash('sha256').update(bytes).digest('hex');
+	const computedHash =
+		options.fileHash?.trim().toLowerCase() || createHash('sha256').update(bytes).digest('hex');
 
 	const params = new URLSearchParams({
 		zone: 'shared_rendition',
@@ -1404,7 +1438,7 @@ function extractShowrunnerFromSiteDid(siteDid: string): {
 	showrunnerSlug: string | null;
 } {
 	const m = /:showrunner:([^:]+):site:/.exec(siteDid);
-	if (!m || !m[1]) return { showrunnerDid: null, showrunnerSlug: null };
+	if (!m?.[1]) return { showrunnerDid: null, showrunnerSlug: null };
 	const marker = ':site:';
 	const idx = siteDid.indexOf(marker);
 	return {
@@ -1458,9 +1492,7 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 
 	const derived = extractShowrunnerFromSiteDid(siteDid);
 	const showrunnerDid =
-		options.showrunnerDid?.trim() ||
-		derived.showrunnerDid ||
-		siteDid.replace(/:site:[^:]+$/, '');
+		options.showrunnerDid?.trim() || derived.showrunnerDid || siteDid.replace(/:site:[^:]+$/, '');
 	const showrunnerSlug =
 		options.showrunnerSlug?.trim() ||
 		derived.showrunnerSlug ||
@@ -1507,9 +1539,7 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 			ok: false,
 			status: !res.ok ? res.status : 502,
 			publishedSites: currentSites,
-			error:
-				(typeof body.error === 'string' && body.error.trim()) ||
-				`publish_target_http_${res.status}`
+			error: (typeof body.error === 'string' && body.error.trim()) || `publish_target_http_${res.status}`
 		};
 	}
 
@@ -1677,9 +1707,7 @@ export async function syncCubiManifest(
 				body: JSON.stringify({
 					force: options?.force ?? true,
 					...(options?.cursor ? { cursor: options.cursor } : {}),
-					...(typeof options?.maxItemsPerRun === 'number'
-						? { maxItemsPerRun: options.maxItemsPerRun }
-						: {})
+					...(typeof options?.maxItemsPerRun === 'number' ? { maxItemsPerRun: options.maxItemsPerRun } : {})
 				}),
 				signal: ctrl.signal
 			});
@@ -1737,10 +1765,19 @@ export async function bindReleaseToCubiCollection(
 	data?: unknown;
 	error?: string;
 }> {
-	const slug = collectionSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+	const slug = collectionSlug
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9-]+/g, '-')
+		.replace(/^-+|-+$/g, '');
 	const did = contentDid.trim();
 	if (!slug || !did) {
-		return { ok: false, collectionSlug: slug, contentDid: did, error: 'collectionSlug_and_contentDid_required' };
+		return {
+			ok: false,
+			collectionSlug: slug,
+			contentDid: did,
+			error: 'collectionSlug_and_contentDid_required'
+		};
 	}
 
 	let collectionId = options?.collectionId?.trim() || '';
@@ -1763,7 +1800,9 @@ export async function bindReleaseToCubiCollection(
 						const discNumber =
 							typeof rec.discNumber === 'number' && Number.isInteger(rec.discNumber) && rec.discNumber > 0
 								? rec.discNumber
-								: typeof rec.disc_number === 'number' && Number.isInteger(rec.disc_number) && rec.disc_number > 0
+								: typeof rec.disc_number === 'number' &&
+										Number.isInteger(rec.disc_number) &&
+										rec.disc_number > 0
 									? rec.disc_number
 									: undefined;
 						const customTitle =
@@ -1795,7 +1834,11 @@ export async function bindReleaseToCubiCollection(
 					: [];
 			const found = cols.find((c) => {
 				if (collectionId && String(c.id ?? '').trim() === collectionId) return true;
-				return String(c.slug ?? '').trim().toLowerCase() === slug;
+				return (
+					String(c.slug ?? '')
+						.trim()
+						.toLowerCase() === slug
+				);
 			});
 			if (found) {
 				if (!collectionId && typeof found.id === 'string' && found.id.trim()) {
@@ -1848,9 +1891,7 @@ export async function bindReleaseToCubiCollection(
 	const items = orderedDids.map((itemDid, idx) => {
 		const preserved = discoveredItemMeta.get(itemDid);
 		const customTitle =
-			itemDid === did && options?.customTitle?.trim()
-				? options.customTitle.trim()
-				: preserved?.customTitle;
+			itemDid === did && options?.customTitle?.trim() ? options.customTitle.trim() : preserved?.customTitle;
 		return {
 			contentDid: itemDid,
 			position: idx,
@@ -1939,9 +1980,7 @@ export async function proposeShowrunnerPublish(
 		(typeof proposalObj?.approvalPath === 'string' && proposalObj.approvalPath.trim()) ||
 		undefined;
 	const safeApprovalPath =
-		rawApprovalPath && rawApprovalPath.startsWith('/') && !rawApprovalPath.startsWith('//')
-			? rawApprovalPath
-			: undefined;
+		rawApprovalPath?.startsWith('/') && !rawApprovalPath.startsWith('//') ? rawApprovalPath : undefined;
 	const rawApprovalUrl =
 		(typeof dataObj.approvalUrl === 'string' && dataObj.approvalUrl.trim()) ||
 		(typeof proposalObj?.approvalUrl === 'string' && proposalObj.approvalUrl.trim()) ||
@@ -2230,11 +2269,13 @@ export function isPathConfinedToAllowedBulkRoots(
 
 function prettifyTrackTitle(fileName: string): string {
 	const stem = fileName.replace(/\.[^.]+$/, '');
-	return stem
-		.replace(/^\d+[\s._-]+/, '')
-		.replace(/[_-]+/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim() || stem;
+	return (
+		stem
+			.replace(/^\d+[\s._-]+/, '')
+			.replace(/[_-]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim() || stem
+	);
 }
 
 export function scanLocalFolderForBulkPort(
@@ -2250,10 +2291,24 @@ export function scanLocalFolderForBulkPort(
 } {
 	const raw = folderPath.trim();
 	if (!raw) {
-		return { ok: false, folderPath: raw, files: [], skippedCount: 0, totalSizeBytes: 0, error: 'folder_path_required' };
+		return {
+			ok: false,
+			folderPath: raw,
+			files: [],
+			skippedCount: 0,
+			totalSizeBytes: 0,
+			error: 'folder_path_required'
+		};
 	}
 	if (!existsSync(raw)) {
-		return { ok: false, folderPath: raw, files: [], skippedCount: 0, totalSizeBytes: 0, error: 'folder_not_found' };
+		return {
+			ok: false,
+			folderPath: raw,
+			files: [],
+			skippedCount: 0,
+			totalSizeBytes: 0,
+			error: 'folder_not_found'
+		};
 	}
 	const resolvedDir = realpathSync(resolve(raw));
 	if (!isPathConfinedToAllowedBulkRoots(resolvedDir, options?.allowedRoots)) {
@@ -2268,7 +2323,14 @@ export function scanLocalFolderForBulkPort(
 	}
 	const st = statSync(resolvedDir);
 	if (!st.isDirectory()) {
-		return { ok: false, folderPath: resolvedDir, files: [], skippedCount: 0, totalSizeBytes: 0, error: 'not_a_directory' };
+		return {
+			ok: false,
+			folderPath: resolvedDir,
+			files: [],
+			skippedCount: 0,
+			totalSizeBytes: 0,
+			error: 'not_a_directory'
+		};
 	}
 
 	const maxFiles = Math.max(1, Math.min(200, options?.maxFiles ?? 100));
@@ -2278,9 +2340,7 @@ export function scanLocalFolderForBulkPort(
 
 	const walk = (dir: string, depth: number) => {
 		if (files.length >= maxFiles) return;
-		const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
-			a.name.localeCompare(b.name)
-		);
+		const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
 		for (const entry of entries) {
 			if (files.length >= maxFiles) break;
 			if (entry.name.startsWith('.')) continue;
@@ -2782,9 +2842,7 @@ export async function uploadAndPublishToOcme(options: {
 			const existingDid = String(dupData.existingContentDid ?? dupData.contentDid ?? '').trim();
 			const isPartial = Boolean(dupData.isPartialUpload);
 			const existingFiles = Array.isArray(dupData.existingFiles) ? dupData.existingFiles : [];
-			const existingStorageKey = String(
-				dupData.existingStorageKey ?? existingFiles[0] ?? ''
-			).trim();
+			const existingStorageKey = String(dupData.existingStorageKey ?? existingFiles[0] ?? '').trim();
 
 			if (isCanonicalWebVhDid(existingDid) && !isPartial) {
 				draftDid = existingDid;
@@ -2829,8 +2887,7 @@ export async function uploadAndPublishToOcme(options: {
 				return {
 					ok: false,
 					error:
-						(typeof initBody.error === 'string' && initBody.error) ||
-						`upload_init_http_${initRes.status}`
+						(typeof initBody.error === 'string' && initBody.error) || `upload_init_http_${initRes.status}`
 				};
 			}
 
@@ -2839,9 +2896,7 @@ export async function uploadAndPublishToOcme(options: {
 
 			if (uploadId !== 'existing') {
 				const chunkSize = Number(initData.chunkSize ?? initData.partSize ?? 8 * 1024 * 1024);
-				const totalChunks = Number(
-					initData.totalChunks ?? Math.max(1, Math.ceil(fileSize / chunkSize))
-				);
+				const totalChunks = Number(initData.totalChunks ?? Math.max(1, Math.ceil(fileSize / chunkSize)));
 				const normalizedParts = normalizePresignedUploadParts(initData.presignedUrls, totalChunks);
 				const completedMap = new Map<number, { partNumber: number; etag: string }>();
 				if (Array.isArray(initData.completedParts)) {
@@ -2881,7 +2936,8 @@ export async function uploadAndPublishToOcme(options: {
 							const hasCredentials = Boolean(parsedPartUrl.username || parsedPartUrl.password);
 							const isSafePartUrl =
 								!hasCredentials &&
-								((parsedPartUrl.protocol === 'https:' && !isPrivateOrMetadataHostname(parsedPartUrl.hostname)) ||
+								((parsedPartUrl.protocol === 'https:' &&
+									!isPrivateOrMetadataHostname(parsedPartUrl.hostname)) ||
 									(parsedPartUrl.protocol === 'http:' &&
 										parsedPartUrl.origin === gatewayOrigin &&
 										isLoopbackHostname(parsedPartUrl.hostname)));
@@ -2925,7 +2981,9 @@ export async function uploadAndPublishToOcme(options: {
 										`proxied_chunk_${part.partNumber}_http_${chunkRes.status}`
 								};
 							}
-							const etag = String(chunkData.etag ?? '').replace(/"/g, '').trim();
+							const etag = String(chunkData.etag ?? '')
+								.replace(/"/g, '')
+								.trim();
 							if (!etag) return { ok: false, error: `proxied_chunk_${part.partNumber}_missing_etag` };
 							uploadedParts.push({ partNumber: part.partNumber, etag });
 						}
@@ -2969,18 +3027,14 @@ export async function uploadAndPublishToOcme(options: {
 		if ((finRes.status !== 200 && finRes.status !== 202) || finBody.success === false) {
 			return {
 				ok: false,
-				error:
-					(typeof finBody.error === 'string' && finBody.error) ||
-					`upload_finalize_http_${finRes.status}`
+				error: (typeof finBody.error === 'string' && finBody.error) || `upload_finalize_http_${finRes.status}`
 			};
 		}
 
-		let finData = unwrapGatewayData(finBody);
+		const finData = unwrapGatewayData(finBody);
 		draftDid = String(finData.draftId ?? finData.contentDid ?? finData.did ?? '').trim();
 		mediaDidFromFinalize =
-			typeof finData.mediaDid === 'string' && finData.mediaDid.trim()
-				? finData.mediaDid.trim()
-				: undefined;
+			typeof finData.mediaDid === 'string' && finData.mediaDid.trim() ? finData.mediaDid.trim() : undefined;
 
 		const jobId = String(finData.finalizeJobId ?? finData.jobId ?? '').trim();
 		const pollPathRaw =
@@ -3031,9 +3085,7 @@ export async function uploadAndPublishToOcme(options: {
 						pollData.result && typeof pollData.result === 'object'
 							? (pollData.result as Record<string, unknown>)
 							: pollData;
-					draftDid = String(
-						resultObj.draftId ?? resultObj.contentDid ?? resultObj.did ?? ''
-					).trim();
+					draftDid = String(resultObj.draftId ?? resultObj.contentDid ?? resultObj.did ?? '').trim();
 					if (typeof resultObj.mediaDid === 'string' && resultObj.mediaDid.trim()) {
 						mediaDidFromFinalize = resultObj.mediaDid.trim();
 					}
@@ -3096,9 +3148,7 @@ export async function uploadAndPublishToOcme(options: {
 					allocations: normalizedAllocations
 				},
 				...(mergedDerivations.length > 0 ? { derivations: mergedDerivations } : {}),
-				...(mergedAttributionSegments.length > 0
-					? { attributionSegments: mergedAttributionSegments }
-					: {})
+				...(mergedAttributionSegments.length > 0 ? { attributionSegments: mergedAttributionSegments } : {})
 			})
 		});
 		const pubBody = (await pubRes.json().catch(() => ({}))) as {

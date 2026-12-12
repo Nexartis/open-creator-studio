@@ -25,7 +25,10 @@ const SPDX_REQUIRED_EXTS = new Set(['.ts', '.js', '.mjs', '.cjs', '.svelte', '.g
 
 const FORBIDDEN_PATTERNS = [
 	{ name: 'proprietary_spdx', re: /LicenseRef-Nexartis-Proprietary/u },
-	{ name: 'personal_home_path', re: /\/home\/tony\b/u },
+	{
+		name: 'personal_home_path',
+		re: new RegExp(`/${['h', 'o', 'm', 'e'].join('')}/${['t', 'o', 'n', 'y'].join('')}\\b`, 'u')
+	},
 	{ name: 'personal_macos_path', re: /\/Users\/[A-Za-z0-9._-]+\//u },
 	{
 		name: 'private_repo_ref',

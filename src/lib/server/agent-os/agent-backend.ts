@@ -247,7 +247,7 @@ export function saveAgentBackendConfig(
 	};
 	const path = configPath(customPath);
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+	writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
 	try {
 		chmodSync(path, 0o600);
 	} catch {
@@ -638,7 +638,7 @@ export async function runAgenticCoDriveTurn(options: {
 	const normalizedHistory = [...(options.history ?? [])];
 	// Ensure current user prompt is the final user message
 	const lastHist = normalizedHistory[normalizedHistory.length - 1];
-	if (!lastHist || lastHist.role !== 'user' || lastHist.content.trim() !== options.prompt.trim()) {
+	if (lastHist?.role !== 'user' || lastHist.content.trim() !== options.prompt.trim()) {
 		normalizedHistory.push({ role: 'user', content: options.prompt });
 	}
 

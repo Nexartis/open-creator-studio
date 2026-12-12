@@ -8,7 +8,6 @@ import { spawnSync } from 'node:child_process';
 import {
 	copyFileSync,
 	cpSync,
-	existsSync,
 	mkdirSync,
 	readFileSync,
 	rmSync,
@@ -20,7 +19,7 @@ import { stagePortableNode } from './stage-portable-node.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
-const version = pkg.version || '0.1.0';
+const version = pkg.version || '0.2.2';
 const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
 const bundleName = `open-creator-studio-${version}-win32-${arch}`;
 const outDir = join(REPO, 'dist', 'windows');
@@ -41,6 +40,9 @@ function sha256File(filePath) {
 
 console.log(`=== Packaging Open Creator Studio v${version} for Windows 11 (${arch}) ===`);
 
+// 0. Enforce MIT open-source license & hygiene gates
+run(process.execPath, [join(REPO, 'scripts', 'audit-open-source.mjs')]);
+
 // 1. Build & verify self-contained StudioRuntime (stages portable node.exe on Windows)
 run(process.execPath, [join(REPO, 'scripts', 'desktop-runtime.mjs'), '--verify']);
 
@@ -56,6 +58,7 @@ copyFileSync(
 	join(stageRoot, 'open-creator-studio.ps1')
 );
 copyFileSync(join(REPO, 'LICENSE'), join(stageRoot, 'LICENSE'));
+copyFileSync(join(REPO, 'NOTICE'), join(stageRoot, 'NOTICE'));
 copyFileSync(join(REPO, 'README.md'), join(stageRoot, 'README.md'));
 
 // Convenience double-click .cmd wrapper
@@ -70,7 +73,8 @@ writeFileSync(
 	join(stageRoot, 'install.ps1'),
 	`# SPDX-License-Identifier: MIT
 param(
-  [string]$CubiUrl = ""
+  [string]$CubiUrl = "",
+  [switch]$DesktopShortcut
 )
 $ErrorActionPreference = "Stop"
 $SrcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -82,15 +86,72 @@ New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 Copy-Item -Path (Join-Path $SrcDir "*") -Destination $InstallDir -Recurse -Force
 
 if ($CubiUrl -ne "") {
-  if ($CubiUrl -notmatch '^https://|^http://(127\\.0\\.0\\.1|localhost)') {
-    Write-Error "CubiUrl must start with https:// or loopback http://127.0.0.1"
+  $validCubi = ($CubiUrl -match '^https://[^\\s"\`$;]+$') -or ($CubiUrl -match '^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/[^\\s"\`$;]*)?$')
+  if (-not $validCubi) {
+    Write-Error "CubiUrl must be an https:// origin or loopback http://127.0.0.1 URL without whitespace or shell characters"
     exit 1
   }
   Set-Content -Path (Join-Path $ConfigDir "env") -Value "OPEN_CREATOR_STUDIO_CUBI_URL=\`"$CubiUrl\`"" -Encoding UTF8
 }
 
+$WshShell = New-Object -ComObject WScript.Shell
+$StartMenuDir = Join-Path $env:APPDATA "Microsoft\\Windows\\Start Menu\\Programs"
+New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
+$StartShortcut = $WshShell.CreateShortcut((Join-Path $StartMenuDir "Open Creator Studio.lnk"))
+$StartShortcut.TargetPath = "powershell.exe"
+$StartShortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$InstallDir\\open-creator-studio.ps1\`""
+$StartShortcut.WorkingDirectory = $InstallDir
+$StartShortcut.Description = "Open Creator Studio"
+$StartShortcut.Save()
+
+if ($DesktopShortcut) {
+  $DesktopDir = [Environment]::GetFolderPath("Desktop")
+  $DesktopLink = $WshShell.CreateShortcut((Join-Path $DesktopDir "Open Creator Studio.lnk"))
+  $DesktopLink.TargetPath = "powershell.exe"
+  $DesktopLink.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$InstallDir\\open-creator-studio.ps1\`""
+  $DesktopLink.WorkingDirectory = $InstallDir
+  $DesktopLink.Description = "Open Creator Studio"
+  $DesktopLink.Save()
+}
+
 Write-Host "Installed Open Creator Studio to $InstallDir" -ForegroundColor Green
-Write-Host "Launch with: & \`"$InstallDir\\Open-Creator-Studio.cmd\`"" -ForegroundColor Cyan
+Write-Host "Launch from Start Menu or run: & \`"$InstallDir\\Open-Creator-Studio.cmd\`"" -ForegroundColor Cyan
+`,
+	'utf8'
+);
+
+// Per-user Windows uninstaller script (preserves user media & SQLite data unless -PurgeConfig is given)
+writeFileSync(
+	join(stageRoot, 'uninstall.ps1'),
+	`# SPDX-License-Identifier: MIT
+param(
+  [switch]$PurgeConfig
+)
+$ErrorActionPreference = "Stop"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\\Open Creator Studio"
+$ConfigDir = Join-Path $env:LOCALAPPDATA "Open Creator Studio"
+$StartLink = Join-Path $env:APPDATA "Microsoft\\Windows\\Start Menu\\Programs\\Open Creator Studio.lnk"
+$DesktopLink = Join-Path ([Environment]::GetFolderPath("Desktop")) "Open Creator Studio.lnk"
+
+if (Test-Path $InstallDir) {
+  Remove-Item -Path $InstallDir -Recurse -Force
+  Write-Host "Removed $InstallDir" -ForegroundColor Yellow
+}
+if (Test-Path $StartLink) {
+  Remove-Item -Path $StartLink -Force
+}
+if (Test-Path $DesktopLink) {
+  Remove-Item -Path $DesktopLink -Force
+}
+if ($PurgeConfig) {
+  $EnvFile = Join-Path $ConfigDir "env"
+  if (Test-Path $EnvFile) {
+    Remove-Item -Path $EnvFile -Force
+    Write-Host "Removed $EnvFile" -ForegroundColor Yellow
+  }
+}
+
+Write-Host "Uninstalled Open Creator Studio. Local projects and media were preserved." -ForegroundColor Green
 `,
 	'utf8'
 );

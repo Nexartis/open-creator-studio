@@ -5,8 +5,27 @@
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
 import { createHash } from 'node:crypto';
+import type {
+	AgentOsConsentStore,
+	AgentOsSessionHub,
+	ApprovalPrompt,
+	OaeiReceipt
+} from '@open-creator-studio/agent-os';
 import { z } from 'zod';
-import { getStudioStore } from '$lib/server/studio-store';
+import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
+import {
+	type ActionAuthorityTier,
+	type ActionRunContext,
+	defineAction,
+	type StudioActionDefinition,
+	type StudioActionSpec
+} from '$lib/server/actions/define-action';
+import {
+	type ExternalConnectorId,
+	installExternalConnector,
+	listExternalConnectors
+} from '$lib/server/agent-os/agent-connectors';
+import { collectStudioLiveContext } from '$lib/server/agent-os/context-builder';
 import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
 import {
 	studioDevApplyPatch,
@@ -18,32 +37,13 @@ import {
 	studioDevStatus,
 	studioDevVerifyAsync
 } from '$lib/server/agent-os/self-evolution';
-import {
-	installExternalConnector,
-	listExternalConnectors,
-	type ExternalConnectorId
-} from '$lib/server/agent-os/agent-connectors';
-import type {
-	AgentOsConsentStore,
-	AgentOsSessionHub,
-	ApprovalPrompt,
-	OaeiReceipt
-} from '@open-creator-studio/agent-os';
-import {
-	defineAction,
-	type ActionAuthorityTier,
-	type ActionRunContext,
-	type StudioActionDefinition,
-	type StudioActionSpec
-} from '$lib/server/actions/define-action';
-import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
 import { listActiveCopilotSkills } from '$lib/server/plugins/manager';
-import { collectStudioLiveContext } from '$lib/server/agent-os/context-builder';
+import { getStudioStore } from '$lib/server/studio-store';
 
 export {
-	defineAction,
 	type ActionAuthorityTier,
 	type ActionRunContext,
+	defineAction,
 	type StudioActionDefinition,
 	type StudioActionSpec
 };
@@ -104,7 +104,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_navigate_station',
-		description: 'Navigate the active studio workspace to a station (lab, editor, audio, splits, publish, or plugin station ID).',
+		description:
+			'Navigate the active studio workspace to a station (lab, editor, audio, splits, publish, or plugin station ID).',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -120,7 +121,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_switch_skin',
-		description: 'Switch the hot-reloadable studio skin (midnight-console, analog-tape, cobalt-broadcast, or custom skin ID).',
+		description:
+			'Switch the hot-reloadable studio skin (midnight-console, analog-tape, cobalt-broadcast, or custom skin ID).',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -136,7 +138,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_codrive_get_state',
-		description: 'Inspect live OAEI 2.0 Co-Drive state: autonomy mode, operator wheel lock, station, active project, pending approvals, pending choices, and active add-on skills.',
+		description:
+			'Inspect live OAEI 2.0 Co-Drive state: autonomy mode, operator wheel lock, station, active project, pending approvals, pending choices, and active add-on skills.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -153,7 +156,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_codrive_wait_signal',
-		description: 'Wait for the next Co-Drive operator event, approval decision, choice answer, or UI signal (long-poll up to 25s).',
+		description:
+			'Wait for the next Co-Drive operator event, approval decision, choice answer, or UI signal (long-poll up to 25s).',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -184,7 +188,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_codrive_point',
-		description: 'Point the Co-Drive presence spotlight at a UI target anchor (e.g., station-nav, scene-inspector, timeline-workbench, station-cubicubes) with an optional label.',
+		description:
+			'Point the Co-Drive presence spotlight at a UI target anchor (e.g., station-nav, scene-inspector, timeline-workbench, station-cubicubes) with an optional label.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -208,7 +213,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_codrive_player',
-		description: 'Control the studio timeline preview transport (play, pause, toggle, stop, or seek to timeSec).',
+		description:
+			'Control the studio timeline preview transport (play, pause, toggle, stop, or seek to timeSec).',
 		category: 'timeline',
 		mutates: false,
 		authorityTier: 'observe',
@@ -246,7 +252,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_codrive_ask',
-		description: 'Ask the operator a structured multiple-choice question with clickable option buttons in Co-Drive.',
+		description:
+			'Ask the operator a structured multiple-choice question with clickable option buttons in Co-Drive.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -275,7 +282,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_search_tools',
-		description: 'Search all registered core and add-on studio tools and Copilot skills by keyword or category.',
+		description:
+			'Search all registered core and add-on studio tools and Copilot skills by keyword or category.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -324,7 +332,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_update_scene',
-		description: 'Update a scene title, BPM, musical key, caption cue, or production notes with revision fencing.',
+		description:
+			'Update a scene title, BPM, musical key, caption cue, or production notes with revision fencing.',
 		category: 'project',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -357,7 +366,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_list_connectors',
-		description: 'Inspect detected external MCP desktop/CLI clients (Claude, Codex, Gemini, Cursor, Antigravity, Windsurf, VS Code).',
+		description:
+			'Inspect detected external MCP desktop/CLI clients (Claude, Codex, Gemini, Cursor, Antigravity, Windsurf, VS Code).',
 		category: 'connectors',
 		mutates: false,
 		authorityTier: 'observe',
@@ -367,7 +377,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_install_connector',
-		description: 'Register Open Creator Studio MCP into an external agent client config with atomic .bak backup.',
+		description:
+			'Register Open Creator Studio MCP into an external agent client config with atomic .bak backup.',
 		category: 'connectors',
 		mutates: true,
 		authorityTier: 'operator_confirm',
@@ -390,7 +401,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_dev_status',
-		description: 'Inspect self-extensibility git branch, isolated worktrees, dirty files, and last verification receipt.',
+		description:
+			'Inspect self-extensibility git branch, isolated worktrees, dirty files, and last verification receipt.',
 		category: 'self-dev',
 		mutates: false,
 		authorityTier: 'observe',
@@ -454,7 +466,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_dev_apply_patch',
-		description: 'Apply 2-stage atomically pre-validated edits with MIT SPDX and path containment gates in an isolated worktree.',
+		description:
+			'Apply 2-stage atomically pre-validated edits with MIT SPDX and path containment gates in an isolated worktree.',
 		category: 'self-dev',
 		mutates: true,
 		authorityTier: 'operator_confirm',
@@ -482,7 +495,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_dev_verify',
-		description: 'Run audit:oss + check + test:unit in a self-dev worktree and produce a deterministic tree SHA-256 receipt.',
+		description:
+			'Run audit:oss + check + test:unit in a self-dev worktree and produce a deterministic tree SHA-256 receipt.',
 		category: 'self-dev',
 		authorityTier: 'codrive_safe',
 		mutates: true,
@@ -609,7 +623,9 @@ const OPEN_WORLD_TOOLS = new Set([
 	'cubi_code_pull',
 	'cubi_code_push_preview',
 	'cubi_code_preview_status',
-	'cubi_code_promote_preview'
+	'cubi_code_promote_preview',
+	'cubi_code_status',
+	'cubi_code_rollback'
 ]);
 
 const LOCAL_ONLY_TOOLS = new Set([
@@ -627,9 +643,7 @@ export function deriveMcpToolAnnotations(action: StudioActionDefinition): Studio
 	const isLocalOnly = LOCAL_ONLY_TOOLS.has(action.name) || action.name.startsWith('studio_usb_');
 	const defaultReadOnly = isUiSideEffect ? false : !action.mutates;
 	const defaultDestructive =
-		DESTRUCTIVE_TOOLS.has(action.name) ||
-		action.riskLevel === 'high' ||
-		action.riskLevel === 'critical';
+		DESTRUCTIVE_TOOLS.has(action.name) || action.riskLevel === 'high' || action.riskLevel === 'critical';
 	const defaultIdempotent = !action.mutates && !isUiSideEffect;
 	const defaultOpenWorld = isLocalOnly
 		? false
@@ -790,7 +804,8 @@ export async function executeStudioAction(
 			ok: false,
 			actionName,
 			blockedBy: 'observe_mode',
-			error: 'Agent OS is in Observe mode (read-only). Switch to Co-Drive or Autopilot to run mutating actions.',
+			error:
+				'Agent OS is in Observe mode (read-only). Switch to Co-Drive or Autopilot to run mutating actions.',
 			receipt
 		};
 	}
@@ -817,8 +832,7 @@ export async function executeStudioAction(
 
 	// 5. Single-use argument-bound approval gate (`operator_confirm`)
 	const needsApproval =
-		def.mutates &&
-		(mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
+		def.mutates && (mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
 	if (needsApproval) {
 		if (!options?.approvalPromptId) {
 			const prompt = hub.requestApproval({

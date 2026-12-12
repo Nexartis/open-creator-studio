@@ -31,6 +31,7 @@ describe('Sprint A4 Executable Engine Plugin Runner & Master Pack QC', () => {
 				transport: {
 					type: 'oneshot-cli',
 					program: process.execPath,
+					// biome-ignore lint/suspicious/noTemplateCurlyInString: engine manifest template argument
 					args: ['-e', 'console.log("hello:" + process.argv[1])', '${greeting}']
 				},
 				resources: { accelerator: 'cpu', exclusiveGpu: false },

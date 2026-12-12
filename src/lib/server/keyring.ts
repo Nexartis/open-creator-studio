@@ -41,7 +41,7 @@ function readFallbackMap(filePath = fallbackSecretsPath()): Record<string, strin
 }
 
 function writeFallbackMap(data: Record<string, string>, filePath = fallbackSecretsPath()): void {
-	writeFileAtomic(filePath, JSON.stringify(data, null, 2) + '\n', {
+	writeFileAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`, {
 		encoding: 'utf8',
 		mode: 0o600
 	});

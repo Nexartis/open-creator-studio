@@ -383,7 +383,7 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 					'-i',
 					drySumPath,
 					'-af',
-					`${loudnormFilter},alimiter=limit=${Math.pow(10, profile.maxTruePeakDbtp / 20).toFixed(4)}:attack=3:release=40:level=disabled`,
+					`${loudnormFilter},alimiter=limit=${(10 ** (profile.maxTruePeakDbtp / 20)).toFixed(4)}:attack=3:release=40:level=disabled`,
 					'-ar',
 					'48000',
 					'-ac',

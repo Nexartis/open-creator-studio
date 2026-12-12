@@ -295,7 +295,7 @@ export function installExternalConnector(
 		existingBucket[SERVER_KEY] = buildConnectorEntry(spec.id, endpointUrl);
 
 		parsed[bucketKey] = existingBucket;
-		const backupPath = atomicWriteWithBackup(configPath, JSON.stringify(parsed, null, 2) + '\n');
+		const backupPath = atomicWriteWithBackup(configPath, `${JSON.stringify(parsed, null, 2)}\n`);
 		return { ok: true, id, configPath, backupPath, installed: true };
 	} catch (err) {
 		return {
@@ -350,7 +350,7 @@ export function uninstallExternalConnector(
 			delete nextBucket[SERVER_KEY];
 			parsed[bucketKey] = nextBucket;
 		}
-		const backupPath = atomicWriteWithBackup(configPath, JSON.stringify(parsed, null, 2) + '\n');
+		const backupPath = atomicWriteWithBackup(configPath, `${JSON.stringify(parsed, null, 2)}\n`);
 		return { ok: true, id, configPath, backupPath, installed: false };
 	} catch (err) {
 		return {

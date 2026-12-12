@@ -92,8 +92,8 @@ export const POST: RequestHandler = async ({ request }) => {
 			ok: true,
 			windowStartSec: startSec,
 			windowDurationSec: durationSec,
-			wetUrl: '/api/media?path=' + encodeURIComponent(res.outputWavPath),
-			dryUrl: res.dryWavPath ? '/api/media?path=' + encodeURIComponent(res.dryWavPath) : null,
+			wetUrl: `/api/media?path=${encodeURIComponent(res.outputWavPath)}`,
+			dryUrl: res.dryWavPath ? `/api/media?path=${encodeURIComponent(res.dryWavPath)}` : null,
 			...res
 		});
 	} catch (err) {

@@ -27,6 +27,14 @@ function isLoopbackHost(hostname: string): boolean {
 	return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
+function isPreviewOrigin(origin: string): boolean {
+	try {
+		return new URL(origin).hostname.toLowerCase().includes('--preview.');
+	} catch {
+		return true;
+	}
+}
+
 function isPrivateOrMetadataHost(hostname: string): boolean {
 	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
 	if (isLoopbackHost(host)) return false;
@@ -90,7 +98,10 @@ export function detectStackRole(
 			template.includes('creator') ||
 			toolNames.some((t) => CREATOR_V2_MARKER_TOOLS.has(t)))
 	) {
-		return { role: 'creator-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-creator-v2' };
+		return {
+			role: 'creator-v2',
+			templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-creator-v2'
+		};
 	}
 	if (
 		serverName.includes('showrunner') ||
@@ -98,7 +109,10 @@ export function detectStackRole(
 		service.includes('showrunner') ||
 		toolNames.some((t) => t.startsWith('showrunner_'))
 	) {
-		return { role: 'showrunner-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-showrunner-v2' };
+		return {
+			role: 'showrunner-v2',
+			templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-showrunner-v2'
+		};
 	}
 	if (
 		serverName.includes('broadcaster') ||
@@ -106,7 +120,10 @@ export function detectStackRole(
 		service.includes('broadcaster') ||
 		toolNames.some((t) => t.startsWith('broadcaster_'))
 	) {
-		return { role: 'broadcaster-v2', templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-broadcaster-v2' };
+		return {
+			role: 'broadcaster-v2',
+			templateName: versionInfo?.template ? String(versionInfo.template) : 'core-cubi-broadcaster-v2'
+		};
 	}
 	if (mcpDiscovery || healthInfo || versionInfo) {
 		return {
@@ -134,7 +151,11 @@ function parseMcpBody(body: Record<string, unknown>): Record<string, unknown> | 
 		| { content?: Array<{ text?: string }>; structuredContent?: unknown; isError?: boolean }
 		| undefined;
 	if (!result || result.isError) return null;
-	if (result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)) {
+	if (
+		result.structuredContent &&
+		typeof result.structuredContent === 'object' &&
+		!Array.isArray(result.structuredContent)
+	) {
 		return unwrapOaeiEnvelope(result.structuredContent as Record<string, unknown>);
 	}
 	const text = result.content?.find((c) => typeof c.text === 'string')?.text;
@@ -174,11 +195,11 @@ function extractCookieToken(headers: Headers, names: readonly string[]): string 
 
 async function tryRefreshCubiToken(
 	origin: string,
-	currentToken: string,
 	refreshToken: string,
 	fetchImpl: typeof fetch,
 	timeoutMs = 8000
-): Promise<string | null> {
+): Promise<{ accessToken: string; refreshToken: string | null } | null> {
+	if (isPreviewOrigin(origin)) return null;
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
@@ -187,7 +208,6 @@ async function tryRefreshCubiToken(
 			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
-				authorization: `Bearer ${currentToken}`,
 				cookie: `sentinel_refresh_token=${encodeURIComponent(refreshToken)}; refresh_token=${encodeURIComponent(refreshToken)}`
 			},
 			body: JSON.stringify({ refreshToken, refresh_token: refreshToken }),
@@ -206,7 +226,15 @@ async function tryRefreshCubiToken(
 			(typeof dataObj.accessToken === 'string' && dataObj.accessToken.trim()) ||
 			extractCookieToken(res.headers, ['sentinel_access_token', 'access_token']) ||
 			'';
-		return rotated || null;
+		if (!rotated) return null;
+		const rotatedRefresh =
+			(typeof body.refresh_token === 'string' && body.refresh_token.trim()) ||
+			(typeof body.refreshToken === 'string' && body.refreshToken.trim()) ||
+			(typeof dataObj.refresh_token === 'string' && dataObj.refresh_token.trim()) ||
+			(typeof dataObj.refreshToken === 'string' && dataObj.refreshToken.trim()) ||
+			extractCookieToken(res.headers, ['sentinel_refresh_token', 'refresh_token']) ||
+			null;
+		return { accessToken: rotated, refreshToken: rotatedRefresh };
 	} catch {
 		return null;
 	} finally {
@@ -223,8 +251,8 @@ async function callCubiMcp(
 	timeoutMs = 8000
 ): Promise<Record<string, unknown> | null> {
 	const token = typeof authOrToken === 'string' ? authOrToken : authOrToken.token;
-	const refreshToken = typeof authOrToken === 'string' ? null : authOrToken.refreshToken ?? null;
-	if (!token) return null;
+	const refreshToken = typeof authOrToken === 'string' ? null : (authOrToken.refreshToken ?? null);
+	if (!token || isPreviewOrigin(origin)) return null;
 
 	const sendOnce = async (bearer: string) => {
 		const ctrl = new AbortController();
@@ -255,12 +283,23 @@ async function callCubiMcp(
 	try {
 		let res = await sendOnce(token);
 		if ((res.status === 401 || res.status === 403) && refreshToken) {
-			const rotated = await tryRefreshCubiToken(origin, token, refreshToken, fetchImpl, timeoutMs);
+			const rotated = await tryRefreshCubiToken(origin, refreshToken, fetchImpl, timeoutMs);
 			if (rotated) {
 				if (typeof authOrToken !== 'string') {
-					authOrToken.token = rotated;
+					authOrToken.token = rotated.accessToken;
+					if (rotated.refreshToken) {
+						authOrToken.refreshToken = rotated.refreshToken;
+					}
+					try {
+						authOrToken.onTokenRotated?.({
+							token: rotated.accessToken,
+							refreshToken: rotated.refreshToken
+						});
+					} catch {
+						// Non-fatal persistence
+					}
 				}
-				res = await sendOnce(rotated);
+				res = await sendOnce(rotated.accessToken);
 			}
 		}
 		if (!res.ok) return null;
@@ -306,13 +345,10 @@ function buildControlPlaneBearerHeaders(auth: PluginCubiAuthContext): Record<str
 
 function buildControlPlaneCookieFallbackHeaders(auth: PluginCubiAuthContext): Record<string, string> | null {
 	if (!auth.token) return null;
-	const cookies = [`access_token=${encodeURIComponent(auth.token)}`];
-	if (auth.refreshToken) {
-		cookies.push(`refresh_token=${encodeURIComponent(auth.refreshToken)}`);
-	}
+	// Never forward refresh_token inside fallback Cookie headers.
 	return {
 		accept: 'application/json',
-		cookie: cookies.join('; ')
+		cookie: `access_token=${encodeURIComponent(auth.token)}`
 	};
 }
 
@@ -323,22 +359,53 @@ async function fetchControlPlaneJson(
 	fetchImpl: typeof fetch,
 	timeoutMs = 7000
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
-	const bearerRes = await fetchJsonSafe(
-		url,
-		{
-			...init,
-			headers: {
-				...buildControlPlaneBearerHeaders(auth),
-				...(init.headers ?? {})
+	let parsedOrigin = '';
+	try {
+		parsedOrigin = new URL(url).origin;
+	} catch {
+		return { ok: false, status: 0, data: null };
+	}
+	if (isPreviewOrigin(parsedOrigin)) {
+		return { ok: false, status: 403, data: { error: 'preview_origin_credential_blocked' } };
+	}
+
+	const sendWithBearer = () =>
+		fetchJsonSafe(
+			url,
+			{
+				...init,
+				headers: {
+					...buildControlPlaneBearerHeaders(auth),
+					...(init.headers ?? {})
+				}
+			},
+			fetchImpl,
+			timeoutMs
+		);
+
+	let res = await sendWithBearer();
+	if (res.status === 401 && auth.refreshToken) {
+		const rotated = await tryRefreshCubiToken(parsedOrigin, auth.refreshToken, fetchImpl, timeoutMs);
+		if (rotated) {
+			auth.token = rotated.accessToken;
+			if (rotated.refreshToken) {
+				auth.refreshToken = rotated.refreshToken;
 			}
-		},
-		fetchImpl,
-		timeoutMs
-	);
-	if (bearerRes.status !== 401) return bearerRes;
-	// Fallback for pre-Bearer deployments of cubicube.com
+			try {
+				auth.onTokenRotated?.({
+					token: rotated.accessToken,
+					refreshToken: rotated.refreshToken
+				});
+			} catch {
+				// Non-fatal persistence
+			}
+			res = await sendWithBearer();
+		}
+	}
+	if (res.status !== 401) return res;
+	// Fallback for pre-Bearer deployments of cubicube.com (access_token only)
 	const cookieHeaders = buildControlPlaneCookieFallbackHeaders(auth);
-	if (!cookieHeaders) return bearerRes;
+	if (!cookieHeaders) return res;
 	return fetchJsonSafe(
 		url,
 		{
@@ -377,30 +444,50 @@ function parseReadiness(
 			? (health.readiness as Record<string, unknown>)
 			: {};
 	const dbObj =
-		readiness.db && typeof readiness.db === 'object'
-			? (readiness.db as Record<string, unknown>)
-			: {};
+		readiness.db && typeof readiness.db === 'object' ? (readiness.db as Record<string, unknown>) : {};
 	return {
 		status,
-		version: typeof health.version === 'string' ? health.version : typeof versionInfo?.tag === 'string' ? versionInfo.tag : null,
-		gitSha: typeof health.gitSha === 'string' ? health.gitSha : typeof versionInfo?.sha === 'string' ? versionInfo.sha : null,
-		environment: typeof health.environment === 'string' ? health.environment : typeof versionInfo?.environment === 'string' ? versionInfo.environment : null,
-		d1LatencyMs: typeof health.d1LatencyMs === 'number' ? health.d1LatencyMs : typeof dbObj.latencyMs === 'number' ? dbObj.latencyMs : null,
+		version:
+			typeof health.version === 'string'
+				? health.version
+				: typeof versionInfo?.tag === 'string'
+					? versionInfo.tag
+					: null,
+		gitSha:
+			typeof health.gitSha === 'string'
+				? health.gitSha
+				: typeof versionInfo?.sha === 'string'
+					? versionInfo.sha
+					: null,
+		environment:
+			typeof health.environment === 'string'
+				? health.environment
+				: typeof versionInfo?.environment === 'string'
+					? versionInfo.environment
+					: null,
+		d1LatencyMs:
+			typeof health.d1LatencyMs === 'number'
+				? health.d1LatencyMs
+				: typeof dbObj.latencyMs === 'number'
+					? dbObj.latencyMs
+					: null,
 		dbOk: typeof dbObj.ok === 'boolean' ? dbObj.ok : null,
 		r2Bound: typeof readiness.r2Bound === 'boolean' ? readiness.r2Bound : null,
 		commerceMode: typeof readiness.commerceMode === 'string' ? readiness.commerceMode : null,
-		sentinelConfigured: typeof readiness.sentinelConfigured === 'boolean' ? readiness.sentinelConfigured : null,
-		siteOwnerConfigured: typeof readiness.siteOwnerConfigured === 'boolean' ? readiness.siteOwnerConfigured : null
+		sentinelConfigured:
+			typeof readiness.sentinelConfigured === 'boolean' ? readiness.sentinelConfigured : null,
+		siteOwnerConfigured:
+			typeof readiness.siteOwnerConfigured === 'boolean' ? readiness.siteOwnerConfigured : null
 	};
 }
 
-function extractProposals(raw: Record<string, unknown> | null, origin: string, template?: string | null): CubiCubeProposalSummary[] {
+function extractProposals(
+	raw: Record<string, unknown> | null,
+	origin: string,
+	template?: string | null
+): CubiCubeProposalSummary[] {
 	if (!raw) return [];
-	const list = Array.isArray(raw.proposals)
-		? raw.proposals
-		: Array.isArray(raw.items)
-			? raw.items
-			: [];
+	const list = Array.isArray(raw.proposals) ? raw.proposals : Array.isArray(raw.items) ? raw.items : [];
 	const out: CubiCubeProposalSummary[] = [];
 	for (const item of list) {
 		if (!item || typeof item !== 'object') continue;
@@ -481,14 +568,10 @@ export async function hydrateSingleCubiCube(
 			? (mcpDisc.humanInTheLoop as Record<string, unknown>)
 			: {};
 	const proposalTemplate =
-		typeof hitl.proposalApprovalPathTemplate === 'string'
-			? hitl.proposalApprovalPathTemplate
-			: null;
+		typeof hitl.proposalApprovalPathTemplate === 'string' ? hitl.proposalApprovalPathTemplate : null;
 
 	let title =
-		(typeof agentCard?.name === 'string' && agentCard.name.trim()) ||
-		options?.existing?.title ||
-		domainName;
+		(typeof agentCard?.name === 'string' && agentCard.name.trim()) || options?.existing?.title || domainName;
 	let description =
 		(typeof agentCard?.description === 'string' && agentCard.description.trim()) ||
 		options?.existing?.description;
@@ -508,13 +591,40 @@ export async function hydrateSingleCubiCube(
 	if (liveAuth.token && mcpTools.length > 0) {
 		if (detected.role === 'creator-v2') {
 			const [cfg, arch, cols, rels, props] = await Promise.all([
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_get_site_config', arguments: {} }, fetchImpl),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'cubi_get_site_config', arguments: {} },
+					fetchImpl
+				),
 				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_get_archetype', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_list_collections', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_list_releases', arguments: { limit: 50 } }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_list_pending_proposals', arguments: {} }, fetchImpl)
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'cubi_list_collections', arguments: {} },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'cubi_list_releases', arguments: { limit: 50 } },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'cubi_list_pending_proposals', arguments: {} },
+					fetchImpl
+				)
 			]);
-			const siteObj = (cfg?.site && typeof cfg.site === 'object' ? cfg.site : cfg) as Record<string, unknown> | null;
+			const siteObj = (cfg?.site && typeof cfg.site === 'object' ? cfg.site : cfg) as Record<
+				string,
+				unknown
+			> | null;
 			const resolvedTitle =
 				(typeof siteObj?.siteTitle === 'string' && siteObj.siteTitle.trim()) ||
 				(typeof siteObj?.title === 'string' && siteObj.title.trim()) ||
@@ -525,7 +635,9 @@ export async function hydrateSingleCubiCube(
 				(typeof siteObj?.description === 'string' && siteObj.description.trim()) ||
 				'';
 			if (resolvedDescription) description = resolvedDescription;
-			const archObj = (arch?.archetype && typeof arch.archetype === 'object' ? arch.archetype : arch) as Record<string, unknown> | null;
+			const archObj = (
+				arch?.archetype && typeof arch.archetype === 'object' ? arch.archetype : arch
+			) as Record<string, unknown> | null;
 			if (typeof arch?.archetype === 'string' && arch.archetype.trim()) {
 				archetypeId = arch.archetype.trim();
 			} else if (typeof archObj?.archetypeId === 'string' && archObj.archetypeId.trim()) {
@@ -555,10 +667,34 @@ export async function hydrateSingleCubiCube(
 			pendingProposals = extractProposals(props, origin, proposalTemplate);
 		} else if (detected.role === 'showrunner-v2') {
 			const [info, channels, playlists, props] = await Promise.all([
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_get_site_info', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_list_channels', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_list_playlists', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'showrunner_list_pending_proposals', arguments: {} }, fetchImpl)
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'showrunner_get_site_info', arguments: {} },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'showrunner_list_channels', arguments: {} },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'showrunner_list_playlists', arguments: {} },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'showrunner_list_pending_proposals', arguments: {} },
+					fetchImpl
+				)
 			]);
 			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
 			if (typeof info?.siteDid === 'string' && info.siteDid.trim()) siteDid = info.siteDid.trim();
@@ -567,12 +703,31 @@ export async function hydrateSingleCubiCube(
 			pendingProposals = extractProposals(props, origin, proposalTemplate);
 		} else if (detected.role === 'broadcaster-v2') {
 			const [info, catalog, props] = await Promise.all([
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'broadcaster_get_channel_info', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'broadcaster_list_catalog', arguments: {} }, fetchImpl),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'broadcaster_list_pending_proposals', arguments: {} }, fetchImpl)
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'broadcaster_get_channel_info', arguments: {} },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'broadcaster_list_catalog', arguments: {} },
+					fetchImpl
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'broadcaster_list_pending_proposals', arguments: {} },
+					fetchImpl
+				)
 			]);
 			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
-			if (typeof info?.broadcasterDid === 'string' && info.broadcasterDid.trim()) siteDid = info.broadcasterDid.trim();
+			if (typeof info?.broadcasterDid === 'string' && info.broadcasterDid.trim())
+				siteDid = info.broadcasterDid.trim();
 			releasesCount = Array.isArray(catalog?.items) ? catalog.items.length : 0;
 			pendingProposals = extractProposals(props, origin, proposalTemplate);
 		}
@@ -619,11 +774,21 @@ export async function hydrateSingleCubiCube(
 
 export async function fetchControlPlaneTemplates(
 	controlPlaneUrl: string,
-	options?: { fetchImpl?: typeof fetch }
+	options?: {
+		auth?: PluginCubiAuthContext;
+		buildFlowSessionId?: string;
+		fetchImpl?: typeof fetch;
+	}
 ): Promise<{ ok: boolean; templates: CubiCubeTemplateSummary[]; error?: string }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const res = await fetchJsonSafe(`${origin}/api/templates/curated-bases`, { method: 'GET' }, fetchImpl);
+	const target = new URL(`${origin}/api/templates/curated-bases`);
+	if (options?.buildFlowSessionId?.trim()) {
+		target.searchParams.set('build_flow_session_id', options.buildFlowSessionId.trim());
+	}
+	const res = options?.auth?.token
+		? await fetchControlPlaneJson(target.toString(), { method: 'GET' }, options.auth, fetchImpl)
+		: await fetchJsonSafe(target.toString(), { method: 'GET' }, fetchImpl);
 	if (!res.ok || !res.data) {
 		return { ok: false, templates: [], error: `templates_http_${res.status || 'network'}` };
 	}
@@ -666,7 +831,10 @@ export async function fetchControlPlaneFleet(
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const templatesRes = await fetchControlPlaneTemplates(origin, { fetchImpl });
+	const templatesRes = await fetchControlPlaneTemplates(origin, {
+		...(auth.token ? { auth } : {}),
+		fetchImpl
+	});
 
 	if (!auth.token) {
 		return {
@@ -675,17 +843,26 @@ export async function fetchControlPlaneFleet(
 			cubicubes: [],
 			activeDeployments: [],
 			templates: templatesRes.templates,
-			error: 'Connect a Sentinel account (1-Click Pair or Station 5 Sign-In) to hydrate your cubicube.com fleet.'
+			error:
+				'Connect a Sentinel account (1-Click Pair or CubiCube Sign-In) to hydrate your cubicube.com fleet.'
 		};
 	}
 
 	const [voiceRes, profileRes, activeDepRes] = await Promise.all([
 		fetchControlPlaneJson(`${origin}/api/voice/cubicubes?limit=100`, { method: 'GET' }, auth, fetchImpl),
 		fetchControlPlaneJson(`${origin}/api/creators/profile`, { method: 'GET' }, auth, fetchImpl),
-		fetchControlPlaneJson(`${origin}/api/domains/active-deployments?phases=true`, { method: 'GET' }, auth, fetchImpl)
+		fetchControlPlaneJson(
+			`${origin}/api/domains/active-deployments?phases=true`,
+			{ method: 'GET' },
+			auth,
+			fetchImpl
+		)
 	]);
 
-	const byOrigin = new Map<string, Partial<HydratedCubiCubeRecord> & { origin: string; domainName: string }>();
+	const byOrigin = new Map<
+		string,
+		Partial<HydratedCubiCubeRecord> & { origin: string; domainName: string }
+	>();
 
 	const voiceList = Array.isArray(voiceRes.data?.cubicubes) ? voiceRes.data.cubicubes : [];
 	for (const raw of voiceList) {
@@ -741,8 +918,8 @@ export async function fetchControlPlaneFleet(
 				origin: siteOrigin,
 				domainName,
 				domainId: prev?.domainId ?? (typeof rec.domainId === 'string' ? rec.domainId : null),
-				repoUrl: typeof rec.repoUrl === 'string' ? rec.repoUrl : prev?.repoUrl ?? null,
-				branchName: typeof rec.branchName === 'string' ? rec.branchName : prev?.branchName ?? null,
+				repoUrl: typeof rec.repoUrl === 'string' ? rec.repoUrl : (prev?.repoUrl ?? null),
+				branchName: typeof rec.branchName === 'string' ? rec.branchName : (prev?.branchName ?? null),
 				deploymentCount:
 					typeof rec.deploymentCount === 'number' ? rec.deploymentCount : prev?.deploymentCount,
 				source: 'control-plane'
@@ -766,9 +943,7 @@ export async function fetchControlPlaneFleet(
 			status: String(rec.status ?? 'in_progress'),
 			startedAt: typeof rec.startedAt === 'string' ? rec.startedAt : null,
 			createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : null,
-			phases: Array.isArray(rec.phases)
-				? (rec.phases as CubiCubeDeploymentSummary['phases'])
-				: undefined
+			phases: Array.isArray(rec.phases) ? (rec.phases as CubiCubeDeploymentSummary['phases']) : undefined
 		});
 	}
 
@@ -824,6 +999,213 @@ export async function setCreatorCubiArchetype(
 	return { ok: true, data: result };
 }
 
+function extractControlPlaneError(
+	data: Record<string, unknown> | null,
+	fallback: string
+): { error: string; code?: string } {
+	const code = typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : undefined;
+	const error = String(data?.message || data?.error || fallback);
+	return { error, ...(code ? { code } : {}) };
+}
+
+function normalizeDomainInput(raw: string): string | null {
+	const trimmed = raw.trim().toLowerCase();
+	let start = 0;
+	let end = trimmed.length;
+	while (start < end && trimmed.charCodeAt(start) === 46) start += 1;
+	while (end > start && trimmed.charCodeAt(end - 1) === 46) end -= 1;
+	const cleaned = trimmed.slice(start, end);
+	if (!cleaned || cleaned.length > 253) return null;
+	if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(cleaned)) {
+		return null;
+	}
+	return cleaned;
+}
+
+export async function listControlPlaneFlowSessions(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	sessions?: Array<Record<string, unknown>>;
+	invitedFlows?: Array<Record<string, unknown>>;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(`${origin}/api/flow/sessions`, { method: 'GET' }, auth, fetchImpl);
+	if (!res.ok || !res.data?.success) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `flow_sessions_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		sessions: Array.isArray(res.data.sessions) ? (res.data.sessions as Array<Record<string, unknown>>) : [],
+		invitedFlows: Array.isArray(res.data.invitedFlows)
+			? (res.data.invitedFlows as Array<Record<string, unknown>>)
+			: []
+	};
+}
+
+export async function startControlPlaneFlowSession(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		slug?: string;
+		buildFlowId?: string;
+		domainId?: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	session?: {
+		id: string;
+		buildFlowId: string;
+		slug: string;
+		status: string;
+		currentStageId: string | null;
+		currentStageType: string | null;
+		programId: string | null;
+		programParticipantId: string | null;
+	};
+	flow?: Record<string, unknown>;
+	stages?: Array<{ id: string; stageType: string; stageOrder: number }>;
+	agreementRequired?: boolean;
+	agreement?: Record<string, unknown>;
+	commerceRequired?: boolean;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const slug = payload.slug?.trim();
+	const buildFlowId = payload.buildFlowId?.trim();
+	if (!slug && !buildFlowId) {
+		return { ok: false, error: 'slug_or_build_flow_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/flow/sessions`,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				...(slug ? { slug } : {}),
+				...(buildFlowId ? { buildFlowId } : {}),
+				...(payload.domainId?.trim() ? { domainId: payload.domainId.trim() } : {})
+			})
+		},
+		auth,
+		fetchImpl,
+		12_000
+	);
+	if (!res.ok || !res.data?.success || !res.data.session || typeof res.data.session !== 'object') {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `flow_session_start_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		session: res.data.session as {
+			id: string;
+			buildFlowId: string;
+			slug: string;
+			status: string;
+			currentStageId: string | null;
+			currentStageType: string | null;
+			programId: string | null;
+			programParticipantId: string | null;
+		},
+		...(res.data.flow && typeof res.data.flow === 'object'
+			? { flow: res.data.flow as Record<string, unknown> }
+			: {}),
+		stages: Array.isArray(res.data.stages)
+			? (res.data.stages as Array<{ id: string; stageType: string; stageOrder: number }>)
+			: [],
+		agreementRequired: Boolean(res.data.agreementRequired),
+		...(res.data.agreement && typeof res.data.agreement === 'object'
+			? { agreement: res.data.agreement as Record<string, unknown> }
+			: {}),
+		commerceRequired: Boolean(res.data.commerceRequired)
+	};
+}
+
+export async function advanceControlPlaneFlowSession(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		sessionId: string;
+		nextStageId: string;
+		completingStageId?: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	session?: { id: string; currentStageId: string | null; status: string };
+	skippedStageIds?: string[];
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const sessionId = payload.sessionId.trim();
+	const nextStageId = payload.nextStageId.trim();
+	if (!sessionId || !nextStageId) {
+		return { ok: false, error: 'session_id_and_next_stage_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/flow/advance`,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				sessionId,
+				nextStageId,
+				...(payload.completingStageId?.trim()
+					? { completingStageId: payload.completingStageId.trim() }
+					: {})
+			})
+		},
+		auth,
+		fetchImpl,
+		12_000
+	);
+	if (!res.ok || !res.data?.success) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `flow_advance_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		...(res.data.session && typeof res.data.session === 'object'
+			? {
+					session: res.data.session as {
+						id: string;
+						currentStageId: string | null;
+						status: string;
+					}
+				}
+			: {}),
+		...(Array.isArray(res.data.skippedStageIds)
+			? { skippedStageIds: res.data.skippedStageIds.map((id) => String(id)) }
+			: {})
+	};
+}
+
 export async function deployFullStackCubiCube(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
@@ -832,7 +1214,11 @@ export async function deployFullStackCubiCube(
 		platformDomain?: 'cubicube.com' | 'cubicubes.ai';
 		domainId?: string;
 		domainName?: string;
-		coreCubiId: string;
+		coreCubiId?: string;
+		templateSlug?: string;
+		buildFlowSessionId?: string;
+		flowSlug?: string;
+		replaceConfirmed?: boolean;
 		aiPrompt?: string;
 		addonCubeIds?: string[];
 	},
@@ -841,9 +1227,12 @@ export async function deployFullStackCubiCube(
 	ok: boolean;
 	deploymentId?: string;
 	domainName?: string;
+	buildFlowSessionId?: string;
 	status?: string;
 	message?: string;
 	error?: string;
+	code?: string;
+	agreement?: Record<string, unknown>;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	if (!auth.token) {
@@ -852,8 +1241,45 @@ export async function deployFullStackCubiCube(
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const jsonHeaders = { 'content-type': 'application/json' };
 
+	let resolvedCoreCubiId = payload.coreCubiId?.trim() || '';
 	let domainId = payload.domainId?.trim() || undefined;
 	let domainName = payload.domainName?.trim() || undefined;
+	let buildFlowSessionId = payload.buildFlowSessionId?.trim() || undefined;
+
+	let preparedPlatformSubdomain = false;
+	let preflightFlowRes: Awaited<ReturnType<typeof startControlPlaneFlowSession>> | null = null;
+	if (!buildFlowSessionId && payload.flowSlug?.trim() && payload.subdomainName?.trim() && !domainId) {
+		preflightFlowRes = await startControlPlaneFlowSession(
+			origin,
+			auth,
+			{ slug: payload.flowSlug.trim() },
+			{ fetchImpl }
+		);
+		if (!preflightFlowRes.ok || !preflightFlowRes.session) {
+			return {
+				ok: false,
+				error: preflightFlowRes.error || 'flow_session_start_failed',
+				...(preflightFlowRes.code ? { code: preflightFlowRes.code } : {})
+			};
+		}
+		if (preflightFlowRes.agreementRequired) {
+			return {
+				ok: false,
+				code: 'AGREEMENT_REQUIRED',
+				error: 'Build Flow user agreement acceptance is required before deployment.',
+				buildFlowSessionId: preflightFlowRes.session.id,
+				...(preflightFlowRes.agreement ? { agreement: preflightFlowRes.agreement } : {})
+			};
+		}
+		if (preflightFlowRes.commerceRequired) {
+			return {
+				ok: false,
+				code: 'COMMERCE_REQUIRED',
+				error: 'Build Flow checkout or plan selection is required before deployment.',
+				buildFlowSessionId: preflightFlowRes.session.id
+			};
+		}
+	}
 
 	if (payload.subdomainName?.trim() && !domainId) {
 		let cleanSub = payload.subdomainName
@@ -882,11 +1308,206 @@ export async function deployFullStackCubiCube(
 		if (!prepRes.ok || !prepRes.data?.success) {
 			return {
 				ok: false,
-				error: String(prepRes.data?.error || prepRes.data?.message || `prepare_subdomain_http_${prepRes.status}`)
+				...extractControlPlaneError(prepRes.data, `prepare_subdomain_http_${prepRes.status || 'network'}`)
 			};
 		}
 		domainId = typeof prepRes.data.subdomainId === 'string' ? prepRes.data.subdomainId : undefined;
-		domainName = typeof prepRes.data.domainName === 'string' ? prepRes.data.domainName : `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
+		domainName =
+			typeof prepRes.data.domainName === 'string'
+				? prepRes.data.domainName
+				: `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
+		preparedPlatformSubdomain = true;
+	}
+
+	if (!buildFlowSessionId && payload.flowSlug?.trim()) {
+		const startRes =
+			!domainId && preflightFlowRes
+				? preflightFlowRes
+				: await startControlPlaneFlowSession(
+						origin,
+						auth,
+						{
+							slug: payload.flowSlug.trim(),
+							...(domainId ? { domainId } : {})
+						},
+						{ fetchImpl }
+					);
+		if (!startRes.ok || !startRes.session) {
+			return {
+				ok: false,
+				error: startRes.error || 'flow_session_start_failed',
+				...(startRes.code ? { code: startRes.code } : {})
+			};
+		}
+		buildFlowSessionId = startRes.session.id;
+		if (startRes.agreementRequired) {
+			return {
+				ok: false,
+				code: 'AGREEMENT_REQUIRED',
+				error: 'Build Flow user agreement acceptance is required before deployment.',
+				buildFlowSessionId,
+				...(startRes.agreement ? { agreement: startRes.agreement } : {})
+			};
+		}
+		if (startRes.commerceRequired) {
+			return {
+				ok: false,
+				code: 'COMMERCE_REQUIRED',
+				error: 'Build Flow checkout or plan selection is required before deployment.',
+				buildFlowSessionId
+			};
+		}
+
+		const orderedStages = [...(startRes.stages ?? [])].sort((a, b) => a.stageOrder - b.stageOrder);
+		let currentStageId = startRes.session.currentStageId;
+		let currentStageType = startRes.session.currentStageType;
+		const blockedStageTypes = new Set(['agreement', 'plan_selection', 'checkout']);
+		const trimmedPrompt = payload.aiPrompt?.trim() || '';
+		let promptSavedToSession = false;
+
+		for (let step = 0; step < orderedStages.length; step++) {
+			if (currentStageType === 'building') break;
+			if (currentStageType && blockedStageTypes.has(currentStageType)) {
+				return {
+					ok: false,
+					code: currentStageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					error: `Build Flow requires interactive completion of stage "${currentStageType}" before deployment.`,
+					buildFlowSessionId
+				};
+			}
+			if (!currentStageId) {
+				return {
+					ok: false,
+					code: 'FLOW_STAGE_BLOCKED',
+					error: 'Build Flow session has no active stage.',
+					buildFlowSessionId
+				};
+			}
+			if (
+				trimmedPrompt &&
+				!promptSavedToSession &&
+				(currentStageType === 'ai_prompt' || currentStageType === 'ai_prompt_partner')
+			) {
+				const saveRes = await fetchControlPlaneJson(
+					`${origin}/api/flow/session-data`,
+					{
+						method: 'POST',
+						headers: jsonHeaders,
+						body: JSON.stringify({
+							sessionId: buildFlowSessionId,
+							stageId: currentStageId,
+							data: { aiPrompt: trimmedPrompt }
+						})
+					},
+					auth,
+					fetchImpl,
+					12_000
+				);
+				if (!saveRes.ok || !saveRes.data?.success) {
+					return {
+						ok: false,
+						...extractControlPlaneError(saveRes.data, `flow_save_prompt_http_${saveRes.status || 'network'}`),
+						buildFlowSessionId
+					};
+				}
+				promptSavedToSession = true;
+			}
+			const currentIdx = orderedStages.findIndex((s) => s.id === currentStageId);
+			if (currentIdx < 0 || currentIdx + 1 >= orderedStages.length) {
+				return {
+					ok: false,
+					code: 'FLOW_STAGE_BLOCKED',
+					error: 'Build Flow session could not reach deployment stage.',
+					buildFlowSessionId
+				};
+			}
+			const nextStage = orderedStages[currentIdx + 1];
+			if (blockedStageTypes.has(nextStage.stageType)) {
+				return {
+					ok: false,
+					code: nextStage.stageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					error: `Build Flow requires interactive completion of stage "${nextStage.stageType}" before deployment.`,
+					buildFlowSessionId
+				};
+			}
+			const advRes = await advanceControlPlaneFlowSession(
+				origin,
+				auth,
+				{
+					sessionId: buildFlowSessionId,
+					nextStageId: nextStage.id,
+					completingStageId: currentStageId
+				},
+				{ fetchImpl }
+			);
+			if (!advRes.ok || !advRes.session?.currentStageId) {
+				return {
+					ok: false,
+					error: advRes.error || 'flow_advance_failed',
+					...(advRes.code ? { code: advRes.code } : {}),
+					buildFlowSessionId
+				};
+			}
+			if (advRes.session.currentStageId === currentStageId) {
+				return {
+					ok: false,
+					code: 'FLOW_ADVANCE_STALLED',
+					error: `Build Flow session stalled on stage "${currentStageType ?? currentStageId}".`,
+					buildFlowSessionId
+				};
+			}
+			currentStageId = advRes.session.currentStageId;
+			currentStageType = orderedStages.find((s) => s.id === currentStageId)?.stageType ?? null;
+			if (currentStageType && blockedStageTypes.has(currentStageType)) {
+				return {
+					ok: false,
+					code: currentStageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					error: `Build Flow paused on interactive stage "${currentStageType}".`,
+					buildFlowSessionId
+				};
+			}
+		}
+
+		if (trimmedPrompt && !promptSavedToSession) {
+			return {
+				ok: false,
+				code: 'AI_PROMPT_NOT_SUPPORTED_IN_FLOW',
+				error: 'aiPrompt cannot be applied automatically because this Build Flow did not traverse an AI prompt stage.',
+				buildFlowSessionId
+			};
+		}
+
+		if (currentStageType !== 'building') {
+			return {
+				ok: false,
+				code: 'FLOW_NOT_READY',
+				error: `Build Flow session stopped on stage "${currentStageType ?? 'unknown'}" before building.`,
+				buildFlowSessionId
+			};
+		}
+	}
+
+	const requestedSlug = payload.templateSlug?.trim().toLowerCase() || '';
+	if (!resolvedCoreCubiId && requestedSlug) {
+		const templatesRes = await fetchControlPlaneTemplates(origin, {
+			auth,
+			...(buildFlowSessionId ? { buildFlowSessionId } : {}),
+			fetchImpl
+		});
+		if (!templatesRes.ok) {
+			return {
+				ok: false,
+				error: templatesRes.error || 'template_catalog_unavailable'
+			};
+		}
+		const match = templatesRes.templates.find((tpl) => tpl.slug.trim().toLowerCase() === requestedSlug);
+		if (!match) {
+			return { ok: false, error: `unknown_template_slug:${requestedSlug}` };
+		}
+		resolvedCoreCubiId = match.id;
+	}
+	if (!resolvedCoreCubiId) {
+		return { ok: false, error: 'core_cubi_id_or_template_slug_required' };
 	}
 
 	const deployRes = await fetchControlPlaneJson(
@@ -898,9 +1519,13 @@ export async function deployFullStackCubiCube(
 				client_operation_id: `ocs_deploy_${randomUUID()}`,
 				...(domainId ? { domain_id: domainId } : {}),
 				...(domainName ? { domain_name: domainName } : {}),
-				...(payload.subdomainName?.trim() ? { subdomain_name: payload.subdomainName.trim() } : {}),
+				...(!preparedPlatformSubdomain && payload.subdomainName?.trim()
+					? { subdomain_name: payload.subdomainName.trim() }
+					: {}),
 				base_type: 'curated',
-				core_cubi_id: payload.coreCubiId.trim(),
+				core_cubi_id: resolvedCoreCubiId,
+				...(buildFlowSessionId ? { build_flow_session_id: buildFlowSessionId } : {}),
+				...(payload.replaceConfirmed === true ? { replace_confirmed: true } : {}),
 				...(payload.aiPrompt?.trim() ? { ai_prompt: payload.aiPrompt.trim() } : {}),
 				...(payload.addonCubeIds?.length ? { addon_cube_ids: payload.addonCubeIds } : {})
 			})
@@ -913,7 +1538,8 @@ export async function deployFullStackCubiCube(
 	if (!deployRes.ok || !deployRes.data?.success) {
 		return {
 			ok: false,
-			error: String(deployRes.data?.error || deployRes.data?.message || `deploy_http_${deployRes.status}`)
+			...extractControlPlaneError(deployRes.data, `deploy_http_${deployRes.status || 'network'}`),
+			...(buildFlowSessionId ? { buildFlowSessionId } : {})
 		};
 	}
 
@@ -921,8 +1547,329 @@ export async function deployFullStackCubiCube(
 		ok: true,
 		deploymentId: String(deployRes.data.deployment_id ?? ''),
 		domainName,
+		...(buildFlowSessionId ? { buildFlowSessionId } : {}),
 		status: String(deployRes.data.domainStatus ?? 'queued'),
-		message: typeof deployRes.data.message === 'string' ? deployRes.data.message : 'Full-stack CubiCube deployment queued.'
+		message:
+			typeof deployRes.data.message === 'string'
+				? deployRes.data.message
+				: 'Full-stack CubiCube deployment queued.'
+	};
+}
+
+export async function searchControlPlaneDomains(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domains?: string[];
+		query?: string;
+		includeSuggestions?: boolean;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	results: Array<Record<string, unknown>>;
+	suggestions?: Array<Record<string, unknown>>;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const jsonHeaders = { 'content-type': 'application/json' };
+
+	const rawDomains = Array.isArray(payload.domains) ? payload.domains : [];
+	const normalizedDomains: string[] = [];
+	for (const d of rawDomains) {
+		const norm = normalizeDomainInput(d);
+		if (!norm) {
+			return { ok: false, results: [], error: `invalid_domain_format:${d}` };
+		}
+		if (!normalizedDomains.includes(norm)) {
+			normalizedDomains.push(norm);
+		}
+	}
+
+	const query = payload.query?.trim().toLowerCase() || '';
+	if (normalizedDomains.length === 0 && !query) {
+		return { ok: false, results: [], error: 'domains_or_query_required' };
+	}
+
+	const callJson = (url: string, body: Record<string, unknown>) => {
+		const init = {
+			method: 'POST',
+			headers: jsonHeaders,
+			body: JSON.stringify(body)
+		};
+		return auth.token
+			? fetchControlPlaneJson(url, init, auth, fetchImpl, 12_000)
+			: fetchJsonSafe(url, init, fetchImpl, 12_000);
+	};
+
+	const results: Array<Record<string, unknown>> = [];
+	for (const domain of normalizedDomains) {
+		const res = await callJson(`${origin}/api/domains/check`, { domain });
+		if (!res.ok || !res.data) {
+			return {
+				ok: false,
+				results,
+				...extractControlPlaneError(res.data, `domain_check_http_${res.status || 'network'}`)
+			};
+		}
+		results.push(res.data);
+	}
+
+	let suggestions: Array<Record<string, unknown>> | undefined;
+	if (payload.includeSuggestions || (query && normalizedDomains.length === 0)) {
+		const suggestInput = query || normalizedDomains[0];
+		const suggestRes = await callJson(`${origin}/api/domains/suggest`, { domain: suggestInput });
+		if (!suggestRes.ok || !suggestRes.data) {
+			return {
+				ok: false,
+				results,
+				...extractControlPlaneError(suggestRes.data, `domain_suggest_http_${suggestRes.status || 'network'}`)
+			};
+		}
+		suggestions = Array.isArray(suggestRes.data.suggestions)
+			? (suggestRes.data.suggestions as Array<Record<string, unknown>>)
+			: [];
+	}
+
+	return {
+		ok: true,
+		results,
+		...(suggestions ? { suggestions } : {})
+	};
+}
+
+export async function purchaseControlPlaneDomain(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domain: string;
+		mode?: 'preview' | 'checkout';
+		promoCode?: string;
+		useCredits?: boolean;
+		returnUrl?: string;
+		flowSessionId?: string;
+		autoRegisterIfCoveredByCredits?: boolean;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	status?: 'preview' | 'checkout_required' | 'registered' | 'ready_to_register';
+	domain?: string;
+	orderId?: string;
+	domainId?: string | null;
+	registrarOrderId?: string | null;
+	checkoutUrl?: string;
+	amount?: number;
+	creditApplied?: number;
+	creditsCoverFull?: boolean;
+	preview?: Record<string, unknown>;
+	pricing?: unknown;
+	setupStatus?: string;
+	message?: string;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const domain = normalizeDomainInput(payload.domain);
+	if (!domain) {
+		return { ok: false, error: 'invalid_domain_format' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const jsonHeaders = { 'content-type': 'application/json' };
+	const promoCode = payload.promoCode?.trim() || undefined;
+
+	if (payload.mode === 'preview') {
+		const res = await fetchControlPlaneJson(
+			`${origin}/api/domains/checkout/preview`,
+			{
+				method: 'POST',
+				headers: jsonHeaders,
+				body: JSON.stringify({
+					domain,
+					...(promoCode ? { promoCode } : {}),
+					...(payload.useCredits !== undefined ? { useCredits: payload.useCredits } : {})
+				})
+			},
+			auth,
+			fetchImpl,
+			12_000
+		);
+		if (!res.ok || !res.data) {
+			return {
+				ok: false,
+				...extractControlPlaneError(res.data, `domain_preview_http_${res.status || 'network'}`)
+			};
+		}
+		return {
+			ok: true,
+			status: 'preview',
+			domain,
+			preview: res.data
+		};
+	}
+
+	const checkoutRes = await fetchControlPlaneJson(
+		`${origin}/api/domains/checkout`,
+		{
+			method: 'POST',
+			headers: jsonHeaders,
+			body: JSON.stringify({
+				domain,
+				...(promoCode ? { promoCode } : {}),
+				...(payload.useCredits !== undefined ? { useCredits: payload.useCredits } : {}),
+				...(payload.returnUrl?.trim() ? { returnUrl: payload.returnUrl.trim() } : {}),
+				...(payload.flowSessionId?.trim() ? { flowSessionId: payload.flowSessionId.trim() } : {})
+			})
+		},
+		auth,
+		fetchImpl,
+		15_000
+	);
+	if (!checkoutRes.ok || !checkoutRes.data) {
+		return {
+			ok: false,
+			...extractControlPlaneError(checkoutRes.data, `domain_checkout_http_${checkoutRes.status || 'network'}`)
+		};
+	}
+
+	const orderId = typeof checkoutRes.data.orderId === 'string' ? checkoutRes.data.orderId : undefined;
+	if (checkoutRes.data.requiresPayment === false) {
+		if (!orderId) {
+			return { ok: false, error: 'domain_checkout_missing_order_id' };
+		}
+		if (payload.autoRegisterIfCoveredByCredits === false) {
+			return {
+				ok: true,
+				status: 'ready_to_register',
+				domain,
+				orderId,
+				creditsCoverFull: Boolean(checkoutRes.data.creditsCoverFull),
+				...(typeof checkoutRes.data.creditApplied === 'number'
+					? { creditApplied: checkoutRes.data.creditApplied }
+					: {}),
+				...(typeof checkoutRes.data.message === 'string'
+					? { message: checkoutRes.data.message }
+					: {})
+			};
+		}
+		const regRes = await fetchControlPlaneJson(
+			`${origin}/api/domains/register`,
+			{
+				method: 'POST',
+				headers: jsonHeaders,
+				body: JSON.stringify({ orderId, domain })
+			},
+			auth,
+			fetchImpl,
+			25_000
+		);
+		if (!regRes.ok || !regRes.data?.success) {
+			return {
+				ok: false,
+				orderId,
+				domain,
+				...extractControlPlaneError(regRes.data, `domain_register_http_${regRes.status || 'network'}`)
+			};
+		}
+		const regObj =
+			regRes.data.registration && typeof regRes.data.registration === 'object'
+				? (regRes.data.registration as Record<string, unknown>)
+				: null;
+		return {
+			ok: true,
+			status: 'registered',
+			domain,
+			orderId,
+			domainId: typeof regObj?.domainId === 'string' ? regObj.domainId : null,
+			registrarOrderId:
+				typeof regRes.data.registrarOrderId === 'string' ? regRes.data.registrarOrderId : null,
+			setupStatus: typeof regRes.data.setupStatus === 'string' ? regRes.data.setupStatus : undefined,
+			message:
+				typeof regRes.data.message === 'string'
+					? regRes.data.message
+					: 'Domain registered successfully.'
+		};
+	}
+
+	const checkoutUrl =
+		(typeof checkoutRes.data.url === 'string' && checkoutRes.data.url.trim()) ||
+		(typeof checkoutRes.data.checkoutUrl === 'string' && checkoutRes.data.checkoutUrl.trim()) ||
+		'';
+	if (!checkoutUrl) {
+		return { ok: false, orderId, error: 'domain_checkout_missing_url' };
+	}
+	try {
+		const parsedCheckout = new URL(checkoutUrl);
+		if (parsedCheckout.protocol !== 'https:') {
+			return { ok: false, orderId, error: 'domain_checkout_unsafe_url' };
+		}
+	} catch {
+		return { ok: false, orderId, error: 'domain_checkout_invalid_url' };
+	}
+
+	return {
+		ok: true,
+		status: 'checkout_required',
+		domain,
+		...(orderId ? { orderId } : {}),
+		checkoutUrl,
+		...(typeof checkoutRes.data.amount === 'number' ? { amount: checkoutRes.data.amount } : {}),
+		...(typeof checkoutRes.data.creditApplied === 'number'
+			? { creditApplied: checkoutRes.data.creditApplied }
+			: {}),
+		...(checkoutRes.data.pricing !== undefined ? { pricing: checkoutRes.data.pricing } : {}),
+		message: 'Stripe Checkout session created. Complete payment at checkoutUrl to register this domain.'
+	};
+}
+
+export async function getControlPlaneDomainOrderStatus(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	orderId: string,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	orderId?: string;
+	status?: string;
+	domainName?: string;
+	domainId?: string | null;
+	amountCents?: number | null;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const id = orderId.trim();
+	if (!id) {
+		return { ok: false, error: 'order_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/orders/${encodeURIComponent(id)}/status`,
+		{ method: 'GET' },
+		auth,
+		fetchImpl
+	);
+	if (!res.ok || !res.data) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `domain_order_status_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		orderId: id,
+		status: typeof res.data.status === 'string' ? res.data.status : 'unknown',
+		domainName: typeof res.data.domainName === 'string' ? res.data.domainName : undefined,
+		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : null,
+		amountCents: typeof res.data.amountCents === 'number' ? res.data.amountCents : null
 	};
 }
 
@@ -962,5 +1909,115 @@ export async function pollCubiCubeDeployment(
 				? (res.data.phases as CubiCubeDeploymentSummary['phases'])
 				: undefined
 		}
+	};
+}
+
+export async function manageDomainUrlForward(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+		operation: 'list' | 'upsert' | 'delete';
+		host?: '@' | 'www' | '*';
+		forwardsTo?: string;
+		redirectType?: '301' | '302';
+		preservePath?: boolean;
+		forwardId?: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	forwards?: Array<Record<string, unknown>>;
+	forward?: Record<string, unknown>;
+	deleted?: boolean;
+	wwwProvisioning?: { attempted: boolean; dnsEnsured: boolean; hostnameEnsured: boolean };
+	error?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const domainId = payload.domainId.trim();
+	if (!domainId) {
+		return { ok: false, error: 'domain_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const endpoint = `${origin}/api/domains/${encodeURIComponent(domainId)}/url-forwards`;
+
+	if (payload.operation === 'list') {
+		const res = await fetchControlPlaneJson(endpoint, { method: 'GET' }, auth, fetchImpl);
+		if (!res.ok || !res.data?.success) {
+			return {
+				ok: false,
+				error: String(res.data?.error || res.data?.message || `url_forwards_http_${res.status || 'network'}`)
+			};
+		}
+		return {
+			ok: true,
+			forwards: Array.isArray(res.data.forwards) ? (res.data.forwards as Array<Record<string, unknown>>) : []
+		};
+	}
+
+	if (payload.operation === 'delete') {
+		const forwardId = payload.forwardId?.trim();
+		const host = payload.host;
+		if (!forwardId && !host) {
+			return { ok: false, error: 'forward_id_or_host_required' };
+		}
+		const target = new URL(endpoint);
+		if (forwardId) target.searchParams.set('id', forwardId);
+		if (host) target.searchParams.set('host', host);
+		const res = await fetchControlPlaneJson(target.toString(), { method: 'DELETE' }, auth, fetchImpl);
+		if (!res.ok || !res.data?.success) {
+			return {
+				ok: false,
+				error: String(res.data?.error || res.data?.message || `url_forwards_http_${res.status || 'network'}`)
+			};
+		}
+		return {
+			ok: true,
+			deleted: Boolean(res.data.deleted)
+		};
+	}
+
+	const forwardsTo = payload.forwardsTo?.trim();
+	if (!forwardsTo) {
+		return { ok: false, error: 'forwards_to_required' };
+	}
+	const res = await fetchControlPlaneJson(
+		endpoint,
+		{
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				host: payload.host ?? '*',
+				forwardsTo,
+				redirectType: payload.redirectType ?? '301',
+				preservePath: payload.preservePath ?? true
+			})
+		},
+		auth,
+		fetchImpl
+	);
+	if (!res.ok || !res.data?.success) {
+		return {
+			ok: false,
+			error: String(res.data?.error || res.data?.message || `url_forwards_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		...(res.data.forward && typeof res.data.forward === 'object'
+			? { forward: res.data.forward as Record<string, unknown> }
+			: {}),
+		...(res.data.wwwProvisioning && typeof res.data.wwwProvisioning === 'object'
+			? {
+					wwwProvisioning: res.data.wwwProvisioning as {
+						attempted: boolean;
+						dnsEnsured: boolean;
+						hostnameEnsured: boolean;
+					}
+				}
+			: {})
 	};
 }

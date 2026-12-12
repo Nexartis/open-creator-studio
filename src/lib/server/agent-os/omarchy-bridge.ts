@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
-import { listAllStudioActions, STUDIO_ACTIONS } from '$lib/server/agent-os/studio-actions';
+import { listAllStudioActions, } from '$lib/server/agent-os/studio-actions';
 import { studioRegistries } from '$lib/server/plugins/registry';
 import { STUDIO_VERSION } from '$lib/server/version';
 

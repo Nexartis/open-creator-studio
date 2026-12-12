@@ -103,7 +103,7 @@ export function assertSafeRepoPath(rootDir: string, relPath: string): string {
 				throw err;
 			}
 		}
-		if (stat && stat.isSymbolicLink()) {
+		if (stat?.isSymbolicLink()) {
 			let realTarget: string;
 			try {
 				realTarget = realpathSync(cursor);
@@ -157,7 +157,7 @@ export function assertAllowedSelfDevRoot(
 ): string {
 	const primaryRoot = resolvePrimaryRepoRoot();
 	const worktreeBase = resolveSelfDevWorktreeBaseDir();
-	if (!candidatePath || !candidatePath.trim()) {
+	if (!candidatePath?.trim()) {
 		if (options?.allowPrimaryRepo === false) {
 			throw new Error('self_dev_worktree_path_required');
 		}
@@ -686,7 +686,7 @@ export function studioDevCommit(options: {
 
 	const actualTreeSha256 = computeWorktreeTreeSha256(worktreePath);
 	const receipt = readPersistedVerificationReceipt();
-	if (!receipt || !receipt.ok) {
+	if (!receipt?.ok) {
 		throw new Error('verification_receipt_required:run_studio_dev_verify_first');
 	}
 	const verifiedRoot = existsSync(receipt.worktreePath)

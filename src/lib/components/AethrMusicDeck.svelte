@@ -34,15 +34,29 @@
 	let activeJobId = $state<string | null>(null);
 	let polling = $state(false);
 	let generatingAce = $state(false);
+	let generatingAceMusic = $state(false);
+	let aceMusicAbc = $state(false);
+	let aceMusicWholeSong = $state(false);
+	let songDurationSec = $state(60);
+	let songBpm = $state<number | ''>('');
+	let songKeyscale = $state('');
+	let songSeed = $state<number | ''>('');
+	let aceStepVariant = $state<'xl-turbo' | 'xl-sft' | 'xl-base' | 'turbo'>('xl-turbo');
 
 	let aceReady = $derived(Boolean(toolbox?.capabilities.find((c) => c.id === 'acestep')?.ready));
+	let aceMusicReady = $derived(Boolean(toolbox?.capabilities.find((c) => c.id === 'acemusic-flash')?.ready));
 
 	let seededSceneId = $state<string | null>(null);
 	$effect(() => {
 		const sid = activeScene?.id ?? null;
-		if (sid && sid !== seededSceneId && activeScene?.audioPrompt) {
+		if (sid && sid !== seededSceneId) {
 			seededSceneId = sid;
-			musicPrompt = activeScene.audioPrompt;
+			if (activeScene?.audioPrompt) {
+				musicPrompt = activeScene.audioPrompt;
+			}
+			if (activeScene?.bpm) {
+				songBpm = activeScene.bpm;
+			}
 		}
 	});
 
@@ -152,9 +166,18 @@
 		}
 	}
 
+	function parseOptionalNonNegInt(raw: number | '' | null | undefined): number | undefined {
+		if (raw === '' || raw === null || raw === undefined || String(raw).trim() === '') {
+			return undefined;
+		}
+		const parsed = Number(raw);
+		return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
+	}
+
 	async function runAceStepSong() {
 		generatingAce = true;
 		try {
+			const parsedBpm = Number(songBpm);
 			const res = await fetch('/api/toolbox', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -164,8 +187,11 @@
 					sceneId: activeScene.id,
 					caption: musicPrompt.trim() || activeScene.audioPrompt,
 					lyrics: instrumental ? '' : lyrics.trim(),
-					bpm: activeScene.bpm,
-					durationSeconds: 45
+					bpm: Number.isFinite(parsedBpm) && parsedBpm >= 40 ? parsedBpm : activeScene.bpm,
+					durationSeconds: Math.max(10, Math.min(240, Number(songDurationSec) || 45)),
+					keyscale: songKeyscale.trim() || undefined,
+					variant: aceStepVariant,
+					seed: parseOptionalNonNegInt(songSeed)
 				})
 			}).then((r) => r.json());
 			if (res.ok && res.asset) {
@@ -174,8 +200,44 @@
 			} else {
 				onToast(`ACE-Step note: ${res.error}`);
 			}
+		} catch (error) {
+			onToast(`ACE-Step error: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			generatingAce = false;
+		}
+	}
+
+	async function runAceMusicSong() {
+		generatingAceMusic = true;
+		try {
+			const parsedBpm = Number(songBpm);
+			const res = await fetch('/api/toolbox', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'acemusic',
+					projectId: activeProject.id,
+					sceneId: activeScene.id,
+					caption: musicPrompt.trim() || activeScene.audioPrompt,
+					lyrics: instrumental ? '' : lyrics.trim(),
+					bpm: Number.isFinite(parsedBpm) && parsedBpm >= 40 ? parsedBpm : undefined,
+					keyscale: songKeyscale.trim() || undefined,
+					durationSeconds: Math.max(10, Math.min(600, Number(songDurationSec) || 60)),
+					seed: parseOptionalNonNegInt(songSeed),
+					abc: aceMusicAbc,
+					wholeSong: aceMusicWholeSong
+				})
+			}).then((r) => r.json());
+			if (res.ok && res.asset) {
+				onAssetCreated(res.asset);
+				onToast(`Synthesized ${res.asset.durationSeconds}s full song via local ACE-Music V1 Flash!`);
+			} else {
+				onToast(`ACE-Music note: ${res.error}`);
+			}
+		} catch (error) {
+			onToast(`ACE-Music error: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			generatingAceMusic = false;
 		}
 	}
 </script>
@@ -183,9 +245,9 @@
 <div class="studio-panel" data-testid="aethr-music-deck">
 	<div class="studio-panel-head">
 		<div>
-			<div class="studio-panel-title">Full-Song Music Production · AethrMusik + Local ACE-Step 1.5</div>
+			<div class="studio-panel-title">Full-Song Music Production · AethrMusik + Local ACE-Music Flash &amp; ACE-Step 1.5</div>
 			<div class="studio-panel-sub">
-				Generate full tracks with vocals, lyrics, or cover art via AethrMusik MCP (<code>https://aethrmusik.com/mcp</code>) or local 48 kHz ACE-Step 1.5.
+				Generate full tracks with vocals, lyrics, or cover art via AethrMusik MCP (<code>https://aethrmusik.com/mcp</code>), local ACE-Music V1 Flash, or 48 kHz ACE-Step 1.5.
 			</div>
 		</div>
 		<div class="flex items-center gap-2">
@@ -267,6 +329,62 @@
 			</label>
 		</div>
 
+		<div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+			<label class="block">
+				<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Duration</span>
+				<select bind:value={songDurationSec} aria-label="Local Song Duration" class="studio-select mt-1 w-full font-mono">
+					<option value={30}>30s (Quick)</option>
+					<option value={45}>45s</option>
+					<option value={60}>60s (1 min)</option>
+					<option value={90}>90s</option>
+					<option value={120}>120s (2 min)</option>
+					<option value={180}>180s (3 min)</option>
+					<option value={240}>240s (4 min)</option>
+					<option value={600}>600s (10 min Flash)</option>
+				</select>
+			</label>
+			<label class="block">
+				<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Tempo (BPM)</span>
+				<input
+					type="number"
+					min="40"
+					max="260"
+					bind:value={songBpm}
+					placeholder={String(activeScene.bpm)}
+					class="studio-input mt-1 font-mono"
+				/>
+			</label>
+			<label class="block">
+				<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Key / Scale</span>
+				<input
+					type="text"
+					bind:value={songKeyscale}
+					placeholder="Auto / D minor"
+					class="studio-input mt-1 font-mono"
+				/>
+			</label>
+			<label class="block">
+				<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Seed</span>
+				<input
+					type="number"
+					min="0"
+					max="2147483647"
+					bind:value={songSeed}
+					placeholder="Random"
+					class="studio-input mt-1 font-mono"
+				/>
+			</label>
+			<label class="block">
+				<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">ACE-Step Variant</span>
+				<select bind:value={aceStepVariant} aria-label="ACE-Step Variant" class="studio-select mt-1 w-full font-mono">
+					<option value="xl-turbo">XL Turbo (8 steps)</option>
+					<option value="xl-sft">XL SFT (28 steps)</option>
+					<option value="xl-base">XL Base (28 steps)</option>
+					<option value="turbo">1.5 Turbo</option>
+				</select>
+			</label>
+		</div>
+
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex flex-wrap items-center gap-2">
 				<select bind:value={aethrModel} aria-label="AethrMusik Model" class="studio-select">
@@ -277,6 +395,14 @@
 				<label class="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] cursor-pointer">
 					<input type="checkbox" bind:checked={instrumental} />
 					<span>Instrumental</span>
+				</label>
+				<label class="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] cursor-pointer" title="Generate ABC notation score alongside audio in ACE-Music Flash">
+					<input type="checkbox" bind:checked={aceMusicAbc} />
+					<span>ABC Score</span>
+				</label>
+				<label class="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] cursor-pointer" title="Render whole song once after LM token generation instead of streaming windows">
+					<input type="checkbox" bind:checked={aceMusicWholeSong} />
+					<span>Whole-Song</span>
 				</label>
 			</div>
 
@@ -314,9 +440,18 @@
 					disabled={generatingAce || !aceReady}
 					onclick={runAceStepSong}
 					class="studio-btn"
-					title={aceReady ? 'Generate 45s 48 kHz song locally on GPU ($0)' : 'Install acestep.cpp + GGUF weights to enable local full-song synth'}
+					title={aceReady ? 'Generate song locally on GPU via ACE-Step 1.5 ($0)' : 'Install acestep.cpp + GGUF weights to enable local full-song synth'}
 				>
-					{generatingAce ? 'Synthesizing Song…' : aceReady ? 'Local ACE-Step 45s Song ($0)' : 'ACE-Step (Install Weights)'}
+					{generatingAce ? 'Synthesizing Song…' : aceReady ? `Local ACE-Step ${Math.min(240, Number(songDurationSec) || 45)}s ($0)` : 'ACE-Step (Install Weights)'}
+				</button>
+				<button
+					type="button"
+					disabled={generatingAceMusic || !aceMusicReady}
+					onclick={runAceMusicSong}
+					class="studio-btn"
+					title={aceMusicReady ? 'Generate 48 kHz song locally via ACE-Music V1 Flash ($0)' : 'Start `acemusic service start` (127.0.0.1:23765) or install acemusic CLI & weights'}
+				>
+					{generatingAceMusic ? 'Synthesizing Flash…' : aceMusicReady ? `Local ACE-Music Flash ${Number(songDurationSec) || 60}s ($0)` : 'ACE-Music (Start Service)'}
 				</button>
 			</div>
 		</div>

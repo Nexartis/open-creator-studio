@@ -1,7 +1,7 @@
 {
 	"id": "cubicube-manager",
 	"name": "CubiCube Full-Stack Manager",
-	"version": "0.1.0",
+	"version": "0.2.2",
 	"apiVersion": "1.0",
 	"license": "MIT",
 	"description": "Connect, hydrate, inspect, and deploy your full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, and custom SvelteKit Workers) directly from Open Creator Studio.",
@@ -19,9 +19,13 @@
 		"cubicube.com",
 		"creatorcubi.link",
 		"cubicubes.ai",
+		"cubisync.link",
 		"*.cubicube.com",
 		"*.creatorcubi.link",
-		"*.cubicubes.ai"
+		"*.cubicubes.ai",
+		"*.cubisync.link",
+		"kraken.helixpods.ai",
+		"kraken-dev.helixpods.ai"
 	],
 	"contributes": {
 		"engines": [],
@@ -36,7 +40,14 @@
 			"cubicube_inspect_stack",
 			"cubicube_list_templates",
 			"cubicube_set_archetype",
-			"cubicube_deploy_stack"
+			"cubicube_deploy_stack",
+			"cubicube_manage_url_forward",
+			"cubicube_list_flow_sessions",
+			"cubicube_start_flow_session",
+			"cubicube_get_deployment_status",
+			"cubicube_search_domains",
+			"cubicube_purchase_domain",
+			"cubicube_get_domain_order_status"
 		],
 		"skills": ["cubicube-fullstack-builder"]
 	}

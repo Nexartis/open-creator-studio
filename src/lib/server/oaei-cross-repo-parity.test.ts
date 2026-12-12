@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Cross-Repo OAEI / MCP 2025-06-18 / Cubi V2 Wire-Contract & Discovery Parity Tests.
 
-import { describe, expect, it, vi } from 'vitest';
-import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import {
 	detectStackRole,
 	hydrateSingleCubiCube,
 	setCreatorCubiArchetype
 } from '@open-creator-studio/addon-cubicube-manager';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
+import { describe, expect, it, vi } from 'vitest';
+import { OAEI_TARGET_ANCHORS } from '$lib/server/agent-os/context-builder';
 import {
 	assertNoForbiddenMcpTools,
 	computeStudioToolSurfaceFingerprint,
@@ -15,26 +16,7 @@ import {
 	getStudioAction,
 	listMcpToolDefinitions
 } from '$lib/server/agent-os/studio-actions';
-import { OAEI_TARGET_ANCHORS } from '$lib/server/agent-os/context-builder';
-import { startSentinelLogin, callCubiMcpTool } from '$lib/server/creator-cubi-client';
-import {
-	DELETE as mcpDelete,
-	GET as mcpGet,
-	OPTIONS as mcpOptions,
-	POST as mcpPost
-} from '../../routes/api/mcp/+server';
-import {
-	GET as wellKnownMcpGet,
-	OPTIONS as wellKnownMcpOptions
-} from '../../routes/.well-known/mcp.json/+server';
-import {
-	GET as agentCardGet,
-	OPTIONS as agentCardOptions
-} from '../../routes/.well-known/agent-card.json/+server';
-import {
-	GET as llmsTxtGet,
-	OPTIONS as llmsTxtOptions
-} from '../../routes/llms.txt/+server';
+import { callCubiMcpTool, startSentinelLogin } from '$lib/server/creator-cubi-client';
 import {
 	assertSafeWebMcpToolName,
 	registerStudioWebMcpTools,
@@ -45,6 +27,21 @@ import {
 	resolveLoopbackStudioBaseUrl,
 	STUDIO_MCP_RESOURCE_URIS
 } from '../../../mcp/server';
+import {
+	GET as agentCardGet,
+	OPTIONS as agentCardOptions
+} from '../../routes/.well-known/agent-card.json/+server';
+import {
+	GET as wellKnownMcpGet,
+	OPTIONS as wellKnownMcpOptions
+} from '../../routes/.well-known/mcp.json/+server';
+import {
+	DELETE as mcpDelete,
+	GET as mcpGet,
+	OPTIONS as mcpOptions,
+	POST as mcpPost
+} from '../../routes/api/mcp/+server';
+import { GET as llmsTxtGet, OPTIONS as llmsTxtOptions } from '../../routes/llms.txt/+server';
 
 function makeLoopbackReq(path: string, init?: RequestInit): Request {
 	const headers = new Headers(init?.headers);
@@ -79,15 +76,19 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 			}
 			if (url.endsWith('/api/health')) {
 				return new Response(
-					JSON.stringify({ status: 'healthy', version: '2.4.0', readiness: { db: { ok: true, latencyMs: 5 } } }),
+					JSON.stringify({
+						status: 'healthy',
+						version: '2.4.0',
+						readiness: { db: { ok: true, latencyMs: 5 } }
+					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
 			}
 			if (url.endsWith('/api/auth/refresh')) {
-				return new Response(
-					JSON.stringify({ access_token: 'rotated-jwt-fresh' }),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
+				return new Response(JSON.stringify({ access_token: 'rotated-jwt-fresh' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
 			}
 			if (url.endsWith('/api/mcp')) {
 				const h = new Headers(init?.headers);
@@ -185,7 +186,13 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 								structuredContent: {
 									ok: true,
 									mode: 'executed',
-									data: { releases: [{ contentDid: 'did:ocme:1' }, { contentDid: 'did:ocme:2' }, { contentDid: 'did:ocme:3' }] }
+									data: {
+										releases: [
+											{ contentDid: 'did:ocme:1' },
+											{ contentDid: 'did:ocme:2' },
+											{ contentDid: 'did:ocme:3' }
+										]
+									}
 								}
 							}
 						}),
@@ -272,9 +279,7 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 			{ fetchImpl: mockFetch }
 		);
 		expect(setRes.ok).toBe(true);
-		expect(seenArchetypeArgs).toEqual([
-			{ archetype: 'filmmaker', modules: { reviewRooms: true } }
-		]);
+		expect(seenArchetypeArgs).toEqual([{ archetype: 'filmmaker', modules: { reviewRooms: true } }]);
 		expect(seenArchetypeArgs[0]).not.toHaveProperty('archetypeId');
 	});
 
@@ -605,7 +610,9 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 			'cubi_code_pull',
 			'cubi_code_push_preview',
 			'cubi_code_preview_status',
-			'cubi_code_promote_preview'
+			'cubi_code_promote_preview',
+			'cubi_code_status',
+			'cubi_code_rollback'
 		]) {
 			expect(byName.get(name)?.openWorldHint, `${name} openWorldHint`).toBe(true);
 		}
@@ -641,7 +648,8 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		expect(() => assertSafeWebMcpToolName('studio_decide_approval')).toThrow(/forbidden_webmcp_tool/);
 		expect(() => assertSafeWebMcpToolName('cubi_commit_proposal')).toThrow(/forbidden_webmcp_tool/);
 
-		const registered: Array<{ name: string; execute: (args: Record<string, unknown>) => Promise<unknown> }> = [];
+		const registered: Array<{ name: string; execute: (args: Record<string, unknown>) => Promise<unknown> }> =
+			[];
 		let unregisteredCount = 0;
 		const cleanup = registerStudioWebMcpTools({
 			modelContext: {

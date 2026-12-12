@@ -173,7 +173,7 @@ async function inspectMediaFile(
 	}
 
 	const before = await stat(resolvedPath, { bigint: true }).catch(() => null);
-	if (!before || !before.isFile() || before.size <= 0n || before.size > MAX_REVIEW_BYTES) {
+	if (!before?.isFile() || before.size <= 0n || before.size > MAX_REVIEW_BYTES) {
 		throw new LayerReviewError(
 			'review_media_size_invalid',
 			'The review file is empty, too large, or unavailable.',

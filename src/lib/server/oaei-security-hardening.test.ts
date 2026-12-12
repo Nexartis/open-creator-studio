@@ -389,6 +389,7 @@ describe('P0-SEC #4: Engine plugin sandbox & engines.d manifest hardening', () =
 				transport: {
 					type: 'oneshot-cli',
 					program: process.execPath,
+					// biome-ignore lint/suspicious/noTemplateCurlyInString: engine manifest template argument
 					args: ['-e', 'console.log(process.argv.slice(1).join("|"))', '${greeting}', '${steps}', '${outFile}']
 				},
 				resources: { accelerator: 'cpu', exclusiveGpu: false },

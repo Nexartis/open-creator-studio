@@ -61,7 +61,7 @@ export class AgentOsConsentStore {
 	private persist(): void {
 		if (!this.filePath) return;
 		mkdirSync(dirname(this.filePath), { recursive: true });
-		writeFileSync(this.filePath, JSON.stringify(this.state, null, 2) + '\n', {
+		writeFileSync(this.filePath, `${JSON.stringify(this.state, null, 2)}\n`, {
 			encoding: 'utf8',
 			mode: 0o600
 		});

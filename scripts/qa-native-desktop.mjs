@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Native Desktop Window QA for Open Creator Studio on Linux/Omarchy (Hyprland).
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

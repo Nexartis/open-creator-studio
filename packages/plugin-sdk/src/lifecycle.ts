@@ -16,7 +16,11 @@ export interface PluginActionSpec<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
 	authorityTier: PluginActionAuthorityTier;
 	riskLevel: PluginActionRiskLevel;
 	alwaysConfirm?: boolean;
-	requiredConsent?: 'os_agent_acp' | 'external_mcp_register' | 'live_telemetry_spotlight' | 'safe_local_writes';
+	requiredConsent?:
+		| 'os_agent_acp'
+		| 'external_mcp_register'
+		| 'live_telemetry_spotlight'
+		| 'safe_local_writes';
 	spotlightTarget?: string;
 	schema: TSchema;
 	run: (args: z.infer<TSchema>) => unknown | Promise<unknown>;
@@ -43,6 +47,7 @@ export interface PluginCubiAuthContext {
 	email?: string;
 	hasRefreshToken: boolean;
 	source: 'env' | 'keyring' | 'cubi-bridge-session' | 'none';
+	onTokenRotated?: (next: { token: string; refreshToken?: string | null }) => void;
 }
 
 export interface PluginHostContext {
@@ -52,6 +57,7 @@ export interface PluginHostContext {
 	getMeta: (key: string) => string | null;
 	setMeta: (key: string, value: string) => void;
 	getCubiAuth: (siteUrl?: string) => PluginCubiAuthContext;
+	saveCubiAuth?: (next: { token: string; refreshToken?: string | null }) => void;
 	getActiveCubiSiteUrl: () => string;
 	registerStation: (station: Omit<StationPlugin, 'source' | 'pluginId'>) => void;
 	registerSkill: (skill: Omit<CopilotSkillPlugin, 'source' | 'pluginId'>) => void;

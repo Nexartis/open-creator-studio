@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: MIT
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
+import { CUBICUBE_MANAGER_MANIFEST } from '@open-creator-studio/addon-cubicube-manager';
+import {
+	executeStudioAction,
+	listMcpToolDefinitions
+} from '$lib/server/agent-os/studio-actions';
+import { isTrustedCubiTokenOrigin } from '$lib/server/creator-cubi-client';
+import {
+	syncCreateInvite,
+	syncCreateRoom,
+	syncGetIceStatus,
+	syncListContacts,
+	validateSyncRoomId
+} from '$lib/server/actions/sync-actions';
+import { resetStudioStoreSingleton } from '$lib/server/studio-store';
+
+const savedEnv: Record<string, string | undefined> = {};
+
+function setTempEnv(key: string, value: string | undefined): void {
+	if (!(key in savedEnv)) savedEnv[key] = process.env[key];
+	if (value === undefined) delete process.env[key];
+	else process.env[key] = value;
+}
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+	resetStudioStoreSingleton();
+	for (const [k, v] of Object.entries(savedEnv)) {
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+		delete savedEnv[k];
+	}
+});
+
+describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
+	it('includes cubisync.link and Kraken ICE domains in addon-cubicube-manager allowedDomains and keeps wildcard/Kraken JWT isolation', () => {
+		const pluginJson = JSON.parse(
+			readFileSync(resolve(process.cwd(), 'packages/addon-cubicube-manager/plugin.json'), 'utf8')
+		) as { allowedDomains: string[] };
+
+		for (const domain of [
+			'cubisync.link',
+			'*.cubisync.link',
+			'kraken.helixpods.ai',
+			'kraken-dev.helixpods.ai'
+		]) {
+			expect(pluginJson.allowedDomains).toContain(domain);
+			expect(CUBICUBE_MANAGER_MANIFEST.allowedDomains).toContain(domain);
+		}
+
+		expect(isTrustedCubiTokenOrigin('https://cubisync.link')).toBe(true);
+		expect(isTrustedCubiTokenOrigin('https://www.cubisync.link')).toBe(true);
+		expect(isTrustedCubiTokenOrigin('https://tenant.cubisync.link')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://evil--preview.cubisync.link')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://kraken.helixpods.ai')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://kraken-dev.helixpods.ai')).toBe(false);
+	});
+
+	it('registers all 4 studio_sync_* MCP tools in the unified tool surface', () => {
+		const names = listMcpToolDefinitions().map((t) => t.name);
+		expect(names).toContain('studio_sync_list_contacts');
+		expect(names).toContain('studio_sync_create_room');
+		expect(names).toContain('studio_sync_create_invite');
+		expect(names).toContain('studio_sync_get_ice_status');
+	});
+
+	it('fails closed cleanly when Creator Cubi credentials or safe base URL are absent', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', undefined);
+		setTempEnv('CUBI_REFRESH_TOKEN', undefined);
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', undefined);
+		setTempEnv('PUBLIC_CUBI_SITE_URL', undefined);
+
+		const spyFetch = vi.fn();
+		vi.stubGlobal('fetch', spyFetch);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+
+		const contactsRes = await executeStudioAction(
+			'studio_sync_list_contacts',
+			{ siteUrl: 'https://creatorcubi.link' },
+			{ hub, consent }
+		);
+		expect(contactsRes.ok).toBe(false);
+		expect(contactsRes.error).toMatch(/missing_cubi_credentials/);
+
+		const iceRes = await executeStudioAction('studio_sync_get_ice_status', {}, { hub, consent });
+		expect(iceRes.ok).toBe(false);
+		expect(iceRes.error).toMatch(/missing_cubi_credentials/);
+
+		// Even with a bearer token present, unsafe/unpaired origins and empty URLs fail closed before fetch
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-123456');
+
+		await expect(syncListContacts({ siteUrl: '' })).rejects.toThrow(/missing_cubi_base_url/);
+		await expect(syncListContacts({ siteUrl: 'https://unpaired.example.com' })).rejects.toThrow(
+			/untrusted_cubi_origin/
+		);
+		await expect(syncListContacts({ siteUrl: 'http://169.254.169.254' })).rejects.toThrow(
+			/invalid_cubi_base_url/
+		);
+		await expect(syncListContacts({ siteUrl: 'https://user:pass@creatorcubi.link' })).rejects.toThrow(
+			/invalid_cubi_base_url/
+		);
+		expect(spyFetch).not.toHaveBeenCalled();
+	});
+
+	it('validates roomId strictly and rejects path traversal before making any HTTP calls', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-123456');
+		const spyFetch = vi.fn();
+
+		for (const badRoomId of ['../admin', 'room/sub', 'room?x=1', 'room#frag', 'a..b', ' ', '%2e%2e']) {
+			expect(() => validateSyncRoomId(badRoomId)).toThrow(/invalid_sync_room_id/);
+			await expect(
+				syncCreateInvite(
+					{ siteUrl: 'https://creatorcubi.link', roomId: badRoomId, role: 'collaborator' },
+					{ fetchImpl: spyFetch as unknown as typeof fetch }
+				)
+			).rejects.toThrow(/invalid_sync_room_id/);
+		}
+		expect(spyFetch).not.toHaveBeenCalled();
+	});
+
+	it('executes studio_sync_list_contacts, studio_sync_create_room, studio_sync_create_invite via mocked paired Creator Cubi REST API and enforces approval gates', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-999999');
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://creatorcubi.link');
+
+		const calls: Array<{ url: string; method: string; auth: string | null; redirect?: RequestRedirect; body?: unknown }> = [];
+
+		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? 'GET';
+			const headers = new Headers(init?.headers);
+			const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+			calls.push({
+				url,
+				method,
+				auth: headers.get('authorization'),
+				redirect: init?.redirect,
+				body: parsedBody
+			});
+
+			if (method === 'GET' && url === 'https://creatorcubi.link/api/workspace/sync/contacts') {
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						contacts: [
+							{ id: 'c_1', handle: 'maya', displayName: 'Maya' },
+							{ id: 'c_2', handle: 'kai', displayName: 'Kai' }
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+
+			if (method === 'POST' && url === 'https://creatorcubi.link/api/workspace/sync/rooms') {
+				expect(parsedBody).not.toHaveProperty('accessMode');
+				expect(parsedBody).not.toHaveProperty('requireRelay');
+				expect(['invite_only', 'token_gated', 'owner_only']).toContain(parsedBody.accessPolicy);
+				expect(typeof parsedBody.relayRequired).toBe('boolean');
+
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						room: {
+							id: 'room_sync_42',
+							title: parsedBody.title,
+							postId: parsedBody.postId,
+							accessPolicy: parsedBody.accessPolicy,
+							relayRequired: parsedBody.relayRequired,
+							...(parsedBody.gatingRuleId ? { gatingRuleId: parsedBody.gatingRuleId } : {})
+						}
+					}),
+					{ status: 201, headers: { 'content-type': 'application/json' } }
+				);
+			}
+
+			if (
+				method === 'POST' &&
+				url === 'https://creatorcubi.link/api/workspace/sync/rooms/room_sync_42/invites'
+			) {
+				expect(parsedBody).not.toHaveProperty('ttlSeconds');
+				expect(typeof parsedBody.inviteeLabel).toBe('string');
+				expect(parsedBody.inviteeLabel.trim().length).toBeGreaterThanOrEqual(1);
+				expect(parsedBody.inviteeLabel.length).toBeLessThanOrEqual(100);
+				expect(['host', 'collaborator', 'reviewer']).toContain(parsedBody.role);
+				expect(Number.isInteger(parsedBody.ttlHours)).toBe(true);
+				expect(parsedBody.ttlHours).toBeGreaterThanOrEqual(1);
+				expect(parsedBody.ttlHours).toBeLessThanOrEqual(720);
+
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						invite: {
+							id: 'inv_77',
+							roomId: 'room_sync_42',
+							inviteeLabel: parsedBody.inviteeLabel,
+							role: parsedBody.role,
+							contactId: parsedBody.contactId,
+							ttlHours: parsedBody.ttlHours,
+							inviteUrl: 'https://cubisync.link/join/inv_77'
+						}
+					}),
+					{ status: 201, headers: { 'content-type': 'application/json' } }
+				);
+			}
+
+			return new Response(JSON.stringify({ ok: false, error: 'not_found' }), { status: 404 });
+		});
+
+		vi.stubGlobal('fetch', mockFetch);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+
+		const contactsRes = await executeStudioAction('studio_sync_list_contacts', {}, { hub, consent });
+		expect(contactsRes.ok).toBe(true);
+		expect(contactsRes.data).toMatchObject({
+			ok: true,
+			siteUrl: 'https://creatorcubi.link',
+			count: 2
+		});
+
+		// Mutating sync tools require explicit operator approval even in autopilot
+		const roomArgs = {
+			title: 'Late Night Vocal Session',
+			postId: 'post_abc123',
+			accessPolicy: 'token_gated' as const,
+			relayRequired: true,
+			gatingRuleId: 'rule_supporter_01'
+		};
+		const roomBlocked = await executeStudioAction('studio_sync_create_room', roomArgs, { hub, consent });
+		expect(roomBlocked.ok).toBe(false);
+		expect(roomBlocked.blockedBy).toBe('approval_required');
+		hub.decideApproval(roomBlocked.approvalPrompt!.id, 'approved');
+
+		const roomRes = await executeStudioAction('studio_sync_create_room', roomArgs, {
+			hub,
+			consent,
+			approvalPromptId: roomBlocked.approvalPrompt!.id
+		});
+		expect(roomRes.ok).toBe(true);
+		expect(roomRes.data).toMatchObject({
+			ok: true,
+			siteUrl: 'https://creatorcubi.link',
+			room: {
+				id: 'room_sync_42',
+				title: 'Late Night Vocal Session',
+				postId: 'post_abc123',
+				accessPolicy: 'token_gated',
+				relayRequired: true,
+				gatingRuleId: 'rule_supporter_01'
+			}
+		});
+
+		const inviteArgs = {
+			roomId: 'room_sync_42',
+			inviteeLabel: 'Maya',
+			role: 'collaborator' as const,
+			contactId: 'c_1',
+			ttlHours: 24
+		};
+		const inviteBlocked = await executeStudioAction('studio_sync_create_invite', inviteArgs, { hub, consent });
+		expect(inviteBlocked.ok).toBe(false);
+		expect(inviteBlocked.blockedBy).toBe('approval_required');
+		hub.decideApproval(inviteBlocked.approvalPrompt!.id, 'approved');
+
+		const inviteRes = await executeStudioAction('studio_sync_create_invite', inviteArgs, {
+			hub,
+			consent,
+			approvalPromptId: inviteBlocked.approvalPrompt!.id
+		});
+		expect(inviteRes.ok).toBe(true);
+		expect(inviteRes.data).toMatchObject({
+			ok: true,
+			siteUrl: 'https://creatorcubi.link',
+			roomId: 'room_sync_42',
+			invite: {
+				id: 'inv_77',
+				inviteeLabel: 'Maya',
+				role: 'collaborator',
+				contactId: 'c_1',
+				ttlHours: 24
+			}
+		});
+
+		expect(calls).toHaveLength(3);
+		expect(calls[1].body).toEqual({
+			title: 'Late Night Vocal Session',
+			postId: 'post_abc123',
+			accessPolicy: 'token_gated',
+			relayRequired: true,
+			gatingRuleId: 'rule_supporter_01'
+		});
+		expect(calls[2].body).toEqual({
+			inviteeLabel: 'Maya',
+			role: 'collaborator',
+			contactId: 'c_1',
+			ttlHours: 24
+		});
+		for (const call of calls) {
+			expect(call.auth).toBe('Bearer sentinel-jwt-test-token-999999');
+			expect(call.redirect).toBe('error');
+		}
+	});
+
+	it('maps legacy MCP parameters cleanly to Creator Cubi v2 wire schema and validates constraints fail-closed', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-555555');
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://creatorcubi.link');
+
+		const sentBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+			sentBodies.push({ url, body });
+			if (url.endsWith('/api/workspace/sync/rooms')) {
+				return new Response(JSON.stringify({ ok: true, room: { id: 'room_legacy_1', ...body } }), {
+					status: 201,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response(JSON.stringify({ ok: true, invite: { id: 'inv_legacy_1', ...body } }), {
+				status: 201,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+		vi.stubGlobal('fetch', mockFetch);
+
+		// Deprecated room args (`accessMode`, `requireRelay`) map to `accessPolicy` + `relayRequired`
+		const legacyRoomArgs = {
+			title: 'Privacy Relay Room',
+			postId: 'post_priv_1',
+			accessMode: 'owner_only' as const,
+			requireRelay: true
+		};
+		const roomPrompt = await executeStudioAction('studio_sync_create_room', legacyRoomArgs, { hub, consent });
+		expect(roomPrompt.blockedBy).toBe('approval_required');
+		hub.decideApproval(roomPrompt.approvalPrompt!.id, 'approved');
+		const legacyRoomRes = await executeStudioAction('studio_sync_create_room', legacyRoomArgs, {
+			hub,
+			consent,
+			approvalPromptId: roomPrompt.approvalPrompt!.id
+		});
+		expect(legacyRoomRes.ok).toBe(true);
+		expect(sentBodies[0].body).toEqual({
+			title: 'Privacy Relay Room',
+			postId: 'post_priv_1',
+			accessPolicy: 'owner_only',
+			relayRequired: true
+		});
+
+		// Deprecated invite args (`ttlSeconds`, omitted `inviteeLabel`) map cleanly to integer `ttlHours` & valid `inviteeLabel`
+		const legacyInviteArgs = {
+			roomId: 'room_legacy_1',
+			role: 'reviewer' as const,
+			contactId: 'c_9',
+			ttlSeconds: 5400
+		};
+		const invitePrompt = await executeStudioAction('studio_sync_create_invite', legacyInviteArgs, {
+			hub,
+			consent
+		});
+		expect(invitePrompt.blockedBy).toBe('approval_required');
+		hub.decideApproval(invitePrompt.approvalPrompt!.id, 'approved');
+		const legacyInviteRes = await executeStudioAction('studio_sync_create_invite', legacyInviteArgs, {
+			hub,
+			consent,
+			approvalPromptId: invitePrompt.approvalPrompt!.id
+		});
+		expect(legacyInviteRes.ok).toBe(true);
+		expect(sentBodies[1].body).toEqual({
+			inviteeLabel: 'Contact c_9',
+			role: 'reviewer',
+			contactId: 'c_9',
+			ttlHours: 2
+		});
+
+		// Sub-hour ttlSeconds rounds up to minimum valid ttlHours = 1
+		await syncCreateInvite(
+			{ roomId: 'room_legacy_1', role: 'host', ttlSeconds: 60 },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(sentBodies[2].body).toEqual({
+			inviteeLabel: 'CubiSync host',
+			role: 'host',
+			ttlHours: 1
+		});
+
+		// Invalid constraints fail closed before any network call
+		const countBeforeInvalid = mockFetch.mock.calls.length;
+		await expect(
+			syncCreateRoom(
+				{ title: 'x'.repeat(121) },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_room_title/);
+		await expect(
+			syncCreateRoom(
+				{ title: 'Bad policy', accessMode: 'public_open' },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_access_policy/);
+		await expect(
+			syncCreateInvite(
+				{ roomId: 'room_legacy_1', inviteeLabel: '   ', role: 'collaborator' },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_invitee_label/);
+		await expect(
+			syncCreateInvite(
+				{ roomId: 'room_legacy_1', inviteeLabel: 'Kai', role: 'guest' as never },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_invite_role/);
+		await expect(
+			syncCreateInvite(
+				{ roomId: 'room_legacy_1', inviteeLabel: 'Kai', role: 'collaborator', ttlHours: 721 },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_invite_ttl/);
+		expect(mockFetch.mock.calls.length).toBe(countBeforeInvalid);
+	});
+
+	it('studio_sync_get_ice_status returns non-secret summary and never leaks raw TURN credentials', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-777777');
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://creatorcubi.link');
+
+		const secretTurnUsername = '1799999999:cubisync-ephemeral-user';
+		const secretTurnCredential = 'SUPER_SECRET_HMAC_TURN_CREDENTIAL_XYZ_987654';
+		const secretTurnUri = 'turns:kraken.helixpods.ai:5349?transport=tcp';
+
+		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			expect(String(input)).toBe('https://creatorcubi.link/api/kraken/ice');
+			expect(init?.method).toBe('POST');
+			expect(init?.redirect).toBe('error');
+			return new Response(
+				JSON.stringify({
+					ok: true,
+					ttlSeconds: 3600,
+					iceServers: [
+						{ urls: ['stun:kraken.helixpods.ai:3478'] },
+						{
+							urls: [secretTurnUri],
+							username: secretTurnUsername,
+							credential: secretTurnCredential
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		});
+
+		vi.stubGlobal('fetch', mockFetch);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+
+		const iceActionRes = await executeStudioAction('studio_sync_get_ice_status', {}, { hub, consent });
+		expect(iceActionRes.ok).toBe(true);
+		expect(iceActionRes.data).toEqual({
+			ok: true,
+			siteUrl: 'https://creatorcubi.link',
+			relayAvailable: true,
+			ttlSeconds: 3600,
+			iceServerCount: 2
+		});
+
+		const serialized = JSON.stringify(iceActionRes);
+		expect(serialized).not.toContain(secretTurnUsername);
+		expect(serialized).not.toContain(secretTurnCredential);
+		expect(serialized).not.toContain(secretTurnUri);
+		expect(serialized).not.toContain('iceServers');
+		expect(serialized).not.toContain('credential');
+
+		// Also verify STUN-only fallback reports relayAvailable=false
+		const stunOnlyFetch = vi.fn(async () => {
+			return new Response(
+				JSON.stringify({
+					data: {
+						ttl_seconds: 600,
+						ice_servers: [{ urls: 'stun:stun.example.org:3478' }]
+					}
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		});
+		const stunRes = await syncGetIceStatus({
+			siteUrl: 'https://creatorcubi.link',
+			fetchImpl: stunOnlyFetch as unknown as typeof fetch
+		});
+		expect(stunRes).toEqual({
+			ok: true,
+			siteUrl: 'https://creatorcubi.link',
+			relayAvailable: false,
+			ttlSeconds: 600,
+			iceServerCount: 1
+		});
+	});
+
+	it('retries once after refreshing Sentinel token on 401 and fails closed on HTTP error', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'expired-jwt-token-123456');
+		setTempEnv('CUBI_REFRESH_TOKEN', 'valid-refresh-token-123456');
+
+		let attempts = 0;
+		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === 'https://cubisync.link/api/auth/refresh') {
+				return new Response(
+					JSON.stringify({ access_token: 'fresh-rotated-jwt-123456' }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url === 'https://cubisync.link/api/workspace/sync/rooms') {
+				attempts += 1;
+				const auth = new Headers(init?.headers).get('authorization');
+				if (attempts === 1) {
+					expect(auth).toBe('Bearer expired-jwt-token-123456');
+					return new Response(JSON.stringify({ error: 'token_expired' }), { status: 401 });
+				}
+				expect(auth).toBe('Bearer fresh-rotated-jwt-123456');
+				return new Response(JSON.stringify({ ok: true, room: { id: 'rm_1', title: 'Sync' } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response(JSON.stringify({ error: 'unexpected' }), { status: 500 });
+		});
+
+		const res = await syncCreateRoom(
+			{ siteUrl: 'https://cubisync.link', title: 'Sync' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(res.ok).toBe(true);
+		expect(res.room).toEqual({ id: 'rm_1', title: 'Sync' });
+		expect(attempts).toBe(2);
+
+		// Non-2xx without recovery fails closed
+		const failingFetch = vi.fn(async () => {
+			return new Response(JSON.stringify({ ok: false, error: 'room_quota_exceeded' }), {
+				status: 403,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+		setTempEnv('CUBI_REFRESH_TOKEN', undefined);
+		await expect(
+			syncCreateRoom(
+				{ siteUrl: 'https://cubisync.link', title: 'Sync' },
+				{ fetchImpl: failingFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/room_quota_exceeded/);
+	});
+});

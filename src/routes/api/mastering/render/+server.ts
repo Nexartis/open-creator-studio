@@ -107,7 +107,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json({
 			ok: true,
 			asset,
-			url: '/api/media?path=' + encodeURIComponent(res.outputWavPath),
+			url: `/api/media?path=${encodeURIComponent(res.outputWavPath)}`,
 			...res
 		});
 	} catch (err) {

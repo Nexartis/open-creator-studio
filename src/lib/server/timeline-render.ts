@@ -28,7 +28,7 @@ import {
 	defaultFfmpegMemoryCap,
 	streamSha256File
 } from '$lib/server/process-guard';
-import { buildWaveformPeaks, escapeFfmpegFilterValue } from '$lib/server/visual-engines';
+import { escapeFfmpegFilterValue } from '$lib/server/visual-engines';
 import { parseLoudnormJson, verifyMasterFile, type LoudnormMeasurements, type MasterQcReport } from '$lib/server/master-qc';
 import { parseGlslShaderMetadata } from '$lib/skins/registry';
 import type { CustomShaderDescriptor } from '$lib/skins/types';
@@ -691,9 +691,9 @@ export async function renderProjectTimeline(
 			const concatList = join(scratch, 'concat.txt');
 			writeFileSync(
 				concatList,
-				segSpecs
+				`${segSpecs
 					.map((s) => `file '${s.path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''")}'`)
-					.join('\n') + '\n',
+					.join('\n')}\n`,
 				'utf8'
 			);
 			await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', joinedVideo]);

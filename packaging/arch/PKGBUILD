@@ -3,9 +3,9 @@
 # Build locally with: `makepkg -si`
 
 pkgname='open-creator-studio'
-pkgver='0.1.0'
+pkgver='0.2.2'
 pkgrel=1
-pkgdesc='Open-source cross-platform media studio for Creator Cubi v2 (macOS Apple Silicon + Linux Omarchy)'
+pkgdesc='Open-source cross-platform media studio for Creator Cubi v2 (macOS Apple Silicon, Linux/Omarchy, Windows 11)'
 arch=('aarch64' 'x86_64')
 url='https://github.com/Nexartis/open-creator-studio'
 license=('MIT')

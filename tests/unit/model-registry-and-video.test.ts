@@ -27,6 +27,7 @@ describe('Sprint A1 Declarative Model Registry & Local Video MCP Surface', () =>
 		expect(ids).toContain('z-image-turbo');
 		expect(ids).toContain('wan-2-2-ti2v-5b');
 		expect(ids).toContain('acestep-1-5-xl');
+		expect(ids).toContain('acemusic-v1-flash');
 		expect(ids).toContain('sa3-suite');
 		expect(ids).toContain('kokoro-82m');
 		expect(ids).toContain('qwen3-tts-1-7b');

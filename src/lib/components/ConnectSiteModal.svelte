@@ -303,6 +303,14 @@
 				controlPlaneUrl = inferControlPlaneUrl(normalized);
 			}
 			await onSaveSiteUrl(normalized);
+			// Register this exact operator-selected origin so Sync Cloud and OCME Publish can send the Keychain JWT
+			if (authStatus?.configured) {
+				await fetch('/api/publish/cubi', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action: 'trust_paired_site', siteUrl: normalized })
+				}).catch(() => {});
+			}
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },

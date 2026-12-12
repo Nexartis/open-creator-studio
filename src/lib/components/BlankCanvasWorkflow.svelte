@@ -599,6 +599,13 @@
 		const syncedDids: string[] = [];
 		let failures = 0;
 
+		// Ensure the operator's currently connected Cubi origin is registered as trusted for the Keychain JWT
+		await fetch('/api/publish/cubi', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'trust_paired_site', siteUrl })
+		}).catch(() => {});
+
 		for (let i = 0; i < chosen.length; i++) {
 			const asset = chosen[i];
 			directSyncJob = {

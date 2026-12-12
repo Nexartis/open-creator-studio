@@ -97,6 +97,27 @@ export const POST: RequestHandler = async (event) => {
 		return json(res, { status: res.ok ? 200 : 400 });
 	}
 
+	if (action === 'trust_paired_site') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		if (!siteUrl) {
+			return json({ ok: false, error: 'siteUrl_required' }, { status: 400 });
+		}
+		const { status } = resolveCubiBearerToken();
+		if (!status.configured) {
+			return json({ ok: false, error: 'not_authenticated' }, { status: 401 });
+		}
+		try {
+			const origin = normalizeCubiOrigin(siteUrl);
+			registerTrustedCubiOrigin(origin);
+			return json({ ok: true, origin }, { headers: { 'cache-control': 'no-store' } });
+		} catch (err) {
+			return json(
+				{ ok: false, error: err instanceof Error ? err.message : 'invalid_site_url' },
+				{ status: 400 }
+			);
+		}
+	}
+
 	if (action === 'clear_token' || action === 'disconnect') {
 		const siteUrl = typeof body.siteUrl === 'string' && body.siteUrl.trim() ? body.siteUrl.trim() : undefined;
 		const res = clearCubiAuthTokens(siteUrl);

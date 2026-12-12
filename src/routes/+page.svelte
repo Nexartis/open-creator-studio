@@ -100,32 +100,43 @@
 	let agentStreamConnected = $state(false);
 	let cubiSiteReachable = $state<'unknown' | 'online' | 'offline'>('unknown');
 	let lastProbedCubiOrigin = '';
+	let cubiProbeAttempt = $state(0);
 	$effect(() => {
 		const siteUrl = activeProject?.cubiSiteUrl || health?.cubiAuth?.siteUrl || '';
 		const domain = pairedDomainLabel;
+		const attempt = cubiProbeAttempt;
 		if (!domain || !siteUrl) {
 			cubiSiteReachable = 'unknown';
 			lastProbedCubiOrigin = '';
 			return;
 		}
-		if (siteUrl === lastProbedCubiOrigin) return;
-		lastProbedCubiOrigin = siteUrl;
-		cubiSiteReachable = 'unknown';
+		const probeKey = `${siteUrl}#${attempt}`;
+		if (probeKey === lastProbedCubiOrigin) return;
+		lastProbedCubiOrigin = probeKey;
+		const controller = new AbortController();
 		void fetch('/api/publish/cubi', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'probe', siteUrl })
+			body: JSON.stringify({ action: 'probe', siteUrl }),
+			signal: controller.signal
 		})
 			.then((r) => r.json())
 			.then((res: { ok?: boolean }) => {
-				if (lastProbedCubiOrigin !== siteUrl) return;
+				if (lastProbedCubiOrigin !== probeKey) return;
 				cubiSiteReachable = res?.ok ? 'online' : 'offline';
 			})
 			.catch(() => {
-				if (lastProbedCubiOrigin === siteUrl) {
+				if (controller.signal.aborted || lastProbedCubiOrigin !== probeKey) return;
+				// Transient network/HMR abort: retry once before marking offline
+				if (attempt < 1) {
+					setTimeout(() => {
+						cubiProbeAttempt = attempt + 1;
+					}, 1200);
+				} else {
 					cubiSiteReachable = 'offline';
 				}
 			});
+		return () => controller.abort();
 	});
 
 	let selfDevBranch = $state<string | null>(null);

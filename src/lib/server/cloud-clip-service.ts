@@ -128,6 +128,224 @@ const CUSTOM_FAL_MODEL_ID = 'fal-custom';
 const FAL_ENDPOINT_RE = /^[a-z0-9][a-z0-9._/-]{2,140}$/i;
 const ASPECT_RATIO_RE = /^\d{1,2}:\d{1,2}$/;
 
+interface ExtendedFalPreset {
+	id: string;
+	endpoint: string;
+	label: string;
+	notes: string;
+	durations: number[];
+	resolutions: string[];
+	audioOut: boolean;
+	usdPerSecondHint: number;
+}
+
+const EXTENDED_FAL_I2V_PRESETS: ExtendedFalPreset[] = [
+	{
+		id: 'fal-kling-o3-std',
+		endpoint: 'fal-ai/kling-video/o3/standard/image-to-video',
+		label: 'Kling O3 Standard',
+		notes: 'Fast, smooth Kling O3 image-to-video via fal.ai.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.12
+	},
+	{
+		id: 'fal-kling-26-pro',
+		endpoint: 'fal-ai/kling-video/v2.6/pro/image-to-video',
+		label: 'Kling 2.6 Pro',
+		notes: 'High-fidelity Kling 2.6 Pro with native audio support.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.14
+	},
+	{
+		id: 'fal-kling-25-turbo',
+		endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video',
+		label: 'Kling 2.5 Turbo Pro',
+		notes: 'Rapid cinema motion generation at lower cost.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.07
+	},
+	{
+		id: 'fal-kling-21-master',
+		endpoint: 'fal-ai/kling-video/v2.1/master/image-to-video',
+		label: 'Kling 2.1 Master',
+		notes: 'Cinematic physics and fluid camera motion.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.28
+	},
+	{
+		id: 'fal-kling-16-pro',
+		endpoint: 'fal-ai/kling-video/v1.6/pro/image-to-video',
+		label: 'Kling 1.6 Pro',
+		notes: 'Classic reliable Kling 1.6 Pro image-to-video.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.095
+	},
+	{
+		id: 'fal-sora-2',
+		endpoint: 'fal-ai/sora-2/image-to-video',
+		label: 'Sora 2',
+		notes: 'OpenAI Sora 2 image-to-video via fal.ai.',
+		durations: [4, 8, 12],
+		resolutions: ['720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.1
+	},
+	{
+		id: 'fal-sora-2-pro',
+		endpoint: 'fal-ai/sora-2/image-to-video/pro',
+		label: 'Sora 2 Pro',
+		notes: 'OpenAI Sora 2 Pro flagship image-to-video.',
+		durations: [4, 8, 12],
+		resolutions: ['720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.3
+	},
+	{
+		id: 'fal-seedance-15-pro',
+		endpoint: 'fal-ai/bytedance/seedance/v1.5/pro/image-to-video',
+		label: 'Seedance 1.5 Pro',
+		notes: 'ByteDance Seedance 1.5 Pro — expressive character & music motion.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.12
+	},
+	{
+		id: 'fal-seedance-1-pro',
+		endpoint: 'fal-ai/bytedance/seedance/v1/pro/image-to-video',
+		label: 'Seedance 1.0 Pro',
+		notes: 'ByteDance Seedance 1.0 Pro image-to-video.',
+		durations: [5, 10],
+		resolutions: ['720p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.12
+	},
+	{
+		id: 'fal-hailuo-23',
+		endpoint: 'fal-ai/minimax/hailuo-2.3/standard/image-to-video',
+		label: 'MiniMax Hailuo 2.3',
+		notes: 'Latest MiniMax Hailuo 2.3 cinematic image-to-video.',
+		durations: [6, 10],
+		resolutions: ['768p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.05
+	},
+	{
+		id: 'fal-hailuo-02',
+		endpoint: 'fal-ai/minimax/hailuo-02/standard/image-to-video',
+		label: 'MiniMax Hailuo 02',
+		notes: 'Smooth camera dynamics and character fidelity.',
+		durations: [6, 10],
+		resolutions: ['768p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.045
+	},
+	{
+		id: 'fal-minimax-live',
+		endpoint: 'fal-ai/minimax/video-01-live/image-to-video',
+		label: 'MiniMax Video-01 Live',
+		notes: 'Stylized animation & illustration-friendly motion.',
+		durations: [6],
+		resolutions: ['720p'],
+		audioOut: false,
+		usdPerSecondHint: 0.08
+	},
+	{
+		id: 'fal-luma-ray2',
+		endpoint: 'fal-ai/luma-dream-machine/ray-2/image-to-video',
+		label: 'Luma Ray 2',
+		notes: 'Luma Dream Machine Ray 2 realistic lighting & motion.',
+		durations: [5, 9],
+		resolutions: ['720p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.1
+	},
+	{
+		id: 'fal-luma-ray2-flash',
+		endpoint: 'fal-ai/luma-dream-machine/ray-2-flash/image-to-video',
+		label: 'Luma Ray 2 Flash',
+		notes: 'Fast, budget-friendly Luma Ray 2 Flash.',
+		durations: [5, 9],
+		resolutions: ['720p', '1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.04
+	},
+	{
+		id: 'fal-wan-22-a14b',
+		endpoint: 'fal-ai/wan/v2.2-a14b/image-to-video',
+		label: 'Wan 2.2 A14B',
+		notes: 'Open-weights Wan 2.2 MoE image-to-video on fal.ai.',
+		durations: [5, 8],
+		resolutions: ['480p', '720p'],
+		audioOut: false,
+		usdPerSecondHint: 0.05
+	},
+	{
+		id: 'fal-wan-25-preview',
+		endpoint: 'fal-ai/wan-25-preview/image-to-video',
+		label: 'Wan 2.5 Preview',
+		notes: 'Wan 2.5 image-to-video with native audio.',
+		durations: [5, 10],
+		resolutions: ['480p', '720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.08
+	},
+	{
+		id: 'fal-wan-pro',
+		endpoint: 'fal-ai/wan-pro/image-to-video',
+		label: 'Wan Pro (1080p)',
+		notes: 'High-resolution 1080p Wan Pro image-to-video.',
+		durations: [6],
+		resolutions: ['1080p'],
+		audioOut: false,
+		usdPerSecondHint: 0.13
+	},
+	{
+		id: 'fal-pixverse-v6',
+		endpoint: 'fal-ai/pixverse/v6/image-to-video',
+		label: 'PixVerse v6',
+		notes: 'PixVerse v6 dynamic camera & stylized motion.',
+		durations: [5, 8],
+		resolutions: ['720p', '1080p'],
+		audioOut: true,
+		usdPerSecondHint: 0.08
+	},
+	{
+		id: 'fal-pixverse-v35-fast',
+		endpoint: 'fal-ai/pixverse/v3.5-fast/image-to-video',
+		label: 'PixVerse v3.5 Fast',
+		notes: 'Fast PixVerse image-to-video for rapid iteration.',
+		durations: [5, 8],
+		resolutions: ['540p', '720p'],
+		audioOut: false,
+		usdPerSecondHint: 0.04
+	},
+	{
+		id: 'fal-ovi-i2v',
+		endpoint: 'fal-ai/ovi/image-to-video',
+		label: 'Ovi Image-to-Video',
+		notes: 'Synchronized audio + video generation from a still frame.',
+		durations: [5],
+		resolutions: ['720p'],
+		audioOut: true,
+		usdPerSecondHint: 0.06
+	}
+];
+
+function findExtendedFalPreset(id: string): ExtendedFalPreset | undefined {
+	return EXTENDED_FAL_I2V_PRESETS.find((p) => p.id === id);
+}
+
 export function setDailyCeilingUsd(value: number): { ok: boolean; ceilingUsd?: number; error?: string } {
 	if (!Number.isFinite(value) || value <= 0 || value > 10_000) {
 		return { ok: false, error: 'Daily cap must be between $1 and $10,000.' };
@@ -165,6 +383,16 @@ export function cloudClipOverview() {
 				aspects: [...new Set([...m.aspects, ...EXTENDED_ASPECT_RATIOS])],
 				audioOut: m.caps.audioOut,
 				usdPerSecondHint: estimateCost(m.id, 1).usd
+			})),
+			...EXTENDED_FAL_I2V_PRESETS.map((p) => ({
+				id: p.id,
+				label: p.label,
+				notes: p.notes,
+				durations: p.durations,
+				resolutions: p.resolutions,
+				aspects: [...EXTENDED_ASPECT_RATIOS],
+				audioOut: p.audioOut,
+				usdPerSecondHint: p.usdPerSecondHint
 			})),
 			{
 				id: CUSTOM_FAL_MODEL_ID,
@@ -277,8 +505,12 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	if (!key) return { ok: false, code: 'fal_key_missing', error: 'Add your fal key first.' };
 
 	const isCustomFal = input.modelId === CUSTOM_FAL_MODEL_ID;
-	const customEndpoint = (input.customFalEndpoint ?? '').trim().replace(/^\/+|\/+$/g, '');
-	const model = isCustomFal ? null : getClipModel(input.modelId);
+	const extendedPreset = isCustomFal ? undefined : findExtendedFalPreset(input.modelId);
+	const customEndpoint = isCustomFal
+		? (input.customFalEndpoint ?? '').trim().replace(/^\/+|\/+$/g, '')
+		: (extendedPreset?.endpoint ?? '');
+	const isDirectFalEndpoint = isCustomFal || Boolean(extendedPreset);
+	const model = isDirectFalEndpoint ? null : getClipModel(input.modelId);
 	if (isCustomFal) {
 		if (!customEndpoint || customEndpoint.includes('..') || !FAL_ENDPOINT_RE.test(customEndpoint)) {
 			return {
@@ -287,7 +519,7 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 				error: 'Enter a valid fal.ai model endpoint (e.g. fal-ai/kling-video/v2.1/pro/image-to-video).'
 			};
 		}
-	} else if (model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId) {
+	} else if (!extendedPreset && (model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId)) {
 		return { ok: false, code: 'model_unavailable', error: 'That cloud model is not available yet.' };
 	}
 
@@ -314,21 +546,21 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	}
 	const dataUri = `data:${mime};base64,${readFileSync(startAsset.outputPath).toString('base64')}`;
 
-	const duration = isCustomFal
+	const duration = isDirectFalEndpoint
 		? typeof input.durationSeconds === 'number' && input.durationSeconds >= 1 && input.durationSeconds <= 30
 			? input.durationSeconds
-			: 5
+			: (extendedPreset?.durations[0] ?? 5)
 		: typeof input.durationSeconds === 'number' && model!.durations.includes(input.durationSeconds)
 			? input.durationSeconds
 			: model!.durations[0];
 	const aspect =
 		input.aspect && ASPECT_RATIO_RE.test(input.aspect.trim())
 			? input.aspect.trim()
-			: isCustomFal
+			: isDirectFalEndpoint
 				? '16:9'
 				: model!.aspects[0];
-	const resolution = isCustomFal
-		? input.resolution?.trim() || '720p'
+	const resolution = isDirectFalEndpoint
+		? input.resolution?.trim() || extendedPreset?.resolutions[0] || '720p'
 		: input.resolution && model!.resolutions.includes(input.resolution)
 			? input.resolution
 			: model!.resolutions[0];
@@ -336,7 +568,7 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	let submission: { statusUrl?: string; responseUrl?: string };
 	let estimatedUsd = 0;
 	try {
-		if (isCustomFal) {
+		if (isDirectFalEndpoint) {
 			const payload: Record<string, unknown> = {
 				prompt,
 				image_url: dataUri,
@@ -346,7 +578,8 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 			};
 			if (input.negativePrompt?.trim()) payload.negative_prompt = input.negativePrompt.trim();
 			submission = await falSubmit(customEndpoint, payload, { apiKey: key });
-			estimatedUsd = Math.round(duration * 0.1 * 100) / 100;
+			const rate = extendedPreset?.usdPerSecondHint ?? 0.1;
+			estimatedUsd = Math.round(duration * rate * 100) / 100;
 		} else {
 			const submitted = await submitWithSpendGuard({
 				modelId: model!.id,
@@ -382,8 +615,8 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	const now = new Date().toISOString();
 	const job: InternalJob = {
 		id: `clip-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
-		modelId: isCustomFal ? customEndpoint : model!.id,
-		modelLabel: isCustomFal ? customEndpoint : model!.label,
+		modelId: extendedPreset ? extendedPreset.id : isCustomFal ? customEndpoint : model!.id,
+		modelLabel: extendedPreset ? extendedPreset.label : isCustomFal ? customEndpoint : model!.label,
 		projectId: project.id,
 		sceneId: input.sceneId ?? startAsset.sceneId ?? null,
 		prompt,

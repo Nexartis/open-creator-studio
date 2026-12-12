@@ -17,6 +17,19 @@ import { defineAction, type StudioActionDefinition } from './define-action';
 const ROOM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DEFAULT_SYNC_TIMEOUT_MS = 12_000;
+const MAX_ROOM_TITLE_LEN = 120;
+const MAX_INVITEE_LABEL_LEN = 100;
+const DEFAULT_INVITE_TTL_HOURS = 72;
+const MAX_INVITE_TTL_HOURS = 24 * 30;
+const MAX_INVITE_TTL_SECONDS = MAX_INVITE_TTL_HOURS * 3600;
+
+export const SYNC_ACCESS_POLICIES = ['invite_only', 'token_gated', 'owner_only'] as const;
+export type SyncAccessPolicy = (typeof SYNC_ACCESS_POLICIES)[number];
+const SYNC_ACCESS_POLICY_SET = new Set<string>(SYNC_ACCESS_POLICIES);
+
+export const SYNC_INVITE_ROLES = ['host', 'collaborator', 'reviewer'] as const;
+export type SyncInviteRole = (typeof SYNC_INVITE_ROLES)[number];
+const SYNC_INVITE_ROLE_SET = new Set<string>(SYNC_INVITE_ROLES);
 
 export interface SyncRequestOptions {
 	siteUrl?: string;
@@ -36,7 +49,12 @@ export interface SyncCreateRoomInput {
 	siteUrl?: string;
 	title: string;
 	postId?: string;
+	accessPolicy?: SyncAccessPolicy;
+	relayRequired?: boolean;
+	gatingRuleId?: string;
+	/** @deprecated Use `accessPolicy` instead. Mapped to `accessPolicy` on the wire. */
 	accessMode?: string;
+	/** @deprecated Use `relayRequired` instead. Mapped to `relayRequired` on the wire. */
 	requireRelay?: boolean;
 }
 
@@ -49,8 +67,11 @@ export interface SyncCreateRoomResult {
 export interface SyncCreateInviteInput {
 	siteUrl?: string;
 	roomId: string;
-	role: string;
+	inviteeLabel?: string;
+	role?: SyncInviteRole;
 	contactId?: string;
+	ttlHours?: number;
+	/** @deprecated Use `ttlHours` instead. Converted cleanly to integer `ttlHours` in [1, 720]. */
 	ttlSeconds?: number;
 }
 
@@ -288,17 +309,35 @@ export async function syncCreateRoom(
 	options?: SyncRequestOptions
 ): Promise<SyncCreateRoomResult> {
 	const title = input.title.trim();
-	if (!title) {
-		throw new Error('invalid_room_title: title must not be empty.');
+	if (!title || title.length > MAX_ROOM_TITLE_LEN) {
+		throw new Error(
+			`invalid_room_title: title must be 1-${MAX_ROOM_TITLE_LEN} non-whitespace characters.`
+		);
 	}
 	const postId = validateOptionalEntityId(input.postId, 'postId');
-	const accessMode = input.accessMode?.trim() || undefined;
+	const gatingRuleId = validateOptionalEntityId(input.gatingRuleId, 'gatingRuleId');
+
+	const rawAccessPolicy = input.accessPolicy ?? input.accessMode;
+	let accessPolicy: SyncAccessPolicy = 'invite_only';
+	if (rawAccessPolicy !== undefined) {
+		const cleaned = rawAccessPolicy.trim();
+		if (!SYNC_ACCESS_POLICY_SET.has(cleaned)) {
+			throw new Error(
+				`invalid_access_policy: accessPolicy must be one of ${SYNC_ACCESS_POLICIES.join(', ')}.`
+			);
+		}
+		accessPolicy = cleaned as SyncAccessPolicy;
+	}
+
+	const rawRelayRequired = input.relayRequired ?? input.requireRelay;
+	const relayRequired = Boolean(rawRelayRequired ?? false);
 
 	const payload: Record<string, unknown> = {
 		title,
 		...(postId ? { postId } : {}),
-		...(accessMode ? { accessMode } : {}),
-		...(input.requireRelay !== undefined ? { requireRelay: Boolean(input.requireRelay) } : {})
+		accessPolicy,
+		relayRequired,
+		...(gatingRuleId ? { gatingRuleId } : {})
 	};
 
 	const { origin, rawBody } = await callPairedCubiSyncApi('POST', '/api/workspace/sync/rooms', {
@@ -319,22 +358,69 @@ export async function syncCreateRoom(
 	};
 }
 
+function resolveInviteTtlHours(ttlHours?: number, ttlSeconds?: number): number {
+	if (ttlHours !== undefined) {
+		if (!Number.isInteger(ttlHours) || ttlHours < 1 || ttlHours > MAX_INVITE_TTL_HOURS) {
+			throw new Error(
+				`invalid_invite_ttl: ttlHours must be an integer between 1 and ${MAX_INVITE_TTL_HOURS}.`
+			);
+		}
+		return ttlHours;
+	}
+	if (ttlSeconds !== undefined) {
+		if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > MAX_INVITE_TTL_SECONDS) {
+			throw new Error(
+				`invalid_invite_ttl: ttlSeconds must be a positive number up to ${MAX_INVITE_TTL_SECONDS}.`
+			);
+		}
+		return Math.min(MAX_INVITE_TTL_HOURS, Math.max(1, Math.ceil(ttlSeconds / 3600)));
+	}
+	return DEFAULT_INVITE_TTL_HOURS;
+}
+
 /** Create a CubiSync room invite on the paired Creator Cubi workspace. */
 export async function syncCreateInvite(
 	input: SyncCreateInviteInput,
 	options?: SyncRequestOptions
 ): Promise<SyncCreateInviteResult> {
 	const roomId = validateSyncRoomId(input.roomId);
-	const role = input.role.trim();
-	if (!role) {
-		throw new Error('invalid_invite_role: role must not be empty.');
+
+	let role: SyncInviteRole = 'collaborator';
+	if (input.role !== undefined) {
+		const cleanedRole = String(input.role).trim();
+		if (!SYNC_INVITE_ROLE_SET.has(cleanedRole)) {
+			throw new Error(
+				`invalid_invite_role: role must be one of ${SYNC_INVITE_ROLES.join(', ')}.`
+			);
+		}
+		role = cleanedRole as SyncInviteRole;
 	}
+
 	const contactId = validateOptionalEntityId(input.contactId, 'contactId');
 
+	let inviteeLabel: string;
+	if (input.inviteeLabel !== undefined) {
+		const cleanedLabel = input.inviteeLabel.trim();
+		if (!cleanedLabel || cleanedLabel.length > MAX_INVITEE_LABEL_LEN) {
+			throw new Error(
+				`invalid_invitee_label: inviteeLabel must be 1-${MAX_INVITEE_LABEL_LEN} non-whitespace characters.`
+			);
+		}
+		inviteeLabel = cleanedLabel;
+	} else {
+		inviteeLabel = (contactId ? `Contact ${contactId}` : `CubiSync ${role}`).slice(
+			0,
+			MAX_INVITEE_LABEL_LEN
+		);
+	}
+
+	const ttlHours = resolveInviteTtlHours(input.ttlHours, input.ttlSeconds);
+
 	const payload: Record<string, unknown> = {
+		inviteeLabel,
 		role,
 		...(contactId ? { contactId } : {}),
-		...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {})
+		ttlHours
 	};
 
 	const path = `/api/workspace/sync/rooms/${encodeURIComponent(roomId)}/invites`;
@@ -428,10 +514,19 @@ export const SYNC_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		schema: z.object({
 			siteUrl: z.string().optional(),
-			title: z.string().trim().min(1).max(200),
+			title: z.string().trim().min(1).max(MAX_ROOM_TITLE_LEN),
 			postId: z.string().trim().min(1).max(128).optional(),
-			accessMode: z.string().trim().min(1).max(64).optional(),
-			requireRelay: z.boolean().optional()
+			accessPolicy: z.enum(SYNC_ACCESS_POLICIES).optional(),
+			relayRequired: z.boolean().optional(),
+			gatingRuleId: z.string().trim().min(1).max(128).optional(),
+			accessMode: z
+				.enum(SYNC_ACCESS_POLICIES)
+				.optional()
+				.describe('Deprecated alias for accessPolicy.'),
+			requireRelay: z
+				.boolean()
+				.optional()
+				.describe('Deprecated alias for relayRequired.')
 		}),
 		run: async (args, ctx) => syncCreateRoom(args, { signal: ctx.signal })
 	}),
@@ -447,9 +542,22 @@ export const SYNC_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({
 			siteUrl: z.string().optional(),
 			roomId: z.string().trim().min(1).max(128).regex(ROOM_ID_RE, 'Invalid sync roomId format'),
-			role: z.string().trim().min(1).max(64),
+			inviteeLabel: z
+				.string()
+				.trim()
+				.min(1)
+				.max(MAX_INVITEE_LABEL_LEN)
+				.optional()
+				.describe('Display label for the invitee (1-100 chars).'),
+			role: z.enum(SYNC_INVITE_ROLES).optional(),
 			contactId: z.string().trim().min(1).max(128).optional(),
-			ttlSeconds: z.number().int().positive().max(2_592_000).optional()
+			ttlHours: z.number().int().min(1).max(MAX_INVITE_TTL_HOURS).optional(),
+			ttlSeconds: z
+				.number()
+				.positive()
+				.max(MAX_INVITE_TTL_SECONDS)
+				.optional()
+				.describe('Deprecated alias for ttlHours (converted to integer hours in 1..720).')
 		}),
 		run: async (args, ctx) => syncCreateInvite(args, { signal: ctx.signal })
 	}),

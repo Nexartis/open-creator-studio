@@ -117,7 +117,7 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 			expect(() => validateSyncRoomId(badRoomId)).toThrow(/invalid_sync_room_id/);
 			await expect(
 				syncCreateInvite(
-					{ siteUrl: 'https://creatorcubi.link', roomId: badRoomId, role: 'guest' },
+					{ siteUrl: 'https://creatorcubi.link', roomId: badRoomId, role: 'collaborator' },
 					{ fetchImpl: spyFetch as unknown as typeof fetch }
 				)
 			).rejects.toThrow(/invalid_sync_room_id/);
@@ -158,6 +158,11 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 			}
 
 			if (method === 'POST' && url === 'https://creatorcubi.link/api/workspace/sync/rooms') {
+				expect(parsedBody).not.toHaveProperty('accessMode');
+				expect(parsedBody).not.toHaveProperty('requireRelay');
+				expect(['invite_only', 'token_gated', 'owner_only']).toContain(parsedBody.accessPolicy);
+				expect(typeof parsedBody.relayRequired).toBe('boolean');
+
 				return new Response(
 					JSON.stringify({
 						ok: true,
@@ -165,8 +170,9 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 							id: 'room_sync_42',
 							title: parsedBody.title,
 							postId: parsedBody.postId,
-							accessMode: parsedBody.accessMode,
-							requireRelay: parsedBody.requireRelay
+							accessPolicy: parsedBody.accessPolicy,
+							relayRequired: parsedBody.relayRequired,
+							...(parsedBody.gatingRuleId ? { gatingRuleId: parsedBody.gatingRuleId } : {})
 						}
 					}),
 					{ status: 201, headers: { 'content-type': 'application/json' } }
@@ -177,15 +183,25 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 				method === 'POST' &&
 				url === 'https://creatorcubi.link/api/workspace/sync/rooms/room_sync_42/invites'
 			) {
+				expect(parsedBody).not.toHaveProperty('ttlSeconds');
+				expect(typeof parsedBody.inviteeLabel).toBe('string');
+				expect(parsedBody.inviteeLabel.trim().length).toBeGreaterThanOrEqual(1);
+				expect(parsedBody.inviteeLabel.length).toBeLessThanOrEqual(100);
+				expect(['host', 'collaborator', 'reviewer']).toContain(parsedBody.role);
+				expect(Number.isInteger(parsedBody.ttlHours)).toBe(true);
+				expect(parsedBody.ttlHours).toBeGreaterThanOrEqual(1);
+				expect(parsedBody.ttlHours).toBeLessThanOrEqual(720);
+
 				return new Response(
 					JSON.stringify({
 						ok: true,
 						invite: {
 							id: 'inv_77',
 							roomId: 'room_sync_42',
+							inviteeLabel: parsedBody.inviteeLabel,
 							role: parsedBody.role,
 							contactId: parsedBody.contactId,
-							ttlSeconds: parsedBody.ttlSeconds,
+							ttlHours: parsedBody.ttlHours,
 							inviteUrl: 'https://cubisync.link/join/inv_77'
 						}
 					}),
@@ -213,8 +229,9 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 		const roomArgs = {
 			title: 'Late Night Vocal Session',
 			postId: 'post_abc123',
-			accessMode: 'invite_only',
-			requireRelay: true
+			accessPolicy: 'token_gated' as const,
+			relayRequired: true,
+			gatingRuleId: 'rule_supporter_01'
 		};
 		const roomBlocked = await executeStudioAction('studio_sync_create_room', roomArgs, { hub, consent });
 		expect(roomBlocked.ok).toBe(false);
@@ -234,16 +251,18 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 				id: 'room_sync_42',
 				title: 'Late Night Vocal Session',
 				postId: 'post_abc123',
-				accessMode: 'invite_only',
-				requireRelay: true
+				accessPolicy: 'token_gated',
+				relayRequired: true,
+				gatingRuleId: 'rule_supporter_01'
 			}
 		});
 
 		const inviteArgs = {
 			roomId: 'room_sync_42',
-			role: 'collaborator',
+			inviteeLabel: 'Maya',
+			role: 'collaborator' as const,
 			contactId: 'c_1',
-			ttlSeconds: 3600
+			ttlHours: 24
 		};
 		const inviteBlocked = await executeStudioAction('studio_sync_create_invite', inviteArgs, { hub, consent });
 		expect(inviteBlocked.ok).toBe(false);
@@ -262,17 +281,151 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 			roomId: 'room_sync_42',
 			invite: {
 				id: 'inv_77',
+				inviteeLabel: 'Maya',
 				role: 'collaborator',
 				contactId: 'c_1',
-				ttlSeconds: 3600
+				ttlHours: 24
 			}
 		});
 
 		expect(calls).toHaveLength(3);
+		expect(calls[1].body).toEqual({
+			title: 'Late Night Vocal Session',
+			postId: 'post_abc123',
+			accessPolicy: 'token_gated',
+			relayRequired: true,
+			gatingRuleId: 'rule_supporter_01'
+		});
+		expect(calls[2].body).toEqual({
+			inviteeLabel: 'Maya',
+			role: 'collaborator',
+			contactId: 'c_1',
+			ttlHours: 24
+		});
 		for (const call of calls) {
 			expect(call.auth).toBe('Bearer sentinel-jwt-test-token-999999');
 			expect(call.redirect).toBe('error');
 		}
+	});
+
+	it('maps legacy MCP parameters cleanly to Creator Cubi v2 wire schema and validates constraints fail-closed', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-555555');
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://creatorcubi.link');
+
+		const sentBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+			sentBodies.push({ url, body });
+			if (url.endsWith('/api/workspace/sync/rooms')) {
+				return new Response(JSON.stringify({ ok: true, room: { id: 'room_legacy_1', ...body } }), {
+					status: 201,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response(JSON.stringify({ ok: true, invite: { id: 'inv_legacy_1', ...body } }), {
+				status: 201,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+		vi.stubGlobal('fetch', mockFetch);
+
+		// Deprecated room args (`accessMode`, `requireRelay`) map to `accessPolicy` + `relayRequired`
+		const legacyRoomArgs = {
+			title: 'Privacy Relay Room',
+			postId: 'post_priv_1',
+			accessMode: 'owner_only' as const,
+			requireRelay: true
+		};
+		const roomPrompt = await executeStudioAction('studio_sync_create_room', legacyRoomArgs, { hub, consent });
+		expect(roomPrompt.blockedBy).toBe('approval_required');
+		hub.decideApproval(roomPrompt.approvalPrompt!.id, 'approved');
+		const legacyRoomRes = await executeStudioAction('studio_sync_create_room', legacyRoomArgs, {
+			hub,
+			consent,
+			approvalPromptId: roomPrompt.approvalPrompt!.id
+		});
+		expect(legacyRoomRes.ok).toBe(true);
+		expect(sentBodies[0].body).toEqual({
+			title: 'Privacy Relay Room',
+			postId: 'post_priv_1',
+			accessPolicy: 'owner_only',
+			relayRequired: true
+		});
+
+		// Deprecated invite args (`ttlSeconds`, omitted `inviteeLabel`) map cleanly to integer `ttlHours` & valid `inviteeLabel`
+		const legacyInviteArgs = {
+			roomId: 'room_legacy_1',
+			role: 'reviewer' as const,
+			contactId: 'c_9',
+			ttlSeconds: 5400
+		};
+		const invitePrompt = await executeStudioAction('studio_sync_create_invite', legacyInviteArgs, {
+			hub,
+			consent
+		});
+		expect(invitePrompt.blockedBy).toBe('approval_required');
+		hub.decideApproval(invitePrompt.approvalPrompt!.id, 'approved');
+		const legacyInviteRes = await executeStudioAction('studio_sync_create_invite', legacyInviteArgs, {
+			hub,
+			consent,
+			approvalPromptId: invitePrompt.approvalPrompt!.id
+		});
+		expect(legacyInviteRes.ok).toBe(true);
+		expect(sentBodies[1].body).toEqual({
+			inviteeLabel: 'Contact c_9',
+			role: 'reviewer',
+			contactId: 'c_9',
+			ttlHours: 2
+		});
+
+		// Sub-hour ttlSeconds rounds up to minimum valid ttlHours = 1
+		await syncCreateInvite(
+			{ roomId: 'room_legacy_1', role: 'host', ttlSeconds: 60 },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(sentBodies[2].body).toEqual({
+			inviteeLabel: 'CubiSync host',
+			role: 'host',
+			ttlHours: 1
+		});
+
+		// Invalid constraints fail closed before any network call
+		const countBeforeInvalid = mockFetch.mock.calls.length;
+		await expect(
+			syncCreateRoom(
+				{ title: 'x'.repeat(121) },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_room_title/);
+		await expect(
+			syncCreateRoom(
+				{ title: 'Bad policy', accessMode: 'public_open' },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_access_policy/);
+		await expect(
+			syncCreateInvite(
+				{ roomId: 'room_legacy_1', inviteeLabel: '   ', role: 'collaborator' },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_invitee_label/);
+		await expect(
+			syncCreateInvite(
+				{ roomId: 'room_legacy_1', inviteeLabel: 'Kai', role: 'guest' as never },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_invite_role/);
+		await expect(
+			syncCreateInvite(
+				{ roomId: 'room_legacy_1', inviteeLabel: 'Kai', role: 'collaborator', ttlHours: 721 },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			)
+		).rejects.toThrow(/invalid_invite_ttl/);
+		expect(mockFetch.mock.calls.length).toBe(countBeforeInvalid);
 	});
 
 	it('studio_sync_get_ice_status returns non-secret summary and never leaks raw TURN credentials', async () => {

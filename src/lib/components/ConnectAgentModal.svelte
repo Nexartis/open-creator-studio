@@ -135,41 +135,57 @@
 	let busyConnectorId = $state<ExternalConnectorId | null>(null);
 
 	async function mutateConnector(id: ExternalConnectorId, action: 'install' | 'uninstall') {
+		if (busyConnectorId) return;
 		busyConnectorId = id;
 		statusNotice = null;
 		try {
+			// Only grant external_mcp_register consent when installing; NEVER grant consent on uninstall.
+			if (action === 'install' && !consent?.external_mcp_register?.granted) {
+				const granted = await toggleConsent('external_mcp_register', true);
+				if (!granted) {
+					statusNotice = 'Failed: Could not record external_mcp_register capability consent.';
+					return;
+				}
+			}
 			const res = await fetch('/api/local/agent-os/connectors', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ id, action })
+				body: JSON.stringify({ connectorId: id, action })
 			});
 			const d = (await res.json()) as {
 				ok?: boolean;
 				error?: string;
+				configPath?: string;
+				backupPath?: string | null;
 				connectors?: ExternalConnectorStatus[];
-				result?: { configPath?: string; backupPath?: string | null };
 			};
 			if (d.connectors) connectors = d.connectors;
 			statusNotice = d.ok
-				? `${action === 'install' ? 'Connected' : 'Disconnected'} ${id} (${d.result?.configPath ?? 'config updated'}${d.result?.backupPath ? `, backup saved` : ''}).`
+				? `${action === 'install' ? 'Connected' : 'Disconnected'} ${id} (${d.configPath ?? 'config updated'}${d.backupPath ? ', .bak saved' : ''}).`
 				: `Connector action failed: ${d.error ?? 'unknown_error'}`;
 		} finally {
 			busyConnectorId = null;
 		}
 	}
 
-	async function toggleConsent(capability: ConsentCapability, granted: boolean) {
+	async function toggleConsent(capability: ConsentCapability, granted: boolean): Promise<boolean> {
 		statusNotice = null;
-		const res = await fetch('/api/local/agent-os/consent', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ capability, granted })
-		});
-		const d = (await res.json()) as { ok?: boolean; consent?: ConsentState; error?: string };
-		if (d.consent) consent = d.consent;
-		statusNotice = d.ok
-			? `Updated ${CONSENT_LABELS[capability].title}: ${granted ? 'Granted' : 'Revoked'}.`
-			: `Consent update failed: ${d.error ?? 'unknown_error'}`;
+		try {
+			const res = await fetch('/api/local/agent-os/consent', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ capability, granted })
+			});
+			const d = (await res.json()) as { ok?: boolean; consent?: ConsentState; error?: string };
+			if (d.consent) consent = d.consent;
+			statusNotice = d.ok
+				? `Updated ${CONSENT_LABELS[capability].title}: ${granted ? 'Granted' : 'Revoked'}.`
+				: `Consent update failed: ${d.error ?? 'unknown_error'}`;
+			return Boolean(d.ok);
+		} catch {
+			statusNotice = 'Consent update failed: network error.';
+			return false;
+		}
 	}
 
 	async function discoverModels(autoDetect = true) {

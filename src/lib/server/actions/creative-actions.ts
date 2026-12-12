@@ -4,15 +4,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import {
-	assertPathWithinMediaRoots,
-	resolveMediaRoots
-} from '@open-creator-studio/desktop-shell';
+import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { z } from 'zod';
-import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
 import { generateAceMusicSong, probeAceMusic } from '$lib/server/acemusic-client';
+import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
 import {
 	generateDiaDialogue,
 	generateQwenTtsVoice,
@@ -398,7 +395,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_list_assets',
-		description: 'List local generated or imported assets in a project take bin (filterable by kind, engine, or hearted).',
+		description:
+			'List local generated or imported assets in a project take bin (filterable by kind, engine, or hearted).',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
@@ -494,8 +492,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 
 			const inferredBus: 'music' | 'voice' | 'sfx' =
 				args.bus ??
-				(asset?.kind === 'voice' ||
-				/kokoro|qwen|dia|chatterbox/i.test(asset?.engine ?? '')
+				(asset?.kind === 'voice' || /kokoro|qwen|dia|chatterbox/i.test(asset?.engine ?? '')
 					? 'voice'
 					: /tangoflux|sfx/i.test(asset?.engine ?? '')
 						? 'sfx'

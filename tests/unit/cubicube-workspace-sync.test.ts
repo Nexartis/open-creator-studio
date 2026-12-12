@@ -2,7 +2,18 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+	executeStudioAction,
+	listMcpToolDefinitions,
+	STUDIO_ACTIONS
+} from '$lib/server/agent-os/studio-actions';
+import {
+	clearCubiAuthTokens,
+	resolveCubiBearerToken,
+	saveCubiBearerToken
+} from '$lib/server/creator-cubi-client';
 import {
 	cubiCodePreviewStatus,
 	cubiCodePromotePreview,
@@ -10,17 +21,12 @@ import {
 	cubiCodePushPreview,
 	cubiCodeValidate
 } from '$lib/server/cubicube-workspace-client';
-import {
-	executeStudioAction,
-	listMcpToolDefinitions,
-	STUDIO_ACTIONS
-} from '$lib/server/agent-os/studio-actions';
-import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
-import { OPERATOR_NONCE_HEADER, getOperatorNonce } from '$lib/server/loopback-guard';
+import { getOperatorNonce, OPERATOR_NONCE_HEADER } from '$lib/server/loopback-guard';
 import {
 	GET as pluginSubrouterGet,
 	POST as pluginSubrouterPost
 } from '../../src/routes/api/plugins/[pluginId]/[...path]/+server';
+import { POST as cubiPublishPost } from '../../src/routes/api/publish/cubi/+server';
 
 const createdDirs: string[] = [];
 
@@ -310,5 +316,88 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 			})
 		} as Parameters<typeof pluginSubrouterPost>[0]);
 		expect(validNonceGet.status).toBe(404);
+	});
+
+	it('gates loopback HTTP behind OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP=1 and supports clear_token disconnect', async () => {
+		const prevAllowHttp = process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+		const prevDataDir = process.env.OPEN_CREATOR_DATA_DIR;
+		const prevDisableKeyring = process.env.OPEN_CREATOR_DISABLE_OS_KEYRING;
+		const prevXdgConfig = process.env.XDG_CONFIG_HOME;
+		const prevBearerEnv = process.env.CUBI_BEARER_TOKEN;
+		const isolatedDir = makeTempDir('ocs-cubi-clear-');
+		process.env.OPEN_CREATOR_DATA_DIR = isolatedDir;
+		process.env.XDG_CONFIG_HOME = join(isolatedDir, 'xdg');
+		process.env.OPEN_CREATOR_DISABLE_OS_KEYRING = '1';
+		delete process.env.CUBI_BEARER_TOKEN;
+		delete process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+
+		try {
+			await expect(
+				cubiCodePull({
+					domainId: 'dom-local',
+					agentToken: 'hdr.pay.sig',
+					controlPlaneUrl: 'http://127.0.0.1:5173',
+					workspaceDir: makeTempDir('ocs-ws-denied-'),
+					fetchFn: async () => new Response('{}', { status: 200 })
+				})
+			).rejects.toThrow(/outbound_url_loopback_refused/);
+
+			process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP = '1';
+			const wsDir = makeTempDir('ocs-ws-allowed-');
+			const pulled = await cubiCodePull({
+				domainId: 'dom-local',
+				agentToken: 'hdr.pay.sig',
+				controlPlaneUrl: 'http://127.0.0.1:5173',
+				workspaceDir: wsDir,
+				fetchFn: async (input) => {
+					expect(String(input)).toBe('http://127.0.0.1:5173/api/v1/workspace/dom-local/pull');
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							domainId: 'dom-local',
+							domainName: 'local.test',
+							mode: 'universal_app',
+							editableFiles: [{ path: 'index.html', content: '<h1>Local</h1>' }]
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+			});
+			expect(pulled.ok).toBe(true);
+
+			const saved = saveCubiBearerToken('sentinel-test-jwt-1234567890abcdef');
+			expect(saved.ok).toBe(true);
+			expect(resolveCubiBearerToken('https://cubicube.com').status.configured).toBe(true);
+
+			const cleared = clearCubiAuthTokens('https://cubicube.com');
+			expect(cleared.ok).toBe(true);
+			expect(cleared.clearedKeyring).toBe(true);
+			expect(cleared.fallbackRemaining).toBe(false);
+			expect(resolveCubiBearerToken('https://cubicube.com').status.configured).toBe(false);
+
+			const routeRes = await cubiPublishPost({
+				request: new Request('http://127.0.0.1:5185/api/publish/cubi', {
+					method: 'POST',
+					headers: {
+						host: '127.0.0.1:5185',
+						[OPERATOR_NONCE_HEADER]: getOperatorNonce(),
+						'content-type': 'application/json'
+					},
+					body: JSON.stringify({ action: 'disconnect', siteUrl: 'https://cubicube.com' })
+				})
+			} as Parameters<typeof cubiPublishPost>[0]);
+			expect(routeRes.status).toBe(200);
+			expect(await routeRes.json()).toMatchObject({ ok: true, clearedKeyring: true });
+		} finally {
+			if (prevAllowHttp === undefined) delete process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+			else process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP = prevAllowHttp;
+			if (prevDataDir === undefined) delete process.env.OPEN_CREATOR_DATA_DIR;
+			else process.env.OPEN_CREATOR_DATA_DIR = prevDataDir;
+			if (prevDisableKeyring === undefined) delete process.env.OPEN_CREATOR_DISABLE_OS_KEYRING;
+			else process.env.OPEN_CREATOR_DISABLE_OS_KEYRING = prevDisableKeyring;
+			if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = prevXdgConfig;
+			if (prevBearerEnv !== undefined) process.env.CUBI_BEARER_TOKEN = prevBearerEnv;
+		}
 	});
 });

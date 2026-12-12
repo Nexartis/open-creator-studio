@@ -5,13 +5,17 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
 import {
-	createCubiCubeManagerPlugin,
 	CUBICUBE_MANAGER_MANIFEST,
+	createCubiCubeManagerPlugin,
+	hydrateSingleCubiCube,
 	normalizeSafeCubiOrigin
 } from '@open-creator-studio/addon-cubicube-manager';
 import type { PluginHostContext, PluginHttpHandler } from '@open-creator-studio/plugin-sdk';
+import { afterEach, describe, expect, it } from 'vitest';
+import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
+import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
+import { listAllStudioActions, listMcpToolDefinitions } from '../../src/lib/server/agent-os/studio-actions';
 import {
 	activatePlugin,
 	deactivatePlugin,
@@ -24,9 +28,6 @@ import {
 	uninstallPluginPackage
 } from '../../src/lib/server/plugins/manager';
 import { studioRegistries } from '../../src/lib/server/plugins/registry';
-import { listAllStudioActions, listMcpToolDefinitions } from '../../src/lib/server/agent-os/studio-actions';
-import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
-import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
 import { resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
 
 describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-manager', () => {
@@ -315,7 +316,15 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 					JSON.stringify({
 						jsonrpc: '2.0',
 						id: 3,
-						result: { structuredContent: { collections: [{ id: 'c1' }], releases: [{ did: 'r1' }], channels: [{ id: 'ch1' }], playlists: [], proposals: [] } }
+						result: {
+							structuredContent: {
+								collections: [{ id: 'c1' }],
+								releases: [{ did: 'r1' }],
+								channels: [{ id: 'ch1' }],
+								playlists: [],
+								proposals: []
+							}
+						}
 					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
@@ -367,7 +376,12 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 			state: {
 				connectedControlPlane: boolean;
 				templates: Array<{ id: string }>;
-				cubicubes: Array<{ domainName: string; stackRole: string; archetypeId?: string | null; readiness: { d1LatencyMs?: number | null } }>;
+				cubicubes: Array<{
+					domainName: string;
+					stackRole: string;
+					archetypeId?: string | null;
+					readiness: { d1LatencyMs?: number | null };
+				}>;
 			};
 		};
 		expect(body.ok).toBe(true);
@@ -402,5 +416,86 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(() => normalizeSafeCubiOrigin('http://evil.example.com')).toThrow();
 		expect(normalizeSafeCubiOrigin('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787');
 		expect(normalizeSafeCubiOrigin('maya.creatorcubi.link')).toBe('https://maya.creatorcubi.link');
+	});
+
+	it('persists rotated Sentinel access & refresh tokens via onTokenRotated on 401 refresh', async () => {
+		const persisted: Array<{ token: string; refreshToken?: string | null }> = [];
+		const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/.well-known/mcp.json')) {
+				return new Response(JSON.stringify({ tools: [{ name: 'broadcaster_get_channel_info' }] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/health')) {
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/version')) {
+				return new Response(JSON.stringify({ tag: '2.0.0', template: 'core-cubi-broadcaster-v2' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/auth/refresh')) {
+				return new Response(
+					JSON.stringify({
+						access_token: 'rotated-access-token-123456',
+						refresh_token: 'rotated-refresh-token-123456'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/mcp')) {
+				const authHdr = new Headers(init?.headers).get('authorization');
+				if (authHdr === 'Bearer stale-access-token-123456') {
+					return new Response(JSON.stringify({ error: 'expired' }), { status: 401 });
+				}
+				const rpc = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+				if (rpc.method === 'tools/list') {
+					return new Response(
+						JSON.stringify({
+							jsonrpc: '2.0',
+							id: 1,
+							result: { tools: [{ name: 'broadcaster_get_channel_info' }] }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: 2,
+						result: { structuredContent: { name: 'E/ACC TV', items: [], proposals: [] } }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const record = await hydrateSingleCubiCube(
+			'https://eacc.tv',
+			{
+				token: 'stale-access-token-123456',
+				refreshToken: 'initial-refresh-token-123456',
+				hasRefreshToken: true,
+				source: 'keyring',
+				onTokenRotated: (next) => {
+					persisted.push(next);
+				}
+			},
+			{ fetchImpl: mockFetch }
+		);
+
+		expect(record.title).toBe('E/ACC TV');
+		expect(persisted.length).toBeGreaterThanOrEqual(1);
+		expect(persisted[0]).toEqual({
+			token: 'rotated-access-token-123456',
+			refreshToken: 'rotated-refresh-token-123456'
+		});
 	});
 });

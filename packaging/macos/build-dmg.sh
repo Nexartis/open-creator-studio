@@ -3,7 +3,7 @@
 # macOS Apple Silicon (.app + .dmg) Packager for Open Creator Studio.
 #
 # Environment variables:
-#   APP_VERSION              default: version from package.json (fallback 0.2.2)
+#   APP_VERSION              default: version from package.json (fallback 0.3.0)
 #   BUNDLE_ID                default: org.opencreatorstudio.app
 #   APPLE_SIGNING_IDENTITY   optional Developer ID Application certificate CN (also accepts APPLE_CODESIGN_IDENTITY)
 #   APPLE_NOTARY_PROFILE     optional xcrun notarytool keychain profile (also accepts APPLE_NOTARY_KEYCHAIN_PROFILE)
@@ -22,7 +22,7 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_SLUG="open-creator-studio"
 APP_DISPLAY_NAME="Open Creator Studio"
-PKG_VERSION="$(node -e "import('node:fs').then(fs => console.log(JSON.parse(fs.readFileSync('${REPO_ROOT}/package.json','utf8')).version))" 2>/dev/null || echo "0.2.2")"
+PKG_VERSION="$(node -e "import('node:fs').then(fs => console.log(JSON.parse(fs.readFileSync('${REPO_ROOT}/package.json','utf8')).version))" 2>/dev/null || echo "0.3.0")"
 APP_VERSION="${APP_VERSION:-${PKG_VERSION}}"
 BUNDLE_ID="${BUNDLE_ID:-org.opencreatorstudio.app}"
 SOURCE_SHA="${SOURCE_SHA:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo dev)}"

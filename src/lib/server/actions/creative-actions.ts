@@ -2,11 +2,17 @@
 // Creative, Media Generation, Timeline, Mastering, USB, Shaders & OCME Cloud Studio Actions.
 // Shared single source of truth mounted by both Streamable HTTP `/api/mcp` and Stdio `mcp/server.ts`.
 
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import {
+	assertPathWithinMediaRoots,
+	resolveMediaRoots
+} from '@open-creator-studio/desktop-shell';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
+import { generateAceMusicSong, probeAceMusic } from '$lib/server/acemusic-client';
 import {
 	bindReleaseToCubiCollection,
 	bulkPortLocalFilesToOcme,
@@ -56,7 +62,7 @@ import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/
 import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
 import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { listAvailableShaders } from '$lib/server/shaders';
-import { checkMediaRootStatus, getStudioStore } from '$lib/server/studio-store';
+import { checkMediaRootStatus, getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
 import { applyUsbExportPlan, discoverRemovableVolumes, planUsbExport } from '$lib/server/usb-export-service';
 import { STUDIO_VERSION } from '$lib/server/version';
@@ -275,8 +281,11 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			sceneId: z.string().default('sc-01-music-video'),
 			prompt: z.string().min(1),
 			bpm: z.number().min(60).max(200).default(120),
-			durationSeconds: z.number().min(2).max(20).optional(),
-			preferOpenModel: z.boolean().optional()
+			durationSeconds: z.number().min(2).max(47).optional(),
+			preferOpenModel: z.boolean().optional(),
+			sa3Model: z.enum(['small-music', 'small-sfx', 'medium', 'foundation-1']).optional(),
+			steps: z.number().int().min(8).max(50).optional(),
+			seed: z.number().int().min(-1).max(2_147_483_647).optional()
 		}),
 		run: async (args) => ({ asset: await generateOpenAudioLoop(args) })
 	}),
@@ -334,7 +343,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_generate_song_acestep',
-		description: 'Synthesize a 48 kHz full song locally via ACE-Step 1.5 Turbo GGUF.',
+		description: 'Synthesize a 48 kHz full song locally via ACE-Step 1.5 XL / Turbo GGUF.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -348,9 +357,290 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			caption: z.string().min(1),
 			lyrics: z.string().optional(),
 			bpm: z.number().min(60).max(200).optional(),
-			durationSeconds: z.number().min(15).max(180).optional()
+			durationSeconds: z.number().min(10).max(240).optional(),
+			keyscale: z.string().max(64).optional(),
+			vocalLanguage: z.string().max(32).optional(),
+			variant: z.enum(['xl-turbo', 'xl-sft', 'xl-base', 'turbo', 'sft', 'base']).optional(),
+			steps: z.number().int().min(4).max(50).optional(),
+			seed: z.number().int().min(-1).max(2_147_483_647).optional()
 		}),
 		run: async (args) => ({ asset: await generateAceStepSong(args) })
+	}),
+	defineAction({
+		name: 'studio_generate_song_acemusic',
+		description:
+			'Synthesize a 48 kHz stereo song locally via ACE-Music V1 Flash (up to 600s, 30 languages, optional ABC notation score and cover audio).',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 600_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			sceneId: z.string().default('sc-01-music-video'),
+			caption: z.string().min(1).max(2000),
+			lyrics: z.string().max(8000).optional(),
+			bpm: z.number().min(40).max(260).optional(),
+			keyscale: z.string().max(64).optional(),
+			durationSeconds: z.number().min(10).max(600).optional(),
+			seed: z.number().int().min(-1).max(2_147_483_647).optional(),
+			abc: z.boolean().optional(),
+			wholeSong: z.boolean().optional(),
+			coverAudioPath: z.string().optional()
+		}),
+		run: async (args, ctx) => ({
+			asset: await generateAceMusicSong({ ...args, signal: ctx.signal })
+		})
+	}),
+	defineAction({
+		name: 'studio_list_assets',
+		description: 'List local generated or imported assets in a project take bin (filterable by kind, engine, or hearted).',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			kind: z.enum(['video', 'image', 'audio', 'voice']).optional(),
+			engine: z.string().optional(),
+			heartedOnly: z.boolean().optional(),
+			limit: z.number().int().min(1).max(500).optional()
+		}),
+		run: (args) => {
+			let assets = getStudioStore().listLocalAssets(args.projectId);
+			if (args.kind) assets = assets.filter((a) => a.kind === args.kind);
+			if (args.engine) {
+				const q = args.engine.toLowerCase();
+				assets = assets.filter((a) => a.engine.toLowerCase().includes(q));
+			}
+			if (args.heartedOnly) assets = assets.filter((a) => a.hearted);
+			const total = assets.length;
+			const limited = args.limit ? assets.slice(0, args.limit) : assets;
+			return { assets: limited, total };
+		}
+	}),
+	defineAction({
+		name: 'studio_add_timeline_clip',
+		description:
+			'Add a generated or imported asset (by assetId or media-root sourcePath) to the project multitrack timeline on video (V1) or audio (music/voice/sfx bus).',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			track: z.enum(['video', 'audio']),
+			assetId: z.string().optional(),
+			sourcePath: z.string().optional(),
+			bus: z.enum(['music', 'voice', 'sfx']).optional(),
+			label: z.string().max(160).optional(),
+			startSeconds: z.number().min(0).max(86_400).optional(),
+			durationSeconds: z.number().min(0.1).max(7200).optional(),
+			transitionIn: z.enum(['cut', 'fade', 'flash', 'xfade', 'dissolve']).optional(),
+			caption: z.string().max(240).optional(),
+			gainDb: z.number().min(-60).max(24).optional(),
+			muted: z.boolean().optional()
+		}),
+		run: (args) => {
+			const store = getStudioStore();
+			const project = store.getProject(args.projectId);
+			if (!project) throw new Error(`project_not_found:${args.projectId}`);
+
+			const asset = args.assetId
+				? store.listLocalAssets(args.projectId).find((a) => a.id === args.assetId)
+				: undefined;
+			if (args.assetId && !asset) throw new Error(`asset_not_found:${args.assetId}`);
+
+			const rawPath = asset?.outputPath ?? args.sourcePath?.trim();
+			if (!rawPath) throw new Error('assetId_or_sourcePath_required');
+			const safePath = assertPathWithinMediaRoots(
+				rawPath,
+				resolveMediaRoots(process.env, resolveMediaRoot())
+			).realPath;
+
+			const timeline = store.getTimeline(args.projectId);
+			if (args.track === 'video') {
+				if (asset && (asset.kind === 'audio' || asset.kind === 'voice')) {
+					throw new Error(`cannot_place_${asset.kind}_asset_on_video_track`);
+				}
+				const kind: 'video' | 'image' = asset?.kind === 'image' ? 'image' : 'video';
+				const nextStart =
+					args.startSeconds ??
+					timeline.videoClips.reduce((maxEnd, c) => Math.max(maxEnd, c.startSeconds + c.durationSeconds), 0);
+				const dur =
+					args.durationSeconds ??
+					(asset && asset.durationSeconds > 0.5 ? Math.min(30, asset.durationSeconds) : 4);
+				const clip = {
+					id: `v-${randomUUID().slice(0, 8)}`,
+					label: args.label?.trim() || asset?.prompt.slice(0, 32) || asset?.engine || 'Video Clip',
+					sourcePath: safePath,
+					kind,
+					startSeconds: Number(nextStart.toFixed(3)),
+					durationSeconds: Number(dur.toFixed(3)),
+					transitionIn: args.transitionIn ?? (timeline.videoClips.length === 0 ? 'cut' : 'fade'),
+					caption: args.caption ?? ''
+				};
+				const saved = store.saveTimeline({
+					...timeline,
+					videoClips: [...timeline.videoClips, clip]
+				});
+				return { clip, timeline: saved };
+			}
+
+			const inferredBus: 'music' | 'voice' | 'sfx' =
+				args.bus ??
+				(asset?.kind === 'voice' ||
+				/kokoro|qwen|dia|chatterbox/i.test(asset?.engine ?? '')
+					? 'voice'
+					: /tangoflux|sfx/i.test(asset?.engine ?? '')
+						? 'sfx'
+						: 'music');
+			const busClips = timeline.audioClips.filter((c) => c.bus === inferredBus);
+			const nextStart =
+				args.startSeconds ??
+				busClips.reduce((maxEnd, c) => Math.max(maxEnd, c.startSeconds + c.durationSeconds), 0);
+			const dur = args.durationSeconds ?? Math.max(1, asset?.durationSeconds || 5);
+			const clip = {
+				id: `a-${randomUUID().slice(0, 8)}`,
+				bus: inferredBus,
+				label: args.label?.trim() || asset?.prompt.slice(0, 32) || asset?.engine || 'Audio Clip',
+				sourcePath: safePath,
+				startSeconds: Number(nextStart.toFixed(3)),
+				durationSeconds: Number(dur.toFixed(3)),
+				gainDb: args.gainDb ?? 0,
+				muted: args.muted ?? false
+			};
+			const saved = store.saveTimeline({
+				...timeline,
+				audioClips: [...timeline.audioClips, clip]
+			});
+			return { clip, timeline: saved };
+		}
+	}),
+	defineAction({
+		name: 'studio_update_timeline_clip',
+		description: 'Update timing, gain, mute, bus, transition, or caption on an existing video or audio clip.',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			clipId: z.string().min(1),
+			label: z.string().max(160).optional(),
+			startSeconds: z.number().min(0).max(86_400).optional(),
+			durationSeconds: z.number().min(0.1).max(7200).optional(),
+			bus: z.enum(['music', 'voice', 'sfx']).optional(),
+			gainDb: z.number().min(-60).max(24).optional(),
+			muted: z.boolean().optional(),
+			transitionIn: z.enum(['cut', 'fade', 'flash', 'xfade', 'dissolve']).optional(),
+			caption: z.string().max(240).optional()
+		}),
+		run: (args) => {
+			const store = getStudioStore();
+			if (!store.getProject(args.projectId)) throw new Error(`project_not_found:${args.projectId}`);
+			const timeline = store.getTimeline(args.projectId);
+			let updatedClip: Record<string, unknown> | null = null;
+			const videoClips = timeline.videoClips.map((c) => {
+				if (c.id !== args.clipId) return c;
+				const next = {
+					...c,
+					...(args.label !== undefined ? { label: args.label } : {}),
+					...(args.startSeconds !== undefined ? { startSeconds: args.startSeconds } : {}),
+					...(args.durationSeconds !== undefined ? { durationSeconds: args.durationSeconds } : {}),
+					...(args.transitionIn !== undefined ? { transitionIn: args.transitionIn } : {}),
+					...(args.caption !== undefined ? { caption: args.caption } : {})
+				};
+				updatedClip = next;
+				return next;
+			});
+			const audioClips = timeline.audioClips.map((c) => {
+				if (c.id !== args.clipId) return c;
+				const next = {
+					...c,
+					...(args.label !== undefined ? { label: args.label } : {}),
+					...(args.startSeconds !== undefined ? { startSeconds: args.startSeconds } : {}),
+					...(args.durationSeconds !== undefined ? { durationSeconds: args.durationSeconds } : {}),
+					...(args.bus !== undefined ? { bus: args.bus } : {}),
+					...(args.gainDb !== undefined ? { gainDb: args.gainDb } : {}),
+					...(args.muted !== undefined ? { muted: args.muted } : {})
+				};
+				updatedClip = next;
+				return next;
+			});
+			if (!updatedClip) throw new Error(`timeline_clip_not_found:${args.clipId}`);
+			const saved = store.saveTimeline({ ...timeline, videoClips, audioClips });
+			return { clip: updatedClip, timeline: saved };
+		}
+	}),
+	defineAction({
+		name: 'studio_remove_timeline_clip',
+		description: 'Remove a video or audio clip from the project multitrack timeline by clipId.',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			clipId: z.string().min(1)
+		}),
+		run: (args) => {
+			const store = getStudioStore();
+			if (!store.getProject(args.projectId)) throw new Error(`project_not_found:${args.projectId}`);
+			const timeline = store.getTimeline(args.projectId);
+			const nextVideo = timeline.videoClips.filter((c) => c.id !== args.clipId);
+			const nextAudio = timeline.audioClips.filter((c) => c.id !== args.clipId);
+			if (
+				nextVideo.length === timeline.videoClips.length &&
+				nextAudio.length === timeline.audioClips.length
+			) {
+				throw new Error(`timeline_clip_not_found:${args.clipId}`);
+			}
+			const saved = store.saveTimeline({
+				...timeline,
+				videoClips: nextVideo,
+				audioClips: nextAudio
+			});
+			return { removed: true, clipId: args.clipId, timeline: saved };
+		}
+	}),
+	defineAction({
+		name: 'studio_set_timeline_settings',
+		description: 'Configure multitrack timeline settings (shaderPreset, targetLufs, width/height/fps, bpm).',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			projectId: z.string().default('proj-creator-launch'),
+			shaderPreset: z.string().max(120).nullable().optional(),
+			targetLufs: z.number().min(-36).max(-3).optional(),
+			width: z.number().int().min(320).max(3840).optional(),
+			height: z.number().int().min(240).max(2160).optional(),
+			fps: z.number().min(12).max(120).optional(),
+			bpm: z.number().min(40).max(260).optional()
+		}),
+		run: (args) => {
+			const store = getStudioStore();
+			if (!store.getProject(args.projectId)) throw new Error(`project_not_found:${args.projectId}`);
+			const timeline = store.getTimeline(args.projectId);
+			const saved = store.saveTimeline({
+				...timeline,
+				...(args.shaderPreset !== undefined ? { shaderPreset: args.shaderPreset } : {}),
+				...(args.targetLufs !== undefined ? { targetLufs: args.targetLufs } : {}),
+				...(args.width !== undefined ? { width: args.width } : {}),
+				...(args.height !== undefined ? { height: args.height } : {}),
+				...(args.fps !== undefined ? { fps: args.fps } : {}),
+				...(args.bpm !== undefined ? { bpm: args.bpm } : {})
+			});
+			return { timeline: saved };
+		}
 	}),
 	defineAction({
 		name: 'studio_render_proof',
@@ -381,12 +671,16 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			customShaderPath: z.string().optional(),
+			masteringPreset: z
+				.enum(['web-release', 'social-punch', 'club-dj', 'broadcast-tv', 'social-x', 'social-x-punch'])
+				.optional(),
 			visualizerOverlay: z.boolean().optional(),
 			runMasterQc: z.boolean().optional()
 		}),
 		run: async (args) =>
 			renderProjectTimeline(args.projectId, {
 				customShaderPath: args.customShaderPath,
+				masteringPreset: args.masteringPreset,
 				visualizerOverlay: args.visualizerOverlay,
 				runMasterQc: args.runMasterQc
 			})
@@ -1126,13 +1420,16 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_model_registry',
 		description:
-			'Inspect the live Declarative Model & Engine Registry (14 curated local Vulkan/ONNX/Python models + drop-in engines.d/*.json plugins) with multi-root readiness status.',
+			'Inspect the live Declarative Model & Engine Registry (15 curated local Vulkan/ONNX/Python/HTTP models including ACE-Music V1 Flash + drop-in engines.d/*.json plugins) with parameter hints, MCP tool bindings, and readiness status.',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({}),
-		run: () => getStudioModelRegistryReport()
+		run: async () => {
+			const aceMusic = await probeAceMusic().catch(() => null);
+			return getStudioModelRegistryReport({ aceMusicReady: Boolean(aceMusic?.ready) });
+		}
 	}),
 	defineAction({
 		name: 'studio_generate_video',

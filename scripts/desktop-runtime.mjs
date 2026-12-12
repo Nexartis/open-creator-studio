@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(REPO, 'desktop', 'package', 'runtime');
 const VERIFY = process.argv.includes('--verify');
-const NATIVE_PACKAGES = ['better-sqlite3', 'sharp'];
+const NATIVE_PACKAGES = ['better-sqlite3', 'sharp', 'drizzle-orm', 'zod'];
 
 console.log('== 1. Building Open Creator Studio (adapter-node) ==');
 const build = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build'], {
@@ -46,7 +46,7 @@ if (existsSync(shadersSrc)) {
 }
 const scriptsOut = join(OUT, 'scripts');
 mkdirSync(scriptsOut, { recursive: true });
-for (const scriptName of ['kokoro-tts.py', 'audio-pro-master.py']) {
+for (const scriptName of ['kokoro-tts.py', 'audio-pro-master.py', 'v5-kinetic-compositor.mjs']) {
 	const srcScript = join(REPO, 'scripts', scriptName);
 	if (existsSync(srcScript)) cpSync(srcScript, join(scriptsOut, scriptName));
 }

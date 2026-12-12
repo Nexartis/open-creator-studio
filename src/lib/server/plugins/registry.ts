@@ -172,6 +172,16 @@ const BUILTIN_ENGINES: readonly EnginePlugin[] = [
 		source: 'builtin'
 	},
 	{
+		id: 'acemusic-flash',
+		name: 'ACE-Music V1 Flash',
+		category: 'audio',
+		license: 'Apache-2.0 / ACE Music Community',
+		backend: 'Loopback HTTP (127.0.0.1:23765) / acemusic CLI',
+		notes: 'Local looped Qwen3.5 2B + 2B DiT 48 kHz full-song generation with optional ABC score.',
+		installHint: 'Run `acemusic service start` or install `acemusic` CLI and weights.',
+		source: 'builtin'
+	},
+	{
 		id: 'kokoro-tts',
 		name: 'Kokoro 82M Voice TTS',
 		category: 'voice',

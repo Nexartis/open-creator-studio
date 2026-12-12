@@ -47,7 +47,8 @@ const ALLOWED_SYSTEM_ENGINE_BINARIES = new Set([
 	'blender',
 	'sox',
 	'magick',
-	'convert'
+	'convert',
+	'acemusic'
 ]);
 
 export type ModelModality =
@@ -87,6 +88,10 @@ export interface CuratedModelSpec {
 	modelFiles: Array<{ relPath: string; minBytes: number; optional?: boolean }>;
 	capabilities: string[];
 	notes: string;
+	mcpTool?: string;
+	apiAction?: string;
+	installHint?: string;
+	parameterHints?: Record<string, string>;
 }
 
 export interface CuratedModelStatus extends CuratedModelSpec {
@@ -316,7 +321,11 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'sd/ae.safetensors', minBytes: 10_000_000 }
 		],
 		capabilities: ['text-to-image', '8-step-turbo', 'vulkan-gguf'],
-		notes: 'Fast 8-step open-weight 16:9 keyframe & brand art generator.'
+		notes: 'Fast 8-step open-weight 16:9 keyframe & brand art generator.',
+		mcpTool: 'studio_generate_image',
+		apiAction: 'generate_image',
+		installHint: 'Build stable-diffusion.cpp (`sd-cli`) and place Z-Image-Turbo GGUF weights under models/sd.',
+		parameterHints: { prompt: 'string', preferOpenModel: 'boolean' }
 	},
 	{
 		id: 'wan-2-2-ti2v-5b',
@@ -333,7 +342,11 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'sd/umt5-xxl-encoder-Q4_K_M.gguf', minBytes: 100_000_000 }
 		],
 		capabilities: ['text-to-video', 'image-to-video', '24fps', 'vulkan-gguf'],
-		notes: 'Flagship local cinema T2V & I2V motion synthesis (832x480@24fps).'
+		notes: 'Flagship local cinema T2V & I2V motion synthesis (832x480@24fps).',
+		mcpTool: 'studio_generate_video',
+		apiAction: 'generate_video',
+		installHint: 'Place Wan2.2-TI2V-5B-Q4_K_M.gguf + wan2.2_vae.safetensors + umt5-xxl-encoder-Q4_K_M.gguf in models/sd.',
+		parameterHints: { prompt: 'string', initImagePath: 'string', frames: '17..65', steps: '8..30', seed: 'int' }
 	},
 	{
 		id: 'wan-2-1-t2v-1-3b',
@@ -350,7 +363,11 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'sd/umt5-xxl-encoder-Q4_K_M.gguf', minBytes: 100_000_000 }
 		],
 		capabilities: ['text-to-video', 'fast-draft', 'vulkan-gguf'],
-		notes: 'Lightweight fast local T2V fallback for quick drafts.'
+		notes: 'Lightweight fast local T2V fallback for quick drafts.',
+		mcpTool: 'studio_generate_video',
+		apiAction: 'generate_video',
+		installHint: 'Place wan2.1_t2v_1.3B_fp16.safetensors + wan_2.1_vae.safetensors in models/sd.',
+		parameterHints: { preferWan21: 'true', frames: '17..65', steps: '8..30', seed: 'int' }
 	},
 	{
 		id: 'acestep-1-5-xl',
@@ -368,7 +385,61 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'acestep/Qwen3-Embedding-0.6B-Q8_0.gguf', minBytes: 50_000_000 }
 		],
 		capabilities: ['full-song', 'vocals', 'instrumental', '48khz-wav24', 'xl-turbo', 'xl-sft'],
-		notes: '48 kHz 24-bit full songs & vocals with Mesa Vulkan --no-fa --clamp-fp16 protection.'
+		notes: '48 kHz 24-bit full songs & vocals with Mesa Vulkan --no-fa --clamp-fp16 protection.',
+		mcpTool: 'studio_generate_song_acestep',
+		apiAction: 'acestep',
+		installHint: 'Install acestep.cpp binaries (`ace-lm`, `ace-synth`) and GGUF weights under models/acestep.',
+		parameterHints: {
+			caption: 'string',
+			lyrics: 'string ([Instrumental] or [Verse]/[Chorus])',
+			durationSeconds: '10..240',
+			bpm: '60..200',
+			keyscale: 'string',
+			variant: 'xl-turbo|xl-sft|xl-base|turbo|sft|base',
+			steps: '4..50',
+			seed: 'int'
+		}
+	},
+	{
+		id: 'acemusic-v1-flash',
+		name: 'ACE-Music V1 Flash (Looped Qwen3.5 2B + 2B DiT)',
+		modality: 'music',
+		runtime: 'http-loopback',
+		license: 'Apache-2.0 / ACE Music Community',
+		vramFootprintGb: 8.0,
+		gpuExclusive: true,
+		binaryCandidates: ['acemusic/acemusic'],
+		modelFiles: [
+			{ relPath: 'acemusic/dit/weights.safetensors', minBytes: 50_000_000 },
+			{ relPath: 'acemusic/decoder/weights.safetensors', minBytes: 10_000_000 },
+			{ relPath: 'acemusic/drafter/model.safetensors', minBytes: 10_000_000, optional: true }
+		],
+		capabilities: [
+			'full-song',
+			'vocals',
+			'instrumental',
+			'48khz-wav24',
+			'abc-score',
+			'30-languages',
+			'streaming',
+			'10-min'
+		],
+		notes:
+			'48 kHz stereo full songs up to 10 min in 30 languages with optional ABC score via local loopback daemon (127.0.0.1:23765) or acemusic CLI.',
+		mcpTool: 'studio_generate_song_acemusic',
+		apiAction: 'acemusic',
+		installHint: 'Install from https://github.com/ACE-Music/ACE-Music-V1-Flash and run `acemusic service start`.',
+		parameterHints: {
+			caption: 'string',
+			lyrics: 'string',
+			durationSeconds: '10..600',
+			bpm: '40..260',
+			keyscale: 'string',
+			abc: 'boolean',
+			wholeSong: 'boolean',
+			coverAudioPath: 'string',
+			seed: 'int'
+		}
 	},
 	{
 		id: 'sa3-suite',
@@ -386,7 +457,18 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'sa3/foundation-1-dit-1.1B-v1.0-F16.gguf', minBytes: 100_000_000, optional: true }
 		],
 		capabilities: ['music-bed', 'tactical-sfx', 'small-music', 'small-sfx', 'medium-1.5b', 'foundation-1'],
-		notes: 'Ultra-fast (<3s) local music beds, cinematic drones, and tactical SFX.'
+		notes: 'Ultra-fast (<3s) local music beds, cinematic drones, and tactical SFX.',
+		mcpTool: 'studio_generate_audio',
+		apiAction: 'generate_audio',
+		installHint: 'Install sa3-generate under toolbox/sa3 and GGUF models under models/sa3.',
+		parameterHints: {
+			prompt: 'string',
+			durationSeconds: '2..47',
+			bpm: '60..200',
+			sa3Model: 'small-music|small-sfx|medium|foundation-1',
+			steps: '8..50',
+			seed: 'int'
+		}
 	},
 	{
 		id: 'tangoflux-515m',
@@ -399,7 +481,9 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 		binaryCandidates: ['audio-ai/bin/tangoflux-gen.py'],
 		modelFiles: [{ relPath: 'tangoflux/tangoflux.safetensors', minBytes: 100_000_000 }],
 		capabilities: ['foley', 'cinematic-sfx', 'flow-matching'],
-		notes: 'High-realism acoustic foley & environmental soundscapes.'
+		notes: 'High-realism acoustic foley & environmental soundscapes.',
+		mcpTool: 'studio_generate_foley_tangoflux',
+		parameterHints: { prompt: 'string', durationSeconds: '2..30', steps: '10..100', seed: 'int' }
 	},
 	{
 		id: 'kokoro-82m',
@@ -415,7 +499,10 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'kokoro/voices-v1.0.bin', minBytes: 1_000_000 }
 		],
 		capabilities: ['tts', 'voice-blending', 'formant-shaping', 'cpu-fast'],
-		notes: 'Sub-second CPU ONNX narration with 256-dim voice blending & pitch/formant control.'
+		notes: 'Sub-second CPU ONNX narration with 256-dim voice blending & pitch/formant control.',
+		mcpTool: 'studio_generate_voice',
+		apiAction: 'generate_voice',
+		parameterHints: { text: 'string', voice: 'string', speed: '0.5..2.0', pitchSemitones: '-12..12' }
 	},
 	{
 		id: 'qwen3-tts-1-7b',
@@ -431,7 +518,10 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'qwentts/qwen-tokenizer-12hz-BF16.gguf', minBytes: 10_000_000 }
 		],
 		capabilities: ['voice-design', 'custom-voice', 'instruct-style', 'vulkan-gguf'],
-		notes: 'Natural language voice direction (`--instruct`) & studio presenter voices.'
+		notes: 'Natural language voice direction (`--instruct`) & studio presenter voices.',
+		mcpTool: 'studio_generate_qwen_voice',
+		apiAction: 'generate_qwen_voice',
+		parameterHints: { text: 'string', mode: 'voicedesign|customvoice', instruct: 'string', speaker: 'string', upscale48k: 'boolean' }
 	},
 	{
 		id: 'dia-1-6b',
@@ -444,7 +534,9 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 		binaryCandidates: ['audio-ai/bin/dia-dialogue.py'],
 		modelFiles: [{ relPath: 'dia/model.safetensors', minBytes: 100_000_000 }],
 		capabilities: ['multi-speaker', 'podcast', 'nonverbal-tags'],
-		notes: 'Two-speaker [S1]/[S2] natural studio banter with laughter & pauses.'
+		notes: 'Two-speaker [S1]/[S2] natural studio banter with laughter & pauses.',
+		mcpTool: 'studio_generate_dialogue_dia',
+		parameterHints: { script: '[S1] ... [S2] ...' }
 	},
 	{
 		id: 'flashsr-48k',
@@ -457,7 +549,8 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 		binaryCandidates: ['audio-ai/bin/flashsr-upscale.py'],
 		modelFiles: [{ relPath: 'flashsr/onnx/model.onnx', minBytes: 100_000 }],
 		capabilities: ['audio-sr', '48khz-wav24', 'voice-polish'],
-		notes: 'Upscales 16/24 kHz TTS voices into broadcast 48 kHz 24-bit WAV.'
+		notes: 'Upscales 16/24 kHz TTS voices into broadcast 48 kHz 24-bit WAV.',
+		mcpTool: 'studio_upscale_audio_48k'
 	},
 	{
 		id: 'roformer-htdemucs',
@@ -470,7 +563,10 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 		binaryCandidates: ['audio-ai/bin/separate-stems.py'],
 		modelFiles: [{ relPath: 'roformer/vocals_mel_band_roformer.ckpt', minBytes: 50_000_000 }],
 		capabilities: ['vocals', '4stem', '6stem', 'dereverb'],
-		notes: 'Studio-grade vocal isolation, 4/6-stem splitting, and vocal de-reverb.'
+		notes: 'Studio-grade vocal isolation, 4/6-stem splitting, and vocal de-reverb.',
+		mcpTool: 'studio_separate_stems',
+		apiAction: 'separate_stems',
+		parameterHints: { inputAudioPath: 'string', mode: 'vocals|4stem|6stem|dereverb' }
 	},
 	{
 		id: 'laion-clap',
@@ -486,7 +582,9 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 			{ relPath: 'clap/onnx/text_model.onnx', minBytes: 10_000_000 }
 		],
 		capabilities: ['semantic-ranking', 'take-selection', 'audio-qa'],
-		notes: 'Scientifically ranks candidate audio takes against text prompts via 512-dim cosine similarity.'
+		notes: 'Scientifically ranks candidate audio takes against text prompts via 512-dim cosine similarity.',
+		mcpTool: 'studio_rank_audio_clap',
+		apiAction: 'rank_audio_clap'
 	},
 	{
 		id: 'rife-ncnn-vulkan',
@@ -499,7 +597,9 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 		binaryCandidates: ['ncnn-vulkan/rife-ncnn-vulkan'],
 		modelFiles: [],
 		capabilities: ['60fps-interpolation', 'rife-v4.6', 'rife-UHD', 'rife-anime'],
-		notes: 'Vulkan optical-flow interpolation from 16/24fps AI clips to silky 60fps.'
+		notes: 'Vulkan optical-flow interpolation from 16/24fps AI clips to silky 60fps.',
+		mcpTool: 'studio_enhance_video',
+		apiAction: 'enhance_video'
 	},
 	{
 		id: 'llama-cpp-director',
@@ -723,7 +823,7 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 	return loaded;
 }
 
-export function getStudioModelRegistryReport(): {
+export function getStudioModelRegistryReport(options?: { aceMusicReady?: boolean }): {
 	toolboxRoots: string[];
 	modelsRoots: string[];
 	engineManifestDirs: string[];
@@ -737,16 +837,21 @@ export function getStudioModelRegistryReport(): {
 		const resolvedBinary =
 			spec.binaryCandidates.map((rel) => findInToolbox(rel)).find((p): p is string => Boolean(p)) ??
 			null;
-		const binaryReady = spec.binaryCandidates.length === 0 || Boolean(resolvedBinary);
+		let binaryReady = spec.binaryCandidates.length === 0 || Boolean(resolvedBinary);
 		const requiredModels = spec.modelFiles.filter((m) => !m.optional);
 		let resolvedModelsDir: string | null = null;
-		const modelsReady = requiredModels.every((m) => {
+		let modelsReady = requiredModels.every((m) => {
 			const found = findInModels(m.relPath, m.minBytes);
 			if (found && !resolvedModelsDir) {
 				resolvedModelsDir = resolve(found, '..');
 			}
 			return Boolean(found);
 		});
+
+		if (spec.id === 'acemusic-v1-flash' && options?.aceMusicReady) {
+			binaryReady = true;
+			modelsReady = true;
+		}
 
 		return {
 			...spec,

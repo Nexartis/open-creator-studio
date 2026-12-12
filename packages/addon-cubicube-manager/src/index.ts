@@ -19,11 +19,16 @@ import {
 	deployFullStackCubiCube,
 	fetchControlPlaneFleet,
 	fetchControlPlaneTemplates,
+	getControlPlaneDomainOrderStatus,
 	hydrateSingleCubiCube,
+	listControlPlaneFlowSessions,
 	manageDomainUrlForward,
 	normalizeSafeCubiOrigin,
 	pollCubiCubeDeployment,
-	setCreatorCubiArchetype
+	purchaseControlPlaneDomain,
+	searchControlPlaneDomains,
+	setCreatorCubiArchetype,
+	startControlPlaneFlowSession
 } from './client.ts';
 import {
 	CREATOR_ARCHETYPE_IDS,
@@ -72,7 +77,13 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 			'cubicube_list_templates',
 			'cubicube_set_archetype',
 			'cubicube_deploy_stack',
-			'cubicube_manage_url_forward'
+			'cubicube_manage_url_forward',
+			'cubicube_list_flow_sessions',
+			'cubicube_start_flow_session',
+			'cubicube_get_deployment_status',
+			'cubicube_search_domains',
+			'cubicube_purchase_domain',
+			'cubicube_get_domain_order_status'
 		],
 		skills: ['cubicube-fullstack-builder']
 	}
@@ -453,6 +464,8 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 						coreCubiId: z.string().min(1).optional(),
 						templateSlug: z.string().min(1).optional(),
 						buildFlowSessionId: z.string().min(1).optional(),
+						flowSlug: z.string().min(1).optional(),
+						replaceConfirmed: z.boolean().optional(),
 						aiPrompt: z.string().max(4000).optional(),
 						addonCubeIds: z.array(z.string().min(1)).optional()
 					})
@@ -464,6 +477,145 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
 					const auth = host.getCubiAuth(cpUrl);
 					return deployFullStackCubiCube(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_list_flow_sessions',
+				description:
+					'List active Build Flow sessions and invited Build Flows available to the connected CubiCube account.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional()
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return listControlPlaneFlowSessions(cpUrl, auth, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_start_flow_session',
+				description:
+					'Start or resume an invited Build Flow session on cubicube.com and optionally attach an active owned domain.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'medium',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z
+					.object({
+						controlPlaneUrl: z.string().optional(),
+						slug: z.string().min(1).optional(),
+						buildFlowId: z.string().min(1).optional(),
+						domainId: z.string().min(1).optional()
+					})
+					.refine((v) => Boolean(v.slug?.trim() || v.buildFlowId?.trim()), {
+						message: 'Either slug or buildFlowId is required'
+					}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return startControlPlaneFlowSession(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_get_deployment_status',
+				description: 'Get live Pegasus deployment status and build phases for a queued CubiCube deployment.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					deploymentId: z.string().min(1)
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return pollCubiCubeDeployment(cpUrl, auth, args.deploymentId, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_search_domains',
+				description:
+					'Check domain availability and retail pricing on cubicube.com, with optional Name.com domain suggestions.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z
+					.object({
+						controlPlaneUrl: z.string().optional(),
+						domains: z.array(z.string().min(3)).min(1).max(20).optional(),
+						query: z.string().min(2).max(120).optional(),
+						includeSuggestions: z.boolean().optional()
+					})
+					.refine((v) => Boolean((v.domains && v.domains.length > 0) || v.query?.trim()), {
+						message: 'Either domains or query is required'
+					}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return searchControlPlaneDomains(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_purchase_domain',
+				description:
+					'Preview pricing, initiate Stripe Checkout, or complete credit/promo-covered domain registration on cubicube.com.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					domain: z.string().min(3).max(253),
+					mode: z.enum(['preview', 'checkout']).optional(),
+					promoCode: z.string().min(1).max(64).optional(),
+					useCredits: z.boolean().optional(),
+					returnUrl: z.string().url().optional(),
+					flowSessionId: z.string().min(1).optional(),
+					autoRegisterIfCoveredByCredits: z.boolean().optional()
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return purchaseControlPlaneDomain(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_get_domain_order_status',
+				description: 'Inspect domain checkout/registration status and resulting domainId for a CubiCube order.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					orderId: z.string().min(1)
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return getControlPlaneDomainOrderStatus(cpUrl, auth, args.orderId, { fetchImpl });
 				}
 			});
 
@@ -657,6 +809,19 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 						const templateSlug = typeof body.templateSlug === 'string' ? body.templateSlug.trim() : '';
 						const buildFlowSessionId =
 							typeof body.buildFlowSessionId === 'string' ? body.buildFlowSessionId.trim() : undefined;
+						const flowSlug =
+							typeof body.flowSlug === 'string' && body.flowSlug.trim() ? body.flowSlug.trim() : undefined;
+						const replaceConfirmed = body.replaceConfirmed === true;
+						if (
+							body.platformDomain !== undefined &&
+							body.platformDomain !== 'cubicube.com' &&
+							body.platformDomain !== 'cubicubes.ai'
+						) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'platformDomain must be cubicube.com or cubicubes.ai' }
+							};
+						}
 						if (!coreCubiId && !templateSlug) {
 							return {
 								status: 400,
@@ -675,6 +840,8 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 								...(coreCubiId ? { coreCubiId } : {}),
 								...(templateSlug ? { templateSlug } : {}),
 								...(buildFlowSessionId ? { buildFlowSessionId } : {}),
+								...(flowSlug ? { flowSlug } : {}),
+								...(replaceConfirmed ? { replaceConfirmed: true } : {}),
 								aiPrompt: typeof body.aiPrompt === 'string' ? body.aiPrompt : undefined,
 								addonCubeIds: Array.isArray(body.addonCubeIds)
 									? body.addonCubeIds.map((x) => String(x))
@@ -682,6 +849,110 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 							},
 							{ fetchImpl }
 						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'GET' && routePath === 'flow-sessions') {
+						const state = readFleetState(host);
+						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await listControlPlaneFlowSessions(cpUrl, auth, { fetchImpl });
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'flow-sessions') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await startControlPlaneFlowSession(
+							cpUrl,
+							auth,
+							{
+								slug: typeof body.slug === 'string' ? body.slug : undefined,
+								buildFlowId: typeof body.buildFlowId === 'string' ? body.buildFlowId : undefined,
+								domainId: typeof body.domainId === 'string' ? body.domainId : undefined
+							},
+							{ fetchImpl }
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'domains/search') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						if (Array.isArray(body.domains) && body.domains.length > 20) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'domains must contain at most 20 entries' }
+							};
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await searchControlPlaneDomains(
+							cpUrl,
+							auth,
+							{
+								domains: Array.isArray(body.domains) ? body.domains.map((d) => String(d)) : undefined,
+								query: typeof body.query === 'string' ? body.query : undefined,
+								includeSuggestions: body.includeSuggestions === true
+							},
+							{ fetchImpl }
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'domains/purchase') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const domain = typeof body.domain === 'string' ? body.domain : '';
+						if (!domain.trim()) {
+							return { status: 400, body: { ok: false, error: 'domain is required' } };
+						}
+						if (
+							body.mode !== undefined &&
+							body.mode !== 'preview' &&
+							body.mode !== 'checkout'
+						) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'mode must be preview or checkout' }
+							};
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await purchaseControlPlaneDomain(
+							cpUrl,
+							auth,
+							{
+								domain,
+								mode: body.mode === 'preview' ? 'preview' : 'checkout',
+								promoCode: typeof body.promoCode === 'string' ? body.promoCode : undefined,
+								useCredits: typeof body.useCredits === 'boolean' ? body.useCredits : undefined,
+								returnUrl: typeof body.returnUrl === 'string' ? body.returnUrl : undefined,
+								flowSessionId: typeof body.flowSessionId === 'string' ? body.flowSessionId : undefined,
+								autoRegisterIfCoveredByCredits:
+									typeof body.autoRegisterIfCoveredByCredits === 'boolean'
+										? body.autoRegisterIfCoveredByCredits
+										: undefined
+							},
+							{ fetchImpl }
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'GET' && routePath === 'domains/order') {
+						const id = String(req.query.id ?? '').trim();
+						const state = readFleetState(host);
+						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await getControlPlaneDomainOrderStatus(cpUrl, auth, id, { fetchImpl });
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 

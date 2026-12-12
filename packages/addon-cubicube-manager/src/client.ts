@@ -999,6 +999,208 @@ export async function setCreatorCubiArchetype(
 	return { ok: true, data: result };
 }
 
+function extractControlPlaneError(
+	data: Record<string, unknown> | null,
+	fallback: string
+): { error: string; code?: string } {
+	const code = typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : undefined;
+	const error = String(data?.message || data?.error || fallback);
+	return { error, ...(code ? { code } : {}) };
+}
+
+function normalizeDomainInput(raw: string): string | null {
+	const cleaned = raw.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+	if (!cleaned || cleaned.length > 253) return null;
+	if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(cleaned)) {
+		return null;
+	}
+	return cleaned;
+}
+
+export async function listControlPlaneFlowSessions(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	sessions?: Array<Record<string, unknown>>;
+	invitedFlows?: Array<Record<string, unknown>>;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(`${origin}/api/flow/sessions`, { method: 'GET' }, auth, fetchImpl);
+	if (!res.ok || !res.data?.success) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `flow_sessions_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		sessions: Array.isArray(res.data.sessions) ? (res.data.sessions as Array<Record<string, unknown>>) : [],
+		invitedFlows: Array.isArray(res.data.invitedFlows)
+			? (res.data.invitedFlows as Array<Record<string, unknown>>)
+			: []
+	};
+}
+
+export async function startControlPlaneFlowSession(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		slug?: string;
+		buildFlowId?: string;
+		domainId?: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	session?: {
+		id: string;
+		buildFlowId: string;
+		slug: string;
+		status: string;
+		currentStageId: string | null;
+		currentStageType: string | null;
+		programId: string | null;
+		programParticipantId: string | null;
+	};
+	flow?: Record<string, unknown>;
+	stages?: Array<{ id: string; stageType: string; stageOrder: number }>;
+	agreementRequired?: boolean;
+	agreement?: Record<string, unknown>;
+	commerceRequired?: boolean;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const slug = payload.slug?.trim();
+	const buildFlowId = payload.buildFlowId?.trim();
+	if (!slug && !buildFlowId) {
+		return { ok: false, error: 'slug_or_build_flow_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/flow/sessions`,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				...(slug ? { slug } : {}),
+				...(buildFlowId ? { buildFlowId } : {}),
+				...(payload.domainId?.trim() ? { domainId: payload.domainId.trim() } : {})
+			})
+		},
+		auth,
+		fetchImpl,
+		12_000
+	);
+	if (!res.ok || !res.data?.success || !res.data.session || typeof res.data.session !== 'object') {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `flow_session_start_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		session: res.data.session as {
+			id: string;
+			buildFlowId: string;
+			slug: string;
+			status: string;
+			currentStageId: string | null;
+			currentStageType: string | null;
+			programId: string | null;
+			programParticipantId: string | null;
+		},
+		...(res.data.flow && typeof res.data.flow === 'object'
+			? { flow: res.data.flow as Record<string, unknown> }
+			: {}),
+		stages: Array.isArray(res.data.stages)
+			? (res.data.stages as Array<{ id: string; stageType: string; stageOrder: number }>)
+			: [],
+		agreementRequired: Boolean(res.data.agreementRequired),
+		...(res.data.agreement && typeof res.data.agreement === 'object'
+			? { agreement: res.data.agreement as Record<string, unknown> }
+			: {}),
+		commerceRequired: Boolean(res.data.commerceRequired)
+	};
+}
+
+export async function advanceControlPlaneFlowSession(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		sessionId: string;
+		nextStageId: string;
+		completingStageId?: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	session?: { id: string; currentStageId: string | null; status: string };
+	skippedStageIds?: string[];
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const sessionId = payload.sessionId.trim();
+	const nextStageId = payload.nextStageId.trim();
+	if (!sessionId || !nextStageId) {
+		return { ok: false, error: 'session_id_and_next_stage_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/flow/advance`,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				sessionId,
+				nextStageId,
+				...(payload.completingStageId?.trim()
+					? { completingStageId: payload.completingStageId.trim() }
+					: {})
+			})
+		},
+		auth,
+		fetchImpl,
+		12_000
+	);
+	if (!res.ok || !res.data?.success) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `flow_advance_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		...(res.data.session && typeof res.data.session === 'object'
+			? {
+					session: res.data.session as {
+						id: string;
+						currentStageId: string | null;
+						status: string;
+					}
+				}
+			: {}),
+		...(Array.isArray(res.data.skippedStageIds)
+			? { skippedStageIds: res.data.skippedStageIds.map((id) => String(id)) }
+			: {})
+	};
+}
+
 export async function deployFullStackCubiCube(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
@@ -1010,6 +1212,8 @@ export async function deployFullStackCubiCube(
 		coreCubiId?: string;
 		templateSlug?: string;
 		buildFlowSessionId?: string;
+		flowSlug?: string;
+		replaceConfirmed?: boolean;
 		aiPrompt?: string;
 		addonCubeIds?: string[];
 	},
@@ -1018,9 +1222,12 @@ export async function deployFullStackCubiCube(
 	ok: boolean;
 	deploymentId?: string;
 	domainName?: string;
+	buildFlowSessionId?: string;
 	status?: string;
 	message?: string;
 	error?: string;
+	code?: string;
+	agreement?: Record<string, unknown>;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	if (!auth.token) {
@@ -1030,33 +1237,44 @@ export async function deployFullStackCubiCube(
 	const jsonHeaders = { 'content-type': 'application/json' };
 
 	let resolvedCoreCubiId = payload.coreCubiId?.trim() || '';
-	const requestedSlug = payload.templateSlug?.trim().toLowerCase() || '';
-	if (!resolvedCoreCubiId && requestedSlug) {
-		const templatesRes = await fetchControlPlaneTemplates(origin, {
-			auth,
-			...(payload.buildFlowSessionId?.trim()
-				? { buildFlowSessionId: payload.buildFlowSessionId.trim() }
-				: {}),
-			fetchImpl
-		});
-		if (!templatesRes.ok) {
-			return {
-				ok: false,
-				error: templatesRes.error || 'template_catalog_unavailable'
-			};
-		}
-		const match = templatesRes.templates.find((tpl) => tpl.slug.trim().toLowerCase() === requestedSlug);
-		if (!match) {
-			return { ok: false, error: `unknown_template_slug:${requestedSlug}` };
-		}
-		resolvedCoreCubiId = match.id;
-	}
-	if (!resolvedCoreCubiId) {
-		return { ok: false, error: 'core_cubi_id_or_template_slug_required' };
-	}
-
 	let domainId = payload.domainId?.trim() || undefined;
 	let domainName = payload.domainName?.trim() || undefined;
+	let buildFlowSessionId = payload.buildFlowSessionId?.trim() || undefined;
+
+	let preparedPlatformSubdomain = false;
+	let preflightFlowRes: Awaited<ReturnType<typeof startControlPlaneFlowSession>> | null = null;
+	if (!buildFlowSessionId && payload.flowSlug?.trim() && payload.subdomainName?.trim() && !domainId) {
+		preflightFlowRes = await startControlPlaneFlowSession(
+			origin,
+			auth,
+			{ slug: payload.flowSlug.trim() },
+			{ fetchImpl }
+		);
+		if (!preflightFlowRes.ok || !preflightFlowRes.session) {
+			return {
+				ok: false,
+				error: preflightFlowRes.error || 'flow_session_start_failed',
+				...(preflightFlowRes.code ? { code: preflightFlowRes.code } : {})
+			};
+		}
+		if (preflightFlowRes.agreementRequired) {
+			return {
+				ok: false,
+				code: 'AGREEMENT_REQUIRED',
+				error: 'Build Flow user agreement acceptance is required before deployment.',
+				buildFlowSessionId: preflightFlowRes.session.id,
+				...(preflightFlowRes.agreement ? { agreement: preflightFlowRes.agreement } : {})
+			};
+		}
+		if (preflightFlowRes.commerceRequired) {
+			return {
+				ok: false,
+				code: 'COMMERCE_REQUIRED',
+				error: 'Build Flow checkout or plan selection is required before deployment.',
+				buildFlowSessionId: preflightFlowRes.session.id
+			};
+		}
+	}
 
 	if (payload.subdomainName?.trim() && !domainId) {
 		let cleanSub = payload.subdomainName
@@ -1085,9 +1303,7 @@ export async function deployFullStackCubiCube(
 		if (!prepRes.ok || !prepRes.data?.success) {
 			return {
 				ok: false,
-				error: String(
-					prepRes.data?.error || prepRes.data?.message || `prepare_subdomain_http_${prepRes.status}`
-				)
+				...extractControlPlaneError(prepRes.data, `prepare_subdomain_http_${prepRes.status || 'network'}`)
 			};
 		}
 		domainId = typeof prepRes.data.subdomainId === 'string' ? prepRes.data.subdomainId : undefined;
@@ -1095,6 +1311,198 @@ export async function deployFullStackCubiCube(
 			typeof prepRes.data.domainName === 'string'
 				? prepRes.data.domainName
 				: `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
+		preparedPlatformSubdomain = true;
+	}
+
+	if (!buildFlowSessionId && payload.flowSlug?.trim()) {
+		const startRes =
+			!domainId && preflightFlowRes
+				? preflightFlowRes
+				: await startControlPlaneFlowSession(
+						origin,
+						auth,
+						{
+							slug: payload.flowSlug.trim(),
+							...(domainId ? { domainId } : {})
+						},
+						{ fetchImpl }
+					);
+		if (!startRes.ok || !startRes.session) {
+			return {
+				ok: false,
+				error: startRes.error || 'flow_session_start_failed',
+				...(startRes.code ? { code: startRes.code } : {})
+			};
+		}
+		buildFlowSessionId = startRes.session.id;
+		if (startRes.agreementRequired) {
+			return {
+				ok: false,
+				code: 'AGREEMENT_REQUIRED',
+				error: 'Build Flow user agreement acceptance is required before deployment.',
+				buildFlowSessionId,
+				...(startRes.agreement ? { agreement: startRes.agreement } : {})
+			};
+		}
+		if (startRes.commerceRequired) {
+			return {
+				ok: false,
+				code: 'COMMERCE_REQUIRED',
+				error: 'Build Flow checkout or plan selection is required before deployment.',
+				buildFlowSessionId
+			};
+		}
+
+		const orderedStages = [...(startRes.stages ?? [])].sort((a, b) => a.stageOrder - b.stageOrder);
+		let currentStageId = startRes.session.currentStageId;
+		let currentStageType = startRes.session.currentStageType;
+		const blockedStageTypes = new Set(['agreement', 'plan_selection', 'checkout']);
+		const trimmedPrompt = payload.aiPrompt?.trim() || '';
+		let promptSavedToSession = false;
+
+		for (let step = 0; step < orderedStages.length; step++) {
+			if (currentStageType === 'building') break;
+			if (currentStageType && blockedStageTypes.has(currentStageType)) {
+				return {
+					ok: false,
+					code: currentStageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					error: `Build Flow requires interactive completion of stage "${currentStageType}" before deployment.`,
+					buildFlowSessionId
+				};
+			}
+			if (!currentStageId) {
+				return {
+					ok: false,
+					code: 'FLOW_STAGE_BLOCKED',
+					error: 'Build Flow session has no active stage.',
+					buildFlowSessionId
+				};
+			}
+			if (
+				trimmedPrompt &&
+				!promptSavedToSession &&
+				(currentStageType === 'ai_prompt' || currentStageType === 'ai_prompt_partner')
+			) {
+				const saveRes = await fetchControlPlaneJson(
+					`${origin}/api/flow/session-data`,
+					{
+						method: 'POST',
+						headers: jsonHeaders,
+						body: JSON.stringify({
+							sessionId: buildFlowSessionId,
+							stageId: currentStageId,
+							data: { aiPrompt: trimmedPrompt }
+						})
+					},
+					auth,
+					fetchImpl,
+					12_000
+				);
+				if (!saveRes.ok || !saveRes.data?.success) {
+					return {
+						ok: false,
+						...extractControlPlaneError(saveRes.data, `flow_save_prompt_http_${saveRes.status || 'network'}`),
+						buildFlowSessionId
+					};
+				}
+				promptSavedToSession = true;
+			}
+			const currentIdx = orderedStages.findIndex((s) => s.id === currentStageId);
+			if (currentIdx < 0 || currentIdx + 1 >= orderedStages.length) {
+				return {
+					ok: false,
+					code: 'FLOW_STAGE_BLOCKED',
+					error: 'Build Flow session could not reach deployment stage.',
+					buildFlowSessionId
+				};
+			}
+			const nextStage = orderedStages[currentIdx + 1];
+			if (blockedStageTypes.has(nextStage.stageType)) {
+				return {
+					ok: false,
+					code: nextStage.stageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					error: `Build Flow requires interactive completion of stage "${nextStage.stageType}" before deployment.`,
+					buildFlowSessionId
+				};
+			}
+			const advRes = await advanceControlPlaneFlowSession(
+				origin,
+				auth,
+				{
+					sessionId: buildFlowSessionId,
+					nextStageId: nextStage.id,
+					completingStageId: currentStageId
+				},
+				{ fetchImpl }
+			);
+			if (!advRes.ok || !advRes.session?.currentStageId) {
+				return {
+					ok: false,
+					error: advRes.error || 'flow_advance_failed',
+					...(advRes.code ? { code: advRes.code } : {}),
+					buildFlowSessionId
+				};
+			}
+			if (advRes.session.currentStageId === currentStageId) {
+				return {
+					ok: false,
+					code: 'FLOW_ADVANCE_STALLED',
+					error: `Build Flow session stalled on stage "${currentStageType ?? currentStageId}".`,
+					buildFlowSessionId
+				};
+			}
+			currentStageId = advRes.session.currentStageId;
+			currentStageType = orderedStages.find((s) => s.id === currentStageId)?.stageType ?? null;
+			if (currentStageType && blockedStageTypes.has(currentStageType)) {
+				return {
+					ok: false,
+					code: currentStageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					error: `Build Flow paused on interactive stage "${currentStageType}".`,
+					buildFlowSessionId
+				};
+			}
+		}
+
+		if (trimmedPrompt && !promptSavedToSession) {
+			return {
+				ok: false,
+				code: 'AI_PROMPT_NOT_SUPPORTED_IN_FLOW',
+				error: 'aiPrompt cannot be applied automatically because this Build Flow did not traverse an AI prompt stage.',
+				buildFlowSessionId
+			};
+		}
+
+		if (currentStageType !== 'building') {
+			return {
+				ok: false,
+				code: 'FLOW_NOT_READY',
+				error: `Build Flow session stopped on stage "${currentStageType ?? 'unknown'}" before building.`,
+				buildFlowSessionId
+			};
+		}
+	}
+
+	const requestedSlug = payload.templateSlug?.trim().toLowerCase() || '';
+	if (!resolvedCoreCubiId && requestedSlug) {
+		const templatesRes = await fetchControlPlaneTemplates(origin, {
+			auth,
+			...(buildFlowSessionId ? { buildFlowSessionId } : {}),
+			fetchImpl
+		});
+		if (!templatesRes.ok) {
+			return {
+				ok: false,
+				error: templatesRes.error || 'template_catalog_unavailable'
+			};
+		}
+		const match = templatesRes.templates.find((tpl) => tpl.slug.trim().toLowerCase() === requestedSlug);
+		if (!match) {
+			return { ok: false, error: `unknown_template_slug:${requestedSlug}` };
+		}
+		resolvedCoreCubiId = match.id;
+	}
+	if (!resolvedCoreCubiId) {
+		return { ok: false, error: 'core_cubi_id_or_template_slug_required' };
 	}
 
 	const deployRes = await fetchControlPlaneJson(
@@ -1106,12 +1514,13 @@ export async function deployFullStackCubiCube(
 				client_operation_id: `ocs_deploy_${randomUUID()}`,
 				...(domainId ? { domain_id: domainId } : {}),
 				...(domainName ? { domain_name: domainName } : {}),
-				...(payload.subdomainName?.trim() ? { subdomain_name: payload.subdomainName.trim() } : {}),
+				...(!preparedPlatformSubdomain && payload.subdomainName?.trim()
+					? { subdomain_name: payload.subdomainName.trim() }
+					: {}),
 				base_type: 'curated',
 				core_cubi_id: resolvedCoreCubiId,
-				...(payload.buildFlowSessionId?.trim()
-					? { build_flow_session_id: payload.buildFlowSessionId.trim() }
-					: {}),
+				...(buildFlowSessionId ? { build_flow_session_id: buildFlowSessionId } : {}),
+				...(payload.replaceConfirmed === true ? { replace_confirmed: true } : {}),
 				...(payload.aiPrompt?.trim() ? { ai_prompt: payload.aiPrompt.trim() } : {}),
 				...(payload.addonCubeIds?.length ? { addon_cube_ids: payload.addonCubeIds } : {})
 			})
@@ -1124,7 +1533,8 @@ export async function deployFullStackCubiCube(
 	if (!deployRes.ok || !deployRes.data?.success) {
 		return {
 			ok: false,
-			error: String(deployRes.data?.error || deployRes.data?.message || `deploy_http_${deployRes.status}`)
+			...extractControlPlaneError(deployRes.data, `deploy_http_${deployRes.status || 'network'}`),
+			...(buildFlowSessionId ? { buildFlowSessionId } : {})
 		};
 	}
 
@@ -1132,11 +1542,329 @@ export async function deployFullStackCubiCube(
 		ok: true,
 		deploymentId: String(deployRes.data.deployment_id ?? ''),
 		domainName,
+		...(buildFlowSessionId ? { buildFlowSessionId } : {}),
 		status: String(deployRes.data.domainStatus ?? 'queued'),
 		message:
 			typeof deployRes.data.message === 'string'
 				? deployRes.data.message
 				: 'Full-stack CubiCube deployment queued.'
+	};
+}
+
+export async function searchControlPlaneDomains(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domains?: string[];
+		query?: string;
+		includeSuggestions?: boolean;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	results: Array<Record<string, unknown>>;
+	suggestions?: Array<Record<string, unknown>>;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const jsonHeaders = { 'content-type': 'application/json' };
+
+	const rawDomains = Array.isArray(payload.domains) ? payload.domains : [];
+	const normalizedDomains: string[] = [];
+	for (const d of rawDomains) {
+		const norm = normalizeDomainInput(d);
+		if (!norm) {
+			return { ok: false, results: [], error: `invalid_domain_format:${d}` };
+		}
+		if (!normalizedDomains.includes(norm)) {
+			normalizedDomains.push(norm);
+		}
+	}
+
+	const query = payload.query?.trim().toLowerCase() || '';
+	if (normalizedDomains.length === 0 && !query) {
+		return { ok: false, results: [], error: 'domains_or_query_required' };
+	}
+
+	const callJson = (url: string, body: Record<string, unknown>) => {
+		const init = {
+			method: 'POST',
+			headers: jsonHeaders,
+			body: JSON.stringify(body)
+		};
+		return auth.token
+			? fetchControlPlaneJson(url, init, auth, fetchImpl, 12_000)
+			: fetchJsonSafe(url, init, fetchImpl, 12_000);
+	};
+
+	const results: Array<Record<string, unknown>> = [];
+	for (const domain of normalizedDomains) {
+		const res = await callJson(`${origin}/api/domains/check`, { domain });
+		if (!res.ok || !res.data) {
+			return {
+				ok: false,
+				results,
+				...extractControlPlaneError(res.data, `domain_check_http_${res.status || 'network'}`)
+			};
+		}
+		results.push(res.data);
+	}
+
+	let suggestions: Array<Record<string, unknown>> | undefined;
+	if (payload.includeSuggestions || (query && normalizedDomains.length === 0)) {
+		const suggestInput = query || normalizedDomains[0];
+		const suggestRes = await callJson(`${origin}/api/domains/suggest`, { domain: suggestInput });
+		if (!suggestRes.ok || !suggestRes.data) {
+			return {
+				ok: false,
+				results,
+				...extractControlPlaneError(suggestRes.data, `domain_suggest_http_${suggestRes.status || 'network'}`)
+			};
+		}
+		suggestions = Array.isArray(suggestRes.data.suggestions)
+			? (suggestRes.data.suggestions as Array<Record<string, unknown>>)
+			: [];
+	}
+
+	return {
+		ok: true,
+		results,
+		...(suggestions ? { suggestions } : {})
+	};
+}
+
+export async function purchaseControlPlaneDomain(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domain: string;
+		mode?: 'preview' | 'checkout';
+		promoCode?: string;
+		useCredits?: boolean;
+		returnUrl?: string;
+		flowSessionId?: string;
+		autoRegisterIfCoveredByCredits?: boolean;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	status?: 'preview' | 'checkout_required' | 'registered' | 'ready_to_register';
+	domain?: string;
+	orderId?: string;
+	domainId?: string | null;
+	registrarOrderId?: string | null;
+	checkoutUrl?: string;
+	amount?: number;
+	creditApplied?: number;
+	creditsCoverFull?: boolean;
+	preview?: Record<string, unknown>;
+	pricing?: unknown;
+	setupStatus?: string;
+	message?: string;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const domain = normalizeDomainInput(payload.domain);
+	if (!domain) {
+		return { ok: false, error: 'invalid_domain_format' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const jsonHeaders = { 'content-type': 'application/json' };
+	const promoCode = payload.promoCode?.trim() || undefined;
+
+	if (payload.mode === 'preview') {
+		const res = await fetchControlPlaneJson(
+			`${origin}/api/domains/checkout/preview`,
+			{
+				method: 'POST',
+				headers: jsonHeaders,
+				body: JSON.stringify({
+					domain,
+					...(promoCode ? { promoCode } : {}),
+					...(payload.useCredits !== undefined ? { useCredits: payload.useCredits } : {})
+				})
+			},
+			auth,
+			fetchImpl,
+			12_000
+		);
+		if (!res.ok || !res.data) {
+			return {
+				ok: false,
+				...extractControlPlaneError(res.data, `domain_preview_http_${res.status || 'network'}`)
+			};
+		}
+		return {
+			ok: true,
+			status: 'preview',
+			domain,
+			preview: res.data
+		};
+	}
+
+	const checkoutRes = await fetchControlPlaneJson(
+		`${origin}/api/domains/checkout`,
+		{
+			method: 'POST',
+			headers: jsonHeaders,
+			body: JSON.stringify({
+				domain,
+				...(promoCode ? { promoCode } : {}),
+				...(payload.useCredits !== undefined ? { useCredits: payload.useCredits } : {}),
+				...(payload.returnUrl?.trim() ? { returnUrl: payload.returnUrl.trim() } : {}),
+				...(payload.flowSessionId?.trim() ? { flowSessionId: payload.flowSessionId.trim() } : {})
+			})
+		},
+		auth,
+		fetchImpl,
+		15_000
+	);
+	if (!checkoutRes.ok || !checkoutRes.data) {
+		return {
+			ok: false,
+			...extractControlPlaneError(checkoutRes.data, `domain_checkout_http_${checkoutRes.status || 'network'}`)
+		};
+	}
+
+	const orderId = typeof checkoutRes.data.orderId === 'string' ? checkoutRes.data.orderId : undefined;
+	if (checkoutRes.data.requiresPayment === false) {
+		if (!orderId) {
+			return { ok: false, error: 'domain_checkout_missing_order_id' };
+		}
+		if (payload.autoRegisterIfCoveredByCredits === false) {
+			return {
+				ok: true,
+				status: 'ready_to_register',
+				domain,
+				orderId,
+				creditsCoverFull: Boolean(checkoutRes.data.creditsCoverFull),
+				...(typeof checkoutRes.data.creditApplied === 'number'
+					? { creditApplied: checkoutRes.data.creditApplied }
+					: {}),
+				...(typeof checkoutRes.data.message === 'string'
+					? { message: checkoutRes.data.message }
+					: {})
+			};
+		}
+		const regRes = await fetchControlPlaneJson(
+			`${origin}/api/domains/register`,
+			{
+				method: 'POST',
+				headers: jsonHeaders,
+				body: JSON.stringify({ orderId, domain })
+			},
+			auth,
+			fetchImpl,
+			25_000
+		);
+		if (!regRes.ok || !regRes.data?.success) {
+			return {
+				ok: false,
+				orderId,
+				domain,
+				...extractControlPlaneError(regRes.data, `domain_register_http_${regRes.status || 'network'}`)
+			};
+		}
+		const regObj =
+			regRes.data.registration && typeof regRes.data.registration === 'object'
+				? (regRes.data.registration as Record<string, unknown>)
+				: null;
+		return {
+			ok: true,
+			status: 'registered',
+			domain,
+			orderId,
+			domainId: typeof regObj?.domainId === 'string' ? regObj.domainId : null,
+			registrarOrderId:
+				typeof regRes.data.registrarOrderId === 'string' ? regRes.data.registrarOrderId : null,
+			setupStatus: typeof regRes.data.setupStatus === 'string' ? regRes.data.setupStatus : undefined,
+			message:
+				typeof regRes.data.message === 'string'
+					? regRes.data.message
+					: 'Domain registered successfully.'
+		};
+	}
+
+	const checkoutUrl =
+		(typeof checkoutRes.data.url === 'string' && checkoutRes.data.url.trim()) ||
+		(typeof checkoutRes.data.checkoutUrl === 'string' && checkoutRes.data.checkoutUrl.trim()) ||
+		'';
+	if (!checkoutUrl) {
+		return { ok: false, orderId, error: 'domain_checkout_missing_url' };
+	}
+	try {
+		const parsedCheckout = new URL(checkoutUrl);
+		if (parsedCheckout.protocol !== 'https:') {
+			return { ok: false, orderId, error: 'domain_checkout_unsafe_url' };
+		}
+	} catch {
+		return { ok: false, orderId, error: 'domain_checkout_invalid_url' };
+	}
+
+	return {
+		ok: true,
+		status: 'checkout_required',
+		domain,
+		...(orderId ? { orderId } : {}),
+		checkoutUrl,
+		...(typeof checkoutRes.data.amount === 'number' ? { amount: checkoutRes.data.amount } : {}),
+		...(typeof checkoutRes.data.creditApplied === 'number'
+			? { creditApplied: checkoutRes.data.creditApplied }
+			: {}),
+		...(checkoutRes.data.pricing !== undefined ? { pricing: checkoutRes.data.pricing } : {}),
+		message: 'Stripe Checkout session created. Complete payment at checkoutUrl to register this domain.'
+	};
+}
+
+export async function getControlPlaneDomainOrderStatus(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	orderId: string,
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	orderId?: string;
+	status?: string;
+	domainName?: string;
+	domainId?: string | null;
+	amountCents?: number | null;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const id = orderId.trim();
+	if (!id) {
+		return { ok: false, error: 'order_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/orders/${encodeURIComponent(id)}/status`,
+		{ method: 'GET' },
+		auth,
+		fetchImpl
+	);
+	if (!res.ok || !res.data) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `domain_order_status_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		orderId: id,
+		status: typeof res.data.status === 'string' ? res.data.status : 'unknown',
+		domainName: typeof res.data.domainName === 'string' ? res.data.domainName : undefined,
+		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : null,
+		amountCents: typeof res.data.amountCents === 'number' ? res.data.amountCents : null
 	};
 }
 

@@ -6,14 +6,14 @@
 // - Registers Copilot skill (`cubicube-fullstack-builder`)
 // - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
 
-import { z } from 'zod';
 import {
-	PluginManifestSchema,
 	type PluginHostContext,
 	type PluginHttpRequest,
 	type PluginHttpResponse,
+	PluginManifestSchema,
 	type StudioPluginModule
 } from '@open-creator-studio/plugin-sdk';
+import { z } from 'zod';
 import {
 	DEFAULT_CONTROL_PLANE_URL,
 	deployFullStackCubiCube,
@@ -31,8 +31,8 @@ import {
 	type HydratedCubiCubeRecord
 } from './types.ts';
 
-export * from './types.ts';
 export * from './client.ts';
+export * from './types.ts';
 
 const FLEET_META_KEY = 'addon_cubicube_manager_fleet_v1';
 
@@ -131,9 +131,7 @@ function upsertFleetRecord(
 	return next;
 }
 
-export function createCubiCubeManagerPlugin(options?: {
-	fetchImpl?: typeof fetch;
-}): StudioPluginModule {
+export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch }): StudioPluginModule {
 	const fetchImpl = options?.fetchImpl ?? fetch;
 
 	async function hydrateFleet(
@@ -437,16 +435,22 @@ export function createCubiCubeManagerPlugin(options?: {
 				riskLevel: 'high',
 				alwaysConfirm: true,
 				spotlightTarget: 'station-cubicubes',
-				schema: z.object({
-					controlPlaneUrl: z.string().optional(),
-					subdomainName: z.string().optional(),
-					platformDomain: z.enum(['cubicube.com', 'cubicubes.ai']).optional(),
-					domainId: z.string().optional(),
-					domainName: z.string().optional(),
-					coreCubiId: z.string().min(1),
-					aiPrompt: z.string().max(4000).optional(),
-					addonCubeIds: z.array(z.string().min(1)).optional()
-				}),
+				schema: z
+					.object({
+						controlPlaneUrl: z.string().optional(),
+						subdomainName: z.string().optional(),
+						platformDomain: z.enum(['cubicube.com', 'cubicubes.ai']).optional(),
+						domainId: z.string().optional(),
+						domainName: z.string().optional(),
+						coreCubiId: z.string().min(1).optional(),
+						templateSlug: z.string().min(1).optional(),
+						buildFlowSessionId: z.string().min(1).optional(),
+						aiPrompt: z.string().max(4000).optional(),
+						addonCubeIds: z.array(z.string().min(1)).optional()
+					})
+					.refine((v) => Boolean(v.coreCubiId?.trim() || v.templateSlug?.trim()), {
+						message: 'Either coreCubiId or templateSlug is required'
+					}),
 				run: async (args) => {
 					const state = readFleetState(host);
 					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
@@ -458,10 +462,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			// 4. Register Plugin HTTP Sub-Handler (`/api/plugins/cubicube-manager/*`)
 			host.registerHttpHandler(async (req: PluginHttpRequest): Promise<PluginHttpResponse> => {
 				const routePath = req.path.replace(/^\/+|\/+$/g, '');
-				const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-					string,
-					unknown
-				>;
+				const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
 
 				try {
 					if (req.method === 'GET' && (routePath === '' || routePath === 'state')) {
@@ -485,8 +486,7 @@ export function createCubiCubeManagerPlugin(options?: {
 
 					if (req.method === 'POST' && routePath === 'hydrate') {
 						const state = await hydrateFleet(host, {
-							controlPlaneUrl:
-								typeof body.controlPlaneUrl === 'string' ? body.controlPlaneUrl : undefined,
+							controlPlaneUrl: typeof body.controlPlaneUrl === 'string' ? body.controlPlaneUrl : undefined,
 							includeActiveProject: body.includeActiveProject !== false
 						});
 						return { status: 200, body: { ok: true, state } };
@@ -534,8 +534,14 @@ export function createCubiCubeManagerPlugin(options?: {
 					if (req.method === 'POST' && routePath === 'archetype') {
 						const siteUrl = String(body.siteUrl ?? '').trim();
 						const archetypeId = String(body.archetypeId ?? '').trim();
-						if (!siteUrl || !CREATOR_ARCHETYPE_IDS.includes(archetypeId as (typeof CREATOR_ARCHETYPE_IDS)[number])) {
-							return { status: 400, body: { ok: false, error: 'Valid siteUrl and archetypeId are required' } };
+						if (
+							!siteUrl ||
+							!CREATOR_ARCHETYPE_IDS.includes(archetypeId as (typeof CREATOR_ARCHETYPE_IDS)[number])
+						) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'Valid siteUrl and archetypeId are required' }
+							};
 						}
 						const origin = normalizeSafeCubiOrigin(siteUrl);
 						const auth = host.getCubiAuth(origin);
@@ -564,9 +570,15 @@ export function createCubiCubeManagerPlugin(options?: {
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
 								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
-						const coreCubiId = String(body.coreCubiId ?? '').trim();
-						if (!coreCubiId) {
-							return { status: 400, body: { ok: false, error: 'coreCubiId is required' } };
+						const coreCubiId = typeof body.coreCubiId === 'string' ? body.coreCubiId.trim() : '';
+						const templateSlug = typeof body.templateSlug === 'string' ? body.templateSlug.trim() : '';
+						const buildFlowSessionId =
+							typeof body.buildFlowSessionId === 'string' ? body.buildFlowSessionId.trim() : undefined;
+						if (!coreCubiId && !templateSlug) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'Either coreCubiId or templateSlug is required' }
+							};
 						}
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await deployFullStackCubiCube(
@@ -574,11 +586,12 @@ export function createCubiCubeManagerPlugin(options?: {
 							auth,
 							{
 								subdomainName: typeof body.subdomainName === 'string' ? body.subdomainName : undefined,
-								platformDomain:
-									body.platformDomain === 'cubicubes.ai' ? 'cubicubes.ai' : 'cubicube.com',
+								platformDomain: body.platformDomain === 'cubicubes.ai' ? 'cubicubes.ai' : 'cubicube.com',
 								domainId: typeof body.domainId === 'string' ? body.domainId : undefined,
 								domainName: typeof body.domainName === 'string' ? body.domainName : undefined,
-								coreCubiId,
+								...(coreCubiId ? { coreCubiId } : {}),
+								...(templateSlug ? { templateSlug } : {}),
+								...(buildFlowSessionId ? { buildFlowSessionId } : {}),
 								aiPrompt: typeof body.aiPrompt === 'string' ? body.aiPrompt : undefined,
 								addonCubeIds: Array.isArray(body.addonCubeIds)
 									? body.addonCubeIds.map((x) => String(x))
@@ -598,7 +611,10 @@ export function createCubiCubeManagerPlugin(options?: {
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
-					return { status: 404, body: { ok: false, error: `unknown_plugin_route:${req.method}:${routePath}` } };
+					return {
+						status: 404,
+						body: { ok: false, error: `unknown_plugin_route:${req.method}:${routePath}` }
+					};
 				} catch (err) {
 					return {
 						status: 400,

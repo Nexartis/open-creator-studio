@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import {
 	CUBICUBE_MANAGER_MANIFEST,
 	createCubiCubeManagerPlugin,
+	deployFullStackCubiCube,
 	hydrateSingleCubiCube,
 	normalizeSafeCubiOrigin
 } from '@open-creator-studio/addon-cubicube-manager';
@@ -497,5 +498,80 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 			token: 'rotated-access-token-123456',
 			refreshToken: 'rotated-refresh-token-123456'
 		});
+	});
+
+	it('resolves templateSlug via curated-bases and forwards buildFlowSessionId on deployFullStackCubiCube', async () => {
+		const postedPayloads: Array<Record<string, unknown>> = [];
+		const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/api/templates/curated-bases')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						bases: [
+							{
+								id: 'cc-broadcaster-uuid',
+								slug: 'core-cubi-broadcaster-v2',
+								displayName: 'Broadcaster v2'
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				postedPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deployment_id: 'dep-broadcaster-7',
+						domainStatus: 'queued'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const okRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{
+				domainId: 'domain-eacc-tv',
+				domainName: 'eacc.tv',
+				templateSlug: 'core-cubi-broadcaster-v2',
+				buildFlowSessionId: 'bfs_invite_ch7'
+			},
+			{ fetchImpl: mockFetch }
+		);
+
+		expect(okRes.ok).toBe(true);
+		expect(okRes.deploymentId).toBe('dep-broadcaster-7');
+		expect(postedPayloads).toHaveLength(1);
+		expect(postedPayloads[0]).toMatchObject({
+			domain_id: 'domain-eacc-tv',
+			domain_name: 'eacc.tv',
+			core_cubi_id: 'cc-broadcaster-uuid',
+			build_flow_session_id: 'bfs_invite_ch7'
+		});
+
+		const unknownSlugRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{ domainName: 'eacc.tv', templateSlug: 'nonexistent-template' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(unknownSlugRes.ok).toBe(false);
+		expect(unknownSlugRes.error).toBe('unknown_template_slug:nonexistent-template');
+		expect(postedPayloads).toHaveLength(1);
+
+		const missingRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{ domainName: 'eacc.tv' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(missingRes.ok).toBe(false);
+		expect(missingRes.error).toBe('core_cubi_id_or_template_slug_required');
 	});
 });

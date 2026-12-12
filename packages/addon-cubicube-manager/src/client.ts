@@ -959,7 +959,9 @@ export async function deployFullStackCubiCube(
 		platformDomain?: 'cubicube.com' | 'cubicubes.ai';
 		domainId?: string;
 		domainName?: string;
-		coreCubiId: string;
+		coreCubiId?: string;
+		templateSlug?: string;
+		buildFlowSessionId?: string;
 		aiPrompt?: string;
 		addonCubeIds?: string[];
 	},
@@ -978,6 +980,26 @@ export async function deployFullStackCubiCube(
 	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const jsonHeaders = { 'content-type': 'application/json' };
+
+	let resolvedCoreCubiId = payload.coreCubiId?.trim() || '';
+	const requestedSlug = payload.templateSlug?.trim().toLowerCase() || '';
+	if (!resolvedCoreCubiId && requestedSlug) {
+		const templatesRes = await fetchControlPlaneTemplates(origin, { fetchImpl });
+		if (!templatesRes.ok) {
+			return {
+				ok: false,
+				error: templatesRes.error || 'template_catalog_unavailable'
+			};
+		}
+		const match = templatesRes.templates.find((tpl) => tpl.slug.trim().toLowerCase() === requestedSlug);
+		if (!match) {
+			return { ok: false, error: `unknown_template_slug:${requestedSlug}` };
+		}
+		resolvedCoreCubiId = match.id;
+	}
+	if (!resolvedCoreCubiId) {
+		return { ok: false, error: 'core_cubi_id_or_template_slug_required' };
+	}
 
 	let domainId = payload.domainId?.trim() || undefined;
 	let domainName = payload.domainName?.trim() || undefined;
@@ -1032,7 +1054,10 @@ export async function deployFullStackCubiCube(
 				...(domainName ? { domain_name: domainName } : {}),
 				...(payload.subdomainName?.trim() ? { subdomain_name: payload.subdomainName.trim() } : {}),
 				base_type: 'curated',
-				core_cubi_id: payload.coreCubiId.trim(),
+				core_cubi_id: resolvedCoreCubiId,
+				...(payload.buildFlowSessionId?.trim()
+					? { build_flow_session_id: payload.buildFlowSessionId.trim() }
+					: {}),
 				...(payload.aiPrompt?.trim() ? { ai_prompt: payload.aiPrompt.trim() } : {}),
 				...(payload.addonCubeIds?.length ? { addon_cube_ids: payload.addonCubeIds } : {})
 			})

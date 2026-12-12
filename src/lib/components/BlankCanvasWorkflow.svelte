@@ -116,6 +116,7 @@
 		sending = false,
 		agentLabel = 'Local Router',
 		cubiDomain = null,
+		cubiEmail = null,
 		cubiConnected = false,
 		sidebarOpen = true,
 		assetsTrayOpen = false,
@@ -146,6 +147,7 @@
 		sending?: boolean;
 		agentLabel?: string;
 		cubiDomain?: string | null;
+		cubiEmail?: string | null;
 		cubiConnected?: boolean;
 		sidebarOpen?: boolean;
 		assetsTrayOpen?: boolean;
@@ -549,6 +551,19 @@
 			return;
 		}
 		const siteUrl = `https://${cubiDomain}`;
+		const ownerEmail = cubiEmail?.trim().toLowerCase() || '';
+		if (!ownerEmail || !ownerEmail.includes('@')) {
+			onOpenConnectSite();
+			return;
+		}
+		const defaultSoloAllocations = [
+			{
+				creatorEmail: ownerEmail,
+				creatorName: ownerEmail.split('@')[0] || 'Creator',
+				role: 'creator' as const,
+				basisPoints: 10_000
+			}
+		];
 		const colTitle = syncCollectionTitle.trim();
 		const colSlug = colTitle ? slugifyCollection(colTitle) : undefined;
 		const items: DirectMediaSyncItem[] = chosen.map((a) => ({
@@ -561,7 +576,7 @@
 			domain: cubiDomain,
 			collectionTitle: colTitle,
 			status: 'running',
-			detail: `Syncing ${items.length} ${items.length === 1 ? 'file' : 'files'} to ${cubiDomain}…`,
+			detail: `Publishing ${items.length} ${items.length === 1 ? 'file' : 'files'} to OCME & ${cubiDomain} (100% ${ownerEmail})…`,
 			items,
 			showrunnerCount: selectedShowrunnerDids.length,
 			liveUrl: siteUrl
@@ -589,6 +604,7 @@
 						localFilePath: asset.outputPath,
 						title: items[i].title,
 						genre: asset.kind === 'audio' || asset.kind === 'voice' ? 'music' : 'music_video',
+						allocations: defaultSoloAllocations,
 						...(colTitle ? { collectionTitle: colTitle, collectionSlug: colSlug } : {}),
 						syncManifest: true,
 						projectId: asset.projectId
@@ -1066,7 +1082,7 @@
 										{#if activePreset.id === 'customize-cubicube'}
 											Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
 										{:else if isMediaSyncPreset}
-											Pick your local files below and click Sync — uploads directly to OCME &amp; your CubiCube (no AI key needed).
+											Registers your selected files on OCME Cloud and publishes them to your connected CubiCube library (no AI key needed).
 										{:else}
 											Tools revealed in sidebar — open any step directly or add your local files.
 										{/if}
@@ -1126,13 +1142,26 @@
 										</p>
 									{/if}
 
+									<div class="flex flex-wrap items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2">
+										<span class="font-mono text-[10px] uppercase tracking-[0.06em] text-[#a3a3a3]">
+											Ownership Split: <span class="text-white">100% You{cubiEmail ? ` (${cubiEmail})` : ''}</span>
+										</span>
+										<button
+											type="button"
+											onclick={() => onOpenTool('splits')}
+											class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+										>
+											Edit Splits →
+										</button>
+									</div>
+
 									<div class="flex flex-wrap items-center gap-2">
 										<input
 											type="text"
 											bind:value={syncCollectionTitle}
 											placeholder={activePreset.id === 'upload-videos-showrunner'
-												? 'Series or playlist name (optional)'
-												: 'Album or release title (optional)'}
+												? 'Series or playlist name on your site (optional)'
+												: 'Album or release title on your site (optional)'}
 											data-testid="direct-sync-collection-input"
 											class="bc-no-ring min-w-[200px] flex-1 border border-[#222222] bg-[#060606] px-3 py-2 text-[12px] text-white placeholder-[#525252] focus:border-white"
 										/>
@@ -1143,10 +1172,10 @@
 											onclick={() => void runDirectMediaSync()}
 											class="bc-pill-cta shrink-0 py-2 text-[12px] disabled:opacity-40"
 										>
-											{#if !cubiDomain}
-												Connect Cubi to Sync
+											{#if !cubiDomain || !cubiEmail}
+												Connect Cubi to Publish
 											{:else}
-												Sync {selectedSyncAssetIds.length} {selectedSyncAssetIds.length === 1 ? 'File' : 'Files'} to {cubiDomain}
+												Publish {selectedSyncAssetIds.length} {selectedSyncAssetIds.length === 1 ? 'File' : 'Files'} to {cubiDomain}
 											{/if}
 										</button>
 									</div>

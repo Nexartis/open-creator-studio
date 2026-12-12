@@ -2016,6 +2016,7 @@
 				sending={workflowSending}
 				agentLabel={agentBackendLabel}
 				cubiDomain={pairedDomainLabel}
+				cubiEmail={health?.cubiAuth?.email ?? null}
 				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel)}
 				sidebarOpen={leftRailOpen}
 				{assetsTrayOpen}

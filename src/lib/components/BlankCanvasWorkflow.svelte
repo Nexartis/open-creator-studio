@@ -76,7 +76,7 @@
 			title: 'Generate Media',
 			category: 'Create',
 			description:
-				'Create images, short motion clips, or audio loops right on your computer.',
+				'Generate images, animated clips, or audio using local AI models or your fal.ai key.',
 			revealTools: ['lab'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open Model Lab',
@@ -312,6 +312,14 @@
 	let directGenRunning = $state(false);
 	let directGenError = $state<string | null>(null);
 	let directGenResults = $state<LocalAssetRecord[]>([]);
+	let genReadinessLoaded = $state(false);
+	let genLocalReadyCount = $state(0);
+	let genLocalReadyNames = $state<string[]>([]);
+	let genFalConfigured = $state(false);
+	let genFalModelCount = $state(0);
+	let genFalKeyDraft = $state('');
+	let genFalSaving = $state(false);
+	let genFalMessage = $state<string | null>(null);
 	let connectedMcpClients = $state<string[]>([]);
 	let copiedHandoffPrompt = $state(false);
 
@@ -1107,6 +1115,57 @@
 		return `/api/media?path=${encodeURIComponent(outputPath)}`;
 	}
 
+	async function loadGenReadiness() {
+		try {
+			const [tbRes, ccRes] = await Promise.all([
+				fetch('/api/toolbox').then((r) => r.json()).catch(() => null),
+				fetch('/api/cloud-clips').then((r) => r.json()).catch(() => null)
+			]);
+			const readyNames: string[] = [];
+			const tools = Array.isArray(tbRes?.toolbox?.tools)
+				? (tbRes.toolbox.tools as Array<{ id?: string; name?: string; installed?: boolean; modelsReady?: boolean }>)
+				: [];
+			for (const t of tools) {
+				if (t.installed && t.modelsReady) {
+					readyNames.push(t.name || t.id || 'Local Model');
+				}
+			}
+			genLocalReadyNames = readyNames;
+			genLocalReadyCount = readyNames.length;
+			genFalConfigured = Boolean(ccRes?.keyConfigured ?? ccRes?.hasKey ?? ccRes?.configured);
+			genFalModelCount = Array.isArray(ccRes?.models) ? ccRes.models.length : 0;
+			genReadinessLoaded = true;
+		} catch {
+			genReadinessLoaded = true;
+		}
+	}
+
+	async function saveInlineFalKey() {
+		const key = genFalKeyDraft.trim();
+		if (!key || genFalSaving) return;
+		genFalSaving = true;
+		genFalMessage = null;
+		try {
+			const res = await fetch('/api/cloud-clips', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'save_key', key })
+			}).then((r) => r.json());
+			if (res?.ok) {
+				genFalKeyDraft = '';
+				genFalConfigured = true;
+				genFalMessage = 'fal.ai key saved to OS Keychain — Cloud Video & Image-to-Video ready.';
+				void loadGenReadiness();
+			} else {
+				genFalMessage = String(res?.error || 'Could not save fal.ai key.');
+			}
+		} catch (err) {
+			genFalMessage = err instanceof Error ? err.message : 'Failed to save key.';
+		} finally {
+			genFalSaving = false;
+		}
+	}
+
 	async function runDirectLocalGeneration(userPrompt: string) {
 		if (directGenRunning) return;
 		directGenRunning = true;
@@ -1212,6 +1271,9 @@
 			const firstAudio = localAssets.find((a) => a.kind === 'audio' || a.kind === 'voice') ?? null;
 			selectedAutoCutAudioId = firstAudio ? firstAudio.id : null;
 		} else if (preset.id === 'customize-cubicube' || preset.id === 'generate-new-media') {
+			if (preset.id === 'generate-new-media') {
+				void loadGenReadiness();
+			}
 			queueMicrotask(() => promptTextareaEl?.focus());
 		}
 	}
@@ -2051,6 +2113,88 @@
 
 								{#if isGeneratePreset}
 									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">
+										{#if genReadinessLoaded}
+											{#if genLocalReadyCount === 0 && !genFalConfigured}
+												<div
+													data-testid="gen-setup-chooser"
+													class="space-y-3 border border-[#262626] bg-[#060606] p-3.5"
+												>
+													<div class="flex flex-wrap items-center justify-between gap-2">
+														<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-amber-300">
+															Choose How to Generate AI Media
+														</span>
+														<span class="font-mono text-[9px] uppercase text-[#737373]">
+															Fallback: Built-in procedural graphics
+														</span>
+													</div>
+													<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+														<div class="flex flex-col justify-between gap-2.5 border border-[#1e1e1e] bg-[#0e0e0e] p-3">
+															<div class="space-y-1">
+																<p class="font-mono text-[10px] uppercase tracking-[0.08em] text-white">
+																	1. Free Local AI Models
+																</p>
+																<p class="text-[11px] leading-relaxed text-[#9a9a9a]">
+																	Run privately on your computer (sd.cpp, Wan2.2, ACE-Music, Kokoro). No local weights installed yet.
+																</p>
+															</div>
+															<button
+																type="button"
+																onclick={() => onOpenTool('lab')}
+																class="bc-pill-ghost w-fit py-1 text-[10px]"
+															>
+																Set Up Local Models →
+															</button>
+														</div>
+														<div class="flex flex-col justify-between gap-2.5 border border-[#1e1e1e] bg-[#0e0e0e] p-3">
+															<div class="space-y-1">
+																<p class="font-mono text-[10px] uppercase tracking-[0.08em] text-white">
+																	2. Connect fal.ai Key (No GPU)
+																</p>
+																<p class="text-[11px] leading-relaxed text-[#9a9a9a]">
+																	Access {genFalModelCount > 0 ? `${genFalModelCount} cloud video & image-to-video models` : 'cloud video & image-to-video models'} via your own key (stored in OS Keychain).
+																</p>
+															</div>
+															<div class="flex items-center gap-1.5">
+																<input
+																	type="password"
+																	bind:value={genFalKeyDraft}
+																	placeholder="Paste fal.ai key…"
+																	aria-label="fal.ai API key"
+																	class="bc-no-ring min-w-0 flex-1 border border-[#262626] bg-[#060606] px-2.5 py-1 text-[11px] text-white placeholder-[#525252] focus:border-white"
+																/>
+																<button
+																	type="button"
+																	disabled={genFalSaving || !genFalKeyDraft.trim()}
+																	onclick={() => void saveInlineFalKey()}
+																	class="bc-pill-cta shrink-0 py-1 text-[10px] disabled:opacity-40"
+																>
+																	{genFalSaving ? 'Saving…' : 'Save'}
+																</button>
+															</div>
+														</div>
+													</div>
+													{#if genFalMessage}
+														<p class="font-mono text-[10px] text-[#4ade80]">{genFalMessage}</p>
+													{/if}
+												</div>
+											{:else}
+												<div class="flex flex-wrap items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 font-mono text-[10px]">
+													<span class="flex items-center gap-2 text-[#4ade80]">
+														<span class="h-1.5 w-1.5 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
+														{genLocalReadyCount > 0 ? `Local AI Ready (${genLocalReadyNames.slice(0, 3).join(', ')})` : ''}
+														{genLocalReadyCount > 0 && genFalConfigured ? ' · ' : ''}
+														{genFalConfigured ? `fal.ai Connected${genFalModelCount > 0 ? ` (${genFalModelCount} models)` : ''}` : ''}
+													</span>
+													<button
+														type="button"
+														onclick={() => onOpenTool('lab')}
+														class="uppercase text-[#737373] hover:text-white"
+													>
+														Model Lab →
+													</button>
+												</div>
+											{/if}
+										{/if}
 										<div class="flex flex-wrap items-center justify-between gap-2">
 											<div class="flex flex-wrap items-center gap-1.5">
 												{#each [

@@ -208,7 +208,37 @@
 		error?: string;
 	}
 
-	let directBuild = $state<DirectPegasusBuild | null>(null);
+	const PEGASUS_BUILD_STORAGE_KEY = 'ocs_active_pegasus_build_v1';
+
+	function loadPersistedDirectBuild(): DirectPegasusBuild | null {
+		if (typeof window === 'undefined') return null;
+		try {
+			const raw = window.sessionStorage.getItem(PEGASUS_BUILD_STORAGE_KEY);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as Partial<DirectPegasusBuild>;
+			if (parsed && typeof parsed.domain === 'string' && typeof parsed.prompt === 'string') {
+				return parsed as DirectPegasusBuild;
+			}
+		} catch {
+			// ignore corrupt storage
+		}
+		return null;
+	}
+
+	let directBuild = $state<DirectPegasusBuild | null>(loadPersistedDirectBuild());
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		try {
+			if (directBuild) {
+				window.sessionStorage.setItem(PEGASUS_BUILD_STORAGE_KEY, JSON.stringify(directBuild));
+			} else {
+				window.sessionStorage.removeItem(PEGASUS_BUILD_STORAGE_KEY);
+			}
+		} catch {
+			// ignore storage quota errors
+		}
+	});
 
 	let isEmptyCanvas = $derived(
 		messages.length === 0 &&

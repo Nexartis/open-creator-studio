@@ -168,8 +168,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			{ existing?: Partial<HydratedCubiCubeRecord>; source: HydratedCubiCubeRecord['source'] }
 		>();
 
-		// Seed from previously connected/manual CubiCubes
+		// Seed from previously connected/manual CubiCubes (drop stale control-plane records when switching environments or refreshing a connected control plane)
+		const controlPlaneChanged = prev.controlPlaneUrl !== controlPlaneUrl;
 		for (const item of prev.cubicubes) {
+			if (item.source === 'control-plane' && (controlPlaneChanged || cpResult.connected)) {
+				continue;
+			}
 			targets.set(item.origin, { existing: item, source: item.source });
 		}
 

@@ -112,7 +112,7 @@ pnpm run test:e2e         # Isolated Playwright Chromium full UI + open-model + 
 
 ## Companion Creator Cubi v2 & OCME Ecosystem
 
-Open Creator Studio pairs directly with **Creator Cubi v2** and the **Open Creator Media Ecosystem (OCME)**:
+Open Creator Studio pairs directly with **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**:
 
 - [**Creator Cubi v2 (`creatorcubi.link`)**](https://creatorcubi.link) — Flagship creator home & storefront (composable archetypes, Stripe Connect v2 commerce, field-ready R2 multipart ingest, GPX/GoPro Telemetry HUD, Crew Review Rooms, Remote MCP, WebMCP & x402).
 - [**CubiCube® (`cubicube.com`)**](https://cubicube.com) — Launch and personalize your own Creator Cubi v2 site in minutes with full audience & catalog ownership.

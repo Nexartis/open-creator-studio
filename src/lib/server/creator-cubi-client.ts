@@ -3138,15 +3138,27 @@ export async function uploadAndPublishToOcme(options: {
 				(typeof a.shares === 'number' && Number.isInteger(a.shares) && a.shares > 0) ||
 				(typeof a.basisPoints === 'number' && Number.isInteger(a.basisPoints) && a.basisPoints > 0)
 		);
-		const normalizedAllocations = options.allocations.map((a) => {
+		const normalizedAllocations = options.allocations.map((a, idx) => {
 			const shares = a.shares ?? a.basisPoints;
+			const normalizedRole =
+				a.role === 'primary' || a.role === 'collaborator' || a.role === 'featured'
+					? a.role
+					: idx === 0
+						? 'primary'
+						: 'collaborator';
+			const normalizedPercentage =
+				typeof a.percentage === 'number' && Number.isFinite(a.percentage)
+					? a.percentage
+					: typeof shares === 'number' && Number.isFinite(shares)
+						? Math.round((shares / 100) * 100) / 100
+						: 100;
 			return {
 				...(a.creatorEmail?.trim() ? { creatorEmail: a.creatorEmail.trim() } : {}),
 				...(a.creatorName ? { creatorName: a.creatorName } : {}),
 				...(a.creatorDid ? { creatorDid: a.creatorDid } : {}),
-				percentage: a.percentage,
+				percentage: normalizedPercentage,
 				...(hasExplicitBps && typeof shares === 'number' ? { shares } : {}),
-				role: a.role
+				role: normalizedRole
 			};
 		});
 

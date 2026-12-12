@@ -632,7 +632,8 @@
 			{
 				creatorEmail: ownerEmail,
 				creatorName: ownerEmail.split('@')[0] || 'Creator',
-				role: 'creator' as const,
+				role: 'primary' as const,
+				percentage: 100,
 				basisPoints: 10_000
 			}
 		];

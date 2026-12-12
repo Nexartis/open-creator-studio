@@ -1634,9 +1634,13 @@
 			if (data.snapshot) agentSnapshot = data.snapshot;
 		}
 		if (decision === 'approved' && !executeImmediately) {
+			const cleanAction = actionName
+				.replace(/^(studio_|cubi_code_|cubicube_)/, '')
+				.replace(/_/g, ' ')
+				.replace(/\b\w/g, (c) => c.toUpperCase());
 			workflowNotice = {
 				tone: 'info',
-				text: 'Approved for your connected agent — Antigravity can now run this step.'
+				text: `✓ Approved · ${cleanAction} — Antigravity can now run this step.`
 			};
 		}
 		if (decision === 'approved' && executeImmediately) {

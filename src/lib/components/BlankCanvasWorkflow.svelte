@@ -275,6 +275,14 @@
 	let availableShowrunners = $state<Array<{ siteDid: string; name: string; domain: string }>>([]);
 	let selectedShowrunnerDids = $state<string[]>([]);
 	let loadingSyncShowrunners = $state(false);
+	let cloudSnapshotReleases = $state<Array<{ did: string; title: string; mediaType?: string; isPublic?: boolean }>>([]);
+	let cloudSnapshotCollections = $state<Array<{ id: string; slug?: string; title: string; releaseDids: string[] }>>([]);
+	let selectedCloudReleaseDids = $state<string[]>([]);
+	let cloudReleaseSearch = $state('');
+	let cloudShowrunnerSearch = $state('');
+	let cloudReleaseVisibleLimit = $state(25);
+	let cloudSnapshotLoading = $state(false);
+	let cloudSnapshotError = $state<string | null>(null);
 
 	type DirectGenKind = 'image' | 'audio' | 'video';
 	let directGenKind = $state<DirectGenKind>('image');
@@ -333,10 +341,27 @@
 	}
 
 	let isGeneratePreset = $derived(activePresetId === 'generate-new-media');
+	let isSendShowrunnerPreset = $derived(activePresetId === 'send-collection-showrunners');
 
 	let isMediaSyncPreset = $derived(
 		activePresetId === 'upload-videos-showrunner' || activePresetId === 'upload-album'
 	);
+
+	let filteredCloudCatalogReleases = $derived.by(() => {
+		const q = cloudReleaseSearch.trim().toLowerCase();
+		if (!q) return cloudSnapshotReleases;
+		return cloudSnapshotReleases.filter((r) =>
+			`${r.title} ${r.did} ${r.mediaType ?? ''}`.toLowerCase().includes(q)
+		);
+	});
+
+	let filteredAvailableShowrunners = $derived.by(() => {
+		const q = cloudShowrunnerSearch.trim().toLowerCase();
+		if (!q) return availableShowrunners;
+		return availableShowrunners.filter((s) =>
+			`${s.name} ${s.domain} ${s.siteDid}`.toLowerCase().includes(q)
+		);
+	});
 
 	let matchingSyncAssets = $derived.by(() => {
 		const desiredKind =
@@ -613,6 +638,148 @@
 			: [...selectedShowrunnerDids, siteDid];
 	}
 
+	async function loadCloudCatalogForShowrunners() {
+		if (!cubiDomain || cloudSnapshotLoading) return;
+		cloudSnapshotLoading = true;
+		cloudSnapshotError = null;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'cloud_snapshot',
+					siteUrl: `https://${cubiDomain}`
+				})
+			}).then((r) => r.json());
+			if (!res?.ok) {
+				cloudSnapshotError =
+					res?.error === 'auth_required'
+						? 'Sign in to your Sentinel account in Connect Cubi to load your OCME releases.'
+						: String(res?.error || `Could not reach ${cubiDomain}.`);
+				return;
+			}
+			const rawReleases = Array.isArray(res.releases) ? (res.releases as Array<Record<string, unknown>>) : [];
+			cloudSnapshotReleases = rawReleases
+				.map((r) => ({
+					did: String(r.contentDid ?? r.did ?? '').trim(),
+					title: String(r.title ?? 'Untitled Release').trim(),
+					mediaType: typeof r.mediaType === 'string' ? r.mediaType : undefined,
+					isPublic: typeof r.isPublic === 'boolean' ? r.isPublic : undefined
+				}))
+				.filter((r) => r.did.startsWith('did:'));
+			const rawCols = Array.isArray(res.collections) ? (res.collections as Array<Record<string, unknown>>) : [];
+			cloudSnapshotCollections = rawCols.map((c, idx) => ({
+				id: String(c.id ?? c.slug ?? `col-${idx}`),
+				slug: typeof c.slug === 'string' ? c.slug : undefined,
+				title: String(c.title ?? c.name ?? c.slug ?? 'Collection'),
+				releaseDids: Array.isArray(c.releaseDids)
+					? (c.releaseDids as unknown[]).map((d) => String(d ?? '').trim()).filter(Boolean)
+					: []
+			}));
+			if (Array.isArray(res.showrunners)) {
+				availableShowrunners = res.showrunners as Array<{ siteDid: string; name: string; domain: string }>;
+			}
+		} catch (err) {
+			cloudSnapshotError = err instanceof Error ? err.message : 'Unable to load OCME Cloud catalog.';
+		} finally {
+			cloudSnapshotLoading = false;
+		}
+	}
+
+	function toggleCloudReleaseDid(did: string) {
+		selectedCloudReleaseDids = selectedCloudReleaseDids.includes(did)
+			? selectedCloudReleaseDids.filter((id) => id !== did)
+			: [...selectedCloudReleaseDids, did];
+	}
+
+	async function runDirectSendToShowrunners() {
+		if (!cubiDomain) {
+			onOpenConnectSite();
+			return;
+		}
+		if (selectedCloudReleaseDids.length === 0 || selectedShowrunnerDids.length === 0) return;
+		const siteUrl = `https://${cubiDomain}`;
+		const titleByDid = new Map(cloudSnapshotReleases.map((r) => [r.did, r.title]));
+		const labels: Record<string, string> = {};
+		for (const sr of availableShowrunners) {
+			if (selectedShowrunnerDids.includes(sr.siteDid)) {
+				labels[sr.siteDid] = sr.name;
+			}
+		}
+
+		directSyncJob = {
+			domain: cubiDomain,
+			collectionTitle: `${selectedShowrunnerDids.length} Showrunner${selectedShowrunnerDids.length === 1 ? '' : 's'}`,
+			status: 'running',
+			detail: `Sending ${selectedCloudReleaseDids.length} existing OCME release(s) to ${selectedShowrunnerDids.length} Showrunner channel(s) (zero re-uploads)…`,
+			items: selectedCloudReleaseDids.map((did) => ({
+				assetId: did,
+				title: titleByDid.get(did) || did,
+				status: 'uploading',
+				contentDid: did
+			})),
+			showrunnerCount: selectedShowrunnerDids.length,
+			liveUrl: siteUrl
+		};
+
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'batch_publish_showrunners',
+					siteUrl,
+					contentDids: selectedCloudReleaseDids,
+					siteDids: selectedShowrunnerDids,
+					mode: 'publish',
+					showrunnerLabels: labels
+				})
+			}).then((r) => r.json());
+
+			const results = Array.isArray(res?.results)
+				? (res.results as Array<{ contentDid: string; siteDid: string; ok: boolean; error?: string }>)
+				: [];
+			let okItems = 0;
+			const updatedItems: DirectMediaSyncItem[] = selectedCloudReleaseDids.map((did) => {
+				const matching = results.filter((r) => r.contentDid === did);
+				const anyOk = matching.some((r) => r.ok);
+				const firstErr = matching.find((r) => !r.ok)?.error;
+				if (anyOk) okItems++;
+				return {
+					assetId: did,
+					title: titleByDid.get(did) || did,
+					status: anyOk ? 'synced' : 'failed',
+					contentDid: did,
+					...(firstErr && !anyOk ? { error: firstErr } : {})
+				};
+			});
+
+			if (res?.ok && okItems > 0) {
+				directSyncJob = {
+					...directSyncJob,
+					status: 'completed',
+					items: updatedItems,
+					detail: `Sent ${okItems}/${selectedCloudReleaseDids.length} release(s) to ${selectedShowrunnerDids.length} Showrunner channel(s) with zero re-uploads.`
+				};
+			} else {
+				directSyncJob = {
+					...directSyncJob,
+					status: 'failed',
+					items: updatedItems,
+					detail: 'Showrunner distribution did not complete.',
+					error: String(res?.error || updatedItems.find((i) => i.error)?.error || 'Could not publish to selected Showrunners.')
+				};
+			}
+		} catch (err) {
+			directSyncJob = {
+				...directSyncJob,
+				status: 'failed',
+				detail: 'Showrunner distribution failed.',
+				error: err instanceof Error ? err.message : 'Network error sending to Showrunners.'
+			};
+		}
+	}
+
 	async function runDirectMediaSync() {
 		if (!cubiDomain) {
 			onOpenConnectSite();
@@ -750,7 +917,8 @@
 						action: 'batch_publish_showrunners',
 						siteUrl,
 						contentDids: syncedDids,
-						showrunnerSiteDids: selectedShowrunnerDids
+						siteDids: selectedShowrunnerDids,
+						mode: 'publish'
 					})
 				});
 			} catch {
@@ -870,6 +1038,13 @@
 			selectedSyncAssetIds = initial.map((a) => a.id);
 			selectedShowrunnerDids = [];
 			void loadShowrunnersForSync();
+		} else if (preset.id === 'send-collection-showrunners') {
+			selectedCloudReleaseDids = [];
+			selectedShowrunnerDids = [];
+			cloudReleaseSearch = '';
+			cloudShowrunnerSearch = '';
+			cloudReleaseVisibleLimit = 25;
+			void loadCloudCatalogForShowrunners();
 		} else if (preset.id === 'customize-cubicube' || preset.id === 'generate-new-media') {
 			queueMicrotask(() => promptTextareaEl?.focus());
 		}
@@ -1354,6 +1529,8 @@
 												Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
 											{:else if isMediaSyncPreset}
 												Registers your selected files on OCME Cloud and publishes them to your connected CubiCube library (no AI key needed).
+											{:else if isSendShowrunnerPreset}
+												Pick existing OCME releases already on your Cubi and choose Showrunners — zero re-uploads and no AI key needed.
 											{:else if isGeneratePreset}
 												Choose a format, describe what you want above, and press Enter — generated takes preview right here and save into Assets (no AI key needed).
 											{:else}
@@ -1366,13 +1543,185 @@
 											<button
 												type="button"
 												onclick={() => triggerPresetAction(activePreset)}
-												class="{isMediaSyncPreset || isGeneratePreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
+												class="{isMediaSyncPreset || isGeneratePreset || isSendShowrunnerPreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
 											>
 												{activePreset.primaryActionLabel}
 											</button>
 										{/if}
 									</div>
 								</div>
+
+								{#if isSendShowrunnerPreset}
+									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-showrunner-panel">
+										{#if !cubiDomain}
+											<div class="flex flex-wrap items-center justify-between gap-3 border border-[#1e1e1e] bg-[#060606] px-3.5 py-3">
+												<span class="font-mono text-[11px] text-[#9a9a9a]">
+													Connect your CubiCube first to load your existing OCME releases and Showrunners.
+												</span>
+												<button
+													type="button"
+													onclick={onOpenConnectSite}
+													class="bc-pill-cta py-1.5 text-[11px]"
+												>
+													Connect Cubi
+												</button>
+											</div>
+										{:else if cloudSnapshotLoading}
+											<p class="font-mono text-[11px] text-[#9a9a9a]">
+												Loading releases and Showrunners from {cubiDomain}…
+											</p>
+										{:else if cloudSnapshotError}
+											<div class="space-y-2 border border-amber-500/40 bg-[#060606] px-3.5 py-2.5">
+												<p class="font-mono text-[11px] text-amber-200">{cloudSnapshotError}</p>
+												<button
+													type="button"
+													onclick={() => void loadCloudCatalogForShowrunners()}
+													class="bc-pill-ghost py-1 text-[10px]"
+												>
+													Retry Sync
+												</button>
+											</div>
+										{:else}
+											{#if cloudSnapshotCollections.length > 0}
+												<div class="space-y-1.5">
+													<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+														Quick-Select Collection / Album
+													</span>
+													<div class="flex flex-wrap gap-1.5">
+														{#each cloudSnapshotCollections as col (col.id)}
+															<button
+																type="button"
+																onclick={() => {
+																	if (col.releaseDids.length > 0) {
+																		selectedCloudReleaseDids = [...new Set([...selectedCloudReleaseDids, ...col.releaseDids])];
+																	}
+																}}
+																class="border border-[#262626] bg-[#060606] px-2.5 py-1 font-mono text-[10px] text-[#d4d4d4] hover:border-white hover:text-white"
+															>
+																+ {col.title}{col.releaseDids.length > 0 ? ` (${col.releaseDids.length})` : ''}
+															</button>
+														{/each}
+													</div>
+												</div>
+											{/if}
+
+											<div class="space-y-1.5">
+												<div class="flex flex-wrap items-center justify-between gap-2">
+													<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+														1. Pick Existing OCME Releases ({selectedCloudReleaseDids.length} selected · {cloudSnapshotReleases.length} loaded)
+													</span>
+													<div class="flex items-center gap-2">
+														{#if selectedCloudReleaseDids.length > 0}
+															<button
+																type="button"
+																onclick={() => (selectedCloudReleaseDids = [])}
+																class="font-mono text-[10px] uppercase text-[#737373] hover:text-white"
+															>
+																Clear
+															</button>
+														{/if}
+														<button
+															type="button"
+															onclick={() => void loadCloudCatalogForShowrunners()}
+															class="font-mono text-[10px] uppercase text-[#737373] hover:text-white"
+														>
+															Refresh
+														</button>
+													</div>
+												</div>
+												<input
+													type="search"
+													bind:value={cloudReleaseSearch}
+													placeholder="Filter your Cubi releases by title…"
+													data-testid="direct-showrunner-release-search"
+													class="bc-no-ring w-full border border-[#222222] bg-[#060606] px-3 py-1.5 text-[12px] text-white placeholder-[#525252] focus:border-white"
+												/>
+												{#if filteredCloudCatalogReleases.length > 0}
+													<div class="max-h-44 space-y-1 overflow-y-auto">
+														{#each filteredCloudCatalogReleases.slice(0, cloudReleaseVisibleLimit) as rel (rel.did)}
+															{@const checked = selectedCloudReleaseDids.includes(rel.did)}
+															<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
+																<span class="flex min-w-0 items-center gap-2.5">
+																	<input
+																		type="checkbox"
+																		{checked}
+																		onchange={() => toggleCloudReleaseDid(rel.did)}
+																		class="accent-white"
+																	/>
+																	<span class="truncate">{rel.title}</span>
+																</span>
+																{#if rel.mediaType}
+																	<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
+																		{rel.mediaType}
+																	</span>
+																{/if}
+															</label>
+														{/each}
+														{#if cloudReleaseVisibleLimit < filteredCloudCatalogReleases.length}
+															<button
+																type="button"
+																onclick={() => (cloudReleaseVisibleLimit += 25)}
+																class="w-full border border-[#1e1e1e] bg-[#060606] py-1.5 font-mono text-[10px] uppercase text-[#737373] hover:border-white hover:text-white"
+															>
+																Show more ({filteredCloudCatalogReleases.length - cloudReleaseVisibleLimit} remaining)
+															</button>
+														{/if}
+													</div>
+												{:else}
+													<p class="font-mono text-[11px] text-[#737373]">
+														No matching releases found on {cubiDomain}.
+													</p>
+												{/if}
+											</div>
+
+											<div class="space-y-1.5">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													2. Choose Showrunners ({selectedShowrunnerDids.length} selected · {availableShowrunners.length} available)
+												</span>
+												{#if availableShowrunners.length > 6}
+													<input
+														type="search"
+														bind:value={cloudShowrunnerSearch}
+														placeholder="Filter Showrunners (e.g. AI Music Video Show)…"
+														class="bc-no-ring w-full border border-[#222222] bg-[#060606] px-3 py-1.5 text-[12px] text-white placeholder-[#525252] focus:border-white"
+													/>
+												{/if}
+												{#if filteredAvailableShowrunners.length > 0}
+													<div class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+														{#each filteredAvailableShowrunners as sr (sr.siteDid)}
+															{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
+															<button
+																type="button"
+																onclick={() => toggleSyncShowrunner(sr.siteDid)}
+																class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {active
+																	? 'border-white bg-white text-[#060606]'
+																	: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+															>
+																{active ? '✓ ' : ''}{sr.name}
+															</button>
+														{/each}
+													</div>
+												{:else}
+													<p class="font-mono text-[11px] text-[#737373]">
+														No Showrunners found for this environment.
+													</p>
+												{/if}
+											</div>
+
+											<div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+												<button
+													type="button"
+													disabled={selectedCloudReleaseDids.length === 0 || selectedShowrunnerDids.length === 0}
+													data-testid="direct-showrunner-send-btn"
+													onclick={() => void runDirectSendToShowrunners()}
+													class="bc-pill-cta py-2 text-[12px] disabled:opacity-40"
+												>
+													Send {selectedCloudReleaseDids.length} {selectedCloudReleaseDids.length === 1 ? 'Release' : 'Releases'} to {selectedShowrunnerDids.length} {selectedShowrunnerDids.length === 1 ? 'Showrunner' : 'Showrunners'}
+												</button>
+											</div>
+										{/if}
+									</div>
+								{/if}
 
 								{#if isGeneratePreset}
 									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">

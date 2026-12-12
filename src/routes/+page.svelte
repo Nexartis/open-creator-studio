@@ -2039,6 +2039,12 @@
 				onRevealTools={revealTools}
 				onOpenTool={openTool}
 				onNewWorkflow={() => void startNewWorkflow()}
+				activeProjectId={activeProject?.id ?? null}
+				activeSceneId={activeScene?.id ?? null}
+				onAssetGenerated={(asset) => {
+					assets = [asset, ...assets];
+					showToast(`Generated ${asset.kind} take (${asset.engine})`);
+				}}
 			/>
 		{:else}
 			<!-- Revealed Tool Viewport (One page at a time, preserving all existing functionality) -->

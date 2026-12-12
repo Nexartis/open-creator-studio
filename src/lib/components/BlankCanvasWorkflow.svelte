@@ -138,7 +138,10 @@
 		onImportFiles,
 		onRevealTools,
 		onOpenTool,
-		onNewWorkflow
+		onNewWorkflow,
+		activeProjectId = null,
+		activeSceneId = null,
+		onAssetGenerated
 	}: {
 		workflowTitle?: string;
 		messages?: CoDriveMessage[];
@@ -176,6 +179,9 @@
 		onRevealTools: (toolIds: string[]) => void;
 		onOpenTool: (toolId: string) => void;
 		onNewWorkflow?: () => void;
+		activeProjectId?: string | null;
+		activeSceneId?: string | null;
+		onAssetGenerated?: (asset: LocalAssetRecord) => void;
 	} = $props();
 
 	let draft = $state('');
@@ -267,6 +273,14 @@
 	let availableShowrunners = $state<Array<{ siteDid: string; name: string; domain: string }>>([]);
 	let selectedShowrunnerDids = $state<string[]>([]);
 	let loadingSyncShowrunners = $state(false);
+
+	type DirectGenKind = 'image' | 'audio' | 'video';
+	let directGenKind = $state<DirectGenKind>('image');
+	let directGenRunning = $state(false);
+	let directGenError = $state<string | null>(null);
+	let directGenResults = $state<LocalAssetRecord[]>([]);
+
+	let isGeneratePreset = $derived(activePresetId === 'generate-new-media');
 
 	let isMediaSyncPreset = $derived(
 		activePresetId === 'upload-videos-showrunner' || activePresetId === 'upload-album'
@@ -682,16 +696,62 @@
 		}
 	}
 
+	function mediaUrlForPath(outputPath: string): string {
+		return `/api/media?path=${encodeURIComponent(outputPath)}`;
+	}
+
+	async function runDirectLocalGeneration(userPrompt: string) {
+		if (directGenRunning) return;
+		directGenRunning = true;
+		directGenError = null;
+		const action =
+			directGenKind === 'audio'
+				? 'generate_audio'
+				: directGenKind === 'video'
+					? 'generate_video'
+					: 'generate_image';
+		try {
+			const res = await fetch('/api/toolbox', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action,
+					projectId: activeProjectId || 'proj-creator-launch',
+					...(activeSceneId ? { sceneId: activeSceneId } : {}),
+					prompt: userPrompt,
+					...(directGenKind === 'audio' ? { bpm: 118, durationSeconds: 5 } : {}),
+					preferOpenModel: true
+				})
+			}).then((r) => r.json());
+			if (res?.ok && res.asset) {
+				const asset = res.asset as LocalAssetRecord;
+				directGenResults = [asset, ...directGenResults];
+				onAssetGenerated?.(asset);
+			} else {
+				directGenError = res?.error || `Could not generate ${directGenKind} take.`;
+			}
+		} catch (err) {
+			directGenError = err instanceof Error ? err.message : 'Local generation failed.';
+		} finally {
+			directGenRunning = false;
+		}
+	}
+
 	async function submitDraft() {
 		if (isMediaSyncPreset && selectedSyncAssetIds.length > 0) {
 			await runDirectMediaSync();
 			return;
 		}
 		const text = draft.trim();
-		if (!text || sending) return;
+		if (!text || sending || directGenRunning) return;
 		if (activePresetId === 'customize-cubicube') {
 			draft = '';
 			await runDirectPegasusCustomization(text);
+			return;
+		}
+		if (isGeneratePreset) {
+			draft = '';
+			await runDirectLocalGeneration(text);
 			return;
 		}
 		draft = '';
@@ -720,7 +780,8 @@
 		const isDirectFormPreset =
 			preset.primaryAction === 'prompt' ||
 			preset.id === 'upload-videos-showrunner' ||
-			preset.id === 'upload-album';
+			preset.id === 'upload-album' ||
+			preset.id === 'generate-new-media';
 		draft = isDirectFormPreset ? '' : preset.starterPrompt;
 		commonWorkflowsOpen = false;
 		onRevealTools(preset.revealTools);
@@ -1022,7 +1083,9 @@
 							rows={3}
 							placeholder={activePreset?.id === 'customize-cubicube'
 								? `Describe what you want changed on ${cubiDomain || 'your CubiCube'} (e.g. headline, colors, layout)…`
-								: 'Start a workflow or choose one below...'}
+								: isGeneratePreset
+									? `Describe the ${directGenKind === 'audio' ? 'audio loop' : directGenKind === 'video' ? 'motion clip' : 'image'} you want to generate locally…`
+									: 'Start a workflow or choose one below...'}
 							aria-label="Workflow prompt"
 							data-testid="workflow-prompt-input"
 							class="bc-body bc-no-ring block w-full resize-none border-0 bg-transparent px-5 py-4 text-white placeholder-[#525252]"
@@ -1083,6 +1146,8 @@
 											Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
 										{:else if isMediaSyncPreset}
 											Registers your selected files on OCME Cloud and publishes them to your connected CubiCube library (no AI key needed).
+										{:else if isGeneratePreset}
+											Choose a format, describe what you want above, and press Enter — generated takes preview right here and save into Assets (no AI key needed).
 										{:else}
 											Tools revealed in sidebar — open any step directly or add your local files.
 										{/if}
@@ -1093,7 +1158,7 @@
 										<button
 											type="button"
 											onclick={() => triggerPresetAction(activePreset)}
-											class="{isMediaSyncPreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
+											class="{isMediaSyncPreset || isGeneratePreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
 										>
 											{activePreset.primaryActionLabel}
 										</button>
@@ -1108,6 +1173,82 @@
 									</button>
 								</div>
 							</div>
+
+							{#if isGeneratePreset}
+								<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<div class="flex flex-wrap items-center gap-1.5">
+											{#each [
+												{ id: 'image', label: 'Image (16:9)' },
+												{ id: 'audio', label: 'Audio Loop (5s)' },
+												{ id: 'video', label: 'Motion Clip' }
+											] as opt (opt.id)}
+												<button
+													type="button"
+													onclick={() => (directGenKind = opt.id as DirectGenKind)}
+													class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] transition-colors {directGenKind === opt.id
+														? 'border-white bg-white text-[#060606]'
+														: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+												>
+													{opt.label}
+												</button>
+											{/each}
+										</div>
+										{#if directGenRunning}
+											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
+												Generating locally…
+											</span>
+										{/if}
+									</div>
+
+									{#if directGenError}
+										<div class="border border-amber-500/40 bg-[#060606] px-3.5 py-2.5 font-mono text-[11px] text-amber-200">
+											{directGenError}
+										</div>
+									{/if}
+
+									{#if directGenResults.length > 0}
+										<div class="space-y-2.5 pt-1" data-testid="direct-generate-preview-area">
+											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+												Generated Preview ({directGenResults.length}) · Saved to Assets
+											</span>
+											<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+												{#each directGenResults as item (item.id)}
+													<div class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3">
+														{#if item.kind === 'image'}
+															<img
+																src={mediaUrlForPath(item.outputPath)}
+																alt={item.prompt}
+																class="aspect-video w-full border border-[#181818] object-cover"
+															/>
+														{:else if item.kind === 'video'}
+															<video
+																src={mediaUrlForPath(item.outputPath)}
+																controls
+																class="aspect-video w-full border border-[#181818] bg-black"
+															>
+																<track kind="captions" />
+															</video>
+														{:else}
+															<audio
+																src={mediaUrlForPath(item.outputPath)}
+																controls
+																class="w-full"
+															></audio>
+														{/if}
+														<div class="flex items-center justify-between gap-2">
+															<span class="truncate text-[11px] text-[#d4d4d4]">{item.prompt}</span>
+															<span class="shrink-0 font-mono text-[9px] uppercase text-[#737373]">
+																{item.engine}
+															</span>
+														</div>
+													</div>
+												{/each}
+											</div>
+										</div>
+									{/if}
+								</div>
+							{/if}
 
 							{#if isMediaSyncPreset}
 								<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-media-sync-setup">

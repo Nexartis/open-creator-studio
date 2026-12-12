@@ -16,6 +16,7 @@ path = [
   "SECURITY.md",
   "SUPPORT.md",
   "README.md",
+  "ROADMAP.md",
   "docs/**",
   "examples/**",
   "schemas/**",
@@ -44,6 +45,7 @@ SPDX-FileCopyrightText = "2026 The AI Music Studios, LLC and Nexartis, LLC"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = ["static/fonts/**"]
-SPDX-FileCopyrightText = "Original Font Authors (see static/fonts/licenses/)"
+path = ["static/fonts/**", "site/fonts/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Original Font Authors (see static/fonts/licenses/ and site/fonts/)"
 SPDX-License-Identifier = "OFL-1.1"

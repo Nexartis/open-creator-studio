@@ -259,7 +259,7 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	if (!key) return { ok: false, code: 'fal_key_missing', error: 'Add your fal key first.' };
 
 	const model = getClipModel(input.modelId);
-	if (!model || model.status !== 'live' || model.provider !== 'fal' || !model.providerModelId) {
+	if (model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId) {
 		return { ok: false, code: 'model_unavailable', error: 'That cloud model is not available yet.' };
 	}
 

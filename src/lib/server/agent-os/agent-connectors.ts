@@ -72,7 +72,13 @@ const CONNECTOR_SPECS: readonly ConnectorSpec[] = [
 		name: 'Antigravity',
 		format: 'json',
 		rootKey: 'mcpServers',
-		resolvePath: (home) => join(home, '.gemini', 'antigravity', 'mcp_config.json')
+		resolvePath: (home) => {
+			const v2ConfigPath = join(home, '.gemini', 'config', 'mcp_config.json');
+			if (existsSync(v2ConfigPath) || existsSync(join(home, '.gemini', 'config'))) {
+				return v2ConfigPath;
+			}
+			return join(home, '.gemini', 'antigravity', 'mcp_config.json');
+		}
 	},
 	{
 		id: 'windsurf',

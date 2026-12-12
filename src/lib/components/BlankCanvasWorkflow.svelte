@@ -136,7 +136,8 @@
 		onOpenConnectSite,
 		onImportFiles,
 		onRevealTools,
-		onOpenTool
+		onOpenTool,
+		onNewWorkflow
 	}: {
 		workflowTitle?: string;
 		messages?: CoDriveMessage[];
@@ -172,6 +173,7 @@
 		onImportFiles: (files: FileList | File[]) => Promise<void>;
 		onRevealTools: (toolIds: string[]) => void;
 		onOpenTool: (toolId: string) => void;
+		onNewWorkflow?: () => void;
 	} = $props();
 
 	let draft = $state('');
@@ -193,12 +195,206 @@
 	let pendingChoices = $derived<InteractiveChoicePrompt[]>(
 		(snapshot?.pendingChoices ?? []).filter((c) => c.status === 'pending')
 	);
+
+	interface DirectPegasusBuild {
+		domain: string;
+		controlPlaneUrl: string;
+		prompt: string;
+		deploymentId: string | null;
+		status: 'submitting' | 'queued' | 'building' | 'deploying' | 'completed' | 'failed';
+		detail: string;
+		phases: Array<{ name?: string; phase?: string; status?: string; detail?: string }>;
+		liveUrl: string;
+		error?: string;
+	}
+
+	let directBuild = $state<DirectPegasusBuild | null>(null);
+
 	let isEmptyCanvas = $derived(
-		messages.length === 0 && !activeTurn && pendingApprovals.length === 0 && pendingChoices.length === 0
+		messages.length === 0 &&
+			!activeTurn &&
+			!directBuild &&
+			pendingApprovals.length === 0 &&
+			pendingChoices.length === 0
 	);
 	let activePreset = $derived<WorkflowPreset | null>(
 		activePresetId ? (WORKFLOW_PRESETS.find((p) => p.id === activePresetId) ?? null) : null
 	);
+
+	function inferControlPlaneForDomain(domain: string): string {
+		const lower = domain.trim().toLowerCase();
+		if (
+			lower.endsWith('.cubicubes.ai') ||
+			lower === 'cubicubes.ai' ||
+			lower === 'dev.cubicube.com' ||
+			lower.includes('localhost')
+		) {
+			return 'https://dev.cubicube.com';
+		}
+		return 'https://cubicube.com';
+	}
+
+	function mapPegasusStageIndex(status: DirectPegasusBuild['status']): number {
+		if (status === 'completed') return 4;
+		if (status === 'deploying') return 3;
+		if (status === 'building') return 2;
+		if (status === 'queued') return 1;
+		return 0;
+	}
+
+	// Poll active Pegasus deployment every 3s until completed or failed
+	$effect(() => {
+		const build = directBuild;
+		if (
+			!build ||
+			!build.deploymentId ||
+			build.status === 'completed' ||
+			build.status === 'failed'
+		) {
+			return;
+		}
+		const deploymentId = build.deploymentId;
+		const cpUrl = build.controlPlaneUrl;
+		const timer = setInterval(async () => {
+			try {
+				const res = await fetch(
+					`/api/plugins/cubicube-manager/deployment?id=${encodeURIComponent(deploymentId)}&controlPlaneUrl=${encodeURIComponent(cpUrl)}`
+				).then((r) => r.json());
+				if (!directBuild || directBuild.deploymentId !== deploymentId) return;
+				const dep = (res?.deployment ?? res) as {
+					status?: string;
+					errorMessage?: string;
+					workerUrl?: string;
+					phases?: Array<{ name?: string; phase?: string; status?: string; detail?: string }>;
+				};
+				const rawStatus = String(dep?.status ?? '').toLowerCase();
+				const nextPhases = Array.isArray(dep?.phases) ? dep.phases : directBuild.phases;
+				if (rawStatus === 'completed' || rawStatus === 'live' || rawStatus === 'success') {
+					directBuild = {
+						...directBuild,
+						status: 'completed',
+						detail: 'Your CubiCube has been customized and deployed.',
+						phases: nextPhases,
+						liveUrl: dep?.workerUrl || `https://${directBuild.domain}`
+					};
+				} else if (rawStatus === 'failed' || rawStatus === 'error' || rawStatus === 'cancelled') {
+					directBuild = {
+						...directBuild,
+						status: 'failed',
+						detail: 'Pegasus build did not complete.',
+						phases: nextPhases,
+						error: dep?.errorMessage || res?.error || 'Build failed on CubiCube.'
+					};
+				} else {
+					const mappedStatus: DirectPegasusBuild['status'] =
+						rawStatus.includes('deploy') || rawStatus.includes('publish')
+							? 'deploying'
+							: rawStatus.includes('build') || rawStatus.includes('run') || rawStatus.includes('generat')
+								? 'building'
+								: 'queued';
+					const activePhase = nextPhases.find((p) => p.status === 'running' || p.status === 'in_progress');
+					directBuild = {
+						...directBuild,
+						status: mappedStatus,
+						detail: activePhase?.detail || activePhase?.name || `Pegasus status: ${rawStatus || 'building'}…`,
+						phases: nextPhases
+					};
+				}
+			} catch {
+				// transient network poll error; retry on next tick
+			}
+		}, 3000);
+		return () => clearInterval(timer);
+	});
+
+	async function runDirectPegasusCustomization(userPrompt: string) {
+		if (!cubiDomain) {
+			onOpenConnectSite();
+			return;
+		}
+		const cpUrl = inferControlPlaneForDomain(cubiDomain);
+		directBuild = {
+			domain: cubiDomain,
+			controlPlaneUrl: cpUrl,
+			prompt: userPrompt,
+			deploymentId: null,
+			status: 'submitting',
+			detail: `Sending your customization prompt to Pegasus on ${new URL(cpUrl).host}…`,
+			phases: [],
+			liveUrl: `https://${cubiDomain}`
+		};
+
+		try {
+			// Look up domainId + templateSlug from hydrated fleet state if available
+			let domainId: string | undefined;
+			let templateSlug = 'core-cubi-creator-v2';
+			try {
+				const stateRes = await fetch('/api/plugins/cubicube-manager/state').then((r) => r.json());
+				const records = Array.isArray(stateRes?.state?.cubicubes)
+					? (stateRes.state.cubicubes as Array<Record<string, unknown>>)
+					: [];
+				const match = records.find(
+					(r) => String(r.domainName ?? '').toLowerCase() === cubiDomain.toLowerCase()
+				);
+				if (match) {
+					if (typeof match.domainId === 'string' && match.domainId.trim()) {
+						domainId = match.domainId.trim();
+					}
+					if (typeof match.templateName === 'string' && match.templateName.trim()) {
+						templateSlug = match.templateName.trim();
+					}
+				}
+			} catch {
+				// proceed with domainName + default templateSlug
+			}
+
+			const res = await fetch('/api/plugins/cubicube-manager/deploy', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					controlPlaneUrl: cpUrl,
+					domainName: cubiDomain,
+					...(domainId ? { domainId } : {}),
+					templateSlug,
+					aiPrompt: userPrompt,
+					replaceConfirmed: true
+				})
+			}).then((r) => r.json());
+
+			if (!res?.ok) {
+				directBuild = {
+					...directBuild,
+					status: 'failed',
+					detail: 'Could not queue Pegasus build.',
+					error: res?.error || 'CubiCube rejected the customization request. Check your Sentinel sign-in.'
+				};
+				return;
+			}
+
+			const depId =
+				(typeof res.deploymentId === 'string' && res.deploymentId) ||
+				(typeof res.deployment?.deploymentId === 'string' && res.deployment.deploymentId) ||
+				(typeof res.id === 'string' && res.id) ||
+				null;
+
+			directBuild = {
+				...directBuild,
+				deploymentId: depId,
+				status: depId ? 'queued' : 'completed',
+				detail: depId
+					? 'Build queued on Pegasus — watching live build progress…'
+					: 'Customization submitted to CubiCube.',
+				liveUrl: res.workerUrl || `https://${cubiDomain}`
+			};
+		} catch (err) {
+			directBuild = {
+				...directBuild,
+				status: 'failed',
+				detail: 'Network error contacting CubiCube.',
+				error: err instanceof Error ? err.message : 'Unable to reach Pegasus build queue.'
+			};
+		}
+	}
 
 	$effect(() => {
 		if (initialPromptDraft) {
@@ -211,12 +407,13 @@
 	async function submitDraft() {
 		const text = draft.trim();
 		if (!text || sending) return;
-		const isCustomizePreset = activePresetId === 'customize-cubicube';
-		const outgoing = isCustomizePreset
-			? `Customize my connected CubiCube${cubiDomain ? ` (${cubiDomain})` : ''}: ${text}\n\nUse CubiCode to pull the site code, apply these changes, validate the build, push a live preview, and share the preview link.`
-			: text;
+		if (activePresetId === 'customize-cubicube') {
+			draft = '';
+			await runDirectPegasusCustomization(text);
+			return;
+		}
 		draft = '';
-		await onSend(outgoing);
+		await onSend(text);
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
@@ -710,7 +907,21 @@
 				<!-- Active Long-Form Editorial Workflow Thread -->
 				<header class="mb-10 space-y-5">
 					<div class="flex items-center justify-between gap-4">
-						<p class="bc-caption">Workflow · {connected ? 'Live' : 'Local'}</p>
+						<div class="flex items-center gap-3">
+							<button
+								type="button"
+								data-testid="workflow-back-new-task-btn"
+								onclick={() => {
+									directBuild = null;
+									onNewWorkflow?.();
+								}}
+								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white"
+							>
+								← New Task
+							</button>
+							<span class="h-3 w-px bg-[#222222]" aria-hidden="true"></span>
+							<p class="bc-caption">Task · {connected ? 'Live' : 'Local'}</p>
+						</div>
 						{#if localAssets.length > 0}
 							<button
 								type="button"
@@ -726,6 +937,93 @@
 				</header>
 
 				<div class="space-y-10">
+					{#if directBuild}
+						{@const stage = mapPegasusStageIndex(directBuild.status)}
+						<article class="space-y-5 border border-[#222222] bg-[#0e0e0e] p-6" data-testid="pegasus-direct-build-card">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div class="flex items-center gap-2.5">
+									<span
+										class="h-2 w-2 rounded-full {directBuild.status === 'completed'
+											? 'bg-[#22c55e]'
+											: directBuild.status === 'failed'
+												? 'bg-amber-400'
+												: 'animate-pulse bg-[#22c55e]'}"
+										aria-hidden="true"
+									></span>
+									<span class="bc-caption text-white">
+										Pegasus Build · {directBuild.domain}
+									</span>
+								</div>
+								<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+									{directBuild.status}
+								</span>
+							</div>
+
+							<p class="bc-body text-[#d4d4d4]">“{directBuild.prompt}”</p>
+
+							<div class="grid grid-cols-4 gap-2">
+								{#each ['Queued', 'Generating', 'Building', 'Live'] as phaseLabel, idx (phaseLabel)}
+									<div class="space-y-1.5">
+										<div
+											class="h-1 w-full transition-colors {directBuild.status === 'failed'
+												? 'bg-amber-500/40'
+												: idx < stage
+													? 'bg-[#22c55e]'
+													: idx === stage && directBuild.status !== 'completed'
+														? 'animate-pulse bg-white'
+														: 'bg-[#222222]'}"
+										></div>
+										<span
+											class="block font-mono text-[9px] uppercase tracking-[0.08em] {idx <= stage
+												? 'text-white'
+												: 'text-[#525252]'}"
+										>
+											{phaseLabel}
+										</span>
+									</div>
+								{/each}
+							</div>
+
+							<p class="font-mono text-[12px] text-[#9a9a9a]">{directBuild.detail}</p>
+
+							{#if directBuild.error}
+								<div class="border border-amber-500/40 bg-[#060606] px-4 py-3 font-mono text-[11px] text-amber-200">
+									{directBuild.error}
+								</div>
+							{/if}
+
+							<div class="flex flex-wrap items-center gap-3 pt-1">
+								{#if directBuild.status === 'completed'}
+									<a
+										href={directBuild.liveUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="bc-pill-cta inline-flex items-center gap-2 py-2 text-[12px]"
+									>
+										<span>Open {directBuild.domain}</span>
+										<span aria-hidden="true">↗</span>
+									</a>
+								{/if}
+								{#if directBuild.status === 'failed'}
+									<button
+										type="button"
+										onclick={onOpenConnectSite}
+										class="bc-pill-cta py-2 text-[12px]"
+									>
+										Check Cubi Connection
+									</button>
+								{/if}
+								<button
+									type="button"
+									onclick={() => (directBuild = null)}
+									class="bc-pill-ghost py-2 text-[12px]"
+								>
+									New Task
+								</button>
+							</div>
+						</article>
+					{/if}
+
 					{#each messages as msg (msg.id)}
 						<article class="space-y-3 border-b border-[#181818] pb-8 last:border-b-0">
 							<div class="flex items-center justify-between">

@@ -2037,6 +2037,7 @@
 				onImportFiles={importLocalFiles}
 				onRevealTools={revealTools}
 				onOpenTool={openTool}
+				onNewWorkflow={() => void startNewWorkflow()}
 			/>
 		{:else}
 			<!-- Revealed Tool Viewport (One page at a time, preserving all existing functionality) -->

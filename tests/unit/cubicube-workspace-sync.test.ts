@@ -10,7 +10,17 @@ import {
 	cubiCodePushPreview,
 	cubiCodeValidate
 } from '$lib/server/cubicube-workspace-client';
-import { listMcpToolDefinitions } from '$lib/server/agent-os/studio-actions';
+import {
+	executeStudioAction,
+	listMcpToolDefinitions,
+	STUDIO_ACTIONS
+} from '$lib/server/agent-os/studio-actions';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
+import { OPERATOR_NONCE_HEADER, getOperatorNonce } from '$lib/server/loopback-guard';
+import {
+	GET as pluginSubrouterGet,
+	POST as pluginSubrouterPost
+} from '../../src/routes/api/plugins/[pluginId]/[...path]/+server';
 
 const createdDirs: string[] = [];
 
@@ -64,7 +74,12 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 				expect(init?.method).toBe('POST');
 				expect(JSON.parse(String(init?.body))).toEqual({ artifactSha256: 'a'.repeat(64) });
 				return new Response(
-					JSON.stringify({ ok: true, previewId: 'prv-1', status: 'promoting', artifactSha256: 'a'.repeat(64) }),
+					JSON.stringify({
+						ok: true,
+						previewId: 'prv-1',
+						status: 'promoting',
+						artifactSha256: 'a'.repeat(64)
+					}),
 					{ status: 202, headers: { 'content-type': 'application/json' } }
 				);
 			}
@@ -88,13 +103,9 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 					mode: 'managed_core_cubi',
 					source: 'latest_manifest',
 					baseCommitSha: 'a'.repeat(40),
-					editableFiles: [
-						{ path: 'src/routes/+page.svelte', content: '<h1>Hello Nova</h1>\n' }
-					],
+					editableFiles: [{ path: 'src/routes/+page.svelte', content: '<h1>Hello Nova</h1>\n' }],
 					r2Assets: [],
-					contextFiles: [
-						{ path: '_context/CUBI_AGENT_GUIDE.md', content: '# Guide\n' }
-					]
+					contextFiles: [{ path: '_context/CUBI_AGENT_GUIDE.md', content: '# Guide\n' }]
 				}),
 				{ status: 200, headers: { 'Content-Type': 'application/json' } }
 			);
@@ -232,5 +243,72 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		});
 		expect(status.status).toBe('ready');
 		expect(status.promoteGuidance).toContain('Approve & promote to live');
+	});
+
+	it('requires operator_confirm + alwaysConfirm on cubi_code_promote_preview even in autopilot mode', async () => {
+		const actionDef = STUDIO_ACTIONS.find((a) => a.name === 'cubi_code_promote_preview');
+		expect(actionDef).toBeDefined();
+		expect(actionDef?.authorityTier).toBe('operator_confirm');
+		expect(actionDef?.riskLevel).toBe('high');
+		expect(actionDef?.alwaysConfirm).toBe(true);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+		consent.setConsent('safe_local_writes', true, 'operator');
+		const res = await executeStudioAction(
+			'cubi_code_promote_preview',
+			{
+				domainId: 'dom-123',
+				previewId: 'prv-1',
+				artifactSha256: 'a'.repeat(64)
+			},
+			{ hub, consent }
+		);
+		expect(res.ok).toBe(false);
+		expect(res.blockedBy).toBe('approval_required');
+		expect(res.approvalPrompt?.id).toBeTruthy();
+	});
+
+	it('enforces loopback + operator nonce guards on plugin HTTP sub-routes', async () => {
+		const badOriginGet = await pluginSubrouterGet({
+			params: { pluginId: 'cubicube-manager', path: 'fleet' },
+			url: new URL('http://127.0.0.1:5185/api/plugins/cubicube-manager/fleet'),
+			request: new Request('http://127.0.0.1:5185/api/plugins/cubicube-manager/fleet', {
+				method: 'GET',
+				headers: { host: '127.0.0.1:5185', origin: 'https://evil.example' }
+			})
+		} as Parameters<typeof pluginSubrouterGet>[0]);
+		expect(badOriginGet.status).toBe(403);
+
+		const badNoncePost = await pluginSubrouterPost({
+			params: { pluginId: 'cubicube-manager', path: 'deploy' },
+			url: new URL('http://127.0.0.1:5185/api/plugins/cubicube-manager/deploy'),
+			request: new Request('http://127.0.0.1:5185/api/plugins/cubicube-manager/deploy', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					[OPERATOR_NONCE_HEADER]: 'invalid-nonce',
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({ coreCubiId: 'core-cubi-broadcaster-v2' })
+			})
+		} as Parameters<typeof pluginSubrouterPost>[0]);
+		expect(badNoncePost.status).toBe(403);
+		expect(await badNoncePost.json()).toMatchObject({ ok: false, error: 'operator_nonce_required' });
+
+		const validNonceGet = await pluginSubrouterPost({
+			params: { pluginId: 'cubicube-manager', path: 'nonexistent-route' },
+			url: new URL('http://127.0.0.1:5185/api/plugins/cubicube-manager/nonexistent-route'),
+			request: new Request('http://127.0.0.1:5185/api/plugins/cubicube-manager/nonexistent-route', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					[OPERATOR_NONCE_HEADER]: getOperatorNonce(),
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({})
+			})
+		} as Parameters<typeof pluginSubrouterPost>[0]);
+		expect(validNonceGet.status).toBe(404);
 	});
 });

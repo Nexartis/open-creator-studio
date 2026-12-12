@@ -4,11 +4,19 @@
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import { dispatchPluginHttpRequest } from '$lib/server/plugins/manager';
 
-async function handlePluginRequest(
-	event: Parameters<RequestHandler>[0]
-): Promise<Response> {
+async function handlePluginRequest(event: Parameters<RequestHandler>[0]): Promise<Response> {
+	const method = event.request.method.toUpperCase();
+	const pathname =
+		event.url?.pathname ?? `/api/plugins/${event.params.pluginId ?? ''}/${event.params.path ?? ''}`;
+	const blocked =
+		method === 'GET' || method === 'HEAD'
+			? guardLoopbackRequest(event.request, { pathname })
+			: guardOperatorControlRequest(event, { pathname });
+	if (blocked) return blocked;
+
 	const pluginId = (event.params.pluginId ?? '').trim();
 	const subPath = event.params.path ?? '';
 	if (!pluginId || !/^[a-z0-9][a-z0-9._-]*$/i.test(pluginId)) {
@@ -20,7 +28,7 @@ async function handlePluginRequest(
 		query[k] = v;
 	}
 
-	let body: unknown ;
+	let body: unknown;
 	if (event.request.method !== 'GET' && event.request.method !== 'HEAD') {
 		body = await event.request.json().catch(() => ({}));
 	}

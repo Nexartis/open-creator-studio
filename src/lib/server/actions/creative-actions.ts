@@ -1405,8 +1405,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			'Promote a cryptographically verified CubiCube preview build (matching exact 64-char artifactSha256) to live production when directed by the Operator.',
 		category: 'publish',
 		mutates: true,
-		authorityTier: 'codrive_safe',
-		riskLevel: 'medium',
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			domainId: z.string().min(1),

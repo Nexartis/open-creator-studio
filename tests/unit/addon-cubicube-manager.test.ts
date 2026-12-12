@@ -704,7 +704,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		const auth = {
 			token: 'sentinel-agent-jwt-123456',
 			refreshToken: null,
-			email: 'djsquircle@gmail.com',
+			email: 'creator@example.com',
 			hasRefreshToken: false,
 			source: 'keyring' as const
 		};

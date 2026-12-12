@@ -261,7 +261,22 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 						return projJson.projects?.[0]?.cubiSiteUrl || 'https://creatorcubi.link';
 					})();
 
-		// 1. Verify federated OCME remix catalog API against deterministic mock (or live creatorcubi.link when E2E_LIVE=1)
+		// 1. Verify /api/publish/cubi fails closed without operator nonce cookie, then bootstrap session
+		const unauthPublishRes = await request.post('/api/publish/cubi', {
+			data: {
+				action: 'search_remix_catalog',
+				query: '',
+				cubiSiteUrl: targetCatalogSite,
+				mediaType: 'all',
+				limit: 10
+			}
+		});
+		expect(unauthPublishRes.status()).toBe(403);
+
+		const bootstrapRes = await request.get('/');
+		expect(bootstrapRes.status()).toBe(200);
+
+		// Verify federated OCME remix catalog API against deterministic mock (or live creatorcubi.link when E2E_LIVE=1)
 		const liveSearchRes = await request.post('/api/publish/cubi', {
 			data: {
 				action: 'search_remix_catalog',

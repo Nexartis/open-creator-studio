@@ -1009,7 +1009,12 @@ function extractControlPlaneError(
 }
 
 function normalizeDomainInput(raw: string): string | null {
-	const cleaned = raw.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+	const trimmed = raw.trim().toLowerCase();
+	let start = 0;
+	let end = trimmed.length;
+	while (start < end && trimmed.charCodeAt(start) === 46) start += 1;
+	while (end > start && trimmed.charCodeAt(end - 1) === 46) end -= 1;
+	const cleaned = trimmed.slice(start, end);
 	if (!cleaned || cleaned.length > 253) return null;
 	if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(cleaned)) {
 		return null;

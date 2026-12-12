@@ -275,6 +275,28 @@
 	let availableShowrunners = $state<Array<{ siteDid: string; name: string; domain: string }>>([]);
 	let selectedShowrunnerDids = $state<string[]>([]);
 	let loadingSyncShowrunners = $state(false);
+	let cloudSnapshotReleases = $state<Array<{ did: string; title: string; mediaType?: string; isPublic?: boolean }>>([]);
+	let cloudSnapshotCollections = $state<Array<{ id: string; slug?: string; title: string; releaseDids: string[] }>>([]);
+	let selectedCloudReleaseDids = $state<string[]>([]);
+	let cloudReleaseSearch = $state('');
+	let cloudShowrunnerSearch = $state('');
+	let cloudReleaseVisibleLimit = $state(25);
+	let cloudSnapshotLoading = $state(false);
+	let cloudSnapshotError = $state<string | null>(null);
+
+	let selectedAutoCutVisualIds = $state<string[]>([]);
+	let selectedAutoCutAudioId = $state<string | null>(null);
+	let autoCutTransition = $state<'fade' | 'dissolve' | 'cut'>('fade');
+	let autoCutClipSec = $state(5);
+	let autoCutRunning = $state(false);
+	let autoCutError = $state<string | null>(null);
+	let autoCutResult = $state<{
+		outputPath: string;
+		audioProxyPath?: string | null;
+		peaksPath?: string | null;
+		durationSeconds?: number;
+		clipCount: number;
+	} | null>(null);
 
 	type DirectGenKind = 'image' | 'audio' | 'video';
 	let directGenKind = $state<DirectGenKind>('image');
@@ -333,10 +355,35 @@
 	}
 
 	let isGeneratePreset = $derived(activePresetId === 'generate-new-media');
+	let isSendShowrunnerPreset = $derived(activePresetId === 'send-collection-showrunners');
+	let isAutoCutPreset = $derived(activePresetId === 'auto-edit-cut');
+
+	let autoCutVisualAssets = $derived(
+		localAssets.filter((a) => a.kind === 'video' || a.kind === 'image')
+	);
+	let autoCutAudioAssets = $derived(
+		localAssets.filter((a) => a.kind === 'audio' || a.kind === 'voice')
+	);
 
 	let isMediaSyncPreset = $derived(
 		activePresetId === 'upload-videos-showrunner' || activePresetId === 'upload-album'
 	);
+
+	let filteredCloudCatalogReleases = $derived.by(() => {
+		const q = cloudReleaseSearch.trim().toLowerCase();
+		if (!q) return cloudSnapshotReleases;
+		return cloudSnapshotReleases.filter((r) =>
+			`${r.title} ${r.did} ${r.mediaType ?? ''}`.toLowerCase().includes(q)
+		);
+	});
+
+	let filteredAvailableShowrunners = $derived.by(() => {
+		const q = cloudShowrunnerSearch.trim().toLowerCase();
+		if (!q) return availableShowrunners;
+		return availableShowrunners.filter((s) =>
+			`${s.name} ${s.domain} ${s.siteDid}`.toLowerCase().includes(q)
+		);
+	});
 
 	let matchingSyncAssets = $derived.by(() => {
 		const desiredKind =
@@ -613,6 +660,275 @@
 			: [...selectedShowrunnerDids, siteDid];
 	}
 
+	async function loadCloudCatalogForShowrunners() {
+		if (!cubiDomain || cloudSnapshotLoading) return;
+		cloudSnapshotLoading = true;
+		cloudSnapshotError = null;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'cloud_snapshot',
+					siteUrl: `https://${cubiDomain}`
+				})
+			}).then((r) => r.json());
+			if (!res?.ok) {
+				cloudSnapshotError =
+					res?.error === 'auth_required'
+						? 'Sign in to your Sentinel account in Connect Cubi to load your OCME releases.'
+						: String(res?.error || `Could not reach ${cubiDomain}.`);
+				return;
+			}
+			const rawReleases = Array.isArray(res.releases) ? (res.releases as Array<Record<string, unknown>>) : [];
+			cloudSnapshotReleases = rawReleases
+				.map((r) => ({
+					did: String(r.contentDid ?? r.did ?? '').trim(),
+					title: String(r.title ?? 'Untitled Release').trim(),
+					mediaType: typeof r.mediaType === 'string' ? r.mediaType : undefined,
+					isPublic: typeof r.isPublic === 'boolean' ? r.isPublic : undefined
+				}))
+				.filter((r) => r.did.startsWith('did:'));
+			const rawCols = Array.isArray(res.collections) ? (res.collections as Array<Record<string, unknown>>) : [];
+			cloudSnapshotCollections = rawCols.map((c, idx) => ({
+				id: String(c.id ?? c.slug ?? `col-${idx}`),
+				slug: typeof c.slug === 'string' ? c.slug : undefined,
+				title: String(c.title ?? c.name ?? c.slug ?? 'Collection'),
+				releaseDids: Array.isArray(c.releaseDids)
+					? (c.releaseDids as unknown[]).map((d) => String(d ?? '').trim()).filter(Boolean)
+					: []
+			}));
+			if (Array.isArray(res.showrunners)) {
+				availableShowrunners = res.showrunners as Array<{ siteDid: string; name: string; domain: string }>;
+			}
+		} catch (err) {
+			cloudSnapshotError = err instanceof Error ? err.message : 'Unable to load OCME Cloud catalog.';
+		} finally {
+			cloudSnapshotLoading = false;
+		}
+	}
+
+	function toggleCloudReleaseDid(did: string) {
+		selectedCloudReleaseDids = selectedCloudReleaseDids.includes(did)
+			? selectedCloudReleaseDids.filter((id) => id !== did)
+			: [...selectedCloudReleaseDids, did];
+	}
+
+	async function runDirectSendToShowrunners() {
+		if (!cubiDomain) {
+			onOpenConnectSite();
+			return;
+		}
+		if (selectedCloudReleaseDids.length === 0 || selectedShowrunnerDids.length === 0) return;
+		const siteUrl = `https://${cubiDomain}`;
+		const titleByDid = new Map(cloudSnapshotReleases.map((r) => [r.did, r.title]));
+		const labels: Record<string, string> = {};
+		for (const sr of availableShowrunners) {
+			if (selectedShowrunnerDids.includes(sr.siteDid)) {
+				labels[sr.siteDid] = sr.name;
+			}
+		}
+
+		directSyncJob = {
+			domain: cubiDomain,
+			collectionTitle: `${selectedShowrunnerDids.length} Showrunner${selectedShowrunnerDids.length === 1 ? '' : 's'}`,
+			status: 'running',
+			detail: `Sending ${selectedCloudReleaseDids.length} existing OCME release(s) to ${selectedShowrunnerDids.length} Showrunner channel(s) (zero re-uploads)…`,
+			items: selectedCloudReleaseDids.map((did) => ({
+				assetId: did,
+				title: titleByDid.get(did) || did,
+				status: 'uploading',
+				contentDid: did
+			})),
+			showrunnerCount: selectedShowrunnerDids.length,
+			liveUrl: siteUrl
+		};
+
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'batch_publish_showrunners',
+					siteUrl,
+					contentDids: selectedCloudReleaseDids,
+					siteDids: selectedShowrunnerDids,
+					mode: 'publish',
+					showrunnerLabels: labels
+				})
+			}).then((r) => r.json());
+
+			const results = Array.isArray(res?.results)
+				? (res.results as Array<{ contentDid: string; siteDid: string; ok: boolean; error?: string }>)
+				: [];
+			let okItems = 0;
+			const updatedItems: DirectMediaSyncItem[] = selectedCloudReleaseDids.map((did) => {
+				const matching = results.filter((r) => r.contentDid === did);
+				const anyOk = matching.some((r) => r.ok);
+				const firstErr = matching.find((r) => !r.ok)?.error;
+				if (anyOk) okItems++;
+				return {
+					assetId: did,
+					title: titleByDid.get(did) || did,
+					status: anyOk ? 'synced' : 'failed',
+					contentDid: did,
+					...(firstErr && !anyOk ? { error: firstErr } : {})
+				};
+			});
+
+			if (res?.ok && okItems > 0) {
+				directSyncJob = {
+					...directSyncJob,
+					status: 'completed',
+					items: updatedItems,
+					detail: `Sent ${okItems}/${selectedCloudReleaseDids.length} release(s) to ${selectedShowrunnerDids.length} Showrunner channel(s) with zero re-uploads.`
+				};
+			} else {
+				directSyncJob = {
+					...directSyncJob,
+					status: 'failed',
+					items: updatedItems,
+					detail: 'Showrunner distribution did not complete.',
+					error: String(res?.error || updatedItems.find((i) => i.error)?.error || 'Could not publish to selected Showrunners.')
+				};
+			}
+		} catch (err) {
+			directSyncJob = {
+				...directSyncJob,
+				status: 'failed',
+				detail: 'Showrunner distribution failed.',
+				error: err instanceof Error ? err.message : 'Network error sending to Showrunners.'
+			};
+		}
+	}
+
+	function toggleAutoCutVisual(assetId: string) {
+		selectedAutoCutVisualIds = selectedAutoCutVisualIds.includes(assetId)
+			? selectedAutoCutVisualIds.filter((id) => id !== assetId)
+			: [...selectedAutoCutVisualIds, assetId];
+	}
+
+	async function runDirectAutoCutMaster() {
+		if (autoCutRunning) return;
+		const visuals = autoCutVisualAssets.filter((a) => selectedAutoCutVisualIds.includes(a.id));
+		if (visuals.length === 0) return;
+		const audioAsset = selectedAutoCutAudioId
+			? autoCutAudioAssets.find((a) => a.id === selectedAutoCutAudioId) ?? null
+			: null;
+
+		autoCutRunning = true;
+		autoCutError = null;
+		autoCutResult = null;
+		const projectId = activeProjectId || 'proj-creator-launch';
+
+		let cursor = 0;
+		const videoClips = visuals.map((asset, idx) => {
+			const dur =
+				asset.kind === 'video' && asset.durationSeconds && asset.durationSeconds >= 0.5
+					? Math.min(asset.durationSeconds, 60)
+					: autoCutClipSec;
+			const clip = {
+				id: `ac-v-${idx + 1}`,
+				label: assetDisplayName(asset).slice(0, 120),
+				sourcePath: asset.outputPath,
+				kind: asset.kind === 'video' ? ('video' as const) : ('image' as const),
+				startSeconds: cursor,
+				durationSeconds: dur,
+				transitionIn: idx === 0 ? 'cut' : autoCutTransition,
+				caption: ''
+			};
+			cursor += dur;
+			return clip;
+		});
+
+		const totalDuration = Math.max(2, cursor);
+		const audioClips = audioAsset
+			? [
+					{
+						id: 'ac-a-1',
+						bus: 'music' as const,
+						label: assetDisplayName(audioAsset).slice(0, 120),
+						sourcePath: audioAsset.outputPath,
+						startSeconds: 0,
+						durationSeconds: totalDuration,
+						gainDb: 0,
+						fadeInSeconds: 0.3,
+						fadeOutSeconds: 0.6,
+						muted: false
+					}
+				]
+			: [];
+
+		try {
+			const res = await fetch('/api/timeline', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					projectId,
+					runMasterQc: true,
+					timeline: {
+						id: `tl-${projectId}`,
+						projectId,
+						bpm: 118,
+						fps: 30,
+						width: 1280,
+						height: 720,
+						targetLufs: -14,
+						videoClips,
+						audioClips,
+						lastMasterPath: null,
+						updatedAt: new Date().toISOString()
+					}
+				})
+			}).then((r) => r.json());
+
+			const receiptObj = (res?.receipt && typeof res.receipt === 'object' ? res.receipt : null) as Record<string, unknown> | null;
+			const timelineObj = (res?.timeline && typeof res.timeline === 'object' ? res.timeline : null) as Record<string, unknown> | null;
+			const outPath = String(
+				receiptObj?.outputPath ?? timelineObj?.lastMasterPath ?? res?.outputPath ?? res?.masterPath ?? ''
+			).trim();
+			const durSec =
+				typeof receiptObj?.durationSeconds === 'number'
+					? receiptObj.durationSeconds
+					: typeof res?.durationSeconds === 'number'
+						? res.durationSeconds
+						: totalDuration;
+			if (res?.ok && outPath) {
+				autoCutResult = {
+					outputPath: outPath,
+					audioProxyPath: typeof receiptObj?.audioProxyPath === 'string' ? receiptObj.audioProxyPath : typeof res.audioProxyPath === 'string' ? res.audioProxyPath : null,
+					peaksPath: typeof receiptObj?.peaksPath === 'string' ? receiptObj.peaksPath : typeof res.peaksPath === 'string' ? res.peaksPath : null,
+					durationSeconds: durSec,
+					clipCount: visuals.length
+				};
+				onAssetGenerated?.({
+					id: `autocut-${Date.now()}`,
+					projectId,
+					sceneId: activeSceneId || 'sc-01-music-video',
+					kind: 'video',
+					engine: 'timeline-master',
+					prompt: `Auto-Cut Master (${visuals.length} clips · ${durSec.toFixed(0)}s)`,
+					outputPath: outPath,
+					sha256: typeof receiptObj?.sha256 === 'string' ? receiptObj.sha256 : typeof res.sha256 === 'string' ? res.sha256 : '',
+					durationSeconds: durSec,
+					elapsedSeconds: typeof receiptObj?.elapsedSeconds === 'number' ? receiptObj.elapsedSeconds : typeof res.elapsedSeconds === 'number' ? res.elapsedSeconds : 0,
+					createdAt: new Date().toISOString(),
+					hearted: true,
+					meta: {
+						clipCount: visuals.length,
+						transition: autoCutTransition
+					}
+				});
+			} else {
+				autoCutError = String(res?.error || 'Could not assemble and master the selected clips.');
+			}
+		} catch (err) {
+			autoCutError = err instanceof Error ? err.message : 'Auto-cut render failed.';
+		} finally {
+			autoCutRunning = false;
+		}
+	}
+
 	async function runDirectMediaSync() {
 		if (!cubiDomain) {
 			onOpenConnectSite();
@@ -750,7 +1066,8 @@
 						action: 'batch_publish_showrunners',
 						siteUrl,
 						contentDids: syncedDids,
-						showrunnerSiteDids: selectedShowrunnerDids
+						siteDids: selectedShowrunnerDids,
+						mode: 'publish'
 					})
 				});
 			} catch {
@@ -870,6 +1187,21 @@
 			selectedSyncAssetIds = initial.map((a) => a.id);
 			selectedShowrunnerDids = [];
 			void loadShowrunnersForSync();
+		} else if (preset.id === 'send-collection-showrunners') {
+			selectedCloudReleaseDids = [];
+			selectedShowrunnerDids = [];
+			cloudReleaseSearch = '';
+			cloudShowrunnerSearch = '';
+			cloudReleaseVisibleLimit = 25;
+			void loadCloudCatalogForShowrunners();
+		} else if (preset.id === 'auto-edit-cut') {
+			autoCutError = null;
+			autoCutResult = null;
+			const videos = localAssets.filter((a) => a.kind === 'video');
+			const visuals = videos.length > 0 ? videos : localAssets.filter((a) => a.kind === 'image');
+			selectedAutoCutVisualIds = visuals.slice(0, 3).map((a) => a.id);
+			const firstAudio = localAssets.find((a) => a.kind === 'audio' || a.kind === 'voice') ?? null;
+			selectedAutoCutAudioId = firstAudio ? firstAudio.id : null;
 		} else if (preset.id === 'customize-cubicube' || preset.id === 'generate-new-media') {
 			queueMicrotask(() => promptTextareaEl?.focus());
 		}
@@ -1211,35 +1543,8 @@
 							{/each}
 						</div>
 
-						<!-- Quiet Local Upload & Custom Prompt Strip -->
-						<div class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] pt-4">
-							<div class="flex flex-wrap items-center gap-4">
-								<button
-									type="button"
-									disabled={importingFiles}
-									data-testid="workflow-add-files-btn"
-									onclick={() => multiFileInputEl?.click()}
-									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
-								>
-									+ Add Files
-								</button>
-								<button
-									type="button"
-									disabled={importingFiles}
-									data-testid="workflow-open-folder-btn"
-									onclick={() => folderInputEl?.click()}
-									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
-								>
-									+ Open Folder
-								</button>
-								<button
-									type="button"
-									onclick={onToggleAssetsTray}
-									class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
-								>
-									{localAssets.length} Local {localAssets.length === 1 ? 'File' : 'Files'} →
-								</button>
-							</div>
+						<!-- Quiet Escape Hatch for Freeform Agent Prompts -->
+						<div class="mt-5 flex items-center justify-end border-t border-[#181818] pt-4">
 							<button
 								type="button"
 								data-testid="open-custom-prompt-btn"
@@ -1249,7 +1554,7 @@
 								}}
 								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
 							>
-								Custom Prompt / Ask Agent →
+								Ask Agent →
 							</button>
 						</div>
 					</section>
@@ -1354,6 +1659,10 @@
 												Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
 											{:else if isMediaSyncPreset}
 												Registers your selected files on OCME Cloud and publishes them to your connected CubiCube library (no AI key needed).
+											{:else if isSendShowrunnerPreset}
+												Pick existing OCME releases already on your Cubi and choose Showrunners — zero re-uploads and no AI key needed.
+											{:else if isAutoCutPreset}
+												Pick local video clips (or images) and an optional soundtrack to stitch and master into a BT.709 MP4 right here (no AI key needed).
 											{:else if isGeneratePreset}
 												Choose a format, describe what you want above, and press Enter — generated takes preview right here and save into Assets (no AI key needed).
 											{:else}
@@ -1366,13 +1675,328 @@
 											<button
 												type="button"
 												onclick={() => triggerPresetAction(activePreset)}
-												class="{isMediaSyncPreset || isGeneratePreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
+												class="{isMediaSyncPreset || isGeneratePreset || isSendShowrunnerPreset || isAutoCutPreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
 											>
 												{activePreset.primaryActionLabel}
 											</button>
 										{/if}
 									</div>
 								</div>
+
+								{#if isAutoCutPreset}
+									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-autocut-panel">
+										<div class="space-y-1.5">
+											<div class="flex flex-wrap items-center justify-between gap-2">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													1. Pick Local Videos or Images ({selectedAutoCutVisualIds.length}/{autoCutVisualAssets.length})
+												</span>
+												<button
+													type="button"
+													onclick={() => multiFileInputEl?.click()}
+													class="font-mono text-[10px] uppercase text-[#9a9a9a] hover:text-white"
+												>
+													+ Add Clips
+												</button>
+											</div>
+											{#if autoCutVisualAssets.length > 0}
+												<div class="max-h-36 space-y-1 overflow-y-auto">
+													{#each autoCutVisualAssets as asset (asset.id)}
+														{@const checked = selectedAutoCutVisualIds.includes(asset.id)}
+														<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
+															<span class="flex min-w-0 items-center gap-2.5">
+																<input
+																	type="checkbox"
+																	{checked}
+																	onchange={() => toggleAutoCutVisual(asset.id)}
+																	class="accent-white"
+																/>
+																<span class="truncate">{assetDisplayName(asset)}</span>
+															</span>
+															<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
+																{asset.kind}
+															</span>
+														</label>
+													{/each}
+												</div>
+											{:else}
+												<p class="font-mono text-[11px] text-[#737373]">
+													No local videos or images yet — click + Add Clips or drop files onto the canvas.
+												</p>
+											{/if}
+										</div>
+
+										<div class="space-y-1.5">
+											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+												2. Soundtrack (Optional)
+											</span>
+											<div class="flex flex-wrap gap-1.5">
+												<button
+													type="button"
+													onclick={() => (selectedAutoCutAudioId = null)}
+													class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {selectedAutoCutAudioId === null
+														? 'border-white bg-white text-[#060606]'
+														: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+												>
+													No Extra Audio
+												</button>
+												{#each autoCutAudioAssets as audio (audio.id)}
+													{@const active = selectedAutoCutAudioId === audio.id}
+													<button
+														type="button"
+														onclick={() => (selectedAutoCutAudioId = audio.id)}
+														class="max-w-[220px] truncate border px-2.5 py-1 font-mono text-[10px] transition-colors {active
+															? 'border-white bg-white text-[#060606]'
+															: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+													>
+														{active ? '✓ ' : ''}{assetDisplayName(audio)}
+													</button>
+												{/each}
+											</div>
+										</div>
+
+										<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] pt-3">
+											<div class="flex flex-wrap items-center gap-2">
+												<span class="font-mono text-[10px] uppercase text-[#737373]">Transition:</span>
+												{#each ['fade', 'dissolve', 'cut'] as tr (tr)}
+													<button
+														type="button"
+														onclick={() => (autoCutTransition = tr as 'fade' | 'dissolve' | 'cut')}
+														class="border px-2 py-0.5 font-mono text-[10px] uppercase transition-colors {autoCutTransition === tr
+															? 'border-white bg-white text-[#060606]'
+															: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+													>
+														{tr}
+													</button>
+												{/each}
+											</div>
+											<button
+												type="button"
+												disabled={autoCutRunning || selectedAutoCutVisualIds.length === 0}
+												data-testid="direct-autocut-run-btn"
+												onclick={() => void runDirectAutoCutMaster()}
+												class="bc-pill-cta py-2 text-[12px] disabled:opacity-40"
+											>
+												{autoCutRunning
+													? 'Mastering BT.709 Cut…'
+													: `Assemble & Master Cut (${selectedAutoCutVisualIds.length} ${selectedAutoCutVisualIds.length === 1 ? 'Clip' : 'Clips'})`}
+											</button>
+										</div>
+
+										{#if autoCutError}
+											<div class="border border-amber-500/40 bg-[#060606] px-3.5 py-2.5 font-mono text-[11px] text-amber-200">
+												{autoCutError}
+											</div>
+										{/if}
+
+										{#if autoCutResult}
+											<div class="space-y-3 border border-[#222222] bg-[#060606] p-3.5" data-testid="direct-autocut-preview">
+												<div class="flex flex-wrap items-center justify-between gap-2">
+													<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
+														✓ Mastered BT.709 Cut ({autoCutResult.clipCount} clips{autoCutResult.durationSeconds ? ` · ${autoCutResult.durationSeconds.toFixed(1)}s` : ''})
+													</span>
+													<button
+														type="button"
+														onclick={() => onOpenTool('editor')}
+														class="font-mono text-[10px] uppercase text-[#9a9a9a] hover:text-white"
+													>
+														Fine-Tune in Timeline →
+													</button>
+												</div>
+												<video
+													src={mediaUrlForPath(autoCutResult.outputPath)}
+													controls
+													class="aspect-video w-full border border-[#181818] bg-black"
+												>
+													<track kind="captions" />
+												</video>
+												<div class="flex flex-wrap items-center justify-end gap-2">
+													<button
+														type="button"
+														onclick={() => {
+															const uploadPreset = WORKFLOW_PRESETS.find((p) => p.id === 'upload-videos-showrunner');
+															if (uploadPreset) selectPreset(uploadPreset);
+														}}
+														class="bc-pill-cta py-1.5 text-[11px]"
+													>
+														Publish to Cubi / Showrunner →
+													</button>
+												</div>
+											</div>
+										{/if}
+									</div>
+								{/if}
+
+								{#if isSendShowrunnerPreset}
+									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-showrunner-panel">
+										{#if !cubiDomain}
+											<div class="flex flex-wrap items-center justify-between gap-3 border border-[#1e1e1e] bg-[#060606] px-3.5 py-3">
+												<span class="font-mono text-[11px] text-[#9a9a9a]">
+													Connect your CubiCube first to load your existing OCME releases and Showrunners.
+												</span>
+												<button
+													type="button"
+													onclick={onOpenConnectSite}
+													class="bc-pill-cta py-1.5 text-[11px]"
+												>
+													Connect Cubi
+												</button>
+											</div>
+										{:else if cloudSnapshotLoading}
+											<p class="font-mono text-[11px] text-[#9a9a9a]">
+												Loading releases and Showrunners from {cubiDomain}…
+											</p>
+										{:else if cloudSnapshotError}
+											<div class="space-y-2 border border-amber-500/40 bg-[#060606] px-3.5 py-2.5">
+												<p class="font-mono text-[11px] text-amber-200">{cloudSnapshotError}</p>
+												<button
+													type="button"
+													onclick={() => void loadCloudCatalogForShowrunners()}
+													class="bc-pill-ghost py-1 text-[10px]"
+												>
+													Retry Sync
+												</button>
+											</div>
+										{:else}
+											{#if cloudSnapshotCollections.length > 0}
+												<div class="space-y-1.5">
+													<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+														Quick-Select Collection / Album
+													</span>
+													<div class="flex flex-wrap gap-1.5">
+														{#each cloudSnapshotCollections as col (col.id)}
+															<button
+																type="button"
+																onclick={() => {
+																	if (col.releaseDids.length > 0) {
+																		selectedCloudReleaseDids = [...new Set([...selectedCloudReleaseDids, ...col.releaseDids])];
+																	}
+																}}
+																class="border border-[#262626] bg-[#060606] px-2.5 py-1 font-mono text-[10px] text-[#d4d4d4] hover:border-white hover:text-white"
+															>
+																+ {col.title}{col.releaseDids.length > 0 ? ` (${col.releaseDids.length})` : ''}
+															</button>
+														{/each}
+													</div>
+												</div>
+											{/if}
+
+											<div class="space-y-1.5">
+												<div class="flex flex-wrap items-center justify-between gap-2">
+													<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+														1. Pick Existing OCME Releases ({selectedCloudReleaseDids.length} selected · {cloudSnapshotReleases.length} loaded)
+													</span>
+													<div class="flex items-center gap-2">
+														{#if selectedCloudReleaseDids.length > 0}
+															<button
+																type="button"
+																onclick={() => (selectedCloudReleaseDids = [])}
+																class="font-mono text-[10px] uppercase text-[#737373] hover:text-white"
+															>
+																Clear
+															</button>
+														{/if}
+														<button
+															type="button"
+															onclick={() => void loadCloudCatalogForShowrunners()}
+															class="font-mono text-[10px] uppercase text-[#737373] hover:text-white"
+														>
+															Refresh
+														</button>
+													</div>
+												</div>
+												<input
+													type="search"
+													bind:value={cloudReleaseSearch}
+													placeholder="Filter your Cubi releases by title…"
+													data-testid="direct-showrunner-release-search"
+													class="bc-no-ring w-full border border-[#222222] bg-[#060606] px-3 py-1.5 text-[12px] text-white placeholder-[#525252] focus:border-white"
+												/>
+												{#if filteredCloudCatalogReleases.length > 0}
+													<div class="max-h-44 space-y-1 overflow-y-auto">
+														{#each filteredCloudCatalogReleases.slice(0, cloudReleaseVisibleLimit) as rel (rel.did)}
+															{@const checked = selectedCloudReleaseDids.includes(rel.did)}
+															<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
+																<span class="flex min-w-0 items-center gap-2.5">
+																	<input
+																		type="checkbox"
+																		{checked}
+																		onchange={() => toggleCloudReleaseDid(rel.did)}
+																		class="accent-white"
+																	/>
+																	<span class="truncate">{rel.title}</span>
+																</span>
+																{#if rel.mediaType}
+																	<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
+																		{rel.mediaType}
+																	</span>
+																{/if}
+															</label>
+														{/each}
+														{#if cloudReleaseVisibleLimit < filteredCloudCatalogReleases.length}
+															<button
+																type="button"
+																onclick={() => (cloudReleaseVisibleLimit += 25)}
+																class="w-full border border-[#1e1e1e] bg-[#060606] py-1.5 font-mono text-[10px] uppercase text-[#737373] hover:border-white hover:text-white"
+															>
+																Show more ({filteredCloudCatalogReleases.length - cloudReleaseVisibleLimit} remaining)
+															</button>
+														{/if}
+													</div>
+												{:else}
+													<p class="font-mono text-[11px] text-[#737373]">
+														No matching releases found on {cubiDomain}.
+													</p>
+												{/if}
+											</div>
+
+											<div class="space-y-1.5">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													2. Choose Showrunners ({selectedShowrunnerDids.length} selected · {availableShowrunners.length} available)
+												</span>
+												{#if availableShowrunners.length > 6}
+													<input
+														type="search"
+														bind:value={cloudShowrunnerSearch}
+														placeholder="Filter Showrunners (e.g. AI Music Video Show)…"
+														class="bc-no-ring w-full border border-[#222222] bg-[#060606] px-3 py-1.5 text-[12px] text-white placeholder-[#525252] focus:border-white"
+													/>
+												{/if}
+												{#if filteredAvailableShowrunners.length > 0}
+													<div class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+														{#each filteredAvailableShowrunners as sr (sr.siteDid)}
+															{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
+															<button
+																type="button"
+																onclick={() => toggleSyncShowrunner(sr.siteDid)}
+																class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {active
+																	? 'border-white bg-white text-[#060606]'
+																	: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+															>
+																{active ? '✓ ' : ''}{sr.name}
+															</button>
+														{/each}
+													</div>
+												{:else}
+													<p class="font-mono text-[11px] text-[#737373]">
+														No Showrunners found for this environment.
+													</p>
+												{/if}
+											</div>
+
+											<div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+												<button
+													type="button"
+													disabled={selectedCloudReleaseDids.length === 0 || selectedShowrunnerDids.length === 0}
+													data-testid="direct-showrunner-send-btn"
+													onclick={() => void runDirectSendToShowrunners()}
+													class="bc-pill-cta py-2 text-[12px] disabled:opacity-40"
+												>
+													Send {selectedCloudReleaseDids.length} {selectedCloudReleaseDids.length === 1 ? 'Release' : 'Releases'} to {selectedShowrunnerDids.length} {selectedShowrunnerDids.length === 1 ? 'Showrunner' : 'Showrunners'}
+												</button>
+											</div>
+										{/if}
+									</div>
+								{/if}
 
 								{#if isGeneratePreset}
 									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">

@@ -86,6 +86,11 @@
 		});
 	});
 
+	const CLOUD_PAGE_SIZE = 25;
+	let cloudVisibleCount = $state(CLOUD_PAGE_SIZE);
+	let cloudScrollEl = $state<HTMLElement | null>(null);
+	let cloudSentinelEl = $state<HTMLElement | null>(null);
+
 	let filteredCloudReleases = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
 		if (!q) return cloudReleases;
@@ -93,6 +98,31 @@
 			const hay = `${r.title ?? ''} ${r.contentDid ?? r.did ?? ''} ${r.mediaType ?? ''} ${r.genre ?? ''}`.toLowerCase();
 			return hay.includes(q);
 		});
+	});
+
+	let visibleCloudReleases = $derived(filteredCloudReleases.slice(0, cloudVisibleCount));
+	let hasMoreCloudReleases = $derived(cloudVisibleCount < filteredCloudReleases.length);
+
+	$effect(() => {
+		// Reset visible window whenever search filter or release list updates
+		void searchQuery;
+		void cloudReleases;
+		cloudVisibleCount = CLOUD_PAGE_SIZE;
+	});
+
+	$effect(() => {
+		if (activeTab !== 'cloud' || !cloudSentinelEl || !hasMoreCloudReleases) return;
+		if (typeof IntersectionObserver === 'undefined') return;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((e) => e.isIntersecting)) {
+					cloudVisibleCount = Math.min(filteredCloudReleases.length, cloudVisibleCount + CLOUD_PAGE_SIZE);
+				}
+			},
+			{ root: cloudScrollEl, rootMargin: '160px' }
+		);
+		observer.observe(cloudSentinelEl);
+		return () => observer.disconnect();
 	});
 
 	async function syncCloudReleases() {
@@ -332,7 +362,7 @@
 			</div>
 
 			<!-- Scrollable Local Asset Cards -->
-			<div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+			<div bind:this={cloudScrollEl} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
 				{#if dragActive}
 					<div class="border border-dashed border-white bg-[#060606] px-4 py-10 text-center">
 						<p class="bc-caption text-white">Drop files here</p>
@@ -476,7 +506,7 @@
 				/>
 			</div>
 
-			<div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+			<div bind:this={cloudScrollEl} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
 				{#if !authConfigured}
 					<div class="space-y-4 border border-[#1e1e1e] bg-[#060606] p-5 text-center">
 						<p class="bc-caption text-white">Not Signed In to OCME Cloud</p>
@@ -521,9 +551,11 @@
 				{:else}
 					<div class="space-y-3">
 						<p class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#666666]">
-							{cloudReleases.length} Releases · {cloudCollectionsCount} Collections (Metadata Only)
+							{hasMoreCloudReleases
+								? `Showing ${visibleCloudReleases.length} of ${filteredCloudReleases.length}`
+								: `${filteredCloudReleases.length}`} Releases · {cloudCollectionsCount} Collections
 						</p>
-						{#each filteredCloudReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
+						{#each visibleCloudReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
 							<article class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3.5">
 								<div class="flex items-center justify-between gap-2">
 									<span class="border border-white px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-white">
@@ -545,6 +577,25 @@
 								{/if}
 							</article>
 						{/each}
+						{#if hasMoreCloudReleases}
+							<div
+								bind:this={cloudSentinelEl}
+								data-testid="cloud-infinite-scroll-sentinel"
+								class="py-3 text-center"
+							>
+								<button
+									type="button"
+									onclick={() =>
+										(cloudVisibleCount = Math.min(
+											filteredCloudReleases.length,
+											cloudVisibleCount + CLOUD_PAGE_SIZE
+										))}
+									class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+								>
+									Loading more ({filteredCloudReleases.length - visibleCloudReleases.length} remaining)…
+								</button>
+							</div>
+						{/if}
 					</div>
 				{/if}
 			</div>

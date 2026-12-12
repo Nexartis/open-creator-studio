@@ -13,12 +13,16 @@ test.describe('Co-Drive Harness v2 UI & 12-Provider Connect Modal', () => {
 		page.on('pageerror', (err) => pageErrors.push(err.message));
 
 		await page.setViewportSize({ width: 1440, height: 900 });
-		await page.goto('/');
+		await page.goto('/?station=editor');
+		await expect(page.getByText('Station 2 · Timeline & Visual Editor')).toBeVisible();
 
-		// Open Co-Drive rail if not already visible
+		// Open Co-Drive rail via Command Palette
 		const rail = page.getByTestId('agent-codrive-rail');
 		if (!(await rail.isVisible())) {
-			await page.getByRole('button', { name: /Co-Drive/i }).first().click();
+			await page.keyboard.press('Control+k');
+			await expect(page.getByTestId('command-palette')).toBeVisible();
+			await page.getByTestId('command-palette-input').fill('Open Co-Drive Agent Rail');
+			await page.keyboard.press('Enter');
 		}
 		await expect(rail).toBeVisible();
 
@@ -51,7 +55,7 @@ test.describe('Co-Drive Harness v2 UI & 12-Provider Connect Modal', () => {
 		await modal.getByTestId('test-connection-btn').click();
 		const testResult = modal.getByTestId('backend-test-result');
 		await expect(testResult).toBeVisible();
-		await expect(testResult).toContainText('Connection OK');
+		await expect(testResult).toContainText(/Connection OK/i);
 
 		// Switch to Ollama -> Discover Models button renders
 		await providerSelect.selectOption('ollama');

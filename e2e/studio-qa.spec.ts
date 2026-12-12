@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E', () => {
-	test('loads cleanly with zero console/page/HTTP errors and 44px monolithic header on desktop & tiled Hyprland', async ({
+async function openStationViaPalette(page: Page, query: string) {
+	await page.keyboard.press('Control+k');
+	await expect(page.getByTestId('command-palette')).toBeVisible();
+	await page.getByTestId('command-palette-input').fill(query);
+	await page.keyboard.press('Enter');
+	await expect(page.getByTestId('command-palette')).toHaveCount(0);
+}
+
+test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timeline E2E', () => {
+	test('loads Blank Canvas shell cleanly with zero console/page/HTTP errors on desktop & tiled viewports', async ({
 		page
 	}) => {
 		const consoleErrors: string[] = [];
@@ -18,37 +26,56 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 			if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`);
 		});
 
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
 		await expect(page).toHaveTitle(/Open Creator Studio/);
-		await expect(page.getByText('Station 2 · Timeline & Visual Editor')).toBeVisible();
+		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
+		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('New Workflow');
+		await expect(page.getByTestId('blank-canvas-sidebar')).toBeVisible();
+		await expect(page.getByTestId('top-assets-tray-btn')).toBeVisible();
+		await expect(page.getByTestId('footer-connect-site-btn')).toBeVisible();
 
-		const headerWide = await page.getByTestId('studio-header').boundingBox();
-		expect(headerWide).not.toBeNull();
-		expect(headerWide!.height).toBeLessThanOrEqual(48);
-
+		// Tiled viewport: sidebar collapses cleanly to a Menu trigger
 		await page.setViewportSize({ width: 737, height: 456 });
-		const headerTiled = await page.getByTestId('studio-header').boundingBox();
-		expect(headerTiled).not.toBeNull();
-		expect(headerTiled!.height).toBeLessThanOrEqual(48);
+		await expect(page.getByTestId('blank-canvas-sidebar')).toBeHidden();
+		await expect(page.getByRole('button', { name: 'Open sidebar' })).toBeVisible();
 
 		expect(consoleErrors).toEqual([]);
 		expect(pageErrors).toEqual([]);
 		expect(httpErrors).toEqual([]);
 	});
 
-	test('drives all 5 stations, Ctrl+K command palette, skin switcher, and Focus Stage', async ({ page }) => {
+	test('drives all 5 stations via Blank Canvas Tools & Command Palette, Assets tray, and Projects drawer', async ({
+		page
+	}) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
 
-		await page.getByTestId('station-tab-lab').click();
+		// Collapsible Common Workflows & right-side Assets tray
+		await page.getByTestId('toggle-common-workflows-btn').click();
+		await expect(page.getByTestId('workflow-presets-grid')).toBeVisible();
+		await page.getByTestId('toggle-common-workflows-btn').click();
+		await expect(page.getByTestId('workflow-presets-grid')).toHaveCount(0);
+
+		await page.getByTestId('top-assets-tray-btn').click();
+		await expect(page.getByTestId('blank-canvas-assets-tray')).toBeVisible();
+		await page.getByRole('button', { name: 'Close Assets tray' }).click();
+		await expect(page.getByTestId('blank-canvas-assets-tray')).toHaveCount(0);
+
+		// Station 1: Open Model Lab (via Command Palette)
+		await openStationViaPalette(page, 'Open Model Lab');
 		await expect(page.getByText('Station 1 · Open Model Lab & Media Ingest')).toBeVisible();
 		await expect(page.getByTestId('aethr-music-deck')).toBeVisible();
+		await expect(page.getByTestId('cloud-video-panel')).toBeVisible();
 		await expect(page.getByText(/Full-Song Music Production · AethrMusik/i)).toBeVisible();
 		await expect(page.getByText(/Open-Source Local Model & Tool Readiness/i)).toBeVisible();
 
-		await page.getByTestId('station-tab-audio').click();
+		// Station 3: Audio & Loudness
+		await openStationViaPalette(page, 'Audio & Loudness');
 		await expect(page.getByText('Station 3 · Audio, Loudness & Waveform Peaks')).toBeVisible();
 
-		await page.getByTestId('station-tab-splits').click();
+		// Station 4: Splits & Rights
+		await openStationViaPalette(page, 'Splits & Rights');
 		await expect(page.getByText('Station 4 · Split Sheet & Collaborator Onboarding')).toBeVisible();
 		await expect(page.getByText('7,000 bps (70.00%)')).toBeVisible();
 
@@ -63,60 +90,36 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await expect(page.getByTestId('invite-email-preview')).toBeVisible();
 		await expect(page.getByText(/Claim Your Share & Join OCME/i)).toBeVisible();
 
-		await page.getByTestId('station-tab-publish').click();
+		// Station 5: OCME & Cubi Cloud
+		await openStationViaPalette(page, 'OCME & Cubi Cloud');
 		await expect(page.getByText('Station 5 · OCME Cloud, Remix Catalog & Showrunner Distribution')).toBeVisible();
 		await expect(page.getByText(/The AI Music Studios, LLC & Nexartis, LLC/i)).toBeVisible();
 
-		// Command palette via button
-		await page.getByTestId('command-palette-btn').click();
-		await expect(page.getByTestId('command-palette')).toBeVisible();
-		await page.getByTestId('command-palette-input').fill('Timeline');
-		await page.keyboard.press('Enter');
+		// Station 2: Timeline & Visuals
+		await openStationViaPalette(page, 'Timeline & Visuals');
 		await expect(page.getByText('Station 2 · Timeline & Visual Editor')).toBeVisible();
 
-		// Skin switcher
-		await page.getByTestId('skin-switcher').selectOption('analog-tape');
-		expect(await page.evaluate(() => document.documentElement.getAttribute('data-skin'))).toBe('analog-tape');
-		await page.getByTestId('skin-switcher').selectOption('midnight-console');
-
-		// Focus Stage toggle
-		await page.getByTestId('focus-mode-btn').click();
-		await expect(page.getByRole('button', { name: 'Exit Focus Stage (F)' })).toBeVisible();
-		await page.getByRole('button', { name: 'Exit Focus Stage (F)' }).click();
-		await expect(page.getByTestId('studio-header')).toBeVisible();
-
-		// Collapsible Projects rail toggle
+		// Open Projects & Scenes drawer from sidebar Tools picker & create a new project
+		await page.getByTestId('sidebar-manage-tools-btn').click();
+		await page.getByTestId('sidebar-tools-picker').getByRole('button', { name: /Projects & Scenes/i }).click();
+		await page.getByTestId('sidebar-tool-projects').click();
 		await expect(page.getByTestId('project-scene-rail')).toBeVisible();
-		await page.getByTestId('toggle-left-rail-btn').click();
-		await expect(page.getByTestId('project-scene-rail')).toBeHidden();
-		await page.getByTestId('toggle-left-rail-btn').click();
-		await expect(page.getByTestId('project-scene-rail')).toBeVisible();
-
-		// Create a new Music Video project from the sidebar switcher
 		await page.getByTestId('new-project-toggle').click();
 		await page.getByTestId('new-project-title').fill('Midnight Pulse Video');
 		await page.getByTestId('create-project-btn').click();
 		await expect(page.getByText(/Created project "Midnight Pulse Video"/i)).toBeVisible();
 
-		// Responsive tiled viewport (900x900): all 5 station tabs stay unclipped & left rail becomes overlay drawer
+		// Responsive tiled viewport (900x900): sidebar collapses to drawer
 		await page.setViewportSize({ width: 900, height: 900 });
-		await expect(page.getByTestId('project-scene-rail')).toBeHidden();
-		for (const id of ['lab', 'editor', 'audio', 'splits', 'publish']) {
-			const tabBox = await page.getByTestId(`station-tab-${id}`).boundingBox();
-			expect(tabBox).not.toBeNull();
-			expect((tabBox?.x ?? 999) + (tabBox?.width ?? 999)).toBeLessThanOrEqual(900);
-		}
-		await page.getByTestId('toggle-left-rail-btn').click();
-		await expect(page.getByTestId('project-scene-rail')).toBeVisible();
-		await page.keyboard.press('Escape');
-		await expect(page.getByTestId('project-scene-rail')).toBeHidden();
+		await expect(page.getByTestId('blank-canvas-sidebar')).toBeHidden();
 	});
 
-	test('generates local keyframe + audio takes, animates still-to-motion, adds to timeline, and masters BT.709 timeline', async ({
+	test('generates local keyframe + audio takes, adds to timeline, and masters BT.709 timeline', async ({
 		page
 	}) => {
-		await page.goto('/');
-		await page.getByTestId('station-tab-lab').click();
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto('/?station=lab');
+		await expect(page.getByText('Station 1 · Open Model Lab & Media Ingest')).toBeVisible();
 
 		// 1. Generate 16:9 keyframe
 		await page.getByRole('button', { name: 'Generate 16:9 Keyframe ($0)' }).click();
@@ -133,7 +136,7 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await page.getByRole('button', { name: '+ Timeline' }).first().click();
 
 		// 4. Switch to Timeline, edit V1 Clip Inspector FX + kinetic caption, and Master into BT.709 MP4 + .m4a + peaks.json
-		await page.getByTestId('station-tab-editor').click();
+		await openStationViaPalette(page, 'Timeline & Visuals');
 		await expect(page.getByTestId('nle-timeline-editor')).toBeVisible();
 		await expect(page.getByTestId('video-clip-inspector')).toBeVisible();
 		await page
@@ -197,12 +200,12 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		}
 
 		// 6. Verify Station 3 Audio & Waveform peaks.json
-		await page.getByTestId('station-tab-audio').click();
+		await openStationViaPalette(page, 'Audio & Loudness');
 		await expect(page.getByText('AAC .m4a + peaks.json Ready')).toBeVisible();
 		await expect(page.getByText(/peaks\.json · 160 bins/i)).toBeVisible();
 
 		// 7. Verify Station 5 OCME Cloud shows verified BT.709 timeline-master receipt
-		await page.getByTestId('station-tab-publish').click();
+		await openStationViaPalette(page, 'OCME & Cubi Cloud');
 		await expect(page.locator('span', { hasText: /timeline-master/i }).first()).toBeVisible();
 	});
 
@@ -215,8 +218,8 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 			`/?pair=1#site=${encodeURIComponent('https://creatorcubi.link')}&code=${fakeCode}&k=${fakeKey}`
 		);
 
-		// Confirmation modal must render with exact origin
-		await expect(page.getByTestId('cubi-pairing-modal')).toBeVisible();
+		// Confirmation modal must render with exact origin (fallback after fake code cannot auto-exchange)
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeVisible({ timeout: 15_000 });
 		await expect(page.getByTestId('cubi-pairing-origin')).toContainText('https://creatorcubi.link');
 		await expect(page.getByTestId('cubi-pairing-approve')).toBeEnabled();
 
@@ -236,7 +239,7 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 		await page.goto(
 			`/?pair=1#site=${encodeURIComponent('https://custom-creator.example')}&code=${fakeCode}&k=${fakeKey}`
 		);
-		await expect(page.getByTestId('cubi-pairing-modal')).toBeVisible();
+		await expect(page.getByTestId('cubi-pairing-modal')).toBeVisible({ timeout: 15_000 });
 		await expect(page.getByTestId('cubi-pairing-approve')).toBeDisabled();
 		await page.getByTestId('cubi-pairing-trust-custom').check();
 		await expect(page.getByTestId('cubi-pairing-approve')).toBeEnabled();
@@ -245,7 +248,7 @@ test.describe('Open Creator Studio — Pro-Studio UX, Open Models & Timeline E2E
 
 		// Unsafe javascript: scheme in pairing fragment must be ignored (modal must NOT open)
 		await page.goto(`/?pair=1#site=${encodeURIComponent('javascript:alert(1)')}&code=${fakeCode}&k=${fakeKey}`);
-		await expect(page.getByTestId('studio-header')).toBeVisible();
+		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
 		await expect(page.getByTestId('cubi-pairing-modal')).toBeHidden();
 	});
 });

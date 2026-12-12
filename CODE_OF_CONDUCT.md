@@ -23,7 +23,7 @@ Examples of unacceptable behavior include:
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via GitHub Security Advisories or repository contact channels. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via [GitHub Security Advisories](https://github.com/Nexartis/open-creator-studio/security/advisories/new) or `security@nexartis.com`. All complaints will be reviewed and investigated promptly and fairly.
 
 ## Attribution
 

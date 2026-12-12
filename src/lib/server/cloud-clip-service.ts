@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Cloud Clip Service: wires Tony's `@open-creator-studio/media-generation` package
+// Cloud Clip Service: wires the `@open-creator-studio/media-generation` package
 // (fal catalog, per-model input mapping, spend-ceiling ledger) into the desktop app.
 //
 // - The creator's own fal key lives in the OS keychain (same pattern as AethrMusik),
 //   never in SQLite, env files, logs, or API responses.
-// - Every submission goes through Tony's `submitWithSpendGuard` daily ceiling.
+// - Every submission goes through `submitWithSpendGuard` daily ceiling.
 // - Live catalog models are image-to-video endpoints, so a start keyframe from the
 //   project's local assets is required (generate one locally for $0 or import one).
 // - Finished clips download into `<mediaRoot>/projects/<slug>/assets/cloud-clips/`
@@ -110,7 +110,7 @@ export function clearFalKey(): { ok: boolean } {
 	return deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
 }
 
-// ---------- Spend ceiling (Tony's ledger) ----------
+// ---------- Spend ceiling (daily ledger) ----------
 
 export function readDailyCeilingUsd(): number {
 	try {
@@ -313,7 +313,7 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	} catch (err) {
 		const code = (err as { code?: string }).code ?? 'submit_failed';
 		const message = err instanceof Error ? err.message : String(err);
-		return { ok: false, code, error: message.replace(key, '[redacted]') };
+		return { ok: false, code, error: message.replaceAll(key, '[redacted]') };
 	}
 
 	const { submission, estimatedUsd } = submitted;
@@ -382,12 +382,58 @@ async function runPollLoop(job: InternalJob, key: string, startAssetId: string) 
 		} catch (err) {
 			touch(job, {
 				status: 'failed',
-				error: (err instanceof Error ? err.message : String(err)).replace(key, '[redacted]')
+				error: (err instanceof Error ? err.message : String(err)).replaceAll(key, '[redacted]')
 			});
 			return;
 		}
 	}
 	touch(job, { status: 'failed', error: 'Timed out waiting for fal (20 min).' });
+}
+
+const MAX_DOWNLOAD_REDIRECTS = 5;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+export async function fetchWithSafeRedirects(
+	initialUrl: string,
+	options?: {
+		fetchImpl?: typeof fetch;
+		maxRedirects?: number;
+		timeoutMs?: number;
+	}
+): Promise<{ response: Response; finalUrl: string }> {
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const maxRedirects = options?.maxRedirects ?? MAX_DOWNLOAD_REDIRECTS;
+	const timeoutMs = options?.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+	let currentUrl = (await assertSafeOutboundUrl(initialUrl, { resolveDns: true })).toString();
+
+	for (let hop = 0; hop <= maxRedirects; hop += 1) {
+		const response = await fetchImpl(currentUrl, {
+			redirect: 'manual',
+			signal: AbortSignal.timeout(timeoutMs)
+		});
+		if (
+			response.status === 301 ||
+			response.status === 302 ||
+			response.status === 303 ||
+			response.status === 307 ||
+			response.status === 308
+		) {
+			await response.body?.cancel().catch(() => {});
+			if (hop >= maxRedirects) {
+				throw new Error('Too many redirects while downloading generated video.');
+			}
+			const location = response.headers.get('location')?.trim();
+			if (!location) {
+				throw new Error('Redirect response missing Location header.');
+			}
+			const resolvedNext = new URL(location, currentUrl).toString();
+			currentUrl = (await assertSafeOutboundUrl(resolvedNext, { resolveDns: true })).toString();
+			continue;
+		}
+		return { response, finalUrl: currentUrl };
+	}
+
+	throw new Error('Too many redirects while downloading generated video.');
 }
 
 async function downloadResult(job: InternalJob, key: string, startAssetId: string) {
@@ -409,9 +455,8 @@ async function downloadResult(job: InternalJob, key: string, startAssetId: strin
 		touch(job, { status: 'failed', error: 'fal finished but returned no video URL.' });
 		return;
 	}
-	// Media CDN download: never send the fal key here.
-	const safe = await assertSafeOutboundUrl(videoUrl, { resolveDns: true });
-	const media = await fetch(safe.toString(), { redirect: 'follow' });
+	// Media CDN download: never send the fal key here, and validate every redirect hop.
+	const { response: media, finalUrl } = await fetchWithSafeRedirects(videoUrl);
 	if (!media.ok || !media.body) {
 		touch(job, { status: 'failed', error: `Video download failed (${media.status}).` });
 		return;
@@ -452,7 +497,7 @@ async function downloadResult(job: InternalJob, key: string, startAssetId: strin
 	const sha256 = createHash('sha256').update(bytes).digest('hex');
 	const destDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'cloud-clips');
 	mkdirSync(destDir, { recursive: true });
-	const ext = extname(new URL(safe).pathname).toLowerCase() === '.webm' ? '.webm' : '.mp4';
+	const ext = extname(new URL(finalUrl).pathname).toLowerCase() === '.webm' ? '.webm' : '.mp4';
 	const outputPath = join(destDir, `${sanitizeSlug(job.prompt)}-${job.modelId}-${sha256.slice(0, 10)}${ext}`);
 	writeFileAtomic(outputPath, bytes);
 

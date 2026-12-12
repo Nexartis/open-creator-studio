@@ -1,15 +1,31 @@
 {
 	"name": "open-creator-studio",
 	"version": "0.2.2",
-	"description": "Open-source cross-platform desktop media studio (macOS Apple Silicon, Linux/Omarchy ARM64/x86_64, Windows 11) built for Creator Cubi v2",
+	"description": "Free, MIT-licensed cross-platform desktop music & video creator studio with local AI engines, Agent-OS MCP, NLE mastering, C2PA, and OCME publishing",
 	"license": "MIT",
 	"private": true,
 	"type": "module",
+	"author": "DJ Squircle & Tony Rose (The AI Music Studios, LLC & Nexartis, LLC)",
+	"keywords": [
+		"open-creator-studio",
+		"video-editor",
+		"music-production",
+		"local-ai",
+		"mcp",
+		"agent-os",
+		"ffmpeg",
+		"ebu-r128",
+		"c2pa",
+		"opentimelineio",
+		"ocme",
+		"creator-cubi",
+		"sveltekit"
+	],
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/Nexartis/open-creator-studio.git"
 	},
-	"homepage": "https://github.com/Nexartis/open-creator-studio",
+	"homepage": "https://nexartis.github.io/open-creator-studio/",
 	"bugs": {
 		"url": "https://github.com/Nexartis/open-creator-studio/issues"
 	},

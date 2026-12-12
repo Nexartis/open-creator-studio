@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-DJ Squircle Studio — Pro Local Audio Mastering & Multi-Band Stem Envelope Analyzer
+Open Creator Studio — Pro Local Audio Mastering & Multi-Band Stem Envelope Analyzer
 Powered by Spotify Pedalboard (JUCE C++ DSP) + SciPy + NumPy (zero cloud APIs).
 
 Subcommands:

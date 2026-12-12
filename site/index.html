@@ -1,0 +1,560 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Open Creator Studio — Local-First Music &amp; Video Studio</title>
+	<meta
+		name="description"
+		content="Free, MIT-licensed cross-platform desktop music &amp; video studio with local AI models, 103-tool MCP Agent-OS, EBU R128 mastering, C2PA 2.4, 10,000-bps split sheets, and Creator Cubi v2 publishing."
+	/>
+	<meta property="og:type" content="website" />
+	<meta property="og:title" content="Open Creator Studio — Local-First Music &amp; Video Studio" />
+	<meta
+		property="og:description"
+		content="Generate media locally with $0 built-in &amp; 15 open-weight models, co-drive via 103-tool MCP, master with EBU R128 + C2PA 2.4, and publish to Creator Cubi v2."
+	/>
+	<meta property="og:url" content="https://nexartis.github.io/open-creator-studio/" />
+	<meta
+		property="og:image"
+		content="https://nexartis.github.io/open-creator-studio/assets/social-preview.png"
+	/>
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Open Creator Studio" />
+	<meta
+		name="twitter:description"
+		content="MIT-licensed desktop music &amp; video creator studio for macOS, Linux/Omarchy &amp; Windows 11."
+	/>
+	<meta
+		name="twitter:image"
+		content="https://nexartis.github.io/open-creator-studio/assets/social-preview.png"
+	/>
+	<meta name="theme-color" content="#09090b" />
+	<link rel="icon" type="image/svg+xml" href="./assets/open-creator-mark.svg" />
+	<link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+	<a class="skip-link" href="#main-content">Skip to content</a>
+
+	<header class="topbar">
+		<div class="container topbar-inner">
+			<a class="brand" href="#top" aria-label="Open Creator Studio Home">
+				<img src="./assets/open-creator-mark.svg" alt="" width="28" height="28" />
+				<span>Open Creator Studio</span>
+			</a>
+
+			<nav class="topnav" aria-label="Primary">
+				<a href="#workspace">Workspace</a>
+				<a href="#download">Install</a>
+				<a href="#capabilities">Architecture</a>
+				<a href="#extend">MCP &amp; SDK</a>
+				<a href="https://github.com/Nexartis/open-creator-studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contribute</a>
+			</nav>
+
+			<div class="topbar-actions">
+				<a
+					class="btn btn-ghost btn-sm"
+					href="https://github.com/Nexartis/open-creator-studio"
+					target="_blank"
+					rel="noopener"
+				>
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
+					</svg>
+					<span>GitHub</span>
+				</a>
+				<a class="btn btn-primary btn-sm" href="#download">Download</a>
+			</div>
+		</div>
+	</header>
+
+	<main id="main-content">
+		<!-- Hero: First viewport thesis + real product surface -->
+		<section id="top" class="hero">
+			<div class="container hero-grid">
+				<div class="hero-copy">
+					<h1>Local-first music &amp; video studio. Built to own.</h1>
+					<p class="hero-lead">
+						Generate stems, voice, and motion locally with <strong>$0 built-in engines</strong> and
+						<strong>15 open-weight models</strong>, co-drive via a <strong>103-tool MCP surface</strong>,
+						master to broadcast EBU R128 loudness with <strong>C2PA 2.4 claims</strong>, compute exact
+						<strong>10,000-bps split sheets</strong>, and publish directly to <strong>Creator Cubi v2</strong>.
+					</p>
+
+					<div class="hero-cta">
+						<a class="btn btn-primary" href="#download">
+							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+								<polyline points="7 10 12 15 17 10" />
+								<line x1="12" y1="15" x2="12" y2="3" />
+							</svg>
+							<span>Download Latest Release</span>
+						</a>
+						<a class="btn btn-secondary" href="#workspace">Explore the Studio</a>
+						<a
+							class="btn btn-ghost"
+							href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/GETTING_STARTED.md"
+							target="_blank"
+							rel="noopener"
+						>Read Docs</a>
+					</div>
+
+					<dl class="hero-facts">
+						<div>
+							<dt>License</dt>
+							<dd>MIT Open Source</dd>
+						</div>
+						<div>
+							<dt>Platforms</dt>
+							<dd>macOS ARM64 · Linux · Windows 11</dd>
+						</div>
+						<div>
+							<dt>MCP Registry</dt>
+							<dd>103 Tools (89 + 14)</dd>
+						</div>
+						<div>
+							<dt>Provenance</dt>
+							<dd>C2PA 2.4 &amp; 10,000-bps Splits</dd>
+						</div>
+					</dl>
+				</div>
+
+				<div class="hero-stage">
+					<button
+						type="button"
+						class="stage-frame"
+						data-lightbox="./assets/screenshots/blank-canvas.png"
+						data-caption="Open Creator Studio — Blank Canvas Workflow Shell"
+						aria-label="Inspect full-resolution Blank Canvas screenshot"
+					>
+						<div class="stage-chrome" aria-hidden="true">
+							<span class="dot"></span>
+							<span class="dot"></span>
+							<span class="dot"></span>
+							<span class="stage-title">Open Creator Studio — 127.0.0.1:5185</span>
+						</div>
+						<img
+							src="./assets/screenshots/blank-canvas.png"
+							alt="Open Creator Studio Blank Canvas Workflow Shell interface"
+							width="1440"
+							height="900"
+						/>
+					</button>
+				</div>
+			</div>
+		</section>
+
+		<!-- Interactive Workspace Explorer -->
+		<section id="workspace" class="section">
+			<div class="container">
+				<div class="section-head">
+					<h2>Inside the Blank Canvas workspace</h2>
+					<p>
+						Start from guided creator workflows on a clean canvas, reveal specialized stations only when needed,
+						and keep every media byte strictly local until you choose to publish.
+					</p>
+				</div>
+
+				<div class="explorer">
+					<div class="explorer-tabs" role="tablist" aria-label="Studio workspace views">
+						<button
+							type="button"
+							class="tab-btn is-active"
+							role="tab"
+							aria-selected="true"
+							data-shot="blank-canvas"
+						>
+							<span class="tab-title">Blank Canvas Shell</span>
+							<span class="tab-sub">Common Workflows, collapsible Tools &amp; ⌘K Command Palette</span>
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							data-shot="model-lab-assets"
+						>
+							<span class="tab-title">Model Lab &amp; Assets Tray</span>
+							<span class="tab-sub">$0 built-in engines, 15 open-weight models &amp; local take bin</span>
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							data-shot="timeline-mastering"
+						>
+							<span class="tab-title">Multitrack NLE &amp; Mastering</span>
+							<span class="tab-sub">Beat-locked V1/A1/A2/A3 tracks, GLSL shaders &amp; EBU R128</span>
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							data-shot="ocme-publish"
+						>
+							<span class="tab-title">OCME &amp; Multi-Showrunner</span>
+							<span class="tab-sub">Sentinel pairing, federated remix catalog &amp; R2 publishing</span>
+						</button>
+					</div>
+
+					<div class="explorer-stage">
+						<button
+							type="button"
+							id="explorer-zoom-btn"
+							class="stage-frame"
+							data-lightbox="./assets/screenshots/blank-canvas.png"
+							data-caption="Blank Canvas Workflow Shell"
+							aria-label="Zoom active workspace screenshot"
+						>
+							<img
+								id="explorer-img"
+								src="./assets/screenshots/blank-canvas.png"
+								alt="Blank Canvas Workflow Shell"
+								width="1440"
+								height="900"
+							/>
+						</button>
+						<div class="explorer-caption">
+							<p id="explorer-desc">
+								Launches directly into guided creator workflows with zero clutter — reveal individual tools on demand or drive every step with natural language and MCP agents.
+							</p>
+							<span class="zoom-hint">Click frame to inspect 1440×900</span>
+						</div>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<!-- Install & Platform Matrix -->
+		<section id="download" class="section section-alt">
+			<div class="container">
+				<div class="section-head">
+					<h2>Install in under two minutes</h2>
+					<p>
+						Self-contained release bundles embed a portable Node.js runtime and verify cleanly against
+						<code>SHA256SUMS.txt</code> with SLSA build provenance attestations. Only FFmpeg is needed on your PATH.
+					</p>
+				</div>
+
+				<div class="install-box">
+					<div class="os-tabs" role="tablist" aria-label="Operating system install instructions">
+						<button type="button" class="os-tab is-active" role="tab" aria-selected="true" data-os="linux">Linux / Omarchy</button>
+						<button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos">macOS Apple Silicon</button>
+						<button type="button" class="os-tab" role="tab" aria-selected="false" data-os="windows">Windows 11 (x64)</button>
+						<button type="button" class="os-tab" role="tab" aria-selected="false" data-os="source">Build from Source</button>
+					</div>
+
+					<div class="install-panel" data-os-panel="linux">
+						<div class="install-meta">
+							<div>
+								<h3>Self-contained Linux &amp; Omarchy bundle (ARM64 &amp; x86_64)</h3>
+								<p>Includes desktop launcher, portable Node.js runtime, and optional <code>--cubi-url</code> pairing. Arch / Omarchy users can also build via <code>packaging/arch/PKGBUILD</code>.</p>
+							</div>
+							<div class="install-links">
+								<a class="btn btn-primary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-linux-x64.tar.gz">Download x86_64</a>
+								<a class="btn btn-secondary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-linux-arm64.tar.gz">Download ARM64</a>
+							</div>
+						</div>
+						<div class="code-wrap">
+							<pre><code id="cmd-linux">tar -xzf open-creator-studio-linux-arm64.tar.gz   # or linux-x64.tar.gz
+cd open-creator-studio-*-linux-*
+./install.sh --cubi-url https://your-cubi-domain.example</code></pre>
+							<button type="button" class="copy-btn" data-copy="cmd-linux">Copy</button>
+						</div>
+					</div>
+
+					<div class="install-panel" data-os-panel="macos" hidden>
+						<div class="install-meta">
+							<div>
+								<h3>macOS Apple Silicon Disk Image (.dmg)</h3>
+								<p>Inside-out signed app bundle with VideoToolbox hardware acceleration and native macOS Keychain integration.</p>
+							</div>
+							<div class="install-links">
+								<a class="btn btn-primary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-macos-arm64.dmg">Download .dmg (ARM64)</a>
+							</div>
+						</div>
+						<div class="code-wrap">
+							<pre><code id="cmd-macos"># Optional: install FFmpeg for local BT.709 rendering &amp; EBU R128 mastering
+brew install ffmpeg
+# Open open-creator-studio-macos-arm64.dmg and drag Open Creator Studio to /Applications</code></pre>
+							<button type="button" class="copy-btn" data-copy="cmd-macos">Copy</button>
+						</div>
+					</div>
+
+					<div class="install-panel" data-os-panel="windows" hidden>
+						<div class="install-meta">
+							<div>
+								<h3>Windows 11 (x64) Self-Contained Bundle</h3>
+								<p>Includes portable <code>node.exe</code>, Windows DPAPI Keyring storage, Start Menu shortcuts, and clean <code>uninstall.ps1</code>.</p>
+							</div>
+							<div class="install-links">
+								<a class="btn btn-primary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-win32-x64.zip">Download .zip (x64)</a>
+							</div>
+						</div>
+						<div class="code-wrap">
+							<pre><code id="cmd-windows">Expand-Archive open-creator-studio-win32-x64.zip -DestinationPath .\open-creator-studio
+cd .\open-creator-studio\open-creator-studio-*
+.\install.ps1 -CubiUrl https://your-cubi-domain.example</code></pre>
+							<button type="button" class="copy-btn" data-copy="cmd-windows">Copy</button>
+						</div>
+					</div>
+
+					<div class="install-panel" data-os-panel="source" hidden>
+						<div class="install-meta">
+							<div>
+								<h3>Run from Source (Node &gt;= 22.17, pnpm 10+, FFmpeg)</h3>
+								<p>Ideal for contributors, plugin authors, and AI agent MCP co-driving. Or use our <a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/AI_AGENT_INSTALL_PROMPT.md" target="_blank" rel="noopener">1-paste AI Agent Install Prompt</a>.</p>
+							</div>
+							<div class="install-links">
+								<a class="btn btn-secondary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-source.zip">Source ZIP</a>
+								<a class="btn btn-ghost btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
+							</div>
+						</div>
+						<div class="code-wrap">
+							<pre><code id="cmd-source">git clone https://github.com/Nexartis/open-creator-studio.git
+cd open-creator-studio
+pnpm install &amp;&amp; pnpm run doctor &amp;&amp; pnpm run dev</code></pre>
+							<button type="button" class="copy-btn" data-copy="cmd-source">Copy</button>
+						</div>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<!-- Architecture & Capabilities (asymmetric editorial bands) -->
+		<section id="capabilities" class="section">
+			<div class="container">
+				<div class="section-head">
+					<h2>Hexagonal architecture built for local mastery &amp; open provenance</h2>
+					<p>
+						Enforced module boundaries keep core domain math pure in <code>packages/*</code>, persistence transactional
+						in SQLite WAL via Drizzle ORM, and external actions loopback-confined.
+					</p>
+				</div>
+
+				<div class="cap-stack">
+					<article class="cap-row">
+						<div class="cap-label">
+							<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<rect x="4" y="4" width="16" height="16" rx="2" />
+								<path d="M9 9h6v6H9z" />
+								<path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+							</svg>
+							<h3>Local-First AI &amp; $0 Engines</h3>
+						</div>
+						<div class="cap-body">
+							<p>
+								Start creating immediately with zero downloads via Sharp/SVG 16:9 keyframes, FFmpeg Ken Burns BT.709 motion, and beat-locked stereo WAV synthesis — then auto-detect 15 curated open-weight local models across Apple Metal, Vulkan, VA-API, and CPU.
+							</p>
+							<ul class="tag-list">
+								<li>ACE-Music V1 Flash</li>
+								<li>ACE-Step 1.5 Turbo</li>
+								<li>Z-Image-Turbo &amp; FLUX</li>
+								<li>Wan 2.2 / Wan 2.1</li>
+								<li>Stable Audio 3</li>
+								<li>Kokoro-82M &amp; Qwen3-TTS</li>
+								<li>Optional BYOK fal Video (Spend-Capped)</li>
+							</ul>
+						</div>
+					</article>
+
+					<article class="cap-row">
+						<div class="cap-label">
+							<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<polygon points="12 2 2 7 12 12 22 7 12 2" />
+								<polyline points="2 17 12 22 22 17" />
+								<polyline points="2 12 12 17 22 12" />
+							</svg>
+							<h3>Multitrack NLE, EBU R128 &amp; C2PA 2.4</h3>
+						</div>
+						<div class="cap-body">
+							<p>
+								Arrange V1 video/stills alongside A1/A2/A3 audio buses with audio-first <code>xfade</code> transitions, <code>libplacebo</code> GLSL shaders, OpenTimelineIO (<code>.otio</code>) import/export, and persistent SQLite Undo/Redo. Master with systemd-bounded FFmpeg jobs to 2-pass EBU R128 loudness, 160-bin waveform peaks, and RFC 8949 CBOR C2PA 2.4 dual-binding claims.
+							</p>
+							<ul class="tag-list">
+								<li>-9 / -12 / -14 / -23 LUFS</li>
+								<li>OpenTimelineIO (.otio)</li>
+								<li>libplacebo GLSL</li>
+								<li>C2PA 2.4 CBOR Claims</li>
+								<li>Drizzle ORM + SQLite WAL</li>
+							</ul>
+						</div>
+					</article>
+
+					<article class="cap-row">
+						<div class="cap-label">
+							<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<circle cx="18" cy="5" r="3" />
+								<circle cx="6" cy="12" r="3" />
+								<circle cx="18" cy="19" r="3" />
+								<line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+								<line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+							</svg>
+							<h3>10,000-bps Splits &amp; OCME Publishing</h3>
+						</div>
+						<div class="cap-body">
+							<p>
+								Compute fail-closed integer split sheets via the Hamilton allocator (zero rounding drift), search and import remix-cleared stems via Federated OCME Remix Search, and pair with Creator Cubi v2 using 60-second AES-256-GCM browser handoff or Sentinel magic-code auth for direct-to-R2 multipart uploads and Multi-Showrunner batch dispatch.
+							</p>
+							<ul class="tag-list">
+								<li>Hamilton 10,000-bps Splits</li>
+								<li>AEAD 1-Click Pairing</li>
+								<li>OS Keyring Secrets</li>
+								<li>Multi-Showrunner Dispatch</li>
+								<li>Loopback &amp; SSRF Guards</li>
+							</ul>
+						</div>
+					</article>
+				</div>
+			</div>
+		</section>
+
+		<!-- MCP & Plugin SDK Workbench -->
+		<section id="extend" class="section section-alt">
+			<div class="container">
+				<div class="section-head">
+					<h2>103-tool MCP Co-Drive &amp; 7 open extension registries</h2>
+					<p>
+						One Zod-typed registry serves both Streamable HTTP and Stdio MCP under Human Priority Law, while
+						<code>@open-creator-studio/plugin-sdk</code> scaffolds new engines, shaders, skins, and exporters in one command.
+					</p>
+				</div>
+
+				<div class="workbench">
+					<div class="workbench-tabs" role="tablist" aria-label="Developer integration recipes">
+						<button type="button" class="wb-tab is-active" role="tab" aria-selected="true" data-wb="mcp">Connect MCP Agent</button>
+						<button type="button" class="wb-tab" role="tab" aria-selected="false" data-wb="plugin">Scaffold Plugins &amp; Shaders</button>
+						<button type="button" class="wb-tab" role="tab" aria-selected="false" data-wb="verify">Verify &amp; Contribute</button>
+					</div>
+
+					<div class="wb-panel" data-wb-panel="mcp">
+						<div class="wb-grid">
+							<div>
+								<h3>Streamable HTTP &amp; Stdio MCP</h3>
+								<p>
+									Connect Antigravity, Claude Code, Codex, Cursor, Windsurf, or Omarchy Agent OS in one click from the Studio header — or add the stdio config directly. Destructive, financial, and publishing tools enforce single-use human approval (<code>alwaysConfirm</code>).
+								</p>
+								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/MCP_AND_AGENTS.md" target="_blank" rel="noopener">Read MCP &amp; Agent-OS Guide →</a>
+							</div>
+							<div class="code-wrap">
+								<pre><code id="cmd-mcp">{
+  "mcpServers": {
+    "open-creator-studio": {
+      "command": "pnpm",
+      "args": ["--dir", "/path/to/open-creator-studio", "run", "mcp"]
+    }
+  }
+}
+# Or connect live over Streamable HTTP (2025-06-18):
+# http://127.0.0.1:5185/api/mcp</code></pre>
+								<button type="button" class="copy-btn" data-copy="cmd-mcp">Copy</button>
+							</div>
+						</div>
+					</div>
+
+					<div class="wb-panel" data-wb-panel="plugin" hidden>
+						<div class="wb-grid">
+							<div>
+								<h3>7 Runtime-Extensible Registries</h3>
+								<p>
+									Extend Engines, GLSL Shaders, Video FX, Mastering Profiles, Export Targets, Hot Skins, and Stations with Zod-validated manifests (<code>schemas/plugin.schema.json</code>). Files dropped under <code>&lt;mediaRoot&gt;/</code> hot-reload live.
+								</p>
+								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/PLUGINS_AND_THEMING.md" target="_blank" rel="noopener">Read Plugin SDK &amp; Theming Guide →</a>
+							</div>
+							<div class="code-wrap">
+								<pre><code id="cmd-plugin">pnpm run new:engine -- my-synth        # &lt;mediaRoot&gt;/plugins/my-synth/
+pnpm run new:shader -- film-halation   # &lt;mediaRoot&gt;/shaders/film-halation.glsl
+pnpm run new:skin -- warm-amber        # &lt;mediaRoot&gt;/skins/warm-amber.json
+pnpm run new:exporter -- archive-tar   # &lt;mediaRoot&gt;/plugins/archive-tar/</code></pre>
+								<button type="button" class="copy-btn" data-copy="cmd-plugin">Copy</button>
+							</div>
+						</div>
+					</div>
+
+					<div class="wb-panel" data-wb-panel="verify" hidden>
+						<div class="wb-grid">
+							<div>
+								<h3>CI-Parity Verification Gate</h3>
+								<p>
+									Every PR passes MIT SPDX hygiene auditing, Biome lint, <code>dependency-cruiser</code> hexagonal boundary enforcement, <code>svelte-check</code>, Vitest, Deno desktop security tests, StudioRuntime staging, and isolated Playwright E2E.
+								</p>
+								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Read Contributing Guide →</a>
+							</div>
+							<div class="code-wrap">
+								<pre><code id="cmd-verify">pnpm run validate          # audit:oss + lint + boundaries + check + unit + deno
+pnpm run desktop:runtime   # builds &amp; verifies StudioRuntime (6/6 shaders)
+pnpm run test:e2e          # isolated Playwright E2E (temp sandbox)</code></pre>
+								<button type="button" class="copy-btn" data-copy="cmd-verify">Copy</button>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="footer">
+		<div class="container footer-grid">
+			<div class="footer-brand">
+				<div class="brand">
+					<img src="./assets/open-creator-mark.svg" alt="" width="24" height="24" />
+					<span>Open Creator Studio</span>
+				</div>
+				<p>
+					MIT License · Initial codebase produced by DJ Squircle &amp; Tony Rose · The AI Music Studios, LLC &amp; Nexartis, LLC.
+				</p>
+			</div>
+
+			<div class="footer-cols">
+				<div>
+					<h4>Documentation</h4>
+					<ul>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/GETTING_STARTED.md" target="_blank" rel="noopener">Getting Started</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/MCP_AND_AGENTS.md" target="_blank" rel="noopener">MCP &amp; Agents</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/PLUGINS_AND_THEMING.md" target="_blank" rel="noopener">Plugins &amp; Theming</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
+					</ul>
+				</div>
+				<div>
+					<h4>Community</h4>
+					<ul>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/discussions" target="_blank" rel="noopener">Discussions</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/SUPPORT.md" target="_blank" rel="noopener">Support</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy</a></li>
+					</ul>
+				</div>
+				<div>
+					<h4>OCME Ecosystem</h4>
+					<ul>
+						<li><a href="https://creatorcubi.link" target="_blank" rel="noopener">Creator Cubi v2</a></li>
+						<li><a href="https://cubicube.com" target="_blank" rel="noopener">CubiCube®</a></li>
+						<li><a href="https://ocmeregistry.com" target="_blank" rel="noopener">OCME Registry</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/releases/latest" target="_blank" rel="noopener">Releases</a></li>
+					</ul>
+				</div>
+			</div>
+		</div>
+	</footer>
+
+	<!-- Accessible Image Lightbox -->
+	<div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightbox-caption">
+		<div class="lightbox-backdrop" data-close-lightbox></div>
+		<div class="lightbox-dialog">
+			<button type="button" class="lightbox-close" data-close-lightbox aria-label="Close preview">
+				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<line x1="18" y1="6" x2="6" y2="18" />
+					<line x1="6" y1="6" x2="18" y2="18" />
+				</svg>
+			</button>
+			<img id="lightbox-img" src="" alt="" />
+			<p id="lightbox-caption"></p>
+		</div>
+	</div>
+
+	<script src="./app.js" defer></script>
+</body>
+</html>

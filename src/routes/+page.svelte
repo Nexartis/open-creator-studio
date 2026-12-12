@@ -1829,7 +1829,7 @@
 				if (siteUrl && pairCode && ephemeralKey && isSafePairingSiteUrl(siteUrl)) {
 					// Try silent completion first; the server only accepts already-trusted origins
 					// (allowCustomOrigin: false) and rejects before the single-use code is consumed,
-					// in which case Tony's approval modal is shown.
+					// in which case the site trust approval modal is shown.
 					autoPairCandidate = { siteUrl, pairCode, ephemeralKey };
 				}
 			}

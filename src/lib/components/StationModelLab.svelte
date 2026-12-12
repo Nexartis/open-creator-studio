@@ -189,7 +189,7 @@
 		/>
 	{/if}
 
-	<!-- Cloud Video (creator's own fal key, Tony's media-generation package) -->
+	<!-- Cloud Video (creator's own fal key, @open-creator-studio/media-generation package) -->
 	<CloudVideoPanel {activeProject} {activeScene} {projectAssets} {onToast} {onReloadAll} />
 
 	<!-- Visual & Beat Loop Generator Bar -->

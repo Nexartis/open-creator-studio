@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Open Creator Studio — Architecture Reference
 
-Open Creator Studio is designed as a **reference-grade, local-first hexagonal media studio** that runs seamlessly across **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11**, while exposing a unified **81-tool MCP surface** and **7 open extension registries**.
+Open Creator Studio is designed as a **reference-grade, local-first hexagonal media studio** that runs seamlessly across **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11**, while exposing a unified **103-tool MCP surface** (`89` built-in + `14` CubiCube Manager add-on) and **7 open extension registries**.
 
 ---
 
@@ -10,11 +10,13 @@ Open Creator Studio is designed as a **reference-grade, local-first hexagonal me
 ```mermaid
 flowchart TD
     subgraph UI["Frontend (Svelte 5 Runes + Tailwind v4)"]
-        S1["Station 1 · Model Lab"]
+        BC["Blank Canvas Workflow Shell + Assets Tray (Local | OCME Cloud)"]
+        S1["Station 1 · Model Lab (+ Optional BYOK Cloud Video)"]
         S2["Station 2 · Timeline & OTIO"]
         S3["Station 3 · Audio & Mastering"]
         S4["Station 4 · 10,000-bps Splits"]
-        S5["Station 5 · OCME & Cubi Cloud"]
+        S5["Station 5 · OCME & Multi-Showrunner Publish"]
+        S6["Plugin Station · CubiCubes Manager"]
         CD["Agent OS Co-Drive Rail (SSE Replay)"]
     end
 
@@ -26,7 +28,7 @@ flowchart TD
     subgraph CORE["Unified Action & Job Plane"]
         MCP_HTTP["Streamable HTTP /api/mcp"]
         MCP_STDIO["Stdio mcp/server.ts"]
-        ACTIONS["Unified 81-Tool Registry (defineAction + Zod JSON Schema)"]
+        ACTIONS["Unified 103-Tool Registry (89 Built-In + 14 CubiCube Add-On)"]
         JOBS["SQLite Job Runner (GPU=1, FFmpeg=2, runtime_locks)"]
     end
 
@@ -61,10 +63,12 @@ Enforced automatically by `.dependency-cruiser.cjs` (`pnpm run check:boundaries`
 1. **`packages/*` (Pure Domain & Port Layer):** Zero imports from `src/*`, acyclic, strict TypeScript (`tsconfig.json` per package).
    - `@open-creator-studio/plugin-sdk` — Zod manifests (`plugin.json`), capability permissions, 7 open registries, safe directory loader.
    - `@open-creator-studio/media-engine` — Canonical EBU R128 loudness profiles (`club-dj`, `social-punch`, `web-release`, `broadcast-tv`).
+   - `@open-creator-studio/media-generation` — Optional BYOK cloud video catalog (`Kling 3 Pro`, `Veo 3.1 Fast`, `Wan 3`, `LTX 2.3 Pro`), fal input mapping, and daily spend-ceiling ledger.
    - `@open-creator-studio/media-timeline` — Dual-clock math, OpenTimelineIO (`Timeline.1`) JSON export/import, bounded `UndoRedoManager`.
    - `@open-creator-studio/platform-ports` — Exact 10,000-bps Hamilton split allocator (`./split-sheet` browser-safe export), RFC 8949 CBOR, C2PA claims.
    - `@open-creator-studio/agent-os` — Human-Priority Law, single-use argument-bound approvals, consent ledger, bounded SSE ring buffer (`Last-Event-ID`).
    - `@open-creator-studio/desktop-shell` — Cross-platform media-root confinement, safe path segments, GPU acceleration detection.
+   - `@open-creator-studio/addon-cubicube-manager` — Built-in add-on plugin providing CubiCube fleet hydration, Pegasus deploy, domain/URL forwarding, and 14 MCP tools.
 2. **`src/lib/studio/` & `src/lib/skins/` (Client-Safe Shared Layer):** Zero `node:*` or `$lib/server/*` imports. Houses shared DTOs (`dto.ts`), reactive hot-skin store, and pure UI formatters.
 3. **`src/lib/server/` (Server Adapters & Infrastructure):** Drizzle SQLite persistence, FFmpeg & local AI process runners (`SIGTERM → 5s → SIGKILL`), OS keyring adapters, structured secret-redacting JSONL logger, and unified MCP registry.
 

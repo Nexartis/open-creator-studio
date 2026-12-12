@@ -718,7 +718,7 @@ export async function runAgenticCoDriveTurn(options: {
 					try {
 						const errBody = (await res.json()) as { error?: { message?: string } };
 						if (typeof errBody?.error?.message === 'string' && errBody.error.message.trim()) {
-							detail = `: ${errBody.error.message.trim().slice(0, 180)}`;
+							detail = `: ${scrubSecrets(errBody.error.message.trim().slice(0, 180))}`;
 						}
 					} catch {
 						// ignore non-json error body
@@ -1482,8 +1482,8 @@ export interface ProviderModelDiscoveryResult {
 }
 
 /**
- * Heuristically identifies a cloud LLM provider from common API key prefixes.
- * Returns null when the key format is ambiguous or unprefixed.
+ * Unambiguously identifies a cloud LLM provider from distinct API key prefixes.
+ * Returns null when the key format is shared across providers (e.g. generic `sk-`) or unprefixed.
  */
 export function detectProviderFromApiKey(rawKey: string): AgentProviderId | null {
 	const key = rawKey.trim();
@@ -1494,7 +1494,7 @@ export function detectProviderFromApiKey(rawKey: string): AgentProviderId | null
 	if (key.startsWith('xai-')) return 'xai';
 	if (key.startsWith('gsk_')) return 'groq';
 	if (key.startsWith('fw_')) return 'fireworks';
-	if (key.startsWith('sk-proj-') || key.startsWith('sk-')) return 'openai';
+	if (key.startsWith('sk-proj-')) return 'openai';
 	return null;
 }
 
@@ -1504,26 +1504,16 @@ function candidateProvidersForKey(
 ): { candidates: AgentProviderId[]; autoDetected: boolean } {
 	const detected = detectProviderFromApiKey(rawKey);
 	if (explicitProvider && PROVIDER_META[explicitProvider].requiresKey) {
-		// If user pasted a key with a clear non-ambiguous prefix for a different provider,
-		// prefer the detected provider first so "paste key -> detect provider" works seamlessly.
-		if (detected && detected !== explicitProvider && !rawKey.trim().startsWith('sk-')) {
-			return { candidates: [detected, explicitProvider], autoDetected: true };
-		}
-		if (detected === 'anthropic' || detected === 'openrouter' || detected === 'gemini') {
-			return {
-				candidates: detected === explicitProvider ? [explicitProvider] : [detected, explicitProvider],
-				autoDetected: detected !== explicitProvider
-			};
+		if (detected && detected !== explicitProvider) {
+			return { candidates: [detected], autoDetected: true };
 		}
 		return { candidates: [explicitProvider], autoDetected: false };
-	}
-	if (detected === 'openai' && !rawKey.trim().startsWith('sk-proj-')) {
-		return { candidates: ['openai', 'deepseek'], autoDetected: true };
 	}
 	if (detected) {
 		return { candidates: [detected], autoDetected: true };
 	}
-	return { candidates: ['mistral', 'openrouter', 'openai'], autoDetected: true };
+	// Never spray an ambiguous or unprefixed key across unrelated third-party endpoints.
+	return { candidates: [], autoDetected: false };
 }
 
 function modelsEndpointForProvider(provider: AgentProviderId): string | null {
@@ -1710,8 +1700,20 @@ export async function discoverProviderModels(options: {
 	}
 
 	const { candidates, autoDetected } = candidateProvidersForKey(pastedKey, options.provider);
+	if (candidates.length === 0) {
+		const fallbackProvider = options.provider ?? loadAgentBackendConfig().provider;
+		return {
+			ok: false,
+			provider: fallbackProvider,
+			providerLabel: PROVIDER_META[fallbackProvider].label,
+			autoDetected: false,
+			models: [],
+			latencyMs: Math.round(performance.now() - t0),
+			error: 'Select your provider to verify this key (prefix is shared across providers).'
+		};
+	}
 	let lastError = 'Unable to verify API key with any supported provider.';
-	let lastProvider: AgentProviderId = candidates[0] ?? 'openai';
+	let lastProvider: AgentProviderId = candidates[0];
 
 	for (const candidate of candidates) {
 		lastProvider = candidate;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-DJ Squircle Studio — Local Kokoro-82M ONNX Voice & Character Synthesis Engine.
+Open Creator Studio — Local Kokoro-82M ONNX Voice & Character Synthesis Engine.
 
 Features:
 - Built-in Omarchy / AIMVC pronunciation dictionary (e.g. Omarchy -> Oh-mahchee, silent R per DHH / omachee.org)

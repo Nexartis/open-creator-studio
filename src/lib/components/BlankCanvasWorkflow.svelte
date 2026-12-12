@@ -324,6 +324,67 @@
 		return 0;
 	}
 
+	const HUMAN_APPROVAL_COPY: Record<string, { title: string; body: string }> = {
+		cubi_code_pull: {
+			title: 'Download Site Files',
+			body: 'Download an editable copy of your CubiCube website to your computer so changes can be made safely (existing files are backed up automatically).'
+		},
+		cubi_code_push_preview: {
+			title: 'Build Live Preview',
+			body: 'Upload your site edits and build a private preview link so you can review them before anything goes live.'
+		},
+		cubi_code_promote_preview: {
+			title: 'Publish Site Live',
+			body: 'Promote your reviewed preview live to your connected CubiCube domain.'
+		},
+		cubi_code_rollback: {
+			title: 'Restore Previous Version',
+			body: 'Roll your CubiCube website back to a previous working deployment.'
+		},
+		cubicube_deploy_stack: {
+			title: 'Deploy CubiCube',
+			body: 'Start a new build and deployment for your CubiCube site.'
+		},
+		studio_ocme_upload_publish: {
+			title: 'Upload & Register on OCME',
+			body: 'Upload your finished media to OCME Cloud and register its provenance and ownership splits.'
+		},
+		studio_publish_showrunner: {
+			title: 'Send to Showrunner',
+			body: 'Publish your release to the selected Showrunner channel.'
+		},
+		studio_batch_publish_showrunners: {
+			title: 'Send to Showrunners',
+			body: 'Publish your selected release or album to your chosen Showrunner channels.'
+		},
+		studio_bulk_port_folder: {
+			title: 'Bulk Upload Folder to OCME',
+			body: 'Upload and register all media files from your selected folder onto OCME Cloud.'
+		},
+		studio_generate_cloud_clip: {
+			title: 'Generate Cloud Video',
+			body: 'Generate a video clip using your connected cloud video provider key.'
+		},
+		studio_usb_apply: {
+			title: 'Export to USB Drive',
+			body: 'Copy your planned project masters onto the selected removable USB drive.'
+		}
+	};
+
+	function humanizeApproval(actionName: string, rawSummary: string): { title: string; body: string } {
+		const mapped = HUMAN_APPROVAL_COPY[actionName];
+		if (mapped) return mapped;
+		const cleanTitle = actionName
+			.replace(/^(studio_|cubi_code_|cubicube_)/, '')
+			.replace(/_/g, ' ')
+			.replace(/\b\w/g, (c) => c.toUpperCase());
+		const cleanBody = rawSummary.replace(new RegExp(`^${actionName}:\\s*`, 'i'), '').trim();
+		return {
+			title: cleanTitle || 'Confirm Action',
+			body: cleanBody || 'Confirm that you want Studio to run this step.'
+		};
+	}
+
 	function formatTime(iso?: string): string {
 		if (!iso) return '';
 		try {
@@ -789,9 +850,10 @@
 
 					{#if pendingApprovals.length > 0}
 						{#each pendingApprovals as approval (approval.id)}
+							{@const copy = humanizeApproval(approval.actionName, approval.summary)}
 							<div class="space-y-4 border border-[#222222] bg-[#0e0e0e] p-6">
-								<span class="bc-caption text-white">Approval Required · {approval.actionName}</span>
-								<p class="bc-body text-[#a3a3a3]">{approval.summary}</p>
+								<span class="bc-caption text-white">Confirm Action · {copy.title}</span>
+								<p class="bc-body text-[#d4d4d4]">{copy.body}</p>
 								<div class="flex flex-wrap items-center gap-3 pt-1">
 									<button
 										type="button"

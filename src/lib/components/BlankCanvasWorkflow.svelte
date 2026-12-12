@@ -279,6 +279,56 @@
 	let directGenRunning = $state(false);
 	let directGenError = $state<string | null>(null);
 	let directGenResults = $state<LocalAssetRecord[]>([]);
+	let connectedMcpClients = $state<string[]>([]);
+	let copiedHandoffPrompt = $state(false);
+
+	let lastOperatorPrompt = $derived.by(() => {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			if (messages[i]?.role === 'operator' && messages[i]?.text?.trim()) {
+				return messages[i].text.trim();
+			}
+		}
+		return '';
+	});
+
+	let isProviderKeyError = $derived.by(() => {
+		const txt = (notice?.text ?? '').toLowerCase();
+		if (!txt) return false;
+		return (
+			txt.includes('http_400') ||
+			txt.includes('http_401') ||
+			txt.includes('http_402') ||
+			txt.includes('credit') ||
+			txt.includes('api_key') ||
+			txt.includes('api key') ||
+			txt.includes('unauthorized') ||
+			txt.includes('billing') ||
+			txt.includes('provider')
+		);
+	});
+
+	$effect(() => {
+		if (!isProviderKeyError) return;
+		void fetch('/api/local/agent-os/connectors')
+			.then((r) => r.json())
+			.then((d: { connectors?: Array<{ name: string; installed: boolean }> }) => {
+				if (Array.isArray(d?.connectors)) {
+					connectedMcpClients = d.connectors.filter((c) => c.installed).map((c) => c.name);
+				}
+			})
+			.catch(() => {});
+	});
+
+	async function copyHandoffPrompt() {
+		if (!lastOperatorPrompt) return;
+		try {
+			await navigator.clipboard.writeText(lastOperatorPrompt);
+			copiedHandoffPrompt = true;
+			setTimeout(() => (copiedHandoffPrompt = false), 2200);
+		} catch {
+			// ignore clipboard denied
+		}
+	}
 
 	let isGeneratePreset = $derived(activePresetId === 'generate-new-media');
 
@@ -1817,9 +1867,56 @@
 					{/if}
 
 					{#if notice}
-						<div class="border border-[#222222] bg-[#0e0e0e] px-5 py-3.5 font-mono text-[12px] text-[#a3a3a3]">
-							{notice.text}
-						</div>
+						{#if isProviderKeyError}
+							<div
+								class="space-y-4 border border-[#262626] bg-[#0e0e0e] p-6"
+								data-testid="mcp-handoff-card"
+							>
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="bc-caption text-white">
+										Hand Off to Your Connected Agent
+									</span>
+									{#if connectedMcpClients.length > 0}
+										<span class="rounded-full border border-[#22c55e]/50 bg-[#22c55e]/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
+											{connectedMcpClients.join(' · ')}
+										</span>
+									{/if}
+								</div>
+								<p class="bc-body text-[#d4d4d4]">
+									{#if connectedMcpClients.length > 0}
+										Let your connected tool ({connectedMcpClients.join(' or ')}) take over this multi-step task over MCP — or add a funded API key in Agent Settings to run it right here.
+									{:else}
+										This multi-step task needs either a connected MCP tool (Antigravity, Gemini CLI, Claude Code) or a funded API key in Agent Settings.
+									{/if}
+								</p>
+								<p class="font-mono text-[11px] text-[#737373]">
+									Details: {notice.text}
+								</p>
+								<div class="flex flex-wrap items-center gap-3 pt-1">
+									{#if lastOperatorPrompt}
+										<button
+											type="button"
+											data-testid="copy-mcp-handoff-btn"
+											onclick={() => void copyHandoffPrompt()}
+											class="bc-pill-cta py-2 text-[12px]"
+										>
+											{copiedHandoffPrompt ? '✓ Prompt Copied' : 'Copy Prompt for Agent'}
+										</button>
+									{/if}
+									<button
+										type="button"
+										onclick={onOpenConnectAgent}
+										class="bc-pill-ghost py-2 text-[12px]"
+									>
+										Agent &amp; MCP Settings
+									</button>
+								</div>
+							</div>
+						{:else}
+							<div class="border border-[#222222] bg-[#0e0e0e] px-5 py-3.5 font-mono text-[12px] text-[#a3a3a3]">
+								{notice.text}
+							</div>
+						{/if}
 					{/if}
 				</div>
 			{/if}

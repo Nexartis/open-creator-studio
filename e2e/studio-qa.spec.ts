@@ -51,11 +51,13 @@ test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timelin
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
 
-		// Collapsible Common Workflows & right-side Assets tray
-		await page.getByTestId('toggle-common-workflows-btn').click();
+		// Common Workflows visible immediately on startup; prompt box appears only when needed
 		await expect(page.getByTestId('workflow-presets-grid')).toBeVisible();
-		await page.getByTestId('toggle-common-workflows-btn').click();
-		await expect(page.getByTestId('workflow-presets-grid')).toHaveCount(0);
+		await expect(page.getByTestId('workflow-prompt-input')).toHaveCount(0);
+		await page.getByTestId('open-custom-prompt-btn').click();
+		await expect(page.getByTestId('workflow-prompt-input')).toBeVisible();
+		await page.getByTestId('back-to-workflows-btn').click();
+		await expect(page.getByTestId('workflow-presets-grid')).toBeVisible();
 
 		await page.getByTestId('top-assets-tray-btn').click();
 		await expect(page.getByTestId('blank-canvas-assets-tray')).toBeVisible();

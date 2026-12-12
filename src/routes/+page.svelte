@@ -1622,6 +1622,12 @@
 			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
 			if (data.snapshot) agentSnapshot = data.snapshot;
 		}
+		if (decision === 'approved' && !executeImmediately) {
+			workflowNotice = {
+				tone: 'info',
+				text: 'Approved for your connected agent — Antigravity can now run this step.'
+			};
+		}
 		if (decision === 'approved' && executeImmediately) {
 			const exec = await fetch('/api/local/agent-os/chat', {
 				method: 'POST',

@@ -187,7 +187,7 @@
 	} = $props();
 
 	let draft = $state('');
-	let commonWorkflowsOpen = $state(false);
+	let customPromptOpen = $state(false);
 	let activePresetId = $state<string | null>(null);
 	let busyChoiceId = $state<string | null>(null);
 	let dragActive = $state(false);
@@ -361,6 +361,11 @@
 	);
 	let activePreset = $derived<WorkflowPreset | null>(
 		activePresetId ? (WORKFLOW_PRESETS.find((p) => p.id === activePresetId) ?? null) : null
+	);
+	let showPromptComposer = $derived(
+		customPromptOpen ||
+			activePresetId === 'customize-cubicube' ||
+			activePresetId === 'generate-new-media'
 	);
 
 	function inferControlPlaneForDomain(domain: string): string {
@@ -555,8 +560,9 @@
 	$effect(() => {
 		if (initialPromptDraft) {
 			draft = initialPromptDraft;
+			customPromptOpen = true;
 			onConsumeInitialPrompt?.();
-			promptTextareaEl?.focus();
+			queueMicrotask(() => promptTextareaEl?.focus());
 		}
 	});
 
@@ -851,13 +857,8 @@
 
 	function selectPreset(preset: WorkflowPreset) {
 		activePresetId = preset.id;
-		const isDirectFormPreset =
-			preset.primaryAction === 'prompt' ||
-			preset.id === 'upload-videos-showrunner' ||
-			preset.id === 'upload-album' ||
-			preset.id === 'generate-new-media';
-		draft = isDirectFormPreset ? '' : preset.starterPrompt;
-		commonWorkflowsOpen = false;
+		customPromptOpen = false;
+		draft = '';
 		onRevealTools(preset.revealTools);
 		if (preset.id === 'upload-videos-showrunner' || preset.id === 'upload-album') {
 			const desiredKind = preset.id === 'upload-videos-showrunner' ? 'video' : 'audio';
@@ -868,9 +869,15 @@
 			selectedSyncAssetIds = initial.map((a) => a.id);
 			selectedShowrunnerDids = [];
 			void loadShowrunnersForSync();
-		} else {
+		} else if (preset.id === 'customize-cubicube' || preset.id === 'generate-new-media') {
 			queueMicrotask(() => promptTextareaEl?.focus());
 		}
+	}
+
+	function returnToAllWorkflows() {
+		activePresetId = null;
+		customPromptOpen = false;
+		draft = '';
 	}
 
 	function triggerPresetAction(preset: WorkflowPreset) {
@@ -1126,373 +1133,63 @@
 	<main bind:this={scrollContainer} class="min-h-0 flex-1 overflow-y-auto px-6">
 		<div
 			class="mx-auto w-full max-w-[720px] {isEmptyCanvas
-				? 'pt-20 pb-24 sm:pt-36 sm:pb-32'
+				? 'pt-12 pb-20 sm:pt-20 sm:pb-24'
 				: 'pt-12 pb-16 sm:pt-20'}"
 		>
 			{#if isEmptyCanvas}
 				<!-- Blank Canvas Opening State -->
-				<header class="space-y-6">
+				<header class="space-y-5">
 					<p class="bc-caption">Open Creator Studio · Workflow</p>
 					<h1 class="bc-display" data-testid="blank-canvas-headline">Open Creator Studio</h1>
 					<hr class="bc-hairline" />
 					<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
-						Pick a workflow below, drop local files or a folder, or tell your agent what you want to
-						create, edit, master, or publish.
+						{#if activePreset}
+							{activePreset.description}
+						{:else if customPromptOpen}
+							Tell your agent what you want to create, edit, master, or publish.
+						{:else}
+							Choose a workflow below to upload media, edit a cut, generate locally, or customize your CubiCube.
+						{/if}
 					</p>
 				</header>
 
-				<!-- Composer + Local Upload Controls -->
-				<form
-					onsubmit={(e) => {
-						e.preventDefault();
-						void submitDraft();
-					}}
-					class="mt-10 space-y-4"
-				>
-					<div class="border border-[#222222] bg-[#0e0e0e] transition-colors focus-within:border-white">
-						<textarea
-							bind:this={promptTextareaEl}
-							bind:value={draft}
-							onkeydown={handleKeydown}
-							rows={3}
-							placeholder={activePreset?.id === 'customize-cubicube'
-								? `Describe what you want changed on ${cubiDomain || 'your CubiCube'} (e.g. headline, colors, layout)…`
-								: isGeneratePreset
-									? `Describe the ${directGenKind === 'audio' ? 'audio loop' : directGenKind === 'video' ? 'motion clip' : 'image'} you want to generate locally…`
-									: 'Start a workflow or choose one below...'}
-							aria-label="Workflow prompt"
-							data-testid="workflow-prompt-input"
-							class="bc-body bc-no-ring block w-full resize-none border-0 bg-transparent px-5 py-4 text-white placeholder-[#525252]"
-						></textarea>
-						<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] px-4 py-2.5">
-							<div class="flex flex-wrap items-center gap-4">
-								<button
-									type="button"
-									disabled={importingFiles}
-									data-testid="workflow-add-files-btn"
-									onclick={() => multiFileInputEl?.click()}
-									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
-								>
-									+ Add Files
-								</button>
-								<button
-									type="button"
-									disabled={importingFiles}
-									data-testid="workflow-open-folder-btn"
-									onclick={() => folderInputEl?.click()}
-									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
-								>
-									+ Open Folder
-								</button>
-								<span class="hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252] sm:inline">
-									Local Only · Not Published
-								</span>
-							</div>
-							<button
-								type="button"
-								onclick={onToggleAssetsTray}
-								class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
-							>
-								{localAssets.length} Local {localAssets.length === 1 ? 'File' : 'Files'} →
-							</button>
-						</div>
-					</div>
-
-					{#if importProgress}
-						<div class="border border-[#222222] bg-[#0e0e0e] px-4 py-2.5 font-mono text-[11px] text-white">
-							{importProgress}
-						</div>
-					{/if}
-
-					<!-- Active Pre-Made Workflow Strip (Revealed Tools + Quick Action) -->
-					{#if activePreset}
-						<div
-							data-testid="active-preset-bar"
-							class="space-y-3 border border-[#222222] bg-[#0e0e0e] p-4"
-						>
-							<div class="flex flex-wrap items-center justify-between gap-3">
-								<div>
-									<p class="bc-caption text-white">
-										{activePreset.title}{(activePreset.id === 'customize-cubicube' || isMediaSyncPreset) && cubiDomain ? ` · ${cubiDomain}` : ''}
-									</p>
-									<p class="mt-0.5 text-[12px] text-[#9a9a9a]">
-										{#if activePreset.id === 'customize-cubicube'}
-											Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
-										{:else if isMediaSyncPreset}
-											Registers your selected files on OCME Cloud and publishes them to your connected CubiCube library (no AI key needed).
-										{:else if isGeneratePreset}
-											Choose a format, describe what you want above, and press Enter — generated takes preview right here and save into Assets (no AI key needed).
-										{:else}
-											Tools revealed in sidebar — open any step directly or add your local files.
-										{/if}
-									</p>
-								</div>
-								<div class="flex items-center gap-2">
-									{#if activePreset.primaryAction !== 'prompt'}
-										<button
-											type="button"
-											onclick={() => triggerPresetAction(activePreset)}
-											class="{isMediaSyncPreset || isGeneratePreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
-										>
-											{activePreset.primaryActionLabel}
-										</button>
-									{/if}
-									<button
-										type="button"
-										aria-label="Clear selected workflow preset"
-										onclick={() => (activePresetId = null)}
-										class="px-2 py-1 font-mono text-[11px] text-[#737373] hover:text-white"
-									>
-										×
-									</button>
-								</div>
-							</div>
-
-							{#if isGeneratePreset}
-								<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">
-									<div class="flex flex-wrap items-center justify-between gap-2">
-										<div class="flex flex-wrap items-center gap-1.5">
-											{#each [
-												{ id: 'image', label: 'Image (16:9)' },
-												{ id: 'audio', label: 'Audio Loop (5s)' },
-												{ id: 'video', label: 'Motion Clip' }
-											] as opt (opt.id)}
-												<button
-													type="button"
-													onclick={() => (directGenKind = opt.id as DirectGenKind)}
-													class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] transition-colors {directGenKind === opt.id
-														? 'border-white bg-white text-[#060606]'
-														: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
-												>
-													{opt.label}
-												</button>
-											{/each}
-										</div>
-										{#if directGenRunning}
-											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
-												Generating locally…
-											</span>
-										{/if}
-									</div>
-
-									{#if directGenError}
-										<div class="border border-amber-500/40 bg-[#060606] px-3.5 py-2.5 font-mono text-[11px] text-amber-200">
-											{directGenError}
-										</div>
-									{/if}
-
-									{#if directGenResults.length > 0}
-										<div class="space-y-2.5 pt-1" data-testid="direct-generate-preview-area">
-											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
-												Generated Preview ({directGenResults.length}) · Saved to Assets
-											</span>
-											<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-												{#each directGenResults as item (item.id)}
-													<div class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3">
-														{#if item.kind === 'image'}
-															<img
-																src={mediaUrlForPath(item.outputPath)}
-																alt={item.prompt}
-																class="aspect-video w-full border border-[#181818] object-cover"
-															/>
-														{:else if item.kind === 'video'}
-															<video
-																src={mediaUrlForPath(item.outputPath)}
-																controls
-																class="aspect-video w-full border border-[#181818] bg-black"
-															>
-																<track kind="captions" />
-															</video>
-														{:else}
-															<audio
-																src={mediaUrlForPath(item.outputPath)}
-																controls
-																class="w-full"
-															></audio>
-														{/if}
-														<div class="flex items-center justify-between gap-2">
-															<span class="truncate text-[11px] text-[#d4d4d4]">{item.prompt}</span>
-															<span class="shrink-0 font-mono text-[9px] uppercase text-[#737373]">
-																{item.engine}
-															</span>
-														</div>
-													</div>
-												{/each}
-											</div>
-										</div>
-									{/if}
-								</div>
-							{/if}
-
-							{#if isMediaSyncPreset}
-								<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-media-sync-setup">
-									{#if matchingSyncAssets.length > 0}
-										<div class="space-y-1.5">
-											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
-												Select Local Files ({selectedSyncAssetIds.length}/{matchingSyncAssets.length})
-											</span>
-											<div class="max-h-36 space-y-1 overflow-y-auto">
-												{#each matchingSyncAssets as asset (asset.id)}
-													{@const checked = selectedSyncAssetIds.includes(asset.id)}
-													<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
-														<span class="flex min-w-0 items-center gap-2.5">
-															<input
-																type="checkbox"
-																{checked}
-																onchange={() => toggleSyncAsset(asset.id)}
-																class="accent-white"
-															/>
-															<span class="truncate">{assetDisplayName(asset)}</span>
-														</span>
-														<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
-															{asset.kind}
-														</span>
-													</label>
-												{/each}
-											</div>
-										</div>
-									{:else}
-										<p class="font-mono text-[11px] text-[#737373]">
-											No local files yet — click {activePreset.primaryActionLabel} above or drop files onto the canvas.
-										</p>
-									{/if}
-
-									<div class="flex flex-wrap items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2">
-										<span class="font-mono text-[10px] uppercase tracking-[0.06em] text-[#a3a3a3]">
-											Ownership Split: <span class="text-white">100% You{cubiEmail ? ` (${cubiEmail})` : ''}</span>
-										</span>
-										<button
-											type="button"
-											onclick={() => onOpenTool('splits')}
-											class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
-										>
-											Edit Splits →
-										</button>
-									</div>
-
-									<div class="flex flex-wrap items-center gap-2">
-										<input
-											type="text"
-											bind:value={syncCollectionTitle}
-											placeholder={activePreset.id === 'upload-videos-showrunner'
-												? 'Series or playlist name on your site (optional)'
-												: 'Album or release title on your site (optional)'}
-											data-testid="direct-sync-collection-input"
-											class="bc-no-ring min-w-[200px] flex-1 border border-[#222222] bg-[#060606] px-3 py-2 text-[12px] text-white placeholder-[#525252] focus:border-white"
-										/>
-										<button
-											type="button"
-											disabled={selectedSyncAssetIds.length === 0}
-											data-testid="direct-sync-run-btn"
-											onclick={() => void runDirectMediaSync()}
-											class="bc-pill-cta shrink-0 py-2 text-[12px] disabled:opacity-40"
-										>
-											{#if !cubiDomain || !cubiEmail}
-												Connect Cubi to Publish
-											{:else}
-												Publish {selectedSyncAssetIds.length} {selectedSyncAssetIds.length === 1 ? 'File' : 'Files'} to {cubiDomain}
-											{/if}
-										</button>
-									</div>
-
-									{#if availableShowrunners.length > 0}
-										<div class="space-y-1.5">
-											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
-												Also Broadcast to Showrunners (optional)
-											</span>
-											<div class="flex flex-wrap gap-1.5">
-												{#each availableShowrunners as sr (sr.siteDid)}
-													{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
-													<button
-														type="button"
-														onclick={() => toggleSyncShowrunner(sr.siteDid)}
-														class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {active
-															? 'border-white bg-white text-[#060606]'
-															: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
-													>
-														{active ? '✓ ' : ''}{sr.name}
-													</button>
-												{/each}
-											</div>
-										</div>
-									{/if}
-								</div>
-							{/if}
-							<div class="flex flex-wrap items-center gap-2 border-t border-[#181818] pt-3">
-								<span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#525252]">
-									Revealed UIs:
-								</span>
-								{#each activePreset.revealTools as toolId (toolId)}
-									<button
-										type="button"
-										onclick={() =>
-											toolId === 'assets' ? onToggleAssetsTray() : onOpenTool(toolId)}
-										class="border border-[#262626] bg-[#060606] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#d4d4d4] transition-colors hover:border-white hover:text-white"
-									>
-										{TOOL_LABELS[toolId] ?? toolId} →
-									</button>
-								{/each}
-							</div>
-						</div>
-					{/if}
-
-					<div class="flex flex-wrap items-center justify-between gap-4">
-						<span class="bc-caption text-[#525252]">
-							Enter to run · Shift+Enter for new line
-						</span>
-						<button
-							type="submit"
-							disabled={sending || !draft.trim()}
-							data-testid="workflow-send-btn"
-							class="bc-pill-cta"
-						>
-							{sending ? 'Running…' : 'Start Task'}
-						</button>
-					</div>
-				</form>
-
-				<!-- Collapsible Common Workflows Link -->
-				<section aria-label="Common workflows" class="mt-12 border-t border-[#1e1e1e] pt-5">
-					<button
-						type="button"
-						data-testid="toggle-common-workflows-btn"
-						aria-expanded={commonWorkflowsOpen}
-						onclick={() => (commonWorkflowsOpen = !commonWorkflowsOpen)}
-						class="flex w-full items-center justify-between gap-4 py-1 text-left transition-colors"
+				{#if notice}
+					<div
+						class="mt-6 border border-[#262626] bg-[#0e0e0e] px-4 py-3 font-mono text-[11px] {notice.tone === 'error'
+							? 'text-amber-200'
+							: 'text-[#4ade80]'}"
 					>
-						<span class="flex items-center gap-2.5">
-							<span class="bc-caption text-[#d4d4d4]">Common Workflows</span>
-							<span class="font-mono text-[11px] text-[#737373]" aria-hidden="true">
-								{commonWorkflowsOpen ? '▾' : '▸'}
-							</span>
-						</span>
-						<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252]">
-							{commonWorkflowsOpen ? 'Hide' : 'Videos · Album · Showrunners · Auto-Edit · Customize CubiCube'}
-						</span>
-					</button>
+						{notice.text}
+					</div>
+				{/if}
 
-					{#if commonWorkflowsOpen}
+				{#if importProgress}
+					<div class="mt-6 border border-[#222222] bg-[#0e0e0e] px-4 py-2.5 font-mono text-[11px] text-white">
+						{importProgress}
+					</div>
+				{/if}
+
+				{#if !activePreset && !customPromptOpen}
+					<!-- Common Workflows Grid (Immediate First View) -->
+					<section aria-label="Common workflows" class="mt-8">
 						<div
 							data-testid="workflow-presets-grid"
-							class="mt-5 grid grid-cols-1 gap-px border border-[#1e1e1e] bg-[#1e1e1e] sm:grid-cols-2"
+							class="grid grid-cols-1 gap-px border border-[#1e1e1e] bg-[#1e1e1e] sm:grid-cols-2"
 						>
 							{#each WORKFLOW_PRESETS as preset (preset.id)}
-								{@const isSelected = activePresetId === preset.id}
 								<button
 									type="button"
 									data-testid="preset-{preset.id}"
 									onclick={() => selectPreset(preset)}
-									class="group flex flex-col justify-between gap-3 p-5 text-left transition-colors {isSelected
-										? 'bg-[#141414]'
-										: 'bg-[#0e0e0e] hover:bg-[#131313]'}"
+									class="group flex flex-col justify-between gap-3 bg-[#0e0e0e] p-5 text-left transition-colors hover:bg-[#131313]"
 								>
 									<div class="space-y-2">
 										<div class="flex items-center justify-between gap-2">
-											<span class="font-mono text-[10px] uppercase tracking-[0.1em] {isSelected ? 'text-white' : 'text-[#737373]'}">
+											<span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#737373]">
 												{preset.category}
 											</span>
 											<span class="font-mono text-[10px] text-[#525252] transition-colors group-hover:text-white">
-												{isSelected ? 'ACTIVE' : '→'}
+												→
 											</span>
 										</div>
 										<h2 class="font-[var(--font-display)] text-[17px] font-medium tracking-[-0.02em] text-white">
@@ -1512,8 +1209,375 @@
 								</button>
 							{/each}
 						</div>
-					{/if}
-				</section>
+
+						<!-- Quiet Local Upload & Custom Prompt Strip -->
+						<div class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] pt-4">
+							<div class="flex flex-wrap items-center gap-4">
+								<button
+									type="button"
+									disabled={importingFiles}
+									data-testid="workflow-add-files-btn"
+									onclick={() => multiFileInputEl?.click()}
+									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
+								>
+									+ Add Files
+								</button>
+								<button
+									type="button"
+									disabled={importingFiles}
+									data-testid="workflow-open-folder-btn"
+									onclick={() => folderInputEl?.click()}
+									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
+								>
+									+ Open Folder
+								</button>
+								<button
+									type="button"
+									onclick={onToggleAssetsTray}
+									class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+								>
+									{localAssets.length} Local {localAssets.length === 1 ? 'File' : 'Files'} →
+								</button>
+							</div>
+							<button
+								type="button"
+								data-testid="open-custom-prompt-btn"
+								onclick={() => {
+									customPromptOpen = true;
+									queueMicrotask(() => promptTextareaEl?.focus());
+								}}
+								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+							>
+								Custom Prompt / Ask Agent →
+							</button>
+						</div>
+					</section>
+				{:else}
+					<!-- Selected Workflow / Custom Prompt Interface -->
+					<div class="mt-8 space-y-5">
+						<div class="flex items-center justify-between gap-3">
+							<button
+								type="button"
+								data-testid="back-to-workflows-btn"
+								onclick={returnToAllWorkflows}
+								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white"
+							>
+								← All Workflows
+							</button>
+							<button
+								type="button"
+								onclick={onToggleAssetsTray}
+								class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+							>
+								{localAssets.length} Local {localAssets.length === 1 ? 'File' : 'Files'} →
+							</button>
+						</div>
+
+						{#if showPromptComposer}
+							<form
+								onsubmit={(e) => {
+									e.preventDefault();
+									void submitDraft();
+								}}
+								class="space-y-4"
+							>
+								<div class="border border-[#222222] bg-[#0e0e0e] transition-colors focus-within:border-white">
+									<textarea
+										bind:this={promptTextareaEl}
+										bind:value={draft}
+										onkeydown={handleKeydown}
+										rows={3}
+										placeholder={activePreset?.id === 'customize-cubicube'
+											? `Describe what you want changed on ${cubiDomain || 'your CubiCube'} (e.g. headline, colors, layout)…`
+											: isGeneratePreset
+												? `Describe the ${directGenKind === 'audio' ? 'audio loop' : directGenKind === 'video' ? 'motion clip' : 'image'} you want to generate locally…`
+												: 'Tell your agent what you want to create, edit, or publish…'}
+										aria-label="Workflow prompt"
+										data-testid="workflow-prompt-input"
+										class="bc-body bc-no-ring block w-full resize-none border-0 bg-transparent px-5 py-4 text-white placeholder-[#525252]"
+									></textarea>
+									<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] px-4 py-2.5">
+										<div class="flex flex-wrap items-center gap-4">
+											<button
+												type="button"
+												disabled={importingFiles}
+												data-testid="workflow-add-files-btn"
+												onclick={() => multiFileInputEl?.click()}
+												class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
+											>
+												+ Add Files
+											</button>
+											<button
+												type="button"
+												disabled={importingFiles}
+												data-testid="workflow-open-folder-btn"
+												onclick={() => folderInputEl?.click()}
+												class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
+											>
+												+ Open Folder
+											</button>
+											<span class="hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252] sm:inline">
+												Local Only · Not Published
+											</span>
+										</div>
+										<button
+											type="submit"
+											disabled={sending || directGenRunning || !draft.trim()}
+											data-testid="workflow-send-btn"
+											class="bc-pill-cta py-1.5 text-[12px]"
+										>
+											{sending || directGenRunning
+												? 'Running…'
+												: isGeneratePreset
+													? 'Generate'
+													: 'Start Task'}
+										</button>
+									</div>
+								</div>
+							</form>
+						{/if}
+
+						<!-- Active Pre-Made Workflow Strip (Revealed Tools + Direct Workflow Controls) -->
+						{#if activePreset}
+							<div
+								data-testid="active-preset-bar"
+								class="space-y-3 border border-[#222222] bg-[#0e0e0e] p-4"
+							>
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<div>
+										<p class="bc-caption text-white">
+											{activePreset.title}{(activePreset.id === 'customize-cubicube' || isMediaSyncPreset) && cubiDomain ? ` · ${cubiDomain}` : ''}
+										</p>
+										<p class="mt-0.5 text-[12px] text-[#9a9a9a]">
+											{#if activePreset.id === 'customize-cubicube'}
+												Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
+											{:else if isMediaSyncPreset}
+												Registers your selected files on OCME Cloud and publishes them to your connected CubiCube library (no AI key needed).
+											{:else if isGeneratePreset}
+												Choose a format, describe what you want above, and press Enter — generated takes preview right here and save into Assets (no AI key needed).
+											{:else}
+												Open the dedicated workspace below, or add local files to get started.
+											{/if}
+										</p>
+									</div>
+									<div class="flex items-center gap-2">
+										{#if activePreset.primaryAction !== 'prompt'}
+											<button
+												type="button"
+												onclick={() => triggerPresetAction(activePreset)}
+												class="{isMediaSyncPreset || isGeneratePreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
+											>
+												{activePreset.primaryActionLabel}
+											</button>
+										{/if}
+									</div>
+								</div>
+
+								{#if isGeneratePreset}
+									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<div class="flex flex-wrap items-center gap-1.5">
+												{#each [
+													{ id: 'image', label: 'Image (16:9)' },
+													{ id: 'audio', label: 'Audio Loop (5s)' },
+													{ id: 'video', label: 'Motion Clip' }
+												] as opt (opt.id)}
+													<button
+														type="button"
+														onclick={() => (directGenKind = opt.id as DirectGenKind)}
+														class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] transition-colors {directGenKind === opt.id
+															? 'border-white bg-white text-[#060606]'
+															: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+													>
+														{opt.label}
+													</button>
+												{/each}
+											</div>
+											{#if directGenRunning}
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
+													Generating locally…
+												</span>
+											{/if}
+										</div>
+
+										{#if directGenError}
+											<div class="border border-amber-500/40 bg-[#060606] px-3.5 py-2.5 font-mono text-[11px] text-amber-200">
+												{directGenError}
+											</div>
+										{/if}
+
+										{#if directGenResults.length > 0}
+											<div class="space-y-2.5 pt-1" data-testid="direct-generate-preview-area">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													Generated Preview ({directGenResults.length}) · Saved to Assets
+												</span>
+												<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+													{#each directGenResults as item (item.id)}
+														<div class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3">
+															{#if item.kind === 'image'}
+																<img
+																	src={mediaUrlForPath(item.outputPath)}
+																	alt={item.prompt}
+																	class="aspect-video w-full border border-[#181818] object-cover"
+																/>
+															{:else if item.kind === 'video'}
+																<video
+																	src={mediaUrlForPath(item.outputPath)}
+																	controls
+																	class="aspect-video w-full border border-[#181818] bg-black"
+																>
+																	<track kind="captions" />
+																</video>
+															{:else}
+																<audio
+																	src={mediaUrlForPath(item.outputPath)}
+																	controls
+																	class="w-full"
+																></audio>
+															{/if}
+															<div class="flex items-center justify-between gap-2">
+																<span class="truncate text-[11px] text-[#d4d4d4]">{item.prompt}</span>
+																<span class="shrink-0 font-mono text-[9px] uppercase text-[#737373]">
+																	{item.engine}
+																</span>
+															</div>
+														</div>
+													{/each}
+												</div>
+											</div>
+										{/if}
+									</div>
+								{/if}
+
+								{#if isMediaSyncPreset}
+									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-media-sync-setup">
+										{#if matchingSyncAssets.length > 0}
+											<div class="space-y-1.5">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													Select Local Files ({selectedSyncAssetIds.length}/{matchingSyncAssets.length})
+												</span>
+												<div class="max-h-36 space-y-1 overflow-y-auto">
+													{#each matchingSyncAssets as asset (asset.id)}
+														{@const checked = selectedSyncAssetIds.includes(asset.id)}
+														<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
+															<span class="flex min-w-0 items-center gap-2.5">
+																<input
+																	type="checkbox"
+																	{checked}
+																	onchange={() => toggleSyncAsset(asset.id)}
+																	class="accent-white"
+																/>
+																<span class="truncate">{assetDisplayName(asset)}</span>
+															</span>
+															<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
+																{asset.kind}
+															</span>
+														</label>
+													{/each}
+												</div>
+											</div>
+										{:else}
+											<p class="font-mono text-[11px] text-[#737373]">
+												No local files yet — click {activePreset.primaryActionLabel} above or drop files onto the canvas.
+											</p>
+										{/if}
+
+										<div class="flex flex-wrap items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2">
+											<span class="font-mono text-[10px] uppercase tracking-[0.06em] text-[#a3a3a3]">
+												Ownership Split: <span class="text-white">100% You{cubiEmail ? ` (${cubiEmail})` : ''}</span>
+											</span>
+											<button
+												type="button"
+												onclick={() => onOpenTool('splits')}
+												class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+											>
+												Edit Splits →
+											</button>
+										</div>
+
+										<div class="flex flex-wrap items-center gap-2">
+											<input
+												type="text"
+												bind:value={syncCollectionTitle}
+												placeholder={activePreset.id === 'upload-videos-showrunner'
+													? 'Series or playlist name on your site (optional)'
+													: 'Album or release title on your site (optional)'}
+												data-testid="direct-sync-collection-input"
+												class="bc-no-ring min-w-[200px] flex-1 border border-[#222222] bg-[#060606] px-3 py-2 text-[12px] text-white placeholder-[#525252] focus:border-white"
+											/>
+											<button
+												type="button"
+												disabled={selectedSyncAssetIds.length === 0}
+												data-testid="direct-sync-run-btn"
+												onclick={() => void runDirectMediaSync()}
+												class="bc-pill-cta shrink-0 py-2 text-[12px] disabled:opacity-40"
+											>
+												{#if !cubiDomain || !cubiEmail}
+													Connect Cubi to Publish
+												{:else}
+													Publish {selectedSyncAssetIds.length} {selectedSyncAssetIds.length === 1 ? 'File' : 'Files'} to {cubiDomain}
+												{/if}
+											</button>
+										</div>
+
+										{#if availableShowrunners.length > 0}
+											<div class="space-y-1.5">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													Also Broadcast to Showrunners (optional)
+												</span>
+												<div class="flex flex-wrap gap-1.5">
+													{#each availableShowrunners as sr (sr.siteDid)}
+														{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
+														<button
+															type="button"
+															onclick={() => toggleSyncShowrunner(sr.siteDid)}
+															class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {active
+																? 'border-white bg-white text-[#060606]'
+																: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+														>
+															{active ? '✓ ' : ''}{sr.name}
+														</button>
+													{/each}
+												</div>
+											</div>
+										{/if}
+									</div>
+								{/if}
+
+								<div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#181818] pt-3">
+									<div class="flex flex-wrap items-center gap-2">
+										<span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#525252]">
+											Revealed UIs:
+										</span>
+										{#each activePreset.revealTools as toolId (toolId)}
+											<button
+												type="button"
+												onclick={() =>
+													toolId === 'assets' ? onToggleAssetsTray() : onOpenTool(toolId)}
+												class="border border-[#262626] bg-[#060606] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#d4d4d4] transition-colors hover:border-white hover:text-white"
+											>
+												{TOOL_LABELS[toolId] ?? toolId} →
+											</button>
+										{/each}
+									</div>
+									{#if !showPromptComposer}
+										<button
+											type="button"
+											onclick={() => {
+												customPromptOpen = true;
+												if (!draft.trim()) draft = activePreset.starterPrompt;
+												queueMicrotask(() => promptTextareaEl?.focus());
+											}}
+											class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+										>
+											Or ask agent →
+										</button>
+									{/if}
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/if}
 			{:else}
 				<!-- Active Long-Form Editorial Workflow Thread -->
 				<header class="mb-10 space-y-5">

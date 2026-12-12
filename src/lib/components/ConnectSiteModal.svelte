@@ -88,6 +88,10 @@
 	let controlPlaneUrl = $state(DEFAULT_CONTROL_PLANE_URL);
 	let ownedCubis = $state<FleetCubiSummary[]>([]);
 	let selectedFleetOrigin = $state('');
+	let selectedFleetIsOffline = $derived.by(() => {
+		const match = ownedCubis.find((c) => c.origin === selectedFleetOrigin);
+		return Boolean(match?.readinessStatus && match.readinessStatus !== 'healthy');
+	});
 	let loadingFleet = $state(false);
 	let fleetError = $state<string | null>(null);
 	let sessionExpired = $state(false);
@@ -188,7 +192,13 @@
 						? String((item.readiness as Record<string, unknown>).status ?? '')
 						: undefined
 			}))
-			.filter((item) => Boolean(item.origin) && !isPlaceholderSite(item.origin));
+			.filter((item) => Boolean(item.origin) && !isPlaceholderSite(item.origin))
+			.sort((a, b) => {
+				const aOnline = a.readinessStatus === 'healthy' ? 0 : 1;
+				const bOnline = b.readinessStatus === 'healthy' ? 0 : 1;
+				if (aOnline !== bOnline) return aOnline - bOnline;
+				return a.domainName.localeCompare(b.domainName);
+			});
 	}
 
 	async function loadOwnedCubis(forceHydrate = false) {
@@ -706,7 +716,9 @@
 									{ownedCubis.length} deployed {ownedCubis.length === 1 ? 'domain' : 'domains'} available — select one
 								</option>
 								{#each ownedCubis as cubi (cubi.origin)}
-									<option value={cubi.origin}>{cubi.domainName}</option>
+									<option value={cubi.origin}>
+										{cubi.domainName}{cubi.readinessStatus && cubi.readinessStatus !== 'healthy' ? ' (offline)' : ''}
+									</option>
 								{/each}
 							</select>
 							<button
@@ -719,7 +731,7 @@
 								{#if savingSite}
 									Connecting…
 								{:else if isConnected && normalizeOriginKey(currentSiteUrl) === normalizeOriginKey(selectedFleetOrigin)}
-									Connected
+									{selectedFleetIsOffline ? 'Offline' : 'Connected'}
 								{:else}
 									Connect
 								{/if}

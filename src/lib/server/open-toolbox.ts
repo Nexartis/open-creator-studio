@@ -33,6 +33,7 @@ import {
 	resolveModelsRoots,
 	resolveToolboxRoots
 } from '$lib/server/model-registry';
+import { probeAceMusic } from '$lib/server/acemusic-client';
 import { assertSafeLocalServiceUrl, escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import {
@@ -244,9 +245,10 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 
 	const ollamaUrl = process.env.OLLAMA_HOST?.trim() || 'http://127.0.0.1:11434';
 	const comfyUrl = process.env.COMFYUI_URL?.trim() || 'http://127.0.0.1:8188';
-	const [ollamaTags, comfyStats] = await Promise.all([
+	const [ollamaTags, comfyStats, aceMusic] = await Promise.all([
 		probeLoopbackJson(`${ollamaUrl}/api/tags`),
-		probeLoopbackJson(`${comfyUrl}/system_stats`)
+		probeLoopbackJson(`${comfyUrl}/system_stats`),
+		probeAceMusic()
 	]);
 	const ollamaModels = Array.isArray(ollamaTags?.models) ? ollamaTags.models.length : 0;
 
@@ -316,6 +318,28 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 				? 'Local 48 kHz stereo song & vocal generator ready.'
 				: 'Install acestep.cpp binaries & acestep-v15-turbo-Q8_0.gguf.',
 			installHint: 'Build acestep.cpp with Metal (macOS) or Vulkan (Linux).'
+		},
+		{
+			id: 'acemusic-flash',
+			name: 'ACE-Music V1 Flash (Looped Qwen3.5 2B + 2B DiT)',
+			category: 'audio',
+			license: 'Apache-2.0 / ACE Music Community',
+			ready: aceMusic.ready,
+			binaryReady: aceMusic.serviceRunning || aceMusic.binaryReady,
+			modelsReady: aceMusic.serviceRunning ? aceMusic.readiness !== 'failed' : aceMusic.modelsReady,
+			backend: aceMusic.serviceRunning
+				? `Loopback HTTP (${aceMusic.serviceUrl}${aceMusic.lmBackend ? ` · ${aceMusic.lmBackend}` : ''})`
+				: process.platform === 'darwin'
+					? 'MLX / Metal / CLI'
+					: 'PyTorch / vLLM / C++ CLI',
+			notes: aceMusic.serviceRunning
+				? `Service ${aceMusic.readiness ?? 'ready'} at ${aceMusic.serviceUrl} (48 kHz stereo up to 10 min, ABC score, 30 languages).`
+				: aceMusic.ready
+					? 'Local acemusic CLI & weights ready for 48 kHz full-song generation.'
+					: aceMusic.error
+						? `ACE-Music URL error: ${aceMusic.error}`
+						: 'Start `acemusic service start` (127.0.0.1:23765) or install acemusic CLI & weights.',
+			installHint: 'Install from https://github.com/ACE-Music/ACE-Music-V1-Flash and run `acemusic service start`.'
 		},
 		{
 			id: 'sa3',

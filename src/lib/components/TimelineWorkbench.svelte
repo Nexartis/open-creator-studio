@@ -350,7 +350,11 @@
 			selectedAudioId = null;
 		} else {
 			const bus: 'music' | 'sfx' | 'voice' =
-				asset.kind === 'voice' ? 'voice' : asset.engine.includes('sfx') ? 'sfx' : 'music';
+				asset.kind === 'voice' || /kokoro|qwen|dia|chatterbox/i.test(asset.engine)
+					? 'voice'
+					: /tangoflux|sfx/i.test(asset.engine)
+						? 'sfx'
+						: 'music';
 			const clip: TimelineAudioClip = {
 				id: `a-${Date.now().toString(36)}`,
 				bus,
@@ -1215,6 +1219,8 @@
 						>
 							<option value="cut">Hard Beat Cut</option>
 							<option value="fade">Crossfade</option>
+							<option value="xfade">Smooth Xfade</option>
+							<option value="dissolve">Film Dissolve</option>
 							<option value="flash">White Flash Hit</option>
 						</select>
 					</label>

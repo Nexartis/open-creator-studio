@@ -12,13 +12,20 @@
 		assets: LocalAssetRecord[];
 		animatingAssetId?: string | null;
 		onToggleHeart: (asset: LocalAssetRecord) => void;
-		onAddToTimeline: (asset: LocalAssetRecord) => void;
+		onAddToTimeline: (asset: LocalAssetRecord, busOverride?: 'music' | 'voice' | 'sfx') => void;
 		onAnimateStill: (asset: LocalAssetRecord) => void;
 	} = $props();
 
 	let heartedOnly = $state(false);
+	let kindFilter = $state<'all' | 'video' | 'image' | 'audio' | 'voice'>('all');
 	let heartedCount = $derived(assets.filter((a) => a.hearted).length);
-	let visible = $derived(heartedOnly ? assets.filter((a) => a.hearted) : assets);
+	let visible = $derived(
+		assets.filter((a) => {
+			if (heartedOnly && !a.hearted) return false;
+			if (kindFilter !== 'all' && a.kind !== kindFilter) return false;
+			return true;
+		})
+	);
 </script>
 
 <div class="studio-panel">
@@ -27,13 +34,24 @@
 			<div class="studio-panel-title">Local Asset Take Bin ({visible.length} / {assets.length})</div>
 			<div class="studio-panel-sub">Heart your favorite takes, animate stills into BT.709 motion clips, or drop straight onto the timeline.</div>
 		</div>
-		<button
-			type="button"
-			onclick={() => (heartedOnly = !heartedOnly)}
-			class="studio-btn studio-btn-sm {heartedOnly ? 'studio-btn-accent' : ''}"
-		>
-			★ {heartedOnly ? `Hearted (${heartedCount})` : `Filter Hearted (${heartedCount})`}
-		</button>
+		<div class="flex flex-wrap items-center gap-1.5">
+			{#each ['all', 'video', 'image', 'audio', 'voice'] as const as k (k)}
+				<button
+					type="button"
+					onclick={() => (kindFilter = k)}
+					class="studio-btn studio-btn-sm {kindFilter === k ? 'studio-btn-accent' : ''}"
+				>
+					{k === 'all' ? 'All' : k.toUpperCase()}
+				</button>
+			{/each}
+			<button
+				type="button"
+				onclick={() => (heartedOnly = !heartedOnly)}
+				class="studio-btn studio-btn-sm {heartedOnly ? 'studio-btn-accent' : ''}"
+			>
+				★ {heartedOnly ? `Hearted (${heartedCount})` : `Filter Hearted (${heartedCount})`}
+			</button>
+		</div>
 	</div>
 
 	<div class="p-3">
@@ -41,7 +59,9 @@
 			<div class="rounded-[6px] border border-dashed border-[var(--border-panel)] bg-[var(--bg-inspector)] px-4 py-6 text-center text-[11px] text-[var(--ink-label)]">
 				{assets.length === 0
 					? 'No local takes yet. Generate a Keyframe, Audio Loop, or Import a local file above.'
-					: 'No hearted takes yet — click ★ on any take to favorite it.'}
+					: heartedOnly
+						? 'No hearted takes yet — click ★ on any take to favorite it.'
+						: `No ${kindFilter} takes match this filter.`}
 			</div>
 		{:else}
 			<div class="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
@@ -69,6 +89,19 @@
 							<p class="line-clamp-2 text-[11px] text-[var(--ink-muted)]" title={asset.prompt}>
 								{asset.prompt}
 							</p>
+							{#if asset.meta?.bpm || asset.meta?.keyscale || asset.meta?.scorePath}
+								<div class="flex flex-wrap gap-1 font-mono text-[9px] text-[var(--ink-label)]">
+									{#if asset.meta?.bpm}
+										<span class="rounded bg-black/30 px-1.5 py-0.5">{asset.meta.bpm} BPM</span>
+									{/if}
+									{#if asset.meta?.keyscale}
+										<span class="rounded bg-black/30 px-1.5 py-0.5">{asset.meta.keyscale}</span>
+									{/if}
+									{#if asset.meta?.scorePath}
+										<span class="rounded bg-black/30 px-1.5 py-0.5 text-[var(--accent-primary-ink)]">ABC Score</span>
+									{/if}
+								</div>
+							{/if}
 						</div>
 
 						<div>
@@ -100,13 +133,47 @@
 						</div>
 
 						<div class="flex flex-wrap gap-1.5 pt-1">
-							<button
-								type="button"
-								onclick={() => onAddToTimeline(asset)}
-								class="studio-btn studio-btn-sm studio-btn-accent flex-1"
-							>
-								+ Timeline
-							</button>
+							{#if asset.kind === 'audio' || asset.kind === 'voice'}
+								<button
+									type="button"
+									onclick={() => onAddToTimeline(asset)}
+									class="studio-btn studio-btn-sm studio-btn-accent flex-1"
+								>
+									+ Timeline
+								</button>
+								<button
+									type="button"
+									onclick={() => onAddToTimeline(asset, 'music')}
+									class="studio-btn studio-btn-sm"
+									title="Place on Music bus"
+								>
+									+Music
+								</button>
+								<button
+									type="button"
+									onclick={() => onAddToTimeline(asset, 'sfx')}
+									class="studio-btn studio-btn-sm"
+									title="Place on SFX bus"
+								>
+									+SFX
+								</button>
+								<button
+									type="button"
+									onclick={() => onAddToTimeline(asset, 'voice')}
+									class="studio-btn studio-btn-sm"
+									title="Place on Voice bus"
+								>
+									+Voice
+								</button>
+							{:else}
+								<button
+									type="button"
+									onclick={() => onAddToTimeline(asset)}
+									class="studio-btn studio-btn-sm studio-btn-accent flex-1"
+								>
+									+ Timeline
+								</button>
+							{/if}
 							{#if asset.kind === 'image'}
 								<button
 									type="button"

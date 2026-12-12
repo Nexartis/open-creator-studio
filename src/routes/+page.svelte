@@ -846,7 +846,10 @@
 			const res = await fetch('/api/timeline', {
 				method: 'PUT',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ timeline: next })
+				body: JSON.stringify({
+					timeline: next,
+					expectedRevision: previous?.revision
+				})
 			});
 			const data = (await res.json().catch(() => ({}))) as {
 				ok?: boolean;
@@ -866,7 +869,7 @@
 		}
 	}
 
-	async function addAssetToTimeline(asset: LocalAssetRecord) {
+	async function addAssetToTimeline(asset: LocalAssetRecord, busOverride?: 'music' | 'voice' | 'sfx') {
 		if (!timeline) return;
 		let next: StudioTimeline;
 		if (asset.kind === 'video' || asset.kind === 'image') {
@@ -875,20 +878,32 @@
 				label: asset.prompt.slice(0, 28) || asset.engine,
 				sourcePath: asset.outputPath,
 				kind: asset.kind,
-				startSeconds: timeline.videoClips.reduce((acc, c) => acc + c.durationSeconds, 0),
-				durationSeconds: asset.durationSeconds > 0.5 ? Math.min(5, asset.durationSeconds) : 3,
+				startSeconds: timeline.videoClips.reduce((maxEnd, c) => Math.max(maxEnd, c.startSeconds + c.durationSeconds), 0),
+				durationSeconds: asset.durationSeconds > 0.5 ? Math.min(30, asset.durationSeconds) : 4,
 				transitionIn: (timeline.videoClips.length === 0 ? 'cut' : 'fade') as 'cut' | 'fade',
 				caption: ''
 			};
 			next = { ...timeline, videoClips: [...timeline.videoClips, clip] };
 		} else {
+			const bus: 'music' | 'voice' | 'sfx' =
+				busOverride ??
+				(asset.kind === 'voice' || /kokoro|qwen|dia|chatterbox/i.test(asset.engine)
+					? 'voice'
+					: /tangoflux|sfx/i.test(asset.engine)
+						? 'sfx'
+						: 'music');
+			const busClips = timeline.audioClips.filter((c) => c.bus === bus);
+			const nextStart = busClips.reduce(
+				(maxEnd, c) => Math.max(maxEnd, c.startSeconds + c.durationSeconds),
+				0
+			);
 			const clip = {
 				id: `a-${Date.now().toString(36)}`,
-				bus: (asset.kind === 'voice' ? 'voice' : 'music') as 'music' | 'voice' | 'sfx',
+				bus,
 				label: asset.prompt.slice(0, 28) || asset.engine,
 				sourcePath: asset.outputPath,
-				startSeconds: 0,
-				durationSeconds: Math.max(2, asset.durationSeconds || 5),
+				startSeconds: Number(nextStart.toFixed(3)),
+				durationSeconds: Math.max(1, asset.durationSeconds || 5),
 				gainDb: 0,
 				muted: false
 			};

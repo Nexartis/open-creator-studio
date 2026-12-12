@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
+import { generateAceMusicSong } from '$lib/server/acemusic-client';
 import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
 import {
 	animateStillToMotion,
@@ -46,7 +47,27 @@ const ToolboxActionSchema = z.discriminatedUnion('action', [
 		prompt: z.string().max(2000).optional(),
 		lyrics: z.string().max(8000).optional(),
 		bpm: z.coerce.number().finite().min(40).max(260).default(120),
-		durationSeconds: z.coerce.number().finite().min(10).max(240).default(45)
+		durationSeconds: z.coerce.number().finite().min(10).max(240).default(45),
+		keyscale: z.string().max(64).optional(),
+		vocalLanguage: z.string().max(32).optional(),
+		variant: z.enum(['xl-turbo', 'xl-sft', 'xl-base', 'turbo', 'sft', 'base']).optional(),
+		steps: z.coerce.number().int().min(4).max(50).optional(),
+		seed: z.coerce.number().int().min(-1).max(2_147_483_647).optional()
+	}),
+	z.object({
+		action: z.literal('acemusic'),
+		projectId: z.string().trim().min(1).default('proj-creator-launch'),
+		sceneId: z.string().trim().min(1).default('sc-01-music-video'),
+		caption: z.string().max(2000).optional(),
+		prompt: z.string().max(2000).optional(),
+		lyrics: z.string().max(8000).optional(),
+		bpm: z.coerce.number().finite().min(40).max(260).optional(),
+		keyscale: z.string().max(64).optional(),
+		durationSeconds: z.coerce.number().finite().min(10).max(600).default(60),
+		seed: z.coerce.number().int().min(-1).max(2_147_483_647).optional(),
+		abc: z.boolean().optional().default(false),
+		wholeSong: z.boolean().optional().default(false),
+		coverAudioPath: z.string().trim().optional()
 	}),
 	z.object({
 		action: z.literal('generate_audio'),
@@ -55,7 +76,10 @@ const ToolboxActionSchema = z.discriminatedUnion('action', [
 		prompt: z.string().max(2000).default('Minimalist organic house beat loop'),
 		bpm: z.coerce.number().finite().min(40).max(260).default(120),
 		durationSeconds: z.coerce.number().finite().min(1).max(60).default(6),
-		preferOpenModel: z.boolean().optional().default(false)
+		preferOpenModel: z.boolean().optional().default(false),
+		sa3Model: z.enum(['small-music', 'small-sfx', 'medium', 'foundation-1']).optional(),
+		steps: z.coerce.number().int().min(8).max(50).optional(),
+		seed: z.coerce.number().int().min(-1).max(2_147_483_647).optional()
 	}),
 	z.object({
 		action: z.literal('generate_voice'),
@@ -124,10 +148,11 @@ const ToolboxActionSchema = z.discriminatedUnion('action', [
 
 export const GET: RequestHandler = async ({ locals }) => {
 	const status = await probeOpenToolbox();
+	const aceMusicReady = Boolean(status.capabilities.find((c) => c.id === 'acemusic-flash')?.ready);
 	return apiOk(
 		{
 			...status,
-			modelRegistry: getStudioModelRegistryReport(),
+			modelRegistry: getStudioModelRegistryReport({ aceMusicReady }),
 			directorPresets: listDirectorPresets()
 		},
 		{ requestId: locals?.requestId }
@@ -153,7 +178,28 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					caption: body.caption ?? body.prompt ?? 'Minimalist organic house anthem',
 					lyrics: body.lyrics,
 					bpm: body.bpm,
-					durationSeconds: body.durationSeconds
+					durationSeconds: body.durationSeconds,
+					keyscale: body.keyscale,
+					vocalLanguage: body.vocalLanguage,
+					variant: body.variant,
+					steps: body.steps,
+					seed: body.seed
+				});
+				return apiOk({ asset }, { requestId: locals?.requestId });
+			}
+			case 'acemusic': {
+				const asset = await generateAceMusicSong({
+					projectId: body.projectId,
+					sceneId: body.sceneId,
+					caption: body.caption ?? body.prompt ?? 'Minimalist organic house anthem',
+					lyrics: body.lyrics,
+					bpm: body.bpm,
+					keyscale: body.keyscale,
+					durationSeconds: body.durationSeconds,
+					seed: body.seed,
+					abc: body.abc,
+					wholeSong: body.wholeSong,
+					coverAudioPath: body.coverAudioPath
 				});
 				return apiOk({ asset }, { requestId: locals?.requestId });
 			}

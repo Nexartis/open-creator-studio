@@ -53,6 +53,7 @@ describe('Open Creator Studio core', () => {
 		expect(status.capabilities.some((c) => c.id === 'builtin-still-motion' && c.ready)).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'sd-zimage')).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'acestep')).toBe(true);
+		expect(status.capabilities.some((c) => c.id === 'acemusic-flash')).toBe(true);
 		expect(status.capabilities.some((c) => c.id === 'ollama')).toBe(true);
 	}, 15_000);
 

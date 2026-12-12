@@ -71,14 +71,41 @@
 		onScanAssets: () => Promise<void>;
 		onRefineWithOllama: () => Promise<void>;
 		onToggleAssetHeart: (asset: LocalAssetRecord) => Promise<void>;
-		onAddAssetToTimeline: (asset: LocalAssetRecord) => Promise<void>;
+		onAddAssetToTimeline: (asset: LocalAssetRecord, busOverride?: 'music' | 'voice' | 'sfx') => Promise<void>;
 		onAnimateStill: (asset: LocalAssetRecord) => Promise<void>;
 		onSaveSceneEdits: () => Promise<void>;
 		onApplyPalette: (preset: PalettePreset) => Promise<void>;
 	} = $props();
 
 	let readinessCollapsed = $state(false);
+	let registryCollapsed = $state(true);
+	let registryModality = $state<string>('all');
+	let refreshingToolbox = $state(false);
 	let sceneSettingsCollapsed = $state(false);
+
+	let curatedModels = $derived(toolbox?.modelRegistry?.curated ?? []);
+	let declarativeEngines = $derived(toolbox?.modelRegistry?.declarativeEngines ?? []);
+	let filteredCurated = $derived(
+		registryModality === 'all'
+			? curatedModels
+			: curatedModels.filter((m) =>
+					registryModality === 'post'
+						? ['stems', 'upscale-audio', 'enhance-video', 'audio-qa', 'llm'].includes(m.modality)
+						: registryModality === 'voice'
+							? m.modality === 'voice' || m.modality === 'dialogue'
+							: m.modality === registryModality
+				)
+	);
+
+	async function handleRefreshToolbox() {
+		refreshingToolbox = true;
+		try {
+			await onReloadAll();
+			onToast('Refreshed local model & service readiness.');
+		} finally {
+			refreshingToolbox = false;
+		}
+	}
 </script>
 
 <div class="space-y-4">
@@ -261,6 +288,15 @@
 					</span>
 					<button
 						type="button"
+						data-testid="refresh-toolbox-btn"
+						disabled={refreshingToolbox}
+						onclick={handleRefreshToolbox}
+						class="studio-btn studio-btn-sm"
+					>
+						{refreshingToolbox ? 'Probing…' : 'Refresh Probe'}
+					</button>
+					<button
+						type="button"
 						aria-expanded={!readinessCollapsed}
 						onclick={() => (readinessCollapsed = !readinessCollapsed)}
 						class="studio-btn studio-btn-sm"
@@ -270,21 +306,92 @@
 				</div>
 			</div>
 			{#if !readinessCollapsed}
-				<div class="grid gap-2.5 p-3 @md:grid-cols-2 @3xl:grid-cols-3">
-					{#each toolbox.capabilities as cap (cap.id)}
-						<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2.5">
-							<div class="flex items-center justify-between gap-2">
-								<span class="text-[11px] font-semibold text-[var(--ink-bright)]">{cap.name}</span>
-								<span class="studio-pill {cap.ready ? 'studio-pill-ready' : ''}">
-									{cap.ready ? 'READY' : 'OPTIONAL'}
-								</span>
+				<div class="space-y-3 p-3">
+					<div class="grid gap-2.5 @md:grid-cols-2 @3xl:grid-cols-3">
+						{#each toolbox.capabilities as cap (cap.id)}
+							<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2.5">
+								<div class="flex items-center justify-between gap-2">
+									<span class="text-[11px] font-semibold text-[var(--ink-bright)]">{cap.name}</span>
+									<span class="studio-pill {cap.ready ? 'studio-pill-ready' : ''}">
+										{cap.ready ? 'READY' : cap.binaryReady && !cap.modelsReady ? 'NO WEIGHTS' : 'OPTIONAL'}
+									</span>
+								</div>
+								<div class="mt-1 font-mono text-[9px] text-[var(--accent-primary-ink)]">
+									{cap.backend} · {cap.license}
+								</div>
+								<p class="mt-1.5 text-[10px] text-[var(--ink-muted)]">{cap.notes}</p>
+								{#if !cap.ready && cap.installHint}
+									<p class="mt-1 font-mono text-[9px] text-[var(--ink-label)]">Hint: {cap.installHint}</p>
+								{/if}
 							</div>
-							<div class="mt-1 font-mono text-[9px] text-[var(--accent-primary-ink)]">
-								{cap.backend} · {cap.license}
+						{/each}
+					</div>
+
+					{#if toolbox.modelRegistry}
+						<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-2.5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="text-[11px] font-semibold text-[var(--ink-bright)]">
+									Model &amp; Plugin Registry ({toolbox.modelRegistry.readyCurated}/{toolbox.modelRegistry.totalCurated} Curated · {declarativeEngines.length} engines.d)
+								</div>
+								<div class="flex flex-wrap items-center gap-1.5">
+									{#each ['all', 'music', 'video', 'image', 'voice', 'sfx', 'post'] as mod (mod)}
+										<button
+											type="button"
+											onclick={() => {
+												registryModality = mod;
+												registryCollapsed = false;
+											}}
+											class="studio-btn studio-btn-sm {registryModality === mod && !registryCollapsed ? 'studio-btn-accent' : ''}"
+										>
+											{mod.toUpperCase()}
+										</button>
+									{/each}
+									<button
+										type="button"
+										onclick={() => (registryCollapsed = !registryCollapsed)}
+										class="studio-btn studio-btn-sm"
+									>
+										{registryCollapsed ? 'Show Catalog' : 'Hide Catalog'}
+									</button>
+								</div>
 							</div>
-							<p class="mt-1.5 text-[10px] text-[var(--ink-muted)]">{cap.notes}</p>
+
+							{#if !registryCollapsed}
+								<div class="mt-2.5 grid gap-2 @md:grid-cols-2 @3xl:grid-cols-3">
+									{#each filteredCurated as model (model.id)}
+										<div class="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2">
+											<div class="flex items-center justify-between gap-1.5">
+												<span class="text-[10px] font-semibold text-[var(--ink-bright)]">{model.name}</span>
+												<span class="studio-pill {model.ready ? 'studio-pill-ready' : ''}">
+													{model.ready ? 'WARM' : 'COLD'}
+												</span>
+											</div>
+											<div class="mt-1 font-mono text-[9px] text-[var(--ink-label)]">
+												{model.modality} · {model.runtime} · ~{model.vramFootprintGb} GB VRAM
+												{#if model.mcpTool} · MCP: <code>{model.mcpTool}</code>{/if}
+											</div>
+											<div class="mt-1 flex flex-wrap gap-1">
+												{#each model.capabilities as c (c)}
+													<span class="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[8px] text-[var(--ink-muted)]">{c}</span>
+												{/each}
+											</div>
+										</div>
+									{/each}
+									{#each declarativeEngines as eng (eng.manifest.id)}
+										<div class="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2">
+											<div class="flex items-center justify-between gap-1.5">
+												<span class="text-[10px] font-semibold text-[var(--ink-bright)]">{eng.manifest.displayName} (engines.d)</span>
+												<span class="studio-pill {eng.ready ? 'studio-pill-ready' : ''}">{eng.ready ? 'WARM' : 'COLD'}</span>
+											</div>
+											<div class="mt-1 font-mono text-[9px] text-[var(--ink-label)]">
+												{eng.manifest.category} · {eng.manifest.transport.type} · {eng.manifest.parameters.length} params
+											</div>
+										</div>
+									{/each}
+								</div>
+							{/if}
 						</div>
-					{/each}
+					{/if}
 				</div>
 			{/if}
 		</div>

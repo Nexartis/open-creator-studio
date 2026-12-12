@@ -202,7 +202,7 @@ export interface LocalAssetRecord {
 }
 
 export type VideoFxPreset = 'clean' | 'beat-zoom' | 'neon-grade' | 'glitch-rgb';
-export type VideoTransition = 'cut' | 'fade' | 'flash';
+export type VideoTransition = 'cut' | 'fade' | 'flash' | 'xfade' | 'dissolve';
 export type CaptionStyle = 'none' | 'impact' | 'hud' | 'lyric';
 
 export interface TimelineVideoClip {
@@ -281,11 +281,58 @@ export interface OpenToolCapability {
 	installHint: string;
 }
 
+export interface CuratedModelSummary {
+	id: string;
+	name: string;
+	modality: string;
+	runtime: string;
+	license: string;
+	vramFootprintGb: number;
+	gpuExclusive: boolean;
+	capabilities: string[];
+	notes: string;
+	ready: boolean;
+	binaryReady: boolean;
+	modelsReady: boolean;
+	mcpTool?: string;
+	apiAction?: string;
+	installHint?: string;
+	parameterHints?: Record<string, string>;
+}
+
+export interface DeclarativeEngineSummary {
+	manifest: {
+		id: string;
+		displayName: string;
+		description?: string;
+		category: string;
+		capabilities: string[];
+		transport: { type: string };
+		parameters: Array<{ id: string; label?: string; kind: string; defaultValue?: unknown }>;
+	};
+	sourcePath: string;
+	ready: boolean;
+	resolvedProgram: string | null;
+	missingModels: string[];
+}
+
+export interface ModelRegistryReportDto {
+	toolboxRoots: string[];
+	modelsRoots: string[];
+	engineManifestDirs: string[];
+	lowVramHost: boolean;
+	totalCurated: number;
+	readyCurated: number;
+	curated: CuratedModelSummary[];
+	declarativeEngines: DeclarativeEngineSummary[];
+}
+
 export interface OpenToolboxStatus {
 	toolboxRoot: string;
 	modelsRoot: string;
 	readyCount: number;
 	totalCount: number;
 	capabilities: OpenToolCapability[];
+	modelRegistry?: ModelRegistryReportDto;
 	checkedAt: string;
 }

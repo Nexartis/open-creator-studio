@@ -2768,7 +2768,7 @@ export async function uploadAndPublishToOcme(options: {
 }> {
 	const origin = normalizeCubiOrigin(options.siteUrl);
 	const gateway = resolveOcmeGatewayUrl(origin, options.gatewayUrl);
-	const token = options.token?.trim() || resolveCubiBearerToken(origin).token;
+	let token = options.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) return { ok: false, error: 'missing_cubi_bearer_token' };
 
 	const fetchImpl = options.fetchImpl ?? fetch;
@@ -2827,7 +2827,7 @@ export async function uploadAndPublishToOcme(options: {
 	let draftDid = '';
 	let isDuplicate = false;
 	try {
-		const dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
+		let dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
 			method: 'POST',
 			redirect: 'error',
 			headers: {
@@ -2836,6 +2836,27 @@ export async function uploadAndPublishToOcme(options: {
 			},
 			body: JSON.stringify({ fileHash, fileName: filename, fileSize })
 		});
+		if (dupRes.status === 401 && !options.token?.trim()) {
+			const refreshOrigin = gateway.includes('gateway-dev.')
+				? 'https://dev.cubicube.com'
+				: 'https://cubicube.com';
+			const refreshed = await refreshSentinelToken(refreshOrigin, { fetchImpl });
+			if (refreshed.ok) {
+				const freshToken = resolveCubiBearerToken(origin).token;
+				if (freshToken) {
+					token = freshToken;
+					dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
+						method: 'POST',
+						redirect: 'error',
+						headers: {
+							'content-type': 'application/json',
+							authorization: `Bearer ${token}`
+						},
+						body: JSON.stringify({ fileHash, fileName: filename, fileSize })
+					});
+				}
+			}
+		}
 		const dupBody = (await dupRes.json().catch(() => ({}))) as Record<string, unknown>;
 		if (dupRes.ok && dupBody.success !== false) {
 			const dupData = unwrapGatewayData(dupBody);

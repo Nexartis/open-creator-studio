@@ -51,7 +51,11 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		const outDir = join(resolveMediaRoot(), 'projects', project.slug, 'imports');
 		mkdirSync(outDir, { recursive: true });
-		const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+		const stem = file.name
+			.slice(0, Math.max(1, file.name.length - ext.length))
+			.replace(/[^a-zA-Z0-9._-]/g, '_')
+			.slice(0, 72);
+		const safeName = `${stem}${ext}`;
 		const outPath = join(outDir, `${Date.now()}-${safeName}`);
 		const bytes = Buffer.from(await file.arrayBuffer());
 		writeFileSync(outPath, bytes);

@@ -1858,11 +1858,11 @@
 												approval.actionName,
 												approval.argsPreview ?? {},
 												'approved',
-												true
+												approval.source !== 'mcp'
 											)}
 										class="bc-pill-cta py-2 text-[12px]"
 									>
-										Approve &amp; Run
+										{approval.source === 'mcp' ? 'Approve for Agent' : 'Approve & Run'}
 									</button>
 									<button
 										type="button"

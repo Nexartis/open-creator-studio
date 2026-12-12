@@ -7,19 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 - **Blank Canvas Workflow Shell & Assets Tray (`#25`):** Minimalist workflow-first workspace with collapsible Tools sidebar, Common Workflows drawer, top-right Assets Tray (`Local` | `OCME Cloud`), 1-step BYOK model auto-discovery, `Connect Cubi` modal (`Manage & Customize` + auto-polling Sentinel login), multi-Showrunner batch dispatch (`studio_batch_publish_showrunners`), and optional BYOK fal cloud video (`CloudVideoPanel` + `studio_generate_cloud_clip`).
+- **Direct Showrunners, Auto-Cut & OCME Cloud Infinite Scroll (`#36`):** Formalized zero-reupload `Send Album / Playlist to Showrunners` (`siteDids` fix + collection/release pickers), direct `Edit / Auto-Cut First` BT.709 clip assembly with inline `<video>` preview, 200-release OCME snapshot fetches, and `IntersectionObserver` infinite scroll in the Assets Tray.
 - **ACE-Music V1 Flash & 15-Model Registry (`#26`):** Integrated ACE-Music V1 Flash local music generation engine and timeline MCP actions, expanding the curated open-weight catalog to 15 models.
 - **V5 Kinetic Compositor Resilience (`#24`):** Added 15 fps default director cut preset, async job progress reporting, libplacebo capability fallback, and cross-platform Chromium detection.
 - **Agentic CubiCube & Studio Sync MCP Tools (`#27`, `#28`, `#29`):** Added domain search/purchase/URL-forward, Build Flow, Pegasus deploy, `cubi_code_status` / HITL-gated `cubi_code_rollback`, and `studio_sync_*` MCP actions (expanding the unified MCP registry to `103` tools: `89` built-in + `14` CubiCube add-on).
 - **Public Showcase & Contributor Docs:** Added `ROADMAP.md`, `SUPPORT.md`, `.github/ISSUE_TEMPLATE/config.yml`, Getting Started / MCP & Agents / Plugins & Theming guides in `docs/`, and the static GitHub Pages showcase site in `site/`.
 
-### Fixed & Maintenance
-- Resolved the remaining Biome `useOptionalChain` lint warning in `src/lib/server/cloud-clip-service.ts`, added `precedence = "override"` `OFL-1.1` attribution for `site/fonts/**` in `REUSE.toml`, pinned `@types/node` to Node 22 LTS in `.github/dependabot.yml`, and updated dev tooling (`@sveltejs/kit@3.5.2`, `svelte@5.60.2`, `vite@8.4.2`, `vitest@5.1.2`, `@types/better-sqlite3@9.6.0`).
-
-### Security & Brand Consistency
-- **PR #25 Follow-Up Security Hardening:** Added bounded manual redirect SSRF re-validation on cloud-clip downloads, full secret redaction, unambiguous-only API key prefix auto-detection (eliminating multi-provider key probing), and `lstatSync` symlink/size guards on auto-pair bootstrap files.
+### Security & Maintenance
+- **PR #25 Follow-Up Security Hardening (`#31`):** Added bounded manual redirect SSRF re-validation on cloud-clip downloads, full secret redaction, unambiguous-only API key prefix auto-detection (eliminating multi-provider key probing), and `lstatSync` symlink/size guards on auto-pair bootstrap files.
 - **Auth & Nonce Boundaries (`#27`) & OCME Brand Standardization (`#30`):** Hardened auth/nonce boundaries in `cubicube-manager` and standardized OCME expansion to **Open Commercial Media Ecosystem**.
+- **Tooling & Hygiene (`#32`, `#37`+):** Resolved all Biome lint warnings, removed SvelteKit's `config_option_deprecated_alias` warning via Vite `resolve.alias`, removed unused `StudioHeader.svelte`, cleaned `knip.json` workspace config, updated `REUSE.toml` `OFL-1.1` overrides for `site/fonts/**`, pinned `@types/node` to Node 22 LTS, and updated dev dependencies (`@sveltejs/kit@3.5.2`, `svelte@5.60.2`, `vite@8.4.2`, `vitest@5.1.2`, `@types/better-sqlite3@9.6.0`).
 
 ## [0.2.2] - 2026-12-11
 

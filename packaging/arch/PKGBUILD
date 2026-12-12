@@ -3,7 +3,7 @@
 # Build locally with: `makepkg -si`
 
 pkgname='open-creator-studio'
-pkgver='0.2.2'
+pkgver='0.3.0'
 pkgrel=1
 pkgdesc='Open-source cross-platform media studio for Creator Cubi v2 (macOS Apple Silicon, Linux/Omarchy, Windows 11)'
 arch=('aarch64' 'x86_64')

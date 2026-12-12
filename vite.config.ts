@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MIT
+import { resolve } from 'node:path';
 import adapter from '@sveltejs/adapter-node';
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+	resolve: {
+		alias: {
+			$lib: resolve('./src/lib')
+		}
+	},
 	plugins: [
 		tailwindcss(),
 		sveltekit({
-			alias: { $lib: 'src/lib' },
 			adapter: adapter({ out: 'build' })
 		})
 	],

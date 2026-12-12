@@ -362,7 +362,7 @@
 			</div>
 
 			<!-- Scrollable Local Asset Cards -->
-			<div bind:this={cloudScrollEl} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+			<div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
 				{#if dragActive}
 					<div class="border border-dashed border-white bg-[#060606] px-4 py-10 text-center">
 						<p class="bc-caption text-white">Drop files here</p>

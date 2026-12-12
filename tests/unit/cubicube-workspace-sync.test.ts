@@ -494,4 +494,26 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 			if (prevBearerEnv !== undefined) process.env.CUBI_BEARER_TOKEN = prevBearerEnv;
 		}
 	});
+
+	it('refuses to send ambient CUBICUBE_AGENT_TOKEN to untrusted control-plane origins', async () => {
+		const prevAgentToken = process.env.CUBICUBE_AGENT_TOKEN;
+		process.env.CUBICUBE_AGENT_TOKEN = 'cubi_dev_ambient_secret_token';
+		let fetched = false;
+		try {
+			await expect(
+				cubiCodeStatus({
+					domainId: 'dom-1',
+					controlPlaneUrl: 'https://evil.example',
+					fetchFn: async () => {
+						fetched = true;
+						return new Response('{}', { status: 200 });
+					}
+				})
+			).rejects.toThrow(/untrusted origin/i);
+			expect(fetched).toBe(false);
+		} finally {
+			if (prevAgentToken === undefined) delete process.env.CUBICUBE_AGENT_TOKEN;
+			else process.env.CUBICUBE_AGENT_TOKEN = prevAgentToken;
+		}
+	});
 });

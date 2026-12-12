@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
+import { isTrustedCubiTokenOrigin, resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
 import { assertSafeOutboundUrl } from '$lib/server/net-guard';
 import { resolveMediaRoot } from '$lib/server/studio-store';
 
@@ -34,10 +34,10 @@ const IGNORED_DIRS = new Set(['.git', '.snapshots', '_context', 'node_modules', 
 const IGNORED_FILES = new Set(['.cubi-sync.json', '.DS_Store', 'Thumbs.db']);
 
 const ALWAYS_FORBIDDEN_PATH_RE =
-	/^(?:\.git|\.github|\.npmrc|\.wrangler|node_modules|wrangler\.(?:json|jsonc|toml)|cube\.jsonc|cubicube\.jsonc?)(?:\/|$)/i;
+	/(?:^|\/)(?:\.git|\.github|\.npmrc|\.dev\.vars(?:\.[^/]+)?|\.env(?:\.[^/]+)?|\.wrangler|node_modules|wrangler\.(?:json|jsonc|toml)|cube\.jsonc|cubicube\.jsonc?)(?:\/|$)/i;
 
 const MANAGED_CORE_SERVER_RE =
-	/(?:^src\/hooks\.server\.[tj]s$|^src\/lib\/(?:server|auth|db|logger|kraken|core)\/|^src\/routes\/(?:api|auth|workspace|\.well-known|content|embed|media|review)\/|(?:^|\/)\+(?:page|layout)?\.server\.[tj]s$|(?:^|\/)\+server\.[tj]s$|^drizzle\/|^scripts\/|^vite\.config\.[tj]s$|^svelte\.config\.[cm]?[tj]s$|^tsconfig\.json$|^eslint\.config\.[cm]?[tj]s$|^static\/sw\.js$|^static\/onboarding\/)/i;
+	/(?:^src\/hooks(?:\.server)?\.[cm]?[tj]s$|^src\/service-worker\.[cm]?[tj]s$|^src\/params\/|^src\/lib\/(?:server|auth|db|logger|kraken|core)\/|^src\/routes\/(?:api|auth|workspace|\.well-known|content|embed|media|review)\/|(?:^|\/)\+(?:page|layout)?\.server\.[cm]?[tj]s$|(?:^|\/)\+server\.[cm]?[tj]s$|^drizzle\/|^scripts\/|^vite\.config\.[cm]?[tj]s$|^svelte\.config\.[cm]?[tj]s$|^postcss\.config\.[cm]?[tj]s$|^tailwind\.config\.[cm]?[tj]s$|^tsconfig\.json$|^eslint\.config\.[cm]?[tj]s$|^static\/\.well-known\/|^static\/_worker\.js$|^static\/_routes\.json$|^static\/sw\.js$|^static\/onboarding\/)/i;
 
 const UNSAFE_DEP_SPEC_RE = /^(?:file:|link:|portal:|patch:|git\+|github:|gitlab:|bitbucket:|https?:)/i;
 
@@ -238,11 +238,21 @@ export function assertWorkspaceDirInJail(rawDir: string): string {
 }
 
 function resolveAgentToken(explicit?: string, controlPlaneUrl?: string): string {
+	const explicitToken = explicit?.trim() || '';
+	if (explicitToken) return explicitToken;
+
+	if (controlPlaneUrl && !isTrustedCubiTokenOrigin(controlPlaneUrl)) {
+		throw new Error(
+			`Refusing to send stored or ambient CubiCube credentials to untrusted origin: ${controlPlaneUrl}`
+		);
+	}
+
+	const envToken = process.env.CUBICUBE_AGENT_TOKEN?.trim() || '';
 	const fallbackBearer =
 		controlPlaneUrl && process.env.VITEST !== 'true'
 			? resolveCubiBearerToken(controlPlaneUrl).token?.trim() || ''
 			: '';
-	const token = explicit?.trim() || process.env.CUBICUBE_AGENT_TOKEN?.trim() || fallbackBearer;
+	const token = envToken || fallbackBearer;
 	if (!token) {
 		throw new Error(
 			'Authentication token required. Pass `agentToken` (`cubi_dev_...` or Sentinel JWT), set CUBICUBE_AGENT_TOKEN, or pair your CubiCube account in Open Creator Studio.'

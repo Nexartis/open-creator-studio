@@ -3,6 +3,7 @@
 	import { onMount, untrack } from 'svelte';
 	import BlankCanvasSidebar, {
 		type ActiveTaskItem,
+		type AgentControlState,
 		type RevealableTool,
 		type WorkflowThread
 	} from '$lib/components/BlankCanvasSidebar.svelte';
@@ -345,9 +346,10 @@
 			items.push({
 				id: `approval:${p.id}`,
 				title: humanizeSidebarAction(p.actionName),
-				stage: 'Needs your approval — click to review',
+				stage: p.source === 'mcp' ? 'External agent waiting for approval' : 'Waiting for your approval',
 				status: 'approval',
 				kind: 'approval',
+				origin: p.source === 'mcp' ? 'external-mcp' : 'studio-llm',
 				updatedAt: p.createdAt
 			});
 		}
@@ -357,16 +359,18 @@
 				title: c.question || 'Decision Needed',
 				stage: 'Waiting for your choice',
 				status: 'decision',
-				kind: 'choice'
+				kind: 'choice',
+				origin: 'studio-llm'
 			});
 		}
 		if (agentSnapshot?.activeTurn) {
 			items.push({
 				id: `turn:${agentSnapshot.activeTurn.turnId}`,
-				title: 'Studio Agent',
+				title: `Studio Agent · ${agentBackendLabel}`,
 				stage: agentSnapshot.activeTurn.detail || `Phase: ${agentSnapshot.activeTurn.phase}`,
 				status: 'running',
-				kind: 'turn'
+				kind: 'turn',
+				origin: 'studio-llm'
 			});
 		}
 		if (persistedPegasusBuild) {
@@ -376,7 +380,8 @@
 				title: `Customize ${persistedPegasusBuild.domain}`,
 				stage: persistedPegasusBuild.detail,
 				status: st === 'completed' ? 'completed' : st === 'failed' ? 'failed' : 'running',
-				kind: 'pegasus'
+				kind: 'pegasus',
+				origin: 'you'
 			});
 		}
 		for (const job of backgroundStudioJobs) {
@@ -387,12 +392,90 @@
 					title: job.title || humanizeSidebarAction(job.kind || 'Background Job'),
 					stage: `${job.detail || job.status}${pct}`,
 					status: 'running',
-					kind: 'job'
+					kind: 'job',
+					origin: 'you'
 				});
 			}
 		}
 		return items;
 	});
+
+	let liveControlState = $derived.by<AgentControlState>(() => {
+		if (agentSnapshot?.wheelHeldByOperator) {
+			return {
+				actor: 'you',
+				label: 'You Have Control',
+				detail: 'Agent paused by operator',
+				paused: true
+			};
+		}
+		const pendingMcp = (agentSnapshot?.pendingApprovals ?? []).find(
+			(a) => a.status === 'pending' && a.source === 'mcp'
+		);
+		const presence = agentSnapshot?.presence;
+		const isExternalPresence = Boolean(
+			presence &&
+				(presence.agentId?.startsWith('ocs_mcp_') || presence.name?.toLowerCase().includes('mcp')) &&
+				(presence.status === 'acting' || presence.status === 'thinking')
+		);
+		if (isExternalPresence || pendingMcp) {
+			return {
+				actor: 'external-mcp',
+				label: 'External Agent (MCP)',
+				detail:
+					presence?.activeTool
+						? `Running ${humanizeSidebarAction(presence.activeTool)}`
+						: pendingMcp
+							? `Waiting to run ${humanizeSidebarAction(pendingMcp.actionName)}`
+							: presence?.message || 'Orchestrating via MCP'
+			};
+		}
+		const pendingLocal = (agentSnapshot?.pendingApprovals ?? []).find(
+			(a) => a.status === 'pending' && a.source !== 'mcp'
+		);
+		if (agentSnapshot?.activeTurn || pendingLocal) {
+			return {
+				actor: 'studio-llm',
+				label: `Studio Agent (${agentBackendLabel})`,
+				detail:
+					agentSnapshot?.activeTurn?.detail ||
+					(pendingLocal ? `Waiting to run ${humanizeSidebarAction(pendingLocal.actionName)}` : 'Running inside Studio')
+			};
+		}
+		return { actor: 'you', label: 'You' };
+	});
+
+	async function takeControlFromAgent() {
+		try {
+			const res = await fetch('/api/local/agent-os/mode', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'take_wheel', reason: 'operator_pause_button' })
+			});
+			if (res.ok) {
+				const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+				if (data.snapshot) agentSnapshot = data.snapshot;
+			}
+		} catch {
+			// non-fatal
+		}
+	}
+
+	async function resumeAgentControl() {
+		try {
+			const res = await fetch('/api/local/agent-os/mode', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'resume_wheel' })
+			});
+			if (res.ok) {
+				const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+				if (data.snapshot) agentSnapshot = data.snapshot;
+			}
+		} catch {
+			// non-fatal
+		}
+	}
 
 	let liveAttentionTasksCount = $derived(
 		liveActiveTasks.filter((t) => t.status === 'approval' || t.status === 'decision' || t.status === 'running').length
@@ -2155,6 +2238,7 @@
 				{workflows}
 				{activeWorkflowId}
 				activeTasks={liveActiveTasks}
+				controlState={liveControlState}
 				allTools={revealableTools}
 				{revealedToolIds}
 				activeToolId={projectsDrawerOpen ? 'projects' : activeStation}
@@ -2167,6 +2251,8 @@
 				onSelectWorkflow={selectWorkflow}
 				onDeleteWorkflow={deleteWorkflow}
 				onOpenActiveTask={handleOpenActiveTask}
+				onTakeControl={() => void takeControlFromAgent()}
+				onResumeAgent={() => void resumeAgentControl()}
 				onSelectTool={openTool}
 				onToggleRevealTool={toggleRevealTool}
 				onOpenConnectAgent={() => (connectAgentOpen = true)}
@@ -2232,6 +2318,7 @@
 				cubiOffline={Boolean(pairedDomainLabel && cubiSiteReachable === 'offline')}
 				sidebarOpen={leftRailOpen}
 				activeTasksCount={liveAttentionTasksCount}
+				controlState={liveControlState}
 				{assetsTrayOpen}
 				notice={workflowNotice}
 				localAssets={projectAssets}
@@ -2244,6 +2331,8 @@
 				onDecideApproval={decideWorkflowApproval}
 				onAnswerChoice={answerWorkflowChoice}
 				onToggleSidebar={() => setLeftRailOpen(!leftRailOpen)}
+				onTakeControl={() => void takeControlFromAgent()}
+				onResumeAgent={() => void resumeAgentControl()}
 				onToggleAssetsTray={() => (assetsTrayOpen = !assetsTrayOpen)}
 				onOpenPalette={() => (paletteOpen = true)}
 				onOpenConnectAgent={() => (connectAgentOpen = true)}

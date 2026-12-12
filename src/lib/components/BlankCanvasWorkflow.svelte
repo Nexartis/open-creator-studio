@@ -121,6 +121,7 @@
 		cubiOffline = false,
 		sidebarOpen = true,
 		activeTasksCount = 0,
+		controlState = { actor: 'you', label: 'You' },
 		assetsTrayOpen = false,
 		notice = null,
 		localAssets = [],
@@ -133,6 +134,8 @@
 		onDecideApproval,
 		onAnswerChoice,
 		onToggleSidebar,
+		onTakeControl,
+		onResumeAgent,
 		onToggleAssetsTray,
 		onOpenPalette,
 		onOpenConnectAgent,
@@ -157,6 +160,7 @@
 		cubiOffline?: boolean;
 		sidebarOpen?: boolean;
 		activeTasksCount?: number;
+		controlState?: { actor: 'you' | 'external-mcp' | 'studio-llm'; label: string; detail?: string; paused?: boolean };
 		assetsTrayOpen?: boolean;
 		notice?: { tone: 'info' | 'error'; text: string } | null;
 		localAssets?: LocalAssetRecord[];
@@ -175,6 +179,8 @@
 		) => Promise<void> | void;
 		onAnswerChoice: (choiceId: string, optionId: string) => Promise<void> | void;
 		onToggleSidebar: () => void;
+		onTakeControl?: () => void;
+		onResumeAgent?: () => void;
 		onToggleAssetsTray: () => void;
 		onOpenPalette: () => void;
 		onOpenConnectAgent: () => void;
@@ -1446,6 +1452,49 @@
 						</span>
 					{/if}
 				</button>
+			{/if}
+			{#if controlState.actor !== 'you' || controlState.paused}
+				<div
+					data-testid="topbar-control-pill"
+					class="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] {controlState.paused
+						? 'border-[#2a2a2a] bg-[#0e0e0e] text-[#a3a3a3]'
+						: controlState.actor === 'external-mcp'
+							? 'border-sky-400/50 bg-sky-500/10 text-sky-200'
+							: 'border-[#22c55e]/50 bg-[#22c55e]/10 text-[#4ade80]'}"
+				>
+					<span
+						class="h-1.5 w-1.5 rounded-full {controlState.paused
+							? 'bg-[#737373]'
+							: controlState.actor === 'external-mcp'
+								? 'animate-pulse bg-sky-400'
+								: 'animate-pulse bg-[#22c55e]'}"
+						aria-hidden="true"
+					></span>
+					<span>
+						{controlState.paused
+							? 'Agent Paused'
+							: controlState.actor === 'external-mcp'
+								? 'External Agent in Control'
+								: `${controlState.label} in Control`}
+					</span>
+					{#if controlState.paused}
+						<button
+							type="button"
+							onclick={() => onResumeAgent?.()}
+							class="ml-1 text-white underline-offset-2 hover:underline"
+						>
+							Resume
+						</button>
+					{:else}
+						<button
+							type="button"
+							onclick={() => onTakeControl?.()}
+							class="ml-1 text-amber-200 underline-offset-2 hover:text-white hover:underline"
+						>
+							Pause
+						</button>
+					{/if}
+				</div>
 			{/if}
 		</div>
 		<div class="flex items-center gap-5">

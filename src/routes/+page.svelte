@@ -1897,6 +1897,11 @@
 		onSaveSiteUrl={saveCubiSiteUrl}
 		onRefreshAuth={loadAll}
 		onOpenOcmeCloud={() => openTool('publish')}
+		onOpenCubiCubesManager={() => openTool('cubicubes')}
+		onStartWorkflowPrompt={(prompt) => {
+			viewMode = 'workflow';
+			workflowInitialPrompt = prompt;
+		}}
 		onToast={showToast}
 	/>
 

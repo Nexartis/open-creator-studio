@@ -83,6 +83,18 @@
 			primaryToolId: 'lab',
 			starterPrompt:
 				'Check which local generators and AethrMusik tools are ready, and help me generate new audio or visuals into my local Assets.'
+		},
+		{
+			id: 'customize-cubicube',
+			title: 'Customize My CubiCube',
+			category: 'CubiCode · Build & Preview',
+			description:
+				'Prompt design or layout changes for your connected CubiCube, watch it build and validate, then open the live preview link.',
+			revealTools: ['cubicubes'],
+			primaryAction: 'prompt',
+			primaryActionLabel: 'Customize CubiCube',
+			starterPrompt:
+				'Pull my connected CubiCube code with CubiCode, apply my customization changes, validate the build, push a live preview, and give me the link to open my site.'
 		}
 	];
 
@@ -92,6 +104,7 @@
 		splits: 'Splits',
 		publish: 'OCME Cloud',
 		lab: 'Model Lab',
+		cubicubes: 'CubiCubes',
 		projects: 'Projects'
 	};
 
@@ -257,6 +270,53 @@
 		if (files && files.length > 0) {
 			void onImportFiles(files);
 		}
+	}
+
+	function extractSiteLinks(text: string): Array<{ url: string; label: string }> {
+		const matches = text.match(/https:\/\/[^\s)<>"']+/gi) ?? [];
+		const seen = new Set<string>();
+		const out: Array<{ url: string; label: string }> = [];
+		for (const raw of matches) {
+			const cleaned = raw.replace(/[.,;:!?]+$/, '');
+			if (seen.has(cleaned)) continue;
+			try {
+				const parsed = new URL(cleaned);
+				const host = parsed.host.toLowerCase();
+				const isSiteLink =
+					host.endsWith('.link') ||
+					host.endsWith('.cubicubes.ai') ||
+					host.endsWith('.workers.dev') ||
+					host.endsWith('.pages.dev') ||
+					(cubiDomain ? host === cubiDomain.toLowerCase() : false);
+				if (!isSiteLink) continue;
+				seen.add(cleaned);
+				out.push({
+					url: cleaned,
+					label:
+						host.includes('preview') || host.endsWith('.workers.dev') || host.endsWith('.pages.dev')
+							? `Open Preview · ${parsed.host}`
+							: `Open ${parsed.host}`
+				});
+			} catch {
+				// ignore malformed URL
+			}
+		}
+		return out.slice(0, 3);
+	}
+
+	function isCubiBuildTurn(turn: ActiveTurnState | null): boolean {
+		if (!turn) return false;
+		const detail = `${turn.detail ?? ''} ${turn.steps.map((s) => `${s.name} ${s.summary ?? ''}`).join(' ')}`.toLowerCase();
+		return detail.includes('cubi_code') || detail.includes('cubicube_deploy') || detail.includes('cubicode');
+	}
+
+	function buildStageProgress(turn: ActiveTurnState): number {
+		const names = turn.steps.map((s) => s.name.toLowerCase());
+		if (names.some((n) => n.includes('promote') || n.includes('deploy'))) return 4;
+		if (names.some((n) => n.includes('push_preview') || n.includes('preview'))) return 3;
+		if (names.some((n) => n.includes('validate'))) return 2;
+		if (names.some((n) => n.includes('pull') || n.includes('status'))) return 1;
+		return 0;
 	}
 
 	function formatTime(iso?: string): string {
@@ -525,7 +585,7 @@
 							</span>
 						</span>
 						<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252]">
-							{commonWorkflowsOpen ? 'Hide' : 'Videos · Album · Showrunners · Auto-Edit'}
+							{commonWorkflowsOpen ? 'Hide' : 'Videos · Album · Showrunners · Auto-Edit · Customize CubiCube'}
 						</span>
 					</button>
 
@@ -607,13 +667,35 @@
 							<div class="bc-body whitespace-pre-wrap text-[#e5e5e5]">
 								{msg.text}
 							</div>
+							{#if msg.role !== 'operator'}
+								{@const siteLinks = extractSiteLinks(msg.text)}
+								{#if siteLinks.length > 0}
+									<div class="flex flex-wrap gap-2 pt-2">
+										{#each siteLinks as link (link.url)}
+											<a
+												href={link.url}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="bc-pill-cta inline-flex items-center gap-2 py-1.5 text-[11px]"
+											>
+												<span>{link.label}</span>
+												<span aria-hidden="true">↗</span>
+											</a>
+										{/each}
+									</div>
+								{/if}
+							{/if}
 						</article>
 					{/each}
 
 					{#if activeTurn}
+						{@const cubiBuilding = isCubiBuildTurn(activeTurn)}
+						{@const buildStage = cubiBuilding ? buildStageProgress(activeTurn) : 0}
 						<article class="space-y-3 border-b border-[#181818] pb-8">
 							<div class="flex items-center justify-between">
-								<span class="bc-caption text-white">Studio Agent · {activeTurn.phase}</span>
+								<span class="bc-caption text-white">
+									{cubiBuilding ? `Building ${cubiDomain || 'CubiCube'} · ${activeTurn.phase}` : `Studio Agent · ${activeTurn.phase}`}
+								</span>
 								<button
 									type="button"
 									onclick={() => void onAbort()}
@@ -622,9 +704,40 @@
 									Stop
 								</button>
 							</div>
-							<p class="font-mono text-[12px] text-[#737373]">
-								{activeTurn.detail || 'Thinking…'}
-							</p>
+							{#if cubiBuilding}
+								<div class="space-y-3 border border-[#222222] bg-[#0e0e0e] p-5" data-testid="cubi-build-progress">
+									<div class="flex items-center gap-2.5">
+										<span class="h-2 w-2 animate-pulse rounded-full bg-[#22c55e]" aria-hidden="true"></span>
+										<span class="font-mono text-[11px] uppercase tracking-[0.08em] text-white">
+											{activeTurn.detail || 'Building your CubiCube customization…'}
+										</span>
+									</div>
+									<div class="grid grid-cols-4 gap-2 pt-1">
+										{#each ['Pull Code', 'Apply Edits', 'Validate', 'Deploy Preview'] as phaseLabel, idx (phaseLabel)}
+											<div class="space-y-1.5">
+												<div
+													class="h-1 w-full transition-colors {idx < buildStage
+														? 'bg-[#22c55e]'
+														: idx === buildStage
+															? 'animate-pulse bg-white'
+															: 'bg-[#222222]'}"
+												></div>
+												<span
+													class="block font-mono text-[9px] uppercase tracking-[0.08em] {idx <= buildStage
+														? 'text-white'
+														: 'text-[#525252]'}"
+												>
+													{phaseLabel}
+												</span>
+											</div>
+										{/each}
+									</div>
+								</div>
+							{:else}
+								<p class="font-mono text-[12px] text-[#737373]">
+									{activeTurn.detail || 'Thinking…'}
+								</p>
+							{/if}
 							{#if activeTurn.steps.length > 0}
 								<ul class="space-y-1 border-l border-[#222222] pl-3 font-mono text-[11px] text-[#737373]">
 									{#each activeTurn.steps as step (step.id)}

@@ -396,6 +396,8 @@ const TRUSTED_CANONICAL_CUBI_HOSTS = new Set([
 	'www.cubicubes.ai',
 	'creatorcubi.link',
 	'www.creatorcubi.link',
+	'cubisync.link',
+	'www.cubisync.link',
 	'creatorcubi.test',
 	'www.creatorcubi.test'
 ]);

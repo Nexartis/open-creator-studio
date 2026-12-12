@@ -59,9 +59,13 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 		'cubicube.com',
 		'creatorcubi.link',
 		'cubicubes.ai',
+		'cubisync.link',
 		'*.cubicube.com',
 		'*.creatorcubi.link',
-		'*.cubicubes.ai'
+		'*.cubicubes.ai',
+		'*.cubisync.link',
+		'kraken.helixpods.ai',
+		'kraken-dev.helixpods.ai'
 	],
 	contributes: {
 		engines: [],

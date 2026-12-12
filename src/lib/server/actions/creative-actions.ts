@@ -78,6 +78,7 @@ import {
 	validateExplicitOcmeAllocations
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+import { SYNC_STUDIO_ACTIONS } from './sync-actions';
 
 function resolveRenderRenditions(
 	projectId: string,
@@ -1751,5 +1752,6 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			contactSheetPath: z.string().optional()
 		}),
 		run: (args) => verifyMasterPack(args)
-	})
+	}),
+	...SYNC_STUDIO_ACTIONS
 ];

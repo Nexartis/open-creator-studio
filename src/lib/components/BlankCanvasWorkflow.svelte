@@ -656,6 +656,18 @@
 			body: JSON.stringify({ action: 'trust_paired_site', siteUrl })
 		}).catch(() => {});
 
+		// Resolve dev vs prod OCME RIC Gateway from active control plane (so dev .link domains hit gateway-dev.theric.link)
+		let explicitGatewayUrl: string | undefined;
+		try {
+			const stateRes = await fetch('/api/plugins/cubicube-manager/state').then((r) => r.json());
+			const cpUrl = String(stateRes?.state?.controlPlaneUrl ?? '');
+			if (cpUrl.includes('dev.cubicube.com') || cubiDomain.toLowerCase().endsWith('.cubicubes.ai')) {
+				explicitGatewayUrl = 'https://gateway-dev.theric.link';
+			}
+		} catch {
+			// fall back to server-side resolveOcmeGatewayUrl
+		}
+
 		for (let i = 0; i < chosen.length; i++) {
 			const asset = chosen[i];
 			directSyncJob = {
@@ -672,6 +684,7 @@
 					body: JSON.stringify({
 						action: 'ocme_upload_publish',
 						siteUrl,
+						...(explicitGatewayUrl ? { gatewayUrl: explicitGatewayUrl } : {}),
 						localFilePath: asset.outputPath,
 						title: items[i].title,
 						genre: asset.kind === 'audio' || asset.kind === 'voice' ? 'music' : 'music_video',

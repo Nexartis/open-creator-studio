@@ -466,7 +466,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 
 export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string): string {
 	if (explicitGateway?.trim()) return normalizeCubiOrigin(explicitGateway);
-	const isDev = /dev\.|localhost|127\.0\.0\.1/i.test(siteUrl);
+	const isDev = /dev\.|\.cubicubes\.ai|localhost|127\.0\.0\.1/i.test(siteUrl);
 	return isDev ? 'https://gateway-dev.theric.link' : 'https://gateway.theric.link';
 }
 

@@ -6,7 +6,7 @@
 // persists custom paired origins, and probes Cubi.
 
 import { createDecipheriv } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -106,8 +106,11 @@ export function decryptCubiPairingCiphertext(
 	};
 }
 
+const MAX_AUTO_PAIR_BYTES = 65_536;
+
 export async function consumeAutoConnectBootstrapFile(options?: {
 	fetchImpl?: typeof fetch;
+	candidatePaths?: string[];
 }): Promise<{
 	found: boolean;
 	connected: boolean;
@@ -116,12 +119,23 @@ export async function consumeAutoConnectBootstrapFile(options?: {
 	error?: string;
 }> {
 	const home = homedir();
-	const candidates = [
+	const candidates = options?.candidatePaths ?? [
 		join(home, '.open-creator-studio', 'auto-pair.json'),
 		join(home, 'Downloads', 'open-creator-studio-pair.json')
 	];
 	for (const candidate of candidates) {
-		if (!existsSync(candidate)) continue;
+		let stat: ReturnType<typeof lstatSync>;
+		try {
+			stat = lstatSync(candidate);
+		} catch {
+			continue;
+		}
+		if (stat.isSymbolicLink() || !stat.isFile()) {
+			return { found: true, connected: false, error: 'unsafe_auto_pair_file' };
+		}
+		if (stat.size > MAX_AUTO_PAIR_BYTES) {
+			return { found: true, connected: false, error: 'auto_pair_file_too_large' };
+		}
 		let rawText = '';
 		try {
 			rawText = readFileSync(candidate, 'utf8');

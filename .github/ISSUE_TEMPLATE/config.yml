@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Getting Started
+    url: https://nexartis.github.io/open-creator-studio/
+    about: Browse the Open Creator Studio showcase, installation guides, and architecture overview.
+  - name: GitHub Discussions (Q&A & Ideas)
+    url: https://github.com/Nexartis/open-creator-studio/discussions
+    about: Ask questions, share custom skins/shaders/plugins, and discuss new ideas with the community.
+  - name: Report a Security Vulnerability
+    url: https://github.com/Nexartis/open-creator-studio/security/advisories/new
+    about: Report security vulnerabilities privately instead of opening a public issue.

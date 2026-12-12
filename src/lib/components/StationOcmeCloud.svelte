@@ -586,7 +586,7 @@
 		dispatchingShowrunner = true;
 		showrunnerDispatchResult = null;
 		try {
-			// Single release + single Showrunner preserves Tony's exact 1-to-1 endpoints
+			// Single release + single Showrunner preserves the 1-to-1 endpoints
 			if (targetContentDids.length === 1 && targetSiteDids.length === 1) {
 				const contentDid = targetContentDids[0];
 				const siteDid = targetSiteDids[0];

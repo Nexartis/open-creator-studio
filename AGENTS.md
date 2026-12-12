@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # AGENTS.md — Open Creator Studio Playbook for AI Agents & Vibe Coders
 
-Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified 81-Tool MCP**.
+Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified 103-Tool MCP**.
 
 ---
 
@@ -35,7 +35,7 @@ pnpm run test:e2e           # Isolated Playwright E2E suite against packaged Stu
 4. **Workspace Packages Stay App-Agnostic:** Code inside `packages/*` MUST NEVER import from `src/*` and MUST stay acyclic.
 5. **Single Source of Truth:**
    - **Database Schema:** `src/lib/server/db/schema.ts` + Drizzle SQL migrations in `drizzle/`. Never add ad-hoc `CREATE TABLE` DDL outside Drizzle.
-   - **MCP Tools (81 tools: 74 built-in + 7 CubiCube add-on):** Define every action ONCE in `src/lib/server/actions/creative-actions.ts`, `src/lib/server/agent-os/studio-actions.ts`, or an add-on plugin using `defineAction(...)` with a Zod schema. Both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) inherit it automatically.
+   - **MCP Tools (103 tools: 89 built-in + 14 CubiCube add-on):** Define every action ONCE in `src/lib/server/actions/creative-actions.ts`, `src/lib/server/actions/sync-actions.ts`, `src/lib/server/agent-os/studio-actions.ts`, or an add-on plugin using `defineAction(...)` with a Zod schema. Both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) inherit it automatically.
    - **Mastering Loudness Profiles:** `packages/media-engine/src/loudness.ts` (`CANONICAL_MASTERING_PROFILES`).
    - **Extension Registries:** `packages/plugin-sdk/src/registries.ts` wired via `src/lib/server/plugins/registry.ts`.
 6. **Security Invariants:**
@@ -65,10 +65,12 @@ pnpm run test:e2e           # Isolated Playwright E2E suite against packaged Stu
 
 - `packages/plugin-sdk/` — Zod plugin manifests, capability permissions, 7 open registries & filesystem plugin loader
 - `packages/media-engine/` — Canonical loudness profiles (`-9 / -12 / -14 / -23 LUFS`), 2-pass loudnorm & QC helpers
+- `packages/media-generation/` — Optional BYOK cloud video catalog (`fal`), input mappers & daily spend-ceiling ledger
 - `packages/media-timeline/` — Dual-clock timeline math, OpenTimelineIO (`.otio`) interchange & undo/redo command history
 - `packages/platform-ports/` — Pure Hamilton 10,000-bps split allocator (`./split-sheet`) & C2PA/CBOR ports
 - `packages/agent-os/` — Human-Priority Co-Drive session hub, SSE ring-buffer replay, consent ledger, telemetry
 - `packages/desktop-shell/` — Media-root confinement, hardware acceleration probe, safe path segment guards
+- `packages/addon-cubicube-manager/` — Built-in CubiCube fleet, Pegasus deploy, domain/DNS/forwarding & 14 MCP tools
 - `src/lib/server/db/` — Drizzle ORM schema (15 tables), WAL connection manager, atomic filesystem writes
 - `src/lib/server/http/api.ts` + `src/hooks.server.ts` — Composed requestId, structured JSONL logging, loopback guard, standardized Zod error envelopes
 - `src/lib/server/job-runner.ts` — SQLite-backed async job queue (`gpu=1`, `ffmpeg=2`) + cross-process `runtime_locks`

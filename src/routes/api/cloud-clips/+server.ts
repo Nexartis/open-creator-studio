@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Cloud video clips (fal, BYOK) — key in OS keychain, Tony's spend-ceiling ledger,
+// Cloud video clips (fal, BYOK) — key in OS keychain, daily spend-ceiling ledger,
 // finished clips land in the project's local Assets.
 
 import { json } from '@sveltejs/kit';

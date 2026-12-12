@@ -1,39 +1,98 @@
+<!-- SPDX-License-Identifier: MIT -->
+<div align="center">
+
+<a href="https://nexartis.github.io/open-creator-studio/">
+  <img src="./docs/assets/hero-banner.png" alt="Open Creator Studio — Local-first music & video studio" width="100%" />
+</a>
+
+<br />
+<br />
+
 # Open Creator Studio
 
-**Open Creator Studio** is a free, MIT-licensed, cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — shipped alongside **Creator Cubi v2** with its complete source code, plugin SDK, and self-contained release binaries.
+**A free, MIT-licensed, local-first cross-platform desktop music & video studio for macOS (Apple Silicon), Linux / Omarchy (ARM64 & x86_64), and Windows 11.**
 
-Generate your own media locally with **open-source AI models and built-in `$0` engines**, co-drive sessions with **MIT Agent-OS**, discover & license remix-cleared works via **Federated OCME Remix Search**, assemble & master clips on a **multitrack NLE timeline** with 2-pass EBU R128 loudness mastering + C2PA 2.4 claims, compute exact **10,000-bps Hamilton split sheets**, and publish or bulk-port directly to **Creator Cubi v2**.
+Generate media locally with **$0 built-in engines and 15 open-weight AI models**, co-drive via **103-tool MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
-## Highlights
+[![MIT License](https://img.shields.io/badge/License-MIT-38bdf8?style=flat-square)](./LICENSE)
+[![Open Creator Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Nexartis/open-creator-studio?style=flat-square&color=c9973b)](https://github.com/Nexartis/open-creator-studio/releases/latest)
+[![MCP Surface](https://img.shields.io/badge/MCP_Tools-103_(89_%2B_14)-468be8?style=flat-square)](./docs/MCP_AND_AGENTS.md)
+[![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-22c55e?style=flat-square)](./CONTRIBUTING.md)
 
-- **Open-Model & Local Tool Lab (`Alt+1`):**
-  - **Built-in `$0` Engines (always ready):** 16:9 keyframe generator (Sharp/SVG), **Editorial Still-to-Motion** Ken Burns BT.709 animator (FFmpeg), beat-locked stereo WAV synth, and local media importer.
-  - **Auto-Detected Open-Weight Local AI Engines:** `stable-diffusion.cpp` (`sd-cli` for Z-Image-Turbo / FLUX & Wan2.2 / Wan2.1 video), `acestep.cpp` (ACE-Step 1.5 Turbo 48 kHz songs), `sa3.cpp` (Stable Audio 3 music/SFX), `Kokoro-82M` ONNX TTS, `ComfyUI` loopback bridge, `Ollama` local LLM prompt co-pilot, and `ncnn-vulkan` (`rife` / `realesrgan`).
-  - **Local Asset Take Bin:** Inline previews, **Heart (`★`) / Filter Hearted**, 1-click **Animate Motion**, and **+ Timeline**.
-- **MIT Agent-OS Co-Drive (`@open-creator-studio/agent-os`):**
-  - Live **Observe / Co-Drive / Autopilot** rail with **Human Priority Law** (instant human yield), single-use SHA-256 approvals, L1/L2/L3 execution receipts, and loopback-guarded Streamable HTTP `/api/mcp` (`2025-06-18`).
-  - 1-click IDE & agent MCP connectors (Antigravity, Claude Code, Codex, Cursor, Windsurf, Omarchy Agent OS), isolated git-worktree self-evolution (`studio_dev_*`) with mandatory verification digest & MIT SPDX gate, plus hot-reloadable **Skins** & custom **GLSL shaders**.
-- **Unified 81-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
-  - One Zod-typed action registry (`defineAction`) powers both stdio MCP and Streamable HTTP `/api/mcp` with automatic JSON Schema generation, covering local open-model generation, AethrMusik MCP, ACE-Step 1.5, multitrack timeline mastering, OpenTimelineIO (`.otio`) interchange, 10,000-bps Hamilton split sheets, federated OCME Remix Catalog search & import, Creator Cubi v2 cloud collections, collaborator onboarding invites, and isolated self-dev worktrees.
-- **Open Extension SDK (`@open-creator-studio/plugin-sdk`):**
-  - 7 runtime-extensible registries (**Engines**, **Shaders**, **Video FX**, **Mastering Profiles**, **Export Targets**, **Skins**, **Stations**) with Zod-validated `plugin.json` manifests, explicit capability permissions, JSON Schemas (`schemas/*.schema.json`), and 1-command scaffolding (`pnpm run new:engine`, `new:shader`, `new:skin`, `new:exporter`).
-- **Drizzle ORM + SQLite WAL Persistence:**
-  - 15 relational tables with versioned migrations (`drizzle/`), optimistic concurrency revisions (CAS), persistent SQLite-backed Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`), bounded async job queues (`gpu=1`, `ffmpeg=2`), and safe orphan media GC.
-- **Federated OCME Remix Search (`ocme-remix-catalog-v1` / `ocme-license-v1`):**
-  - Search remix-cleared audio & video works across federated Creator Cubi v2 catalogs, stream-import with SSRF & byte-cap safety + SHA-256 / `ffprobe` verification, auto-merge upstream 10,000-bps remix splits, drop straight to Timeline (**Import + Timeline**), and emit automatic `derivations[]` / `attributionSegments[]` provenance.
+[**Website & Interactive Quick Start**](https://nexartis.github.io/open-creator-studio/) · [**Download Binaries**](https://github.com/Nexartis/open-creator-studio/releases/latest) · [**Getting Started**](./docs/GETTING_STARTED.md) · [**MCP & Agents**](./docs/MCP_AND_AGENTS.md) · [**Plugin SDK**](./docs/PLUGINS_AND_THEMING.md) · [**Architecture**](./ARCHITECTURE.md)
+
+</div>
+
+---
+
+## Inside the Studio
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="./docs/assets/screenshots/blank-canvas.png">
+        <img src="./docs/assets/screenshots/blank-canvas.png" alt="Blank Canvas Workflow Shell" width="100%" />
+      </a>
+      <br />
+      <strong>Blank Canvas Workflow Shell</strong> — Guided Common Workflows, collapsible Tools sidebar, and <code>⌘K</code> Command Palette.
+    </td>
+    <td width="50%">
+      <a href="./docs/assets/screenshots/model-lab-assets.png">
+        <img src="./docs/assets/screenshots/model-lab-assets.png" alt="Open Model Lab and Local Assets Tray" width="100%" />
+      </a>
+      <br />
+      <strong>Open Model Lab &amp; Assets Tray</strong> — Local-only Assets Tray (<code>Local | OCME Cloud</code>), <code>$0</code> built-in engines, and 15 open-weight models.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="./docs/assets/screenshots/timeline-mastering.png">
+        <img src="./docs/assets/screenshots/timeline-mastering.png" alt="Multitrack NLE Timeline and Mastering" width="100%" />
+      </a>
+      <br />
+      <strong>Multitrack NLE &amp; EBU R128 Mastering</strong> — Beat-locked V1/A1/A2/A3 tracks, GLSL shaders, <code>.otio</code> interchange, and BT.709 + C2PA 2.4 export.
+    </td>
+    <td width="50%">
+      <a href="./docs/assets/screenshots/ocme-publish.png">
+        <img src="./docs/assets/screenshots/ocme-publish.png" alt="OCME Cloud and Multi-Showrunner Publishing" width="100%" />
+      </a>
+      <br />
+      <strong>OCME Cloud &amp; Multi-Showrunner Dispatch</strong> — Sentinel pairing, federated remix catalog, native R2 upload, and zero-reupload Showrunner dispatch.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Key Capabilities
+
+- **Blank Canvas Workflow Shell & Local Assets Tray:**
+  - Opens on a distraction-free `New Workflow` canvas with guided **Common Workflows**, a collapsible **Tools** sidebar (`+ Reveal` stations individually), and **`⌘K` / `Ctrl+K` Command Palette**.
+  - Top-right **Assets Tray (`Local | OCME Cloud`)** supports local drag-and-drop (`+ Files` / `+ Folder` / `Scan`), inline playback, Heart (`★`) curation, and instant **+ Timeline** / **Animate** actions — strictly local until you publish.
+- **Open-Model Lab (`Alt+1`, `$0` Built-In + 15 Curated Open-Weight Models + Optional BYOK Cloud Video):**
+  - **Always-Ready `$0` Engines:** 16:9 keyframe generator (Sharp/SVG), Ken Burns BT.709 still-to-motion animator (FFmpeg), beat-locked stereo WAV synth, and local media importer.
+  - **Auto-Detected Local AI Engines:** `ACE-Music V1 Flash`, `ACE-Step 1.5 Turbo`, `stable-diffusion.cpp` (`Z-Image-Turbo` / `FLUX` & `Wan2.2` / `Wan2.1`), `Stable Audio 3` (`sa3.cpp`), `TangoFlux`, `Kokoro-82M` ONNX TTS, `Qwen3-TTS`, `Dia-1.6B`, `FlashSR`, `RoFormer/HTDemucs`, `LAION-CLAP`, `ComfyUI`, `Ollama` / `llama.cpp`, and `ncnn-vulkan` (`rife` / `realesrgan`).
+  - **Optional BYOK Cloud Video (`@open-creator-studio/media-generation`):** Animate keyframes via `fal` (`Kling 3 Pro`, `Veo 3.1 Fast`, `Wan 3`, `LTX 2.3 Pro`) with your API key stored in the OS Keyring and protected by a configurable daily spend-ceiling ledger.
+- **MIT Agent-OS & Unified 103-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
+  - One Zod-typed `defineAction` registry powers **103 MCP tools** (`89` built-in + `14` CubiCube Manager add-on) across both **Stdio MCP** and **Streamable HTTP `/api/mcp` (`2025-06-18`)**.
+  - **Observe / Co-Drive / Autopilot** modes governed by **Human Priority Law**, single-use SHA-256 approvals (`alwaysConfirm`), and **1-click IDE connectors** for **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, and **Omarchy Agent OS** + 1-step BYOK key auto-detection.
 - **Multitrack NLE Timeline & OOM-Safe Mastering (`Alt+2` & `Alt+3`):**
-  - V1 Video/Stills + A1/A2 Audio buses with audio-first xfade alignment, beat-synced FX, OOM-safe `showfreqs`, `libplacebo` shaders, systemd cgroup memory caps on Linux (`process-guard.ts`), BT.709 H.264 MP4 output, 2-pass `-14 LUFS` web / `-23 LUFS` broadcast EBU R128 loudnorm, companion `.m4a` AAC proxy, 160-bin `peaks.json` waveform, Master QC, and MIT RFC 8949 CBOR **C2PA 2.4** dual-binding claims.
-- **Splits, Bulk Port Drawer & Creator Cubi v2 Publishing (`Alt+4` & `Alt+5`):**
-  - Exact **10,000-bps Hamilton integer split-sheet allocator** (fail-closed validation, zero rounding drift for Stripe payouts & Showrunner settlement), live OCME creator search, and collaborator onboarding invites.
-  - **Bulk Port Drawer** for batch catalog porting, live Showrunner Target / HITL distribution, per-release Remix License toggles, searchable Collections & Releases, in-app Sentinel magic-code auth, native **RIC Gateway v4.2** direct-to-R2 multipart upload, and out-of-band rendition upload (`PUT /api/workspace/renditions`).
-- **Monolithic Pro-Studio UI & UX:**
-  - `44px` single-line header built for macOS widescreen, Omarchy Hyprland tiling, and Windows 11, resizable collapsible side rails, **`⌘K` / `Ctrl+K` Command Palette**, **Focus Stage (`F`)**, **3 built-in hot-reloadable skins** (**Midnight Console**, **Analog Tape**, **Cobalt Broadcast**) plus drop-in custom JSON skins (`<mediaRoot>/skins/*.json`).
+  - Multi-bus timeline (`V1`, `A1`, `A2`, `A3`) with audio-first `xfade` alignment, beat-synced FX, `libplacebo` GLSL shaders, Linux systemd cgroup guards (`process-guard.ts`), **OpenTimelineIO (`.otio`)** interchange, and persistent SQLite Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
+  - **2-pass EBU R128 mastering** (`-9` / `-12` / `-14` / `-23 LUFS`), BT.709 H.264 MP4 + companion `.m4a` AAC proxy, 160-bin `peaks.json` waveform, Master QC, and MIT RFC 8949 CBOR **C2PA 2.4** dual-binding claims.
+- **10,000-bps Hamilton Splits, Bulk Port & Multi-Showrunner Dispatch (`Alt+4` & `Alt+5`):**
+  - Fail-closed integer **10,000-bps Hamilton split-sheet allocator** with live OCME creator search and collaborator onboarding invites.
+  - **Bulk Port Drawer**, **Federated OCME Remix Search** (`ocme-remix-catalog-v1` / `ocme-license-v1`), **RIC Gateway v4.2** direct-to-R2 multipart uploads, **Studio Sync** (`studio_sync_*`), and batch **Multi-Showrunner** dispatch with zero media byte re-uploads.
+- **Open Extension SDK (`@open-creator-studio/plugin-sdk`) & Hot Skins:**
+  - **7 runtime-extensible registries** (**Engines**, **Shaders**, **Video FX**, **Mastering Profiles**, **Export Targets**, **Skins**, **Stations**) with Zod-validated manifests (`schemas/*.schema.json`) and 3 built-in hot-reloadable skins (**Midnight Console**, **Analog Tape**, **Cobalt Broadcast**).
+
+---
 
 ## Binary Downloads (macOS, Linux / Omarchy & Windows 11)
 
-Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](https://github.com/Nexartis/open-creator-studio/releases/latest) — no Node.js or pnpm required for the binary bundles:
+Prebuilt, checksum-verified releases (with SLSA build provenance attestations) are published on [**GitHub Releases**](https://github.com/Nexartis/open-creator-studio/releases/latest) — **no Node.js or pnpm required**:
 
-| Platform | Asset | Install |
+| Platform | Release Asset | Install |
 |---|---|---|
 | **macOS (Apple Silicon)** | `open-creator-studio-macos-arm64.dmg` | Open `.dmg` and drag **Open Creator Studio** to `/Applications` |
 | **Windows 11 (x64)** | `open-creator-studio-win32-x64.zip` | Unzip & run `Open-Creator-Studio.cmd` or `.\install.ps1` (`uninstall.ps1` included; portable `node.exe` bundled) |
@@ -41,9 +100,9 @@ Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](htt
 | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
 | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
 | **Complete Source Code** | `open-creator-studio-source.zip` | Reproducible MIT-audited source snapshot |
-| **Checksums** | `SHA256SUMS.txt` | Verify downloads with `sha256sum -c SHA256SUMS.txt` |
+| **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt` |
 
-### 1-Command Binary Install on Linux / Omarchy (with optional `--cubi-url`)
+### 1-Command Binary Install on Linux / Omarchy
 
 ```bash
 tar -xzf open-creator-studio-linux-arm64.tar.gz   # or open-creator-studio-linux-x64.tar.gz
@@ -51,72 +110,82 @@ cd open-creator-studio-*-linux-*
 ./install.sh --cubi-url https://your-cubi-domain.example
 ```
 
-Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback `http://`) and saves `OPEN_CREATOR_STUDIO_CUBI_URL` into `~/.config/open-creator-studio/env` (`chmod 600`) so the app launcher opens pre-paired to your Cubi.
+Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback `http://`) and saves `OPEN_CREATOR_STUDIO_CUBI_URL` into `~/.config/open-creator-studio/env` (`chmod 600`).
 
 ### Pairing with Creator Cubi v2
 
-You can connect Open Creator Studio to any Creator Cubi v2 site in three ways:
+1. **1-Click AEAD Browser Pairing (Recommended):** Open `/workspace/studio` on your Creator Cubi v2 site and click **1-Click Pair Desktop Studio** (60-second single-use AES-256-GCM handoff; key stays in the URL `#fragment` and tokens are saved strictly in your OS Keyring).
+2. **In-App `Connect Cubi` & Sentinel Magic-Code Login:** Click **Connect Cubi** in the studio footer (or Station 5 `Alt+5`) for passwordless email sign-in and CubiCube fleet management.
+3. **Environment Variable / Local Session:** Set `CREATOR_CUBI_URL` and `CREATOR_CUBI_TOKEN` in `.env` or store a Sentinel Bearer JWT directly in your OS Keyring.
 
-1. **1-Click AEAD Browser Pairing (Recommended):** Launch Open Creator Studio (default `http://127.0.0.1:5185`), open **`/workspace/studio`** in your Creator Cubi v2 site, and click **1-Click Pair Desktop Studio**. Your Cubi creates a 60-second single-use AES-256-GCM handoff whose ephemeral key stays strictly in the URL `#fragment`, then Open Creator Studio verifies and stores the Sentinel session tokens in your OS Keyring (`Keychain` / `secret-tool` / `Windows DPAPI`).
-2. **In-App Sentinel Magic-Code Login:** Open **Station 5 (`Alt+5`)** in Open Creator Studio, enter your Creator Cubi v2 URL and email, and confirm the passwordless Sentinel login code.
-3. **Environment Variable / Local Session File:** Set `CREATOR_CUBI_URL` and `CREATOR_CUBI_TOKEN` in `.env` (or store a Sentinel Bearer JWT directly in your OS Keyring via Station 5).
+---
 
-## Build From Source with an AI Agent
+## Quick Start (From Source or With an AI Agent)
 
-Want **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS** to install, verify, and connect Open Creator Studio for you?
+### Install via Your AI Agent (No Terminal Experience Needed)
 
-See the copy-paste prompts in [**`docs/AI_AGENT_INSTALL_PROMPT.md`**](./docs/AI_AGENT_INSTALL_PROMPT.md).
+Let **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS** install and wire Open Creator Studio for you using the copy-paste prompts in [**`docs/AI_AGENT_INSTALL_PROMPT.md`**](./docs/AI_AGENT_INSTALL_PROMPT.md).
 
-## Quick Start (From Source)
+### Run From Source
 
-### Prerequisites
-- **Node.js** `>= 22.17` and **pnpm** `10+`
-- **FFmpeg / FFprobe** on `PATH` (for local BT.709 rendering, EBU R128 mastering, and hardware acceleration)
-- **Optional:** **Deno** `v2.x` (for the native WebView desktop shell & `pnpm run test:desktop`), OS Secret Service (`libsecret` / `secret-tool` on Linux), and local AI engines (`stable-diffusion.cpp`, `acestep.cpp`, `Ollama`, `ComfyUI`)
+**Prerequisites:** Node.js `>= 22.17`, `pnpm` `10+`, `ffmpeg` / `ffprobe` on `PATH` (and optional **Deno `v2.x`** for native desktop shell & `test:desktop`).
 
-Copy `.env.example` to `.env` if you want to customize ports, media roots, or external engine paths.
+```bash
+git clone https://github.com/Nexartis/open-creator-studio.git
+cd open-creator-studio
+pnpm install
+pnpm run doctor   # Check Node, FFmpeg HW encoders, OS keyring & media roots
+pnpm run dev      # Opens at http://127.0.0.1:5185
+```
 
-### Turnkey Install (macOS & Linux / Omarchy)
+Or run the turnkey source installer:
+
 ```bash
 ./install-studio.sh --cubi-url https://your-cubi-domain.example
-# Or omit --cubi-url to use the default Cubi URL:
-./install-studio.sh
 ```
 
-### Run from Source
-```bash
-pnpm install
-pnpm run dev
-# Opens at http://127.0.0.1:5185
-```
-
-### Packaging & Diagnostics
-- **Environment Doctor:** `pnpm run doctor` (`--json` / `--bundle <path>`)
-- **Reproducible source ZIP:** `pnpm run package:source-zip` → `dist/open-creator-studio-source.zip` (+ `.sha256`)
-- **Self-contained Linux / Omarchy bundle:** `pnpm run package:linux` → `dist/linux/open-creator-studio-linux-<arch>.tar.gz` (+ `.sha256`)
-- **macOS Apple Silicon `.dmg`:** `pnpm run package:macos` → `dist/macos/open-creator-studio-macos-arm64.dmg` (+ `.sha256`)
-- **Windows 11 self-contained `.zip`:** `pnpm run package:windows` → `dist/windows/open-creator-studio-win32-<arch>.zip` (+ `.sha256`)
-- **Arch / Omarchy package:** `cd packaging/arch && makepkg -si`
-- **Local desktop install:** `pnpm run desktop:install`
-
-## Verification & Architecture Docs
-
-See [`AGENTS.md`](./AGENTS.md) for AI agent / vibe-coder rules and [`ARCHITECTURE.md`](./ARCHITECTURE.md) for diagrams and hexagonal boundaries.
+### Verification & Packaging
 
 ```bash
-pnpm run doctor           # Check Node, FFmpeg HW encoders, OS keyring, disk & StudioRuntime
-pnpm run validate         # SPDX audit + Biome lint + boundary check + svelte-check + Vitest + Deno
-pnpm run desktop:runtime  # Builds & verifies self-contained StudioRuntime (6/6 shaders + Drizzle SQL)
-pnpm run test:e2e         # Isolated Playwright Chromium full UI + open-model + timeline E2E
+pnpm run validate            # audit:oss + Biome lint + boundary check + svelte-check + Vitest + Deno
+pnpm run desktop:runtime     # Build & verify self-contained StudioRuntime (6/6 shaders + Drizzle SQL)
+pnpm run test:e2e            # Isolated Playwright E2E suite (Blank Canvas, open models, timeline & OCME)
+pnpm run package:source-zip  # Reproducible MIT source archive (+ SHA-256)
 ```
+
+---
+
+## Build Extensions & Contribute
+
+Scaffold new engines, GLSL shaders, hot-reloadable skins, or export targets with one command:
+
+```bash
+pnpm run new:engine -- my-synth        # <mediaRoot>/plugins/my-synth/
+pnpm run new:shader -- film-halation   # <mediaRoot>/shaders/film-halation.glsl
+pnpm run new:skin -- warm-amber        # <mediaRoot>/skins/warm-amber.json
+pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
+```
+
+### Documentation Index
+
+- [**Getting Started Guide**](./docs/GETTING_STARTED.md) — First 5 minutes, Blank Canvas workflows, keyboard shortcuts
+- [**MCP & AI Agent Co-Drive**](./docs/MCP_AND_AGENTS.md) — 103-tool registry, Streamable HTTP vs stdio, Human Priority Law
+- [**Plugins, Shaders & Skins**](./docs/PLUGINS_AND_THEMING.md) — `@open-creator-studio/plugin-sdk`, 7 registries, [`examples/`](./examples/)
+- [**Architecture Reference**](./ARCHITECTURE.md) — Mermaid system diagram, hexagonal packages, Drizzle SQLite & security model
+- [**AI Agent Playbook**](./AGENTS.md) — Contributor & agent rules enforced by CI
+- [**Contributing**](./CONTRIBUTING.md) · [**Support**](./SUPPORT.md) · [**Security Policy**](./SECURITY.md) · [**Changelog**](./CHANGELOG.md)
+
+---
 
 ## Companion Creator Cubi v2 & OCME Ecosystem
 
-Open Creator Studio pairs directly with **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**:
+Open Creator Studio pairs natively with **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**:
 
-- [**Creator Cubi v2 (`creatorcubi.link`)**](https://creatorcubi.link) — Flagship creator home & storefront (composable archetypes, Stripe Connect v2 commerce, field-ready R2 multipart ingest, GPX/GoPro Telemetry HUD, Crew Review Rooms, Remote MCP, WebMCP & x402).
+- [**Creator Cubi v2 (`creatorcubi.link`)**](https://creatorcubi.link) — Flagship creator home & storefront (composable archetypes, Stripe Connect v2 commerce, R2 multipart ingest, GPX/GoPro Telemetry HUD, Crew Review Rooms, Remote MCP, WebMCP & x402).
 - [**CubiCube® (`cubicube.com`)**](https://cubicube.com) — Launch and personalize your own Creator Cubi v2 site in minutes with full audience & catalog ownership.
 - [**OCME Registry (`ocmeregistry.com`)**](https://ocmeregistry.com) — Open `did:webvh` provenance, 10,000-bps split sheets, and federated remix clearance.
+
+---
 
 ## Credits & License
 
@@ -124,6 +193,6 @@ Open Creator Studio pairs directly with **Creator Cubi v2** and the **Open Comme
 
 - **Initial Codebase Production:** DJ Squircle & Tony Rose
 - **Organizations:** The AI Music Studios, LLC & Nexartis, LLC
-- **Typography:** Bundled fonts in `static/fonts/` are licensed under the SIL Open Font License (OFL).
+- **Typography:** Bundled fonts in [`static/fonts/`](./static/fonts/) are licensed under the SIL Open Font License (`OFL-1.1`).
 
-See [NOTICE](./NOTICE) for full attribution details.
+See [NOTICE](./NOTICE) and [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) for full attribution details.

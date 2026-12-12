@@ -118,6 +118,7 @@
 		cubiDomain = null,
 		cubiEmail = null,
 		cubiConnected = false,
+		cubiOffline = false,
 		sidebarOpen = true,
 		assetsTrayOpen = false,
 		notice = null,
@@ -152,6 +153,7 @@
 		cubiDomain?: string | null;
 		cubiEmail?: string | null;
 		cubiConnected?: boolean;
+		cubiOffline?: boolean;
 		sidebarOpen?: boolean;
 		assetsTrayOpen?: boolean;
 		notice?: { tone: 'info' | 'error'; text: string } | null;
@@ -2015,11 +2017,16 @@
 				onclick={onOpenConnectSite}
 				class={cubiConnected && cubiDomain
 					? 'inline-flex items-center gap-2 rounded-full border border-[#22c55e]/60 bg-[#22c55e]/15 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#4ade80] transition-colors hover:border-[#4ade80] hover:bg-[#22c55e]/25'
-					: 'bc-caption text-[#737373] transition-colors hover:text-white'}
+					: cubiOffline && cubiDomain
+						? 'inline-flex items-center gap-2 rounded-full border border-amber-400/60 bg-amber-500/15 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-amber-300 transition-colors hover:border-amber-300 hover:bg-amber-500/25'
+						: 'bc-caption text-[#737373] transition-colors hover:text-white'}
 			>
 				{#if cubiConnected && cubiDomain}
 					<span class="h-1.5 w-1.5 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
 					<span>Cubi · {cubiDomain}</span>
+				{:else if cubiOffline && cubiDomain}
+					<span class="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
+					<span>{cubiDomain} · Offline</span>
 				{:else if cubiDomain}
 					<span>Cubi · {cubiDomain} · Sign In</span>
 				{:else}

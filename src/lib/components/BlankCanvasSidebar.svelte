@@ -29,6 +29,7 @@
 		agentLabel = 'Local Router',
 		cubiDomain = null,
 		cubiConnected = false,
+		cubiOffline = false,
 		pendingApprovalsCount = 0,
 		onNewWorkflow,
 		onSelectWorkflow,
@@ -51,6 +52,7 @@
 		agentLabel?: string;
 		cubiDomain?: string | null;
 		cubiConnected?: boolean;
+		cubiOffline?: boolean;
 		pendingApprovalsCount?: number;
 		onNewWorkflow: () => void;
 		onSelectWorkflow: (id: string) => void;
@@ -281,11 +283,16 @@
 						onclick={onOpenConnectSite}
 						class="inline-flex min-w-0 items-center gap-1.5 truncate text-left transition-colors {cubiConnected && cubiDomain
 							? 'text-[#4ade80] hover:text-[#86efac]'
-							: 'text-[#737373] hover:text-white'}"
+							: cubiOffline && cubiDomain
+								? 'text-amber-300 hover:text-amber-200'
+								: 'text-[#737373] hover:text-white'}"
 					>
 						{#if cubiConnected && cubiDomain}
 							<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
 							<span class="truncate">Cubi · {cubiDomain}</span>
+						{:else if cubiOffline && cubiDomain}
+							<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden="true"></span>
+							<span class="truncate">{cubiDomain} · Offline</span>
 						{:else if cubiDomain}
 							<span class="truncate">Cubi · {cubiDomain}</span>
 						{:else}

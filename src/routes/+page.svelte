@@ -98,6 +98,36 @@
 	let pairingError = $state<string | null>(null);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
 	let agentStreamConnected = $state(false);
+	let cubiSiteReachable = $state<'unknown' | 'online' | 'offline'>('unknown');
+	let lastProbedCubiOrigin = '';
+	$effect(() => {
+		const siteUrl = activeProject?.cubiSiteUrl || health?.cubiAuth?.siteUrl || '';
+		const domain = pairedDomainLabel;
+		if (!domain || !siteUrl) {
+			cubiSiteReachable = 'unknown';
+			lastProbedCubiOrigin = '';
+			return;
+		}
+		if (siteUrl === lastProbedCubiOrigin) return;
+		lastProbedCubiOrigin = siteUrl;
+		cubiSiteReachable = 'unknown';
+		void fetch('/api/publish/cubi', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'probe', siteUrl })
+		})
+			.then((r) => r.json())
+			.then((res: { ok?: boolean; health?: unknown }) => {
+				if (lastProbedCubiOrigin !== siteUrl) return;
+				cubiSiteReachable = res?.ok && res?.health ? 'online' : 'offline';
+			})
+			.catch(() => {
+				if (lastProbedCubiOrigin === siteUrl) {
+					cubiSiteReachable = 'offline';
+				}
+			});
+	});
+
 	let selfDevBranch = $state<string | null>(null);
 	let selfDevVerified = $state(false);
 	let labRemixSearchOpen = $state(false);
@@ -1951,7 +1981,8 @@
 				activeToolId={projectsDrawerOpen ? 'projects' : activeStation}
 				agentLabel={agentBackendLabel}
 				cubiDomain={pairedDomainLabel}
-				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel)}
+				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel && cubiSiteReachable === 'online')}
+				cubiOffline={Boolean(pairedDomainLabel && cubiSiteReachable === 'offline')}
 				{pendingApprovalsCount}
 				onNewWorkflow={() => void startNewWorkflow()}
 				onSelectWorkflow={selectWorkflow}
@@ -2017,7 +2048,8 @@
 				agentLabel={agentBackendLabel}
 				cubiDomain={pairedDomainLabel}
 				cubiEmail={health?.cubiAuth?.email ?? null}
-				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel)}
+				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel && cubiSiteReachable === 'online')}
+				cubiOffline={Boolean(pairedDomainLabel && cubiSiteReachable === 'offline')}
 				sidebarOpen={leftRailOpen}
 				{assetsTrayOpen}
 				notice={workflowNotice}

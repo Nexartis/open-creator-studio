@@ -16,6 +16,8 @@
 		onAnimateStill: (asset: LocalAssetRecord) => void;
 	} = $props();
 
+	const COMPACT_LIMIT = 3;
+	let showAll = $state(false);
 	let heartedOnly = $state(false);
 	let kindFilter = $state<'all' | 'video' | 'image' | 'audio' | 'voice'>('all');
 	let heartedCount = $derived(assets.filter((a) => a.hearted).length);
@@ -26,15 +28,29 @@
 			return true;
 		})
 	);
+	let displayed = $derived(showAll ? visible : visible.slice(0, COMPACT_LIMIT));
 </script>
 
 <div class="studio-panel">
 	<div class="studio-panel-head">
 		<div>
-			<div class="studio-panel-title">Local Asset Take Bin ({visible.length} / {assets.length})</div>
-			<div class="studio-panel-sub">Heart your favorite takes, animate stills into BT.709 motion clips, or drop straight onto the timeline.</div>
+			<div class="studio-panel-title">
+				Recent Takes ({displayed.length} / {visible.length})
+			</div>
+			<div class="studio-panel-sub">
+				Showing your latest takes here — browse your full library anytime in the Assets tray (top-right).
+			</div>
 		</div>
 		<div class="flex flex-wrap items-center gap-1.5">
+			{#if visible.length > COMPACT_LIMIT}
+				<button
+					type="button"
+					onclick={() => (showAll = !showAll)}
+					class="studio-btn studio-btn-sm"
+				>
+					{showAll ? 'Show Latest 3' : `Show All (${visible.length})`}
+				</button>
+			{/if}
 			{#each ['all', 'video', 'image', 'audio', 'voice'] as const as k (k)}
 				<button
 					type="button"
@@ -65,7 +81,7 @@
 			</div>
 		{:else}
 			<div class="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-				{#each visible as asset (`${asset.id}:${asset.sha256}`)}
+				{#each displayed as asset (`${asset.id}:${asset.sha256}`)}
 					<div class="flex flex-col justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2.5">
 						<div class="space-y-1.5">
 							<div class="flex items-center justify-between gap-1.5">

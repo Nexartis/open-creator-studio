@@ -6,6 +6,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	clearProviderApiKey,
+	discoverProviderModels,
 	getAgentBackendStatus,
 	isAgentProviderId,
 	loadAgentBackendConfig,
@@ -46,6 +47,19 @@ export const POST: RequestHandler = async (event) => {
 				typeof body.ollamaBaseUrl === 'string' ? body.ollamaBaseUrl : undefined
 			);
 			return json(probe, { status: 200 });
+		}
+
+		// Auto-detect provider from API key and fetch live `/models` catalog
+		if (body.action === 'discover_models') {
+			const explicitProvider: AgentProviderId | undefined = isAgentProviderId(body.provider)
+				? body.provider
+				: undefined;
+			const discovery = await discoverProviderModels({
+				provider: body.autoDetect === true ? undefined : explicitProvider,
+				apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+				ollamaBaseUrl: typeof body.ollamaBaseUrl === 'string' ? body.ollamaBaseUrl : undefined
+			});
+			return json(discovery, { status: 200 });
 		}
 
 		// Live connection & latency test

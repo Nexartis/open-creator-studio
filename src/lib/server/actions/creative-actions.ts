@@ -43,6 +43,7 @@ import {
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
 import { getStudioModelRegistryReport } from '$lib/server/model-registry';
+import { submitCloudClip } from '$lib/server/cloud-clip-service';
 import {
 	generateDiaDialogue,
 	generateQwenTtsVoice,
@@ -937,6 +938,78 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		}
 	}),
 	defineAction({
+		name: 'studio_batch_publish_showrunners',
+		description:
+			'Publish one or many OCME releases (e.g. an entire album, video series, or playlist) to one or multiple Showrunner channels without re-uploading media bytes.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			siteUrl: z.string().optional(),
+			contentDids: z.array(z.string().min(1)).min(1),
+			siteDids: z.array(z.string().min(1)).min(1),
+			mode: z.enum(['propose', 'publish']).default('publish')
+		}),
+		run: async (args) => {
+			const origin = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			const store = getStudioStore();
+			const results: Array<{
+				contentDid: string;
+				siteDid: string;
+				ok: boolean;
+				reviewPending?: boolean;
+				approvalUrl?: string;
+				error?: string;
+			}> = [];
+			let succeededCount = 0;
+			for (const contentDid of args.contentDids) {
+				// Seed with existing placements so we never drop Showrunners already published to.
+				let publishedSites: string[] = [
+					...(store
+						.listPublishedReleases(undefined, { limit: 2000 })
+						.find((r) => r.contentDid === contentDid)?.publishedShowrunnerSites ?? [])
+				];
+				for (const siteDid of args.siteDids) {
+					const res =
+						args.mode === 'propose'
+							? await proposeShowrunnerPublish(origin, { contentDid, siteDid })
+							: await publishContentToOcmeShowrunnerTarget({
+									siteUrl: origin,
+									contentDid,
+									siteDid,
+									action: 'publish',
+									publishedSites
+								});
+					if (res.ok) {
+						succeededCount += 1;
+						if (args.mode === 'publish' && 'publishedSites' in res && Array.isArray(res.publishedSites)) {
+							publishedSites = res.publishedSites;
+							store.updatePublishedReleaseShowrunners(contentDid, publishedSites);
+						}
+					}
+					results.push({
+						contentDid,
+						siteDid,
+						ok: res.ok,
+						...('reviewPending' in res && res.reviewPending ? { reviewPending: true } : {}),
+						...('approvalUrl' in res && res.approvalUrl ? { approvalUrl: res.approvalUrl } : {}),
+						...(res.error ? { error: res.error } : {})
+					});
+				}
+			}
+			return {
+				ok: succeededCount > 0,
+				mode: args.mode,
+				totalDispatches: results.length,
+				succeededCount,
+				failedCount: results.length - succeededCount,
+				results
+			};
+		}
+	}),
+	defineAction({
 		name: 'studio_set_remix_license',
 		description: 'Update the ocme-license-v1 remix opt-in policy for a published Content DID.',
 		category: 'publish',
@@ -1153,6 +1226,31 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			preferWan21: z.boolean().optional()
 		}),
 		run: (args) => generateOpenVideo(args)
+	}),
+	defineAction({
+		name: 'studio_generate_cloud_clip',
+		description:
+			'Animate a project keyframe image into a cloud AI video clip via fal (Kling 3 Pro, Veo 3.1 Fast, Wan 3, LTX 2.3 Pro) using the creator\'s own fal key from the OS keychain. Costs real money (estimate returned), enforces the daily spend cap, and the finished clip lands in the project Assets automatically.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		schema: z.object({
+			projectId: z.string().min(1),
+			sceneId: z.string().optional(),
+			modelId: z.enum(['kling-3-pro', 'veo-3-1-fast', 'wan-3', 'ltx-2-3-pro']),
+			prompt: z.string().min(1).max(2000),
+			startAssetId: z.string().min(1),
+			durationSeconds: z.number().int().min(2).max(30).optional(),
+			aspect: z.enum(['16:9', '9:16', '1:1']).optional(),
+			resolution: z.string().optional()
+		}),
+		run: async (args) => {
+			const res = await submitCloudClip(args);
+			if (!res.ok) throw new Error(res.error ?? 'cloud_clip_submit_failed');
+			return res;
+		}
 	}),
 	defineAction({
 		name: 'studio_generate_qwen_voice',

@@ -12,6 +12,7 @@ import {
 	bindReleaseToCubiCollection,
 	bulkPortLocalFilesToOcme,
 	callCubiMcpTool,
+	clearCubiSession,
 	fetchCubiCloudSnapshot,
 	normalizeCubiOrigin,
 	pollOrVerifySentinelSession,
@@ -19,6 +20,7 @@ import {
 	proposeShowrunnerPublish,
 	publishContentToOcmeShowrunnerTarget,
 	refreshSentinelToken,
+	registerTrustedCubiOrigin,
 	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
 	saveCubiBearerToken,
@@ -39,7 +41,25 @@ import {
 	validateRemixMediaUrl,
 	type OcmeRemixCatalogItem
 } from '$lib/server/ocme-remix-catalog';
-import { completeCubiPairingHandoff } from '$lib/server/studio-pairing-client';
+import {
+	completeCubiPairingHandoff,
+	consumeAutoConnectBootstrapFile
+} from '$lib/server/studio-pairing-client';
+
+/**
+ * Seed batch Showrunner dispatch with the release's existing placements so a new
+ * publish-target call never drops Showrunners it was already published to.
+ */
+function priorShowrunnerSites(store: ReturnType<typeof getStudioStore>, contentDid: string): string[] {
+	try {
+		const match = store
+			.listPublishedReleases(undefined, { limit: 2000 })
+			.find((r) => r.contentDid === contentDid);
+		return match ? [...match.publishedShowrunnerSites] : [];
+	} catch {
+		return [];
+	}
+}
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
@@ -75,6 +95,40 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json(res, { status: res.ok ? 200 : 400 });
 	}
 
+	if (action === 'disconnect_site') {
+		const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+		clearCubiSession();
+		if (projectId) {
+			try {
+				const existing = store.getProject(projectId);
+				if (existing) {
+					store.updateProjectMeta(projectId, existing.revision, {
+						cubiSiteUrl: resolveDefaultCubiSiteUrl()
+					});
+				}
+			} catch {
+				// best-effort reset
+			}
+		}
+		return json({ ok: true, disconnected: true }, { headers: { 'cache-control': 'no-store' } });
+	}
+
+	if (action === 'check_auto_connect') {
+		const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+		const res = await consumeAutoConnectBootstrapFile();
+		if (res.connected && res.siteUrl && projectId) {
+			try {
+				const existing = store.getProject(projectId);
+				if (existing) {
+					store.updateProjectMeta(projectId, existing.revision, { cubiSiteUrl: res.siteUrl });
+				}
+			} catch {
+				// best-effort project URL sync
+			}
+		}
+		return json({ ok: true, ...res }, { headers: { 'cache-control': 'no-store' } });
+	}
+
 	if (action === 'sentinel_start_login') {
 		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
 		const email = String(body.email ?? '').trim();
@@ -99,6 +153,15 @@ export const POST: RequestHandler = async ({ request }) => {
 				accessToken: typeof body.accessToken === 'string' ? body.accessToken : undefined,
 				refreshToken: typeof body.refreshToken === 'string' ? body.refreshToken : undefined
 			});
+			// Connect Cubi modal only: after an operator-initiated, magic-link-verified sign-in,
+			// trust exactly this origin (never a wildcard) so the stored token is usable for it.
+			if (res.ok && body.trustOrigin === true) {
+				try {
+					registerTrustedCubiOrigin(normalizeCubiOrigin(siteUrl));
+				} catch {
+					// ignore invalid origin
+				}
+			}
 			return json(res, { status: res.ok ? 200 : 400 });
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 400 });
@@ -560,6 +623,103 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 	}
 
+	if (action === 'batch_publish_showrunners') {
+		const siteUrl = String(body.siteUrl ?? resolveDefaultCubiSiteUrl()).trim();
+		const contentDids = Array.isArray(body.contentDids)
+			? [...new Set((body.contentDids as unknown[]).map((d) => String(d ?? '').trim()).filter(Boolean))]
+			: [];
+		const siteDids = Array.isArray(body.siteDids)
+			? [...new Set((body.siteDids as unknown[]).map((s) => String(s ?? '').trim()).filter((s) => s.startsWith('did:')))]
+			: [];
+		const mode: 'propose' | 'publish' = body.mode === 'propose' ? 'propose' : 'publish';
+		const labels =
+			body.showrunnerLabels && typeof body.showrunnerLabels === 'object'
+				? (body.showrunnerLabels as Record<string, string>)
+				: {};
+		if (contentDids.length === 0 || siteDids.length === 0) {
+			return json(
+				{ ok: false, error: 'At least one contentDid and one concrete Showrunner siteDid are required' },
+				{ status: 400 }
+			);
+		}
+		const results: Array<{
+			contentDid: string;
+			siteDid: string;
+			ok: boolean;
+			reviewPending?: boolean;
+			approvalUrl?: string;
+			proposalId?: string;
+			error?: string;
+		}> = [];
+		let succeededCount = 0;
+		let reviewPendingCount = 0;
+
+		for (const contentDid of contentDids) {
+			let publishedSites: string[] = priorShowrunnerSites(store, contentDid);
+			for (const siteDid of siteDids) {
+				try {
+					if (mode === 'propose') {
+						const res = await proposeShowrunnerPublish(siteUrl, {
+							contentDid,
+							siteDid,
+							showrunnerLabel: labels[siteDid]
+						});
+						if (res.ok) succeededCount += 1;
+						results.push({
+							contentDid,
+							siteDid,
+							ok: res.ok,
+							...(res.approvalUrl ? { approvalUrl: res.approvalUrl } : {}),
+							...(res.proposalId ? { proposalId: res.proposalId } : {}),
+							...(res.error ? { error: res.error } : {})
+						});
+					} else {
+						const res = await publishContentToOcmeShowrunnerTarget({
+							siteUrl,
+							gatewayUrl: typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined,
+							contentDid,
+							siteDid,
+							action: 'publish',
+							publishedSites
+						});
+						if (res.ok) {
+							succeededCount += 1;
+							if (res.reviewPending) reviewPendingCount += 1;
+							if (Array.isArray(res.publishedSites) && res.publishedSites.length > 0) {
+								publishedSites = res.publishedSites;
+								store.updatePublishedReleaseShowrunners(contentDid, publishedSites);
+							}
+						}
+						results.push({
+							contentDid,
+							siteDid,
+							ok: res.ok,
+							...(res.reviewPending ? { reviewPending: true } : {}),
+							...(res.error ? { error: res.error } : {})
+						});
+					}
+				} catch (err) {
+					results.push({
+						contentDid,
+						siteDid,
+						ok: false,
+						error: err instanceof Error ? err.message : String(err)
+					});
+				}
+			}
+		}
+
+		return json({
+			ok: succeededCount > 0,
+			mode,
+			totalDispatches: results.length,
+			succeededCount,
+			failedCount: results.length - succeededCount,
+			reviewPendingCount,
+			results
+		});
+	}
+
 	if (action === 'bulk_port_scan') {
 		const folderPath = String(body.folderPath ?? '').trim();
 		if (!folderPath) return json({ ok: false, error: 'folderPath_required' }, { status: 400 });
@@ -611,7 +771,122 @@ export const POST: RequestHandler = async ({ request }) => {
 				projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
 				store
 			});
-			return json(res, { status: res.ok ? 200 : 400 });
+
+			const showrunnerSiteDids = Array.isArray(body.showrunnerSiteDids)
+				? [
+						...new Set(
+							(body.showrunnerSiteDids as unknown[])
+								.map((s) => String(s ?? '').trim())
+								.filter((s) => s.startsWith('did:'))
+						)
+					]
+				: [];
+			const showrunnerMode: 'propose' | 'publish' =
+				body.showrunnerMode === 'propose' ? 'propose' : 'publish';
+			const showrunnerLabels =
+				body.showrunnerLabels && typeof body.showrunnerLabels === 'object'
+					? (body.showrunnerLabels as Record<string, string>)
+					: {};
+
+			let showrunnerDispatches:
+				| {
+						mode: 'propose' | 'publish';
+						totalDispatches: number;
+						succeededCount: number;
+						failedCount: number;
+						reviewPendingCount: number;
+						results: Array<{
+							contentDid: string;
+							siteDid: string;
+							ok: boolean;
+							reviewPending?: boolean;
+							approvalUrl?: string;
+							error?: string;
+						}>;
+				  }
+				| undefined;
+
+			if (res.ok && showrunnerSiteDids.length > 0) {
+				const mintedDids = res.results
+					.filter((r) => r.ok && r.contentDid)
+					.map((r) => r.contentDid!);
+				const dispatchResults: Array<{
+					contentDid: string;
+					siteDid: string;
+					ok: boolean;
+					reviewPending?: boolean;
+					approvalUrl?: string;
+					error?: string;
+				}> = [];
+				let srSucceeded = 0;
+				let srReviewPending = 0;
+				for (const contentDid of mintedDids) {
+					let publishedSites: string[] = priorShowrunnerSites(store, contentDid);
+					for (const siteDid of showrunnerSiteDids) {
+						try {
+							if (showrunnerMode === 'propose') {
+								const p = await proposeShowrunnerPublish(siteUrl, {
+									contentDid,
+									siteDid,
+									showrunnerLabel: showrunnerLabels[siteDid]
+								});
+								if (p.ok) srSucceeded += 1;
+								dispatchResults.push({
+									contentDid,
+									siteDid,
+									ok: p.ok,
+									...(p.approvalUrl ? { approvalUrl: p.approvalUrl } : {}),
+									...(p.error ? { error: p.error } : {})
+								});
+							} else {
+								const p = await publishContentToOcmeShowrunnerTarget({
+									siteUrl,
+									gatewayUrl: typeof body.gatewayUrl === 'string' ? body.gatewayUrl : undefined,
+									contentDid,
+									siteDid,
+									action: 'publish',
+									publishedSites
+								});
+								if (p.ok) {
+									srSucceeded += 1;
+									if (p.reviewPending) srReviewPending += 1;
+									if (Array.isArray(p.publishedSites) && p.publishedSites.length > 0) {
+										publishedSites = p.publishedSites;
+										store.updatePublishedReleaseShowrunners(contentDid, publishedSites);
+									}
+								}
+								dispatchResults.push({
+									contentDid,
+									siteDid,
+									ok: p.ok,
+									...(p.reviewPending ? { reviewPending: true } : {}),
+									...(p.error ? { error: p.error } : {})
+								});
+							}
+						} catch (err) {
+							dispatchResults.push({
+								contentDid,
+								siteDid,
+								ok: false,
+								error: err instanceof Error ? err.message : String(err)
+							});
+						}
+					}
+				}
+				showrunnerDispatches = {
+					mode: showrunnerMode,
+					totalDispatches: dispatchResults.length,
+					succeededCount: srSucceeded,
+					failedCount: dispatchResults.length - srSucceeded,
+					reviewPendingCount: srReviewPending,
+					results: dispatchResults
+				};
+			}
+
+			return json(
+				showrunnerDispatches ? { ...res, showrunnerDispatches } : res,
+				{ status: res.ok ? 200 : 400 }
+			);
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
 		}

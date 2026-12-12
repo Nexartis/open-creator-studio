@@ -3,6 +3,7 @@
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
 	import AssetTakeBin from '$lib/components/AssetTakeBin.svelte';
 	import AethrMusicDeck from '$lib/components/AethrMusicDeck.svelte';
+	import CloudVideoPanel from '$lib/components/CloudVideoPanel.svelte';
 	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
 	import type {
@@ -160,6 +161,9 @@
 			{onToast}
 		/>
 	{/if}
+
+	<!-- Cloud Video (creator's own fal key, Tony's media-generation package) -->
+	<CloudVideoPanel {activeProject} {activeScene} {projectAssets} {onToast} {onReloadAll} />
 
 	<!-- Visual & Beat Loop Generator Bar -->
 	<div class="studio-panel" data-oaei-target="model-lab-generator">

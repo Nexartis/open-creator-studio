@@ -8,6 +8,11 @@
 		ExternalConnectorStatus
 	} from '$lib/studio/dto';
 
+	interface DiscoveredModel {
+		id: string;
+		label: string;
+	}
+
 	let {
 		open = false,
 		onClose
@@ -16,7 +21,7 @@
 		onClose: () => void;
 	} = $props();
 
-	let activeTab = $state<'connectors' | 'backend' | 'consent'>('connectors');
+	let activeTab = $state<'connectors' | 'backend' | 'consent'>('backend');
 	let loading = $state(false);
 	let statusNotice = $state<string | null>(null);
 	let connectors = $state<ExternalConnectorStatus[]>([]);
@@ -34,6 +39,17 @@
 	let testResult = $state<{ ok: boolean; latencyMs: number; detail: string } | null>(null);
 	let probingOllama = $state(false);
 	let ollamaModels = $state<Array<{ name: string; size: number }>>([]);
+	let discoveringModels = $state(false);
+	let discoveredModels = $state<DiscoveredModel[]>([]);
+	let modelFilter = $state('');
+	let discoveryBanner = $state<{
+		ok: boolean;
+		providerLabel: string;
+		autoDetected: boolean;
+		count: number;
+		latencyMs: number;
+		error?: string;
+	} | null>(null);
 
 	const CONSENT_LABELS: Record<ConsentCapability, { title: string; detail: string }> = {
 		os_agent_acp: {
@@ -58,10 +74,25 @@
 		backend?.providers.find((p) => p.id === selectedProvider) ?? null
 	);
 
+	let filteredDiscoveredModels = $derived.by(() => {
+		const q = modelFilter.trim().toLowerCase();
+		if (!q) return discoveredModels;
+		return discoveredModels.filter(
+			(m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q)
+		);
+	});
+
+	let datalistPresets = $derived<string[]>(
+		discoveredModels.length > 0
+			? discoveredModels.map((m) => m.id)
+			: (selectedProviderMeta?.presets ?? [])
+	);
+
 	async function loadAll() {
 		loading = true;
 		statusNotice = null;
 		testResult = null;
+		discoveryBanner = null;
 		try {
 			const [connRes, backRes, consRes] = await Promise.all([
 				fetch('/api/local/agent-os/connectors'),
@@ -97,60 +128,103 @@
 	$effect(() => {
 		if (open) {
 			void loadAll();
-			queueMicrotask(() => {
-				dialogEl?.focus();
-			});
+			queueMicrotask(() => dialogEl?.focus());
 		}
 	});
 
 	let busyConnectorId = $state<ExternalConnectorId | null>(null);
 
-	async function toggleConsent(capability: ConsentCapability, granted: boolean): Promise<boolean> {
-		try {
-			const res = await fetch('/api/local/agent-os/consent', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ capability, granted })
-			});
-			if (!res.ok) return false;
-			const d = (await res.json()) as { ok?: boolean; consent?: ConsentState };
-			if (d.consent) consent = d.consent;
-			return d.ok !== false;
-		} catch {
-			return false;
-		}
-	}
-
-	async function mutateConnector(connectorId: ExternalConnectorId, action: 'install' | 'uninstall') {
-		if (busyConnectorId) return;
-		busyConnectorId = connectorId;
+	async function mutateConnector(id: ExternalConnectorId, action: 'install' | 'uninstall') {
+		busyConnectorId = id;
 		statusNotice = null;
 		try {
-			// Only grant external_mcp_register consent when installing; NEVER grant consent on uninstall.
-			if (action === 'install' && !consent?.external_mcp_register?.granted) {
-				const granted = await toggleConsent('external_mcp_register', true);
-				if (!granted) {
-					statusNotice = 'Failed: Could not record external_mcp_register capability consent.';
-					return;
-				}
-			}
 			const res = await fetch('/api/local/agent-os/connectors', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ connectorId, action })
+				body: JSON.stringify({ id, action })
 			});
 			const d = (await res.json()) as {
 				ok?: boolean;
 				error?: string;
-				backupPath?: string | null;
 				connectors?: ExternalConnectorStatus[];
+				result?: { configPath?: string; backupPath?: string | null };
 			};
 			if (d.connectors) connectors = d.connectors;
 			statusNotice = d.ok
-				? `${action === 'install' ? 'Connected' : 'Removed'} ${connectorId}${d.backupPath ? ' (.bak saved)' : ''}.`
-				: `Failed: ${d.error ?? 'unknown_error'}`;
+				? `${action === 'install' ? 'Connected' : 'Disconnected'} ${id} (${d.result?.configPath ?? 'config updated'}${d.result?.backupPath ? `, backup saved` : ''}).`
+				: `Connector action failed: ${d.error ?? 'unknown_error'}`;
 		} finally {
 			busyConnectorId = null;
+		}
+	}
+
+	async function toggleConsent(capability: ConsentCapability, granted: boolean) {
+		statusNotice = null;
+		const res = await fetch('/api/local/agent-os/consent', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ capability, granted })
+		});
+		const d = (await res.json()) as { ok?: boolean; consent?: ConsentState; error?: string };
+		if (d.consent) consent = d.consent;
+		statusNotice = d.ok
+			? `Updated ${CONSENT_LABELS[capability].title}: ${granted ? 'Granted' : 'Revoked'}.`
+			: `Consent update failed: ${d.error ?? 'unknown_error'}`;
+	}
+
+	async function discoverModels(autoDetect = true) {
+		discoveringModels = true;
+		statusNotice = null;
+		discoveryBanner = null;
+		modelFilter = '';
+		try {
+			const hasPastedKey = apiKeyInput.trim().length > 0;
+			const res = await fetch('/api/local/agent-os/backend', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'discover_models',
+					autoDetect: autoDetect && hasPastedKey,
+					provider: selectedProvider,
+					apiKey: hasPastedKey ? apiKeyInput.trim() : undefined,
+					ollamaBaseUrl: selectedProvider === 'ollama' ? ollamaUrlInput : undefined
+				})
+			});
+			const d = (await res.json()) as {
+				ok?: boolean;
+				provider?: AgentProviderId;
+				providerLabel?: string;
+				autoDetected?: boolean;
+				models?: DiscoveredModel[];
+				latencyMs?: number;
+				error?: string;
+			};
+			if (d.ok && d.provider) {
+				selectedProvider = d.provider;
+				discoveredModels = d.models ?? [];
+				if (discoveredModels.length > 0 && !discoveredModels.some((m) => m.id === modelInput)) {
+					modelInput = discoveredModels[0].id;
+				}
+				discoveryBanner = {
+					ok: true,
+					providerLabel: d.providerLabel ?? d.provider,
+					autoDetected: Boolean(d.autoDetected),
+					count: discoveredModels.length,
+					latencyMs: d.latencyMs ?? 0
+				};
+			} else {
+				discoveredModels = [];
+				discoveryBanner = {
+					ok: false,
+					providerLabel: d.providerLabel ?? selectedProvider,
+					autoDetected: Boolean(d.autoDetected),
+					count: 0,
+					latencyMs: d.latencyMs ?? 0,
+					error: d.error ?? 'Unable to verify API key or fetch models.'
+				};
+			}
+		} finally {
+			discoveringModels = false;
 		}
 	}
 
@@ -164,21 +238,35 @@
 				provider: selectedProvider,
 				model: modelInput,
 				ollamaBaseUrl: ollamaUrlInput,
-				...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {})
+				apiKey: apiKeyInput.trim() || undefined
 			})
 		});
 		const d = (await res.json()) as { ok?: boolean; error?: string; backend?: AgentBackendPublicStatus };
 		if (d.backend) backend = d.backend;
 		apiKeyInput = '';
-		statusNotice = d.ok ? 'Saved AI backend configuration cleanly.' : `Error: ${d.error ?? 'save_failed'}`;
+		statusNotice = d.ok
+			? `Saved ${selectedProvider} (${modelInput}). Key stored securely in OS Keyring.`
+			: `Backend update failed: ${d.error ?? 'unknown_error'}`;
 	}
 
 	async function testConnection() {
-		if (testingConnection) return;
 		testingConnection = true;
 		testResult = null;
 		statusNotice = null;
 		try {
+			if (apiKeyInput.trim()) {
+				await fetch('/api/local/agent-os/backend', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						provider: selectedProvider,
+						model: modelInput,
+						ollamaBaseUrl: ollamaUrlInput,
+						apiKey: apiKeyInput.trim()
+					})
+				});
+				apiKeyInput = '';
+			}
 			const res = await fetch('/api/local/agent-os/backend', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -255,7 +343,7 @@
 		aria-modal="true"
 		aria-label="Connect external agents and AI backends"
 		tabindex="-1"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-[#050505]/80 p-4"
+		class="fixed inset-0 z-50 flex items-center justify-center bg-[#060606]/85 p-4"
 	>
 		<button
 			type="button"
@@ -264,41 +352,42 @@
 			class="fixed inset-0 cursor-default"
 		></button>
 
-		<div class="relative z-10 flex max-h-[86vh] w-[660px] max-w-[94vw] flex-col overflow-hidden rounded-[8px] border border-[var(--border-panel)] bg-[var(--bg-titlebar)] text-[var(--ink-bright)] shadow-2xl">
+		<div class="relative z-10 flex max-h-[88vh] w-[680px] max-w-[94vw] flex-col overflow-hidden border border-[#222222] bg-[#0e0e0e] text-white">
 			<!-- Header -->
-			<div class="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-4 py-3">
-				<div>
-					<h2 class="text-[13px] font-semibold text-[var(--ink-bright)]">Connect Agent &amp; MCP Ecosystem</h2>
-					<p class="mt-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
-						Streamable HTTP MCP: {endpointUrl}
+			<div class="flex items-start justify-between border-b border-[#1e1e1e] px-6 py-5">
+				<div class="space-y-1">
+					<p class="bc-caption">Agent &amp; MCP Configuration</p>
+					<h2 class="font-[var(--font-display)] text-[22px] font-medium tracking-[-0.02em] text-white">
+						Connect Your Agent
+					</h2>
+					<p class="font-mono text-[11px] text-[#737373]">
+						MCP Endpoint · {endpointUrl}
 					</p>
 				</div>
 				<button
 					type="button"
 					onclick={onClose}
 					aria-label="Close"
-					class="rounded border border-[var(--border-panel)] p-1 text-[var(--ink-muted)] hover:bg-[var(--state-hover)] hover:text-[var(--ink-bright)]"
+					class="border border-[#222222] px-2.5 py-1 font-mono text-[12px] text-[#9a9a9a] transition-colors hover:border-white hover:text-white"
 				>
-					<svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-						<path d="M4 4l8 8M12 4l-8 8" />
-					</svg>
+					×
 				</button>
 			</div>
 
-			<!-- Tabs -->
-			<div class="flex items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-4 py-2">
+			<!-- Minimal Hairline Tabs -->
+			<div class="flex items-center gap-6 border-b border-[#1e1e1e] px-6">
 				{#each [
-					{ id: 'connectors', label: '1-Click MCP Clients' },
-					{ id: 'backend', label: 'AI Providers (12)' },
-					{ id: 'consent', label: 'Capability Consent' }
+					{ id: 'backend', label: 'AI Providers' },
+					{ id: 'connectors', label: '1-Click CLI & MCP' },
+					{ id: 'consent', label: 'Permissions' }
 				] as tab (tab.id)}
 					<button
 						type="button"
 						data-testid={`connect-tab-${tab.id}`}
 						onclick={() => (activeTab = tab.id as 'connectors' | 'backend' | 'consent')}
-						class="rounded-[5px] px-3 py-1 text-[11px] font-medium transition-colors {activeTab === tab.id
-							? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
-							: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
+						class="border-b-2 py-3 font-mono text-[11px] uppercase tracking-[0.08em] transition-colors {activeTab === tab.id
+							? 'border-white text-white'
+							: 'border-transparent text-[#737373] hover:text-white'}"
 					>
 						{tab.label}
 					</button>
@@ -306,222 +395,320 @@
 			</div>
 
 			<!-- Body -->
-			<div class="flex-1 overflow-y-auto p-4">
+			<div class="flex-1 overflow-y-auto px-6 py-6">
 				{#if statusNotice}
 					<div
 						role="status"
-						class="mb-3 rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-3 py-2 text-[11px] text-[var(--accent-primary-ink)]"
+						class="mb-5 border border-[#2e2e2e] bg-[#060606] px-4 py-3 font-mono text-[11px] text-white"
 					>
 						{statusNotice}
 					</div>
 				{/if}
 
 				{#if loading}
-					<div class="py-8 text-center text-[11px] text-[var(--ink-muted)]">Inspecting local agent clients…</div>
-				{:else if activeTab === 'connectors'}
-					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						{#each connectors as conn (conn.id)}
-							<div class="flex flex-col justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3">
-								<div>
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-[12px] font-medium text-[var(--ink-bright)]">{conn.name}</span>
-										<span
-											class="rounded px-1.5 py-0.5 font-mono text-[9px] {conn.installed
-												? 'bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
-												: conn.detected
-													? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
-													: 'bg-[var(--bg-inspector)] text-[var(--ink-label)]'}"
-										>
-											{conn.installed ? 'Connected' : conn.detected ? 'Detected' : 'Manual'}
-										</span>
-									</div>
-									<div class="mt-1 truncate font-mono text-[9px] text-[var(--ink-label)]" title={conn.configPath}>
-										{conn.configPath}
-									</div>
-								</div>
-
-								<div class="flex items-center justify-end gap-1.5">
-									{#if conn.deepLinkUrl}
-										<a
-											href={conn.deepLinkUrl}
-											class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2 py-1 text-[10px] text-[var(--ink-main)] hover:text-[var(--ink-bright)]"
-											title="Open Cursor MCP install deep link"
-										>
-											Deep Link
-										</a>
-									{/if}
-									{#if conn.installed}
-										<button
-											type="button"
-											disabled={busyConnectorId !== null}
-											onclick={() => mutateConnector(conn.id, 'uninstall')}
-											class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)] disabled:opacity-50"
-										>
-											{busyConnectorId === conn.id ? 'Disconnecting…' : 'Disconnect'}
-										</button>
-									{:else}
-										<button
-											type="button"
-											disabled={busyConnectorId !== null}
-											onclick={() => mutateConnector(conn.id, 'install')}
-											class="rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2.5 py-1 text-[10px] font-medium text-[var(--accent-primary-ink)] hover:brightness-110 disabled:opacity-50"
-										>
-											{busyConnectorId === conn.id ? 'Connecting…' : '1-Click Connect'}
-										</button>
-									{/if}
-								</div>
-							</div>
-						{/each}
+					<div class="py-12 text-center font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373]">
+						Inspecting local agent configuration…
 					</div>
 				{:else if activeTab === 'backend'}
-					<div class="flex flex-col gap-3">
-						<label class="flex flex-col gap-1 text-[11px] text-[var(--ink-main)]">
-							<span>Provider ({backend?.providers.length ?? 12} supported modes)</span>
-							<select
-								data-testid="backend-provider-select"
-								bind:value={selectedProvider}
-								onchange={() => {
-									const match = backend?.providers.find((p) => p.id === selectedProvider);
-									if (match) modelInput = match.defaultModel;
-									testResult = null;
-								}}
-								class="rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-2.5 py-1.5 text-[11px] text-[var(--ink-bright)]"
-							>
-								{#each backend?.providers ?? [] as p (p.id)}
-									<option value={p.id}>
-										{p.label}{p.requiresKey ? (p.configured ? ' (Key saved)' : ' (Key required)') : ''}
-									</option>
-								{/each}
-							</select>
-						</label>
-
-						<div class="flex flex-col gap-1.5">
-							<label class="flex flex-col gap-1 text-[11px] text-[var(--ink-main)]">
-								<span>Model ID</span>
+					<div class="flex flex-col gap-6">
+						<!-- Step 1: Paste Key -> Auto-Detect & Fetch Live Models -->
+						<div class="space-y-3 border border-[#1e1e1e] bg-[#060606] p-5">
+							<div class="flex items-center justify-between gap-2">
+								<span class="bc-caption text-white">1 · Paste Your API Key</span>
+								<span class="font-mono text-[10px] text-[#525252]">Stored in OS Keyring</span>
+							</div>
+							<p class="text-[13px] leading-relaxed text-[#9a9a9a]">
+								Paste an API key from Claude, Google Gemini, OpenAI, OpenRouter, xAI, Groq, or Fireworks —
+								we'll detect the provider and fetch your live available models.
+							</p>
+							<div class="flex flex-col gap-2.5 sm:flex-row">
 								<input
-									data-testid="backend-model-input"
-									bind:value={modelInput}
-									list="provider-model-presets"
-									type="text"
-									class="rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-bright)]"
+									data-testid="backend-apikey-input"
+									bind:value={apiKeyInput}
+									type="password"
+									autocomplete="off"
+									placeholder={selectedProviderMeta?.configured
+										? 'Key saved · paste a new key or click Fetch Live Models'
+										: 'Paste API key (sk-ant-..., AIza..., sk-or-..., sk-...)'}
+									class="min-w-0 flex-1 border border-[#222222] bg-[#0e0e0e] px-3.5 py-2.5 font-mono text-[12px] text-white placeholder-[#525252] focus:border-white focus:outline-none"
 								/>
-							</label>
-							<datalist id="provider-model-presets">
-								{#each selectedProviderMeta?.presets ?? [] as preset (preset)}
-									<option value={preset}></option>
-								{/each}
-							</datalist>
-							{#if (selectedProviderMeta?.presets.length ?? 0) > 1}
-								<div class="flex flex-wrap gap-1">
-									{#each selectedProviderMeta?.presets ?? [] as preset (preset)}
-										<button
-											type="button"
-											onclick={() => (modelInput = preset)}
-											class="rounded border px-2 py-0.5 font-mono text-[9px] transition-colors {modelInput === preset
-												? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
-												: 'border-[var(--border-subtle)] bg-[var(--bg-inspector)] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
-										>
-											{preset}
-										</button>
-									{/each}
+								<button
+									type="button"
+									data-testid="discover-models-btn"
+									disabled={discoveringModels}
+									onclick={() => void discoverModels(true)}
+									class="bc-pill-cta shrink-0 py-2 text-[12px]"
+								>
+									{#if discoveringModels}
+										Checking…
+									{:else if apiKeyInput.trim()}
+										Detect &amp; Fetch Models
+									{:else}
+										Fetch Live Models
+									{/if}
+								</button>
+							</div>
+
+							{#if discoveryBanner}
+								<div
+									data-testid="provider-discovery-banner"
+									role="status"
+									class="border px-4 py-3 font-mono text-[11px] {discoveryBanner.ok
+										? 'border-white/40 bg-[#0e0e0e] text-white'
+										: 'border-[#525252] bg-[#0e0e0e] text-[#a3a3a3]'}"
+								>
+									{#if discoveryBanner.ok}
+										<div class="flex items-center justify-between gap-2">
+											<span>
+												VERIFIED · {discoveryBanner.providerLabel.toUpperCase()}
+												{#if discoveryBanner.autoDetected}
+													(AUTO-DETECTED)
+												{/if}
+											</span>
+											<span class="text-[#737373]">{discoveryBanner.count} models · {discoveryBanner.latencyMs}ms</span>
+										</div>
+										<p class="mt-1 font-sans text-[12px] text-[#9a9a9a]">
+											Pick a live model below and click Save Backend to confirm.
+										</p>
+									{:else}
+										<div>Could not verify key: {discoveryBanner.error}</div>
+									{/if}
 								</div>
 							{/if}
 						</div>
 
-						{#if selectedProvider === 'ollama'}
-							<div class="flex flex-col gap-2">
-								<label class="flex flex-col gap-1 text-[11px] text-[var(--ink-main)]">
-									<span>Ollama Loopback URL (127.0.0.1 / localhost / ::1 only)</span>
-									<div class="flex gap-1.5">
+						<!-- Step 2: Confirm Provider & Model -->
+						<div class="space-y-4">
+							<span class="bc-caption text-white">2 · Confirm Provider &amp; Model</span>
+
+							<label class="flex flex-col gap-1.5 text-[12px] text-[#9a9a9a]">
+								<span class="bc-caption">Provider ({backend?.providers.length ?? 12} modes)</span>
+								<select
+									data-testid="backend-provider-select"
+									bind:value={selectedProvider}
+									onchange={() => {
+										const match = backend?.providers.find((p) => p.id === selectedProvider);
+										if (match) modelInput = match.defaultModel;
+										discoveredModels = [];
+										discoveryBanner = null;
+										testResult = null;
+									}}
+									class="border border-[#222222] bg-[#060606] px-3.5 py-2.5 text-[13px] text-white focus:border-white focus:outline-none"
+								>
+									{#each backend?.providers ?? [] as p (p.id)}
+										<option value={p.id}>
+											{p.label}{p.requiresKey ? (p.configured ? ' · Key saved' : '') : ''}
+										</option>
+									{/each}
+								</select>
+							</label>
+
+							{#if discoveredModels.length > 0}
+								<div class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-4">
+									<div class="flex items-center justify-between gap-2">
+										<span class="bc-caption text-white">Live Models ({filteredDiscoveredModels.length})</span>
+										<input
+											bind:value={modelFilter}
+											type="search"
+											placeholder="Filter models (e.g. neon, sonnet, flash)…"
+											class="w-56 border border-[#222222] bg-[#0e0e0e] px-2.5 py-1 font-mono text-[11px] text-white placeholder-[#525252] focus:border-white focus:outline-none"
+										/>
+									</div>
+									<div class="max-h-44 overflow-y-auto divide-y divide-[#161616] border border-[#1a1a1a]">
+										{#each filteredDiscoveredModels.slice(0, 80) as m (m.id)}
+											<button
+												type="button"
+												onclick={() => (modelInput = m.id)}
+												class="flex w-full items-center justify-between px-3 py-2 text-left transition-colors {modelInput === m.id
+													? 'bg-[#1a1a1a] text-white'
+													: 'bg-transparent text-[#9a9a9a] hover:bg-[#111111] hover:text-white'}"
+											>
+												<span class="truncate font-mono text-[11px]">{m.id}</span>
+												{#if m.label !== m.id}
+													<span class="ml-3 truncate text-[11px] text-[#737373]">{m.label}</span>
+												{/if}
+											</button>
+										{/each}
+									</div>
+								</div>
+							{/if}
+
+							<div class="space-y-2">
+								<label class="flex flex-col gap-1.5">
+									<span class="bc-caption">Model ID (select above or type any ID)</span>
+									<input
+										data-testid="backend-model-input"
+										bind:value={modelInput}
+										list="provider-model-presets"
+										type="text"
+										class="border border-[#222222] bg-[#060606] px-3.5 py-2.5 font-mono text-[12px] text-white focus:border-white focus:outline-none"
+									/>
+								</label>
+								<datalist id="provider-model-presets">
+									{#each datalistPresets as preset (preset)}
+										<option value={preset}></option>
+									{/each}
+								</datalist>
+								{#if discoveredModels.length === 0 && (selectedProviderMeta?.presets.length ?? 0) > 1}
+									<div class="flex flex-wrap gap-1.5">
+										{#each selectedProviderMeta?.presets ?? [] as preset (preset)}
+											<button
+												type="button"
+												onclick={() => (modelInput = preset)}
+												class="border px-2.5 py-1 font-mono text-[10px] transition-colors {modelInput === preset
+													? 'border-white bg-[#1a1a1a] text-white'
+													: 'border-[#222222] bg-[#060606] text-[#737373] hover:text-white'}"
+											>
+												{preset}
+											</button>
+										{/each}
+									</div>
+								{/if}
+							</div>
+
+							{#if selectedProvider === 'ollama'}
+								<div class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-4">
+									<span class="bc-caption">Ollama Loopback URL</span>
+									<div class="flex gap-2">
 										<input
 											bind:value={ollamaUrlInput}
 											type="url"
-											class="min-w-0 flex-1 rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-bright)]"
+											class="min-w-0 flex-1 border border-[#222222] bg-[#0e0e0e] px-3 py-2 font-mono text-[12px] text-white focus:border-white focus:outline-none"
 										/>
 										<button
 											type="button"
 											data-testid="probe-ollama-btn"
 											disabled={probingOllama}
 											onclick={probeOllama}
-											class="shrink-0 rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] font-medium text-[var(--ink-active)] hover:bg-[var(--state-hover)] disabled:opacity-50"
+											class="bc-pill-ghost shrink-0 py-1.5 text-[11px]"
 										>
-											{probingOllama ? 'Probing…' : 'Discover Models'}
+											{probingOllama ? 'Probing…' : 'Discover Local'}
 										</button>
 									</div>
-								</label>
-								{#if ollamaModels.length > 0}
-									<div class="flex flex-wrap gap-1">
-										{#each ollamaModels as om (om.name)}
-											<button
-												type="button"
-												onclick={() => (modelInput = om.name)}
-												class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2 py-0.5 font-mono text-[9px] text-[var(--accent-ready-ink)]"
-											>
-												{om.name}
-											</button>
-										{/each}
-									</div>
-								{/if}
-							</div>
-						{:else if selectedProvider !== 'local-offline' && selectedProvider !== 'external-mcp'}
-							<label class="flex flex-col gap-1 text-[11px] text-[var(--ink-main)]">
-								<span>API Key (stored in OS keyring, never returned to browser)</span>
-								<input
-									bind:value={apiKeyInput}
-									type="password"
-									autocomplete="off"
-									placeholder="Leave blank to keep existing stored key"
-									class="rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-bright)]"
-								/>
-							</label>
-						{/if}
+									{#if ollamaModels.length > 0}
+										<div class="flex flex-wrap gap-1.5 pt-1">
+											{#each ollamaModels as om (om.name)}
+												<button
+													type="button"
+													onclick={() => (modelInput = om.name)}
+													class="border border-[#2e2e2e] bg-[#0e0e0e] px-2.5 py-1 font-mono text-[10px] text-white"
+												>
+													{om.name}
+												</button>
+											{/each}
+										</div>
+									{/if}
+								</div>
+							{/if}
+						</div>
 
 						{#if testResult}
 							<div
 								data-testid="backend-test-result"
 								role="status"
-								class="rounded border px-3 py-2 text-[11px] {testResult.ok
-									? 'border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
-									: 'border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)]'}"
+								class="border px-4 py-3 font-mono text-[11px] {testResult.ok
+									? 'border-white/50 bg-[#060606] text-white'
+									: 'border-[#525252] bg-[#060606] text-[#a3a3a3]'}"
 							>
-								<div class="flex items-center justify-between font-mono text-[10px] font-semibold">
-									<span>{testResult.ok ? 'Connection OK' : 'Connection Failed'}</span>
-									<span>{testResult.latencyMs}ms</span>
+								<div class="flex items-center justify-between">
+									<span>{testResult.ok ? 'CONNECTION OK' : 'CONNECTION FAILED'}</span>
+									<span class="text-[#737373]">{testResult.latencyMs}ms</span>
 								</div>
-								<div class="mt-0.5">{testResult.detail}</div>
+								<div class="mt-1 font-sans text-[12px] text-[#a3a3a3]">{testResult.detail}</div>
 							</div>
 						{/if}
 
-						<div class="flex items-center justify-end gap-2">
+						<div class="flex items-center justify-end gap-3 border-t border-[#1e1e1e] pt-5">
 							<button
 								type="button"
 								data-testid="test-connection-btn"
 								disabled={testingConnection}
 								onclick={testConnection}
-								class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-active)] hover:bg-[var(--state-hover)] disabled:opacity-50"
+								class="bc-pill-ghost py-2 text-[12px]"
 							>
 								{testingConnection ? 'Testing…' : 'Test Connection'}
 							</button>
 							<button
 								type="button"
 								onclick={saveBackend}
-								class="rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-primary-ink)] hover:brightness-110"
+								class="bc-pill-cta py-2 text-[12px]"
 							>
 								Save Backend
 							</button>
 						</div>
 					</div>
+				{:else if activeTab === 'connectors'}
+					<div class="space-y-4">
+						<p class="text-[13px] leading-relaxed text-[#9a9a9a]">
+							Connect your terminal or desktop coding agent (Claude Code, Gemini CLI, Codex, Cursor,
+							Antigravity) directly to Open Creator Studio over local MCP.
+						</p>
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							{#each connectors as conn (conn.id)}
+								<div class="flex flex-col justify-between gap-3 border border-[#1e1e1e] bg-[#060606] p-4">
+									<div>
+										<div class="flex items-center justify-between gap-2">
+											<span class="text-[13px] font-medium text-white">{conn.name}</span>
+											<span
+												class="font-mono text-[10px] uppercase {conn.installed
+													? 'text-white'
+													: conn.detected
+														? 'text-[#9a9a9a]'
+														: 'text-[#525252]'}"
+											>
+												{conn.installed ? 'Connected' : conn.detected ? 'Detected' : 'Available'}
+											</span>
+										</div>
+										<div class="mt-1 truncate font-mono text-[10px] text-[#525252]" title={conn.configPath}>
+											{conn.configPath}
+										</div>
+									</div>
+
+									<div class="flex items-center justify-end gap-2">
+										{#if conn.deepLinkUrl}
+											<a
+												href={conn.deepLinkUrl}
+												class="bc-pill-ghost py-1 text-[11px]"
+												title="Open Cursor MCP install deep link"
+											>
+												Deep Link
+											</a>
+										{/if}
+										{#if conn.installed}
+											<button
+												type="button"
+												disabled={busyConnectorId !== null}
+												onclick={() => mutateConnector(conn.id, 'uninstall')}
+												class="bc-pill-ghost py-1 text-[11px]"
+											>
+												{busyConnectorId === conn.id ? 'Removing…' : 'Disconnect'}
+											</button>
+										{:else}
+											<button
+												type="button"
+												disabled={busyConnectorId !== null}
+												onclick={() => mutateConnector(conn.id, 'install')}
+												class="bc-pill-cta py-1 text-[11px]"
+											>
+												{busyConnectorId === conn.id ? 'Connecting…' : 'Connect'}
+											</button>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					</div>
 				{:else if activeTab === 'consent' && consent}
-					<div class="flex flex-col gap-2">
+					<div class="divide-y divide-[#1a1a1a] border border-[#1e1e1e] bg-[#060606]">
 						{#each Object.keys(CONSENT_LABELS) as key (key)}
 							{@const cap = key as ConsentCapability}
 							{@const entry = consent[cap]}
-							<div class="flex items-start justify-between gap-3 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3">
+							<div class="flex items-start justify-between gap-4 p-4">
 								<div>
-									<div class="text-[12px] font-medium text-[var(--ink-bright)]">
+									<div class="text-[13px] font-medium text-white">
 										{CONSENT_LABELS[cap].title}
 									</div>
-									<p class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+									<p class="mt-1 text-[12px] text-[#737373]">
 										{CONSENT_LABELS[cap].detail}
 									</p>
 								</div>
@@ -530,9 +717,7 @@
 									role="switch"
 									aria-checked={entry.granted}
 									onclick={() => toggleConsent(cap, !entry.granted)}
-									class="shrink-0 rounded-full border px-2.5 py-1 font-mono text-[10px] font-medium transition-colors {entry.granted
-										? 'border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
-										: 'border-[var(--border-panel)] bg-[var(--bg-inspector)] text-[var(--ink-muted)]'}"
+									class="{entry.granted ? 'bc-pill-cta' : 'bc-pill-ghost'} shrink-0 py-1 text-[11px]"
 								>
 									{entry.granted ? 'Granted' : 'Denied'}
 								</button>

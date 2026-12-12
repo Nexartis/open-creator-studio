@@ -82,8 +82,11 @@
 	let remixEnabledOverrides = $state<Record<string, boolean>>({});
 
 	// Showrunner Target Distribution Bar
+	let showrunnerTargetScope = $state<'single' | 'collection'>('single');
 	let showrunnerContentDid = $state('');
+	let showrunnerCollectionSlug = $state('');
 	let selectedShowrunnerSiteDid = $state('');
+	let selectedShowrunnerSiteDids = $state<string[]>([]);
 	let showrunnerMode = $state<'propose' | 'direct'>('propose');
 	let dispatchingShowrunner = $state(false);
 	let showrunnerDispatchResult = $state<{
@@ -93,8 +96,40 @@
 		proposalId?: string;
 		publishedSites?: string[];
 		reviewPending?: boolean;
+		batchSummary?: {
+			totalDispatches: number;
+			succeededCount: number;
+			failedCount: number;
+			reviewPendingCount: number;
+		};
 		error?: string;
 	} | null>(null);
+
+	function toggleShowrunnerTarget(siteDid: string) {
+		const next = selectedShowrunnerSiteDids.includes(siteDid)
+			? selectedShowrunnerSiteDids.filter((id) => id !== siteDid)
+			: [...selectedShowrunnerSiteDids, siteDid];
+		selectedShowrunnerSiteDids = next;
+		selectedShowrunnerSiteDid = next[0] ?? '';
+	}
+
+	function extractCollectionContentDids(col: Record<string, unknown>): string[] {
+		const out: string[] = [];
+		const candidates = [col.contentDids, col.content_dids, col.items, col.releases];
+		for (const list of candidates) {
+			if (!Array.isArray(list)) continue;
+			for (const entry of list) {
+				if (typeof entry === 'string' && entry.trim()) {
+					out.push(entry.trim());
+				} else if (entry && typeof entry === 'object') {
+					const obj = entry as Record<string, unknown>;
+					const did = String(obj.contentDid ?? obj.content_did ?? obj.did ?? '').trim();
+					if (did) out.push(did);
+				}
+			}
+		}
+		return [...new Set(out)];
+	}
 
 	// Native OCME Upload form (RIC Gateway v4.2 direct-to-R2 multipart flow)
 	let selectedReceiptId = $state('');
@@ -244,6 +279,8 @@
 		}
 		if (!selectedReceiptId && receipts.length > 0) {
 			selectedReceiptId = receipts[0].id;
+		} else if (!selectedReceiptId && publishableAssets.length > 0) {
+			selectedReceiptId = `asset:${publishableAssets[0].id}`;
 		}
 		if (authStatus?.configured && authDrawerOpen && !sentinelLoginSessionId) {
 			authDrawerOpen = false;
@@ -263,12 +300,35 @@
 		if (!selectedShowrunnerSiteDid && cloudSnapshot?.showrunners?.length) {
 			selectedShowrunnerSiteDid = cloudSnapshot.showrunners[0].siteDid;
 		}
+		if (selectedShowrunnerSiteDids.length === 0 && cloudSnapshot?.showrunners?.length) {
+			selectedShowrunnerSiteDids = [cloudSnapshot.showrunners[0].siteDid];
+		}
+		if (!showrunnerCollectionSlug && cloudSnapshot?.collections?.length) {
+			const firstSlug = String(cloudSnapshot.collections[0]?.slug ?? '').trim();
+			if (firstSlug) showrunnerCollectionSlug = firstSlug;
+		}
 		if (!showrunnerContentDid && distributableDids.length > 0) {
 			showrunnerContentDid = distributableDids[0].did;
 		}
 	});
 
-	let selectedReceipt = $derived(receipts.find((r) => r.id === selectedReceiptId) ?? receipts[0] ?? null);
+	let publishableAssets = $derived(
+		assets.filter((a) => a.kind === 'audio' || a.kind === 'video')
+	);
+
+	let selectedReceipt = $derived(
+		selectedReceiptId.startsWith('asset:')
+			? null
+			: (receipts.find((r) => r.id === selectedReceiptId) ?? (selectedReceiptId ? null : receipts[0] ?? null))
+	);
+
+	let selectedLocalAsset = $derived(
+		selectedReceiptId.startsWith('asset:')
+			? (publishableAssets.find((a) => `asset:${a.id}` === selectedReceiptId) ?? null)
+			: null
+	);
+
+	let hasSelectedPublishSource = $derived(Boolean(selectedReceipt || selectedLocalAsset));
 
 	function slugify(text: string): string {
 		return text
@@ -417,8 +477,9 @@
 	}
 
 	async function runNativeOcmeUpload() {
-		if (!selectedReceipt) {
-			onToast('Render a BT.709 proof or timeline master first.');
+		const sourcePath = selectedReceipt?.outputPath ?? selectedLocalAsset?.outputPath ?? '';
+		if (!sourcePath) {
+			onToast('Select a rendered master or a local audio/video asset first.');
 			return;
 		}
 		const resolvedSplits = resolveOcmePublishAllocations({
@@ -441,10 +502,10 @@
 					action: 'ocme_upload_publish',
 					siteUrl: cubiSiteUrl.trim(),
 					projectId: activeProject?.id,
-					renderReceiptId: selectedReceipt.id,
-					localFilePath: selectedReceipt.outputPath,
-					audioProxyPath: selectedReceipt.audioProxyPath,
-					peaksPath: selectedReceipt.peaksPath,
+					renderReceiptId: selectedReceipt?.id,
+					localFilePath: sourcePath,
+					audioProxyPath: selectedReceipt?.audioProxyPath ?? null,
+					peaksPath: selectedReceipt?.peaksPath ?? null,
 					title: uploadTitle.trim() || activeProject?.title || 'Open Creator Release',
 					description: uploadDescription.trim(),
 					genre: uploadGenre,
@@ -495,57 +556,120 @@
 	}
 
 	async function dispatchToShowrunner() {
-		const contentDid = showrunnerContentDid.trim();
-		const siteDid = selectedShowrunnerSiteDid.trim();
-		if (!contentDid || !siteDid) {
-			onToast('Select both an OCME Content DID and a Showrunner target.');
+		const targetSiteDids =
+			selectedShowrunnerSiteDids.length > 0
+				? selectedShowrunnerSiteDids
+				: selectedShowrunnerSiteDid.trim()
+					? [selectedShowrunnerSiteDid.trim()]
+					: [];
+
+		let targetContentDids: string[] = [];
+		if (showrunnerTargetScope === 'collection') {
+			const col = cloudSnapshot?.collections?.find(
+				(c) => String(c.slug ?? '') === showrunnerCollectionSlug
+			);
+			if (col) targetContentDids = extractCollectionContentDids(col);
+			if (targetContentDids.length === 0) {
+				onToast('Selected collection has no synced OCME releases to send.');
+				return;
+			}
+		} else {
+			const single = showrunnerContentDid.trim();
+			if (single) targetContentDids = [single];
+		}
+
+		if (targetContentDids.length === 0 || targetSiteDids.length === 0) {
+			onToast('Select at least one release (or collection) and one Showrunner target.');
 			return;
 		}
-		const sr = cloudSnapshot?.showrunners?.find((s) => s.siteDid === siteDid);
+
 		dispatchingShowrunner = true;
 		showrunnerDispatchResult = null;
 		try {
-			if (showrunnerMode === 'propose') {
-				const res = await fetch('/api/publish/cubi', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						action: 'propose_showrunner_publish',
-						siteUrl: cubiSiteUrl.trim(),
-						contentDid,
-						siteDid,
-						showrunnerLabel: sr?.name || sr?.domain || siteDid
-					})
-				}).then((r) => r.json());
-				showrunnerDispatchResult = { ...res, mode: 'propose' };
-				onToast(
-					res.ok
-						? `Created 2-Phase Showrunner approval proposal for ${sr?.name ?? siteDid}`
-						: `Proposal failed: ${res.error ?? 'unknown error'}`
-				);
+			// Single release + single Showrunner preserves Tony's exact 1-to-1 endpoints
+			if (targetContentDids.length === 1 && targetSiteDids.length === 1) {
+				const contentDid = targetContentDids[0];
+				const siteDid = targetSiteDids[0];
+				const sr = cloudSnapshot?.showrunners?.find((s) => s.siteDid === siteDid);
+				if (showrunnerMode === 'propose') {
+					const res = await fetch('/api/publish/cubi', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							action: 'propose_showrunner_publish',
+							siteUrl: cubiSiteUrl.trim(),
+							contentDid,
+							siteDid,
+							showrunnerLabel: sr?.name || sr?.domain || siteDid
+						})
+					}).then((r) => r.json());
+					showrunnerDispatchResult = { ...res, mode: 'propose' };
+					onToast(
+						res.ok
+							? `Created 2-Phase Showrunner approval proposal for ${sr?.name ?? siteDid}`
+							: `Proposal failed: ${res.error ?? 'unknown error'}`
+					);
+				} else {
+					const existingRelease = publishedReleases.find((r) => r.contentDid === contentDid);
+					const res = await fetch('/api/publish/cubi', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							action: 'publish_target',
+							siteUrl: cubiSiteUrl.trim(),
+							contentDid,
+							siteDid,
+							showrunnerDid: sr?.showrunnerDid,
+							showrunnerSlug: sr?.showrunnerSlug,
+							publishedSites: existingRelease?.publishedShowrunnerSites ?? [],
+							targetAction: 'publish'
+						})
+					}).then((r) => r.json());
+					showrunnerDispatchResult = { ...res, mode: 'direct' };
+					onToast(
+						res.ok
+							? res.reviewPending
+								? `Submitted ${contentDid} for Showrunner review`
+								: `Published ${contentDid} directly to ${sr?.name ?? siteDid}`
+							: `Direct publish failed: ${res.error ?? 'unknown error'}`
+					);
+					if (res.ok) await loadLocalPublishedHistory();
+				}
 			} else {
-				const existingRelease = publishedReleases.find((r) => r.contentDid === contentDid);
+				// Multi-Showrunner and/or Collection batch dispatch (zero media bytes re-uploaded)
+				const labels = Object.fromEntries(
+					(cloudSnapshot?.showrunners ?? []).map((s) => [s.siteDid, s.name || s.domain || s.siteDid])
+				);
 				const res = await fetch('/api/publish/cubi', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
-						action: 'publish_target',
+						action: 'batch_publish_showrunners',
 						siteUrl: cubiSiteUrl.trim(),
-						contentDid,
-						siteDid,
-						showrunnerDid: sr?.showrunnerDid,
-						showrunnerSlug: sr?.showrunnerSlug,
-						publishedSites: existingRelease?.publishedShowrunnerSites ?? [],
-						targetAction: 'publish'
+						contentDids: targetContentDids,
+						siteDids: targetSiteDids,
+						mode: showrunnerMode === 'propose' ? 'propose' : 'publish',
+						showrunnerLabels: labels
 					})
 				}).then((r) => r.json());
-				showrunnerDispatchResult = { ...res, mode: 'direct' };
+				showrunnerDispatchResult = {
+					ok: res.ok,
+					mode: showrunnerMode === 'propose' ? 'propose' : 'direct',
+					batchSummary: {
+						totalDispatches: res.totalDispatches ?? 0,
+						succeededCount: res.succeededCount ?? 0,
+						failedCount: res.failedCount ?? 0,
+						reviewPendingCount: res.reviewPendingCount ?? 0
+					},
+					approvalUrl: Array.isArray(res.results)
+						? res.results.find((r: { approvalUrl?: string }) => r.approvalUrl)?.approvalUrl
+						: undefined,
+					error: res.error
+				};
 				onToast(
 					res.ok
-						? res.reviewPending
-							? `Submitted ${contentDid} for Showrunner review`
-							: `Published ${contentDid} directly to ${sr?.name ?? siteDid}`
-						: `Direct publish failed: ${res.error ?? 'unknown error'}`
+						? `Sent ${res.succeededCount}/${res.totalDispatches} Showrunner dispatch(es)`
+						: `Batch Showrunner dispatch failed: ${res.error ?? 'check auth'}`
 				);
 				if (res.ok) await loadLocalPublishedHistory();
 			}
@@ -789,6 +913,7 @@
 		{splitDrafts}
 		fallbackEmail={creatorEmail || authStatus?.email || ''}
 		collections={cloudSnapshot?.collections ?? []}
+		showrunners={cloudSnapshot?.showrunners ?? []}
 		onClose={() => (bulkPortOpen = false)}
 		{onToast}
 		onCompleted={async () => {
@@ -974,59 +1099,136 @@
 				</div>
 			</div>
 
-			<div class="space-y-2.5 p-3.5">
-				<div class="grid gap-2.5 md:grid-cols-12">
-					<label class="md:col-span-5">
-						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">OCME Release Content DID</span>
-						{#if distributableDids.length > 0}
-							<select bind:value={showrunnerContentDid} class="studio-select mt-1 h-[29px] w-full font-mono">
-								{#each distributableDids as d (d.did)}
-									<option value={d.did}>{d.title} · {d.did}</option>
-								{/each}
-							</select>
-						{:else}
-							<input
-								type="text"
-								bind:value={showrunnerContentDid}
-								placeholder="did:webvh:...:content:..."
-								class="studio-input mt-1 font-mono"
-							/>
-						{/if}
-					</label>
+			<div class="space-y-3 p-3.5">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="studio-seg" role="group" aria-label="Showrunner target scope">
+						<button
+							type="button"
+							onclick={() => (showrunnerTargetScope = 'single')}
+							class="studio-seg-btn {showrunnerTargetScope === 'single' ? 'active' : ''}"
+						>
+							Single Release
+						</button>
+						<button
+							type="button"
+							disabled={!cloudSnapshot?.collections?.length}
+							onclick={() => (showrunnerTargetScope = 'collection')}
+							class="studio-seg-btn {showrunnerTargetScope === 'collection' ? 'active' : ''}"
+						>
+							Album / Collection ({cloudSnapshot?.collections?.length ?? 0})
+						</button>
+					</div>
+					<span class="font-mono text-[10px] text-[var(--ink-label)]">
+						Zero re-upload · sends lightweight publish pointers
+					</span>
+				</div>
 
-					<label class="md:col-span-4">
-						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Active Showrunner Target</span>
-						{#if cloudSnapshot?.showrunners && cloudSnapshot.showrunners.length > 0}
-							<select bind:value={selectedShowrunnerSiteDid} class="studio-select mt-1 h-[29px] w-full">
-								{#each cloudSnapshot.showrunners as sr (sr.siteDid)}
-									<option value={sr.siteDid}>{sr.name} ({sr.domain || sr.siteDid})</option>
+				<div class="grid gap-2.5 md:grid-cols-12">
+					{#if showrunnerTargetScope === 'collection'}
+						<label class="md:col-span-9">
+							<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Album / Playlist / Video Series</span>
+							<select bind:value={showrunnerCollectionSlug} class="studio-select mt-1 h-[29px] w-full">
+								{#each cloudSnapshot?.collections ?? [] as col, idx (String(col.id ?? col.slug ?? idx))}
+									{@const count = extractCollectionContentDids(col).length}
+									<option value={String(col.slug ?? '')}>
+										{String(col.title ?? col.slug)} (/{String(col.slug ?? '')}) · {count} item{count === 1 ? '' : 's'}
+									</option>
 								{/each}
 							</select>
-						{:else}
-							<input
-								type="text"
-								bind:value={selectedShowrunnerSiteDid}
-								placeholder="did:webvh:...:showrunner:...:site:..."
-								class="studio-input mt-1 font-mono"
-							/>
-						{/if}
-					</label>
+						</label>
+					{:else}
+						<label class="md:col-span-9">
+							<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">OCME Release</span>
+							{#if distributableDids.length > 0}
+								<select bind:value={showrunnerContentDid} class="studio-select mt-1 h-[29px] w-full font-mono">
+									{#each distributableDids as d (d.did)}
+										<option value={d.did}>{d.title}</option>
+									{/each}
+								</select>
+							{:else}
+								<input
+									type="text"
+									bind:value={showrunnerContentDid}
+									placeholder="did:webvh:...:content:..."
+									class="studio-input mt-1 font-mono"
+								/>
+							{/if}
+						</label>
+					{/if}
 
 					<div class="flex items-end md:col-span-3">
 						<button
 							type="button"
-							disabled={dispatchingShowrunner || !showrunnerContentDid.trim() || !selectedShowrunnerSiteDid.trim()}
+							disabled={dispatchingShowrunner ||
+								(showrunnerTargetScope === 'single' ? !showrunnerContentDid.trim() : !showrunnerCollectionSlug) ||
+								(selectedShowrunnerSiteDids.length === 0 && !selectedShowrunnerSiteDid.trim())}
 							onclick={dispatchToShowrunner}
 							data-testid="showrunner-dispatch-btn"
 							class="studio-btn studio-btn-primary w-full"
 						>
 							{dispatchingShowrunner
-								? 'Dispatching…'
+								? 'Sending…'
 								: showrunnerMode === 'propose'
-									? 'Create Approval Proposal'
-									: 'Publish to Showrunner'}
+									? `Propose (${Math.max(1, selectedShowrunnerSiteDids.length)})`
+									: `Publish (${Math.max(1, selectedShowrunnerSiteDids.length)})`}
 						</button>
 					</div>
+				</div>
+
+				<!-- Multi-Select Active Showrunners -->
+				<div class="space-y-1.5">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">
+							Active Showrunner Targets ({selectedShowrunnerSiteDids.length} Selected)
+						</span>
+						{#if cloudSnapshot?.showrunners && cloudSnapshot.showrunners.length > 1}
+							<div class="flex items-center gap-1.5">
+								<button
+									type="button"
+									onclick={() => {
+										selectedShowrunnerSiteDids = (cloudSnapshot?.showrunners ?? []).map((s) => s.siteDid);
+										selectedShowrunnerSiteDid = selectedShowrunnerSiteDids[0] ?? '';
+									}}
+									class="studio-btn studio-btn-sm studio-btn-ghost"
+								>
+									Select All
+								</button>
+								<button
+									type="button"
+									onclick={() => {
+										selectedShowrunnerSiteDids = [];
+										selectedShowrunnerSiteDid = '';
+									}}
+									class="studio-btn studio-btn-sm studio-btn-ghost"
+								>
+									Clear
+								</button>
+							</div>
+						{/if}
+					</div>
+					{#if cloudSnapshot?.showrunners && cloudSnapshot.showrunners.length > 0}
+						<div class="flex flex-wrap gap-1.5">
+							{#each cloudSnapshot.showrunners as sr (sr.siteDid)}
+								{@const active = selectedShowrunnerSiteDids.includes(sr.siteDid)}
+								<button
+									type="button"
+									onclick={() => toggleShowrunnerTarget(sr.siteDid)}
+									class="border px-2.5 py-1 text-[11px] transition-colors {active
+										? 'border-white bg-white font-semibold text-[#060606]'
+										: 'border-[var(--border-subtle)] bg-[var(--bg-toolbar)] text-[var(--ink-muted)] hover:border-white hover:text-white'}"
+								>
+									{active ? '✓ ' : ''}{sr.name}{sr.domain ? ` · ${sr.domain}` : ''}
+								</button>
+							{/each}
+						</div>
+					{:else}
+						<input
+							type="text"
+							bind:value={selectedShowrunnerSiteDid}
+							placeholder="did:webvh:...:showrunner:...:site:..."
+							class="studio-input font-mono"
+						/>
+					{/if}
 				</div>
 
 				{#if showrunnerDispatchResult}
@@ -1057,6 +1259,10 @@
 									Open Approval Page
 								</a>
 							{/if}
+						{:else if showrunnerDispatchResult.ok && showrunnerDispatchResult.batchSummary}
+							<span class="font-semibold text-[var(--accent-ready-ink)]">
+								Sent {showrunnerDispatchResult.batchSummary.succeededCount}/{showrunnerDispatchResult.batchSummary.totalDispatches} Showrunner dispatch(es){showrunnerDispatchResult.batchSummary.reviewPendingCount > 0 ? ` (${showrunnerDispatchResult.batchSummary.reviewPendingCount} pending review)` : ''}.
+							</span>
 						{:else if showrunnerDispatchResult.ok}
 							<span class="font-semibold text-[var(--accent-ready-ink)]">
 								{showrunnerDispatchResult.reviewPending
@@ -1103,16 +1309,29 @@
 			</div>
 			<div class="space-y-3 p-3.5">
 				<label class="block">
-					<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Source Render / Master File</span>
+					<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Source Render / Local Audio or Video</span>
 					<select bind:value={selectedReceiptId} class="studio-input mt-1 font-mono">
-						{#if receipts.length === 0}
-							<option value="">No rendered masters yet — render in Station 2 first</option>
+						{#if receipts.length === 0 && publishableAssets.length === 0}
+							<option value="">No renders or local audio/video yet — import in Assets or render in Timeline</option>
 						{:else}
-							{#each receipts as r (r.id)}
-								<option value={r.id}>
-									{r.kind} · {r.durationSeconds}s · {r.outputPath.split('/').pop()}
-								</option>
-							{/each}
+							{#if receipts.length > 0}
+								<optgroup label="Rendered Masters (Timeline)">
+									{#each receipts as r (r.id)}
+										<option value={r.id}>
+											{r.kind} · {r.durationSeconds}s · {r.outputPath.split('/').pop()}
+										</option>
+									{/each}
+								</optgroup>
+							{/if}
+							{#if publishableAssets.length > 0}
+								<optgroup label="Local Assets (Audio / Video)">
+									{#each publishableAssets as a (a.id)}
+										<option value={`asset:${a.id}`}>
+											local {a.kind} · {a.outputPath.split('/').pop()}
+										</option>
+									{/each}
+								</optgroup>
+							{/if}
 						{/if}
 					</select>
 				</label>
@@ -1261,7 +1480,7 @@
 
 				<button
 					type="button"
-					disabled={uploadingOcme || !selectedReceipt || !splitValidation.ok}
+					disabled={uploadingOcme || !hasSelectedPublishSource || !splitValidation.ok}
 					onclick={runNativeOcmeUpload}
 					class="studio-btn studio-btn-primary w-full"
 				>

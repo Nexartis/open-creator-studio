@@ -5,13 +5,18 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
 import {
-	createCubiCubeManagerPlugin,
 	CUBICUBE_MANAGER_MANIFEST,
+	createCubiCubeManagerPlugin,
+	deployFullStackCubiCube,
+	hydrateSingleCubiCube,
 	normalizeSafeCubiOrigin
 } from '@open-creator-studio/addon-cubicube-manager';
 import type { PluginHostContext, PluginHttpHandler } from '@open-creator-studio/plugin-sdk';
+import { afterEach, describe, expect, it } from 'vitest';
+import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
+import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
+import { listAllStudioActions, listMcpToolDefinitions } from '../../src/lib/server/agent-os/studio-actions';
 import {
 	activatePlugin,
 	deactivatePlugin,
@@ -24,9 +29,6 @@ import {
 	uninstallPluginPackage
 } from '../../src/lib/server/plugins/manager';
 import { studioRegistries } from '../../src/lib/server/plugins/registry';
-import { listAllStudioActions, listMcpToolDefinitions } from '../../src/lib/server/agent-os/studio-actions';
-import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
-import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
 import { resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
 
 describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-manager', () => {
@@ -61,7 +63,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(cc?.packageName).toBe('@open-creator-studio/addon-cubicube-manager');
 		expect(cc?.activeStations).toEqual(['cubicubes']);
 		expect(cc?.activeSkills).toEqual(['cubicube-fullstack-builder']);
-		expect(cc?.activeMcpTools).toHaveLength(7);
+		expect(cc?.activeMcpTools).toHaveLength(14);
 
 		// Station registered in unified registry
 		expect(studioRegistries.stations.get('cubicubes')?.componentKey).toBe('cubicube-manager');
@@ -238,6 +240,8 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 				);
 			}
 			if (url.includes('cubicube.com/api/cubicubes/deploy')) {
+				const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+				expect(parsed.subdomain_name).toBeUndefined();
 				return new Response(
 					JSON.stringify({
 						success: true,
@@ -315,7 +319,15 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 					JSON.stringify({
 						jsonrpc: '2.0',
 						id: 3,
-						result: { structuredContent: { collections: [{ id: 'c1' }], releases: [{ did: 'r1' }], channels: [{ id: 'ch1' }], playlists: [], proposals: [] } }
+						result: {
+							structuredContent: {
+								collections: [{ id: 'c1' }],
+								releases: [{ did: 'r1' }],
+								channels: [{ id: 'ch1' }],
+								playlists: [],
+								proposals: []
+							}
+						}
 					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
@@ -367,7 +379,12 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 			state: {
 				connectedControlPlane: boolean;
 				templates: Array<{ id: string }>;
-				cubicubes: Array<{ domainName: string; stackRole: string; archetypeId?: string | null; readiness: { d1LatencyMs?: number | null } }>;
+				cubicubes: Array<{
+					domainName: string;
+					stackRole: string;
+					archetypeId?: string | null;
+					readiness: { d1LatencyMs?: number | null };
+				}>;
 			};
 		};
 		expect(body.ok).toBe(true);
@@ -402,5 +419,776 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(() => normalizeSafeCubiOrigin('http://evil.example.com')).toThrow();
 		expect(normalizeSafeCubiOrigin('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787');
 		expect(normalizeSafeCubiOrigin('maya.creatorcubi.link')).toBe('https://maya.creatorcubi.link');
+	});
+
+	it('persists rotated Sentinel access & refresh tokens via onTokenRotated on 401 refresh', async () => {
+		const persisted: Array<{ token: string; refreshToken?: string | null }> = [];
+		const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/.well-known/mcp.json')) {
+				return new Response(JSON.stringify({ tools: [{ name: 'broadcaster_get_channel_info' }] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/health')) {
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/version')) {
+				return new Response(JSON.stringify({ tag: '2.0.0', template: 'core-cubi-broadcaster-v2' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/auth/refresh')) {
+				return new Response(
+					JSON.stringify({
+						access_token: 'rotated-access-token-123456',
+						refresh_token: 'rotated-refresh-token-123456'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/mcp')) {
+				const authHdr = new Headers(init?.headers).get('authorization');
+				if (authHdr === 'Bearer stale-access-token-123456') {
+					return new Response(JSON.stringify({ error: 'expired' }), { status: 401 });
+				}
+				const rpc = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+				if (rpc.method === 'tools/list') {
+					return new Response(
+						JSON.stringify({
+							jsonrpc: '2.0',
+							id: 1,
+							result: { tools: [{ name: 'broadcaster_get_channel_info' }] }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: 2,
+						result: { structuredContent: { name: 'E/ACC TV', items: [], proposals: [] } }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const record = await hydrateSingleCubiCube(
+			'https://eacc.tv',
+			{
+				token: 'stale-access-token-123456',
+				refreshToken: 'initial-refresh-token-123456',
+				hasRefreshToken: true,
+				source: 'keyring',
+				onTokenRotated: (next) => {
+					persisted.push(next);
+				}
+			},
+			{ fetchImpl: mockFetch }
+		);
+
+		expect(record.title).toBe('E/ACC TV');
+		expect(persisted.length).toBeGreaterThanOrEqual(1);
+		expect(persisted[0]).toEqual({
+			token: 'rotated-access-token-123456',
+			refreshToken: 'rotated-refresh-token-123456'
+		});
+	});
+
+	it('resolves templateSlug via curated-bases with auth + buildFlowSessionId and forwards on deployFullStackCubiCube', async () => {
+		const postedPayloads: Array<Record<string, unknown>> = [];
+		const templateRequestAuthHeaders: Array<string | null> = [];
+		const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes('/api/templates/curated-bases')) {
+				const headers = new Headers(init?.headers);
+				templateRequestAuthHeaders.push(headers.get('authorization'));
+				return new Response(
+					JSON.stringify({
+						success: true,
+						bases: [
+							{
+								id: 'cc-broadcaster-uuid',
+								slug: 'core-cubi-broadcaster-v2',
+								displayName: 'Broadcaster v2'
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				postedPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deployment_id: 'dep-broadcaster-7',
+						domainStatus: 'queued'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const okRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{
+				domainId: 'domain-eacc-tv',
+				domainName: 'eacc.tv',
+				templateSlug: 'core-cubi-broadcaster-v2',
+				buildFlowSessionId: 'bfs_invite_ch7'
+			},
+			{ fetchImpl: mockFetch }
+		);
+
+		expect(okRes.ok).toBe(true);
+		expect(okRes.deploymentId).toBe('dep-broadcaster-7');
+		expect(templateRequestAuthHeaders[0]).toBe('Bearer sentinel-jwt-1234567890');
+		expect(postedPayloads).toHaveLength(1);
+		expect(postedPayloads[0]).toMatchObject({
+			domain_id: 'domain-eacc-tv',
+			domain_name: 'eacc.tv',
+			core_cubi_id: 'cc-broadcaster-uuid',
+			build_flow_session_id: 'bfs_invite_ch7'
+		});
+
+		const unknownSlugRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{ domainName: 'eacc.tv', templateSlug: 'nonexistent-template' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(unknownSlugRes.ok).toBe(false);
+		expect(unknownSlugRes.error).toBe('unknown_template_slug:nonexistent-template');
+		expect(postedPayloads).toHaveLength(1);
+
+		const missingRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{ domainName: 'eacc.tv' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(missingRes.ok).toBe(false);
+		expect(missingRes.error).toBe('core_cubi_id_or_template_slug_required');
+	});
+
+	it('hardens token origin trust, avoids refresh_token cookie leakage, and exposes HITL url-forward tool', async () => {
+		const { isTrustedCubiTokenOrigin } = await import('../../src/lib/server/creator-cubi-client');
+		const { manageDomainUrlForward } = await import('@open-creator-studio/addon-cubicube-manager');
+		expect(isTrustedCubiTokenOrigin('https://cubicube.com')).toBe(true);
+		expect(isTrustedCubiTokenOrigin('https://dev.cubicube.com')).toBe(true);
+		expect(isTrustedCubiTokenOrigin('https://evil--preview.cubicube.com')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://tenant.creatorcubi.link')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://tenant.cubicube.com')).toBe(false);
+
+		const seenCookies: Array<string | null> = [];
+		const previewCallFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+			seenCookies.push(new Headers(init?.headers).get('cookie'));
+			return new Response('{}', { status: 401 });
+		}) as unknown as typeof fetch;
+
+		const blockedPreview = await manageDomainUrlForward(
+			'https://evil--preview.cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', refreshToken: 'ref-123', hasRefreshToken: true, source: 'keyring' },
+			{ domainId: 'dom-1', operation: 'list' },
+			{ fetchImpl: previewCallFetch }
+		);
+		expect(blockedPreview.ok).toBe(false);
+		expect(seenCookies).toHaveLength(0);
+
+		const rotated: Array<{ token: string; refreshToken?: string | null }> = [];
+		const urlFwdFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/api/auth/refresh')) {
+				const h = new Headers(init?.headers);
+				expect(h.get('authorization')).toBeNull();
+				return new Response(
+					JSON.stringify({ access_token: 'new-jwt-1234567890', refresh_token: 'new-ref-123' }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/dom-eacctv/url-forwards')) {
+				const authHdr = new Headers(init?.headers).get('authorization');
+				if (authHdr === 'Bearer stale-jwt-1234567890') {
+					return new Response('{}', { status: 401 });
+				}
+				expect(authHdr).toBe('Bearer new-jwt-1234567890');
+				return new Response(
+					JSON.stringify({
+						success: true,
+						forward: { id: 'fwd-1', host: '*', forwardsTo: 'https://eacc.tv/', redirectType: '301' },
+						wwwProvisioning: { attempted: true, dnsEnsured: true, hostnameEnsured: true }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const upsertRes = await manageDomainUrlForward(
+			'https://cubicube.com',
+			{
+				token: 'stale-jwt-1234567890',
+				refreshToken: 'ref-123',
+				hasRefreshToken: true,
+				source: 'keyring',
+				onTokenRotated: (next) => rotated.push(next)
+			},
+			{
+				domainId: 'dom-eacctv',
+				operation: 'upsert',
+				host: '*',
+				forwardsTo: 'https://eacc.tv',
+				redirectType: '301'
+			},
+			{ fetchImpl: urlFwdFetch }
+		);
+		expect(upsertRes.ok).toBe(true);
+		expect(upsertRes.forward?.forwardsTo).toBe('https://eacc.tv/');
+		expect(rotated).toHaveLength(1);
+
+		const controlPlaneCookies: Array<string | null> = [];
+		const cookieNoRefreshFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input).includes('/api/domains/')) {
+				controlPlaneCookies.push(new Headers(init?.headers).get('cookie'));
+			}
+			return new Response('{}', { status: 401 });
+		}) as unknown as typeof fetch;
+		await manageDomainUrlForward(
+			'https://cubicube.com',
+			{ token: 'jwt-only', refreshToken: 'secret-refresh-token', hasRefreshToken: true, source: 'keyring' },
+			{ domainId: 'dom-eacctv', operation: 'list' },
+			{ fetchImpl: cookieNoRefreshFetch }
+		);
+		expect(controlPlaneCookies.length).toBeGreaterThanOrEqual(1);
+		for (const ck of controlPlaneCookies) {
+			if (ck) expect(ck).not.toContain('refresh_token=');
+		}
+	});
+
+	it('requires operator nonce on POST /api/publish/cubi when enforced', async () => {
+		const { POST: publishCubiPost } = await import('../../src/routes/api/publish/cubi/+server');
+		const spoofedReq = new Request('http://127.0.0.1:5185/api/publish/cubi', {
+			method: 'POST',
+			headers: {
+				host: '127.0.0.1:5185',
+				origin: 'http://127.0.0.1:5185',
+				'x-studio-operator-nonce': 'forged-nonce',
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify({ action: 'disconnect' })
+		});
+		const blocked = await publishCubiPost({ request: spoofedReq } as never);
+		expect(blocked.status).toBe(403);
+	});
+
+	it('handles replaceConfirmed, flowSlug gating/advance, domain search, and purchase flows safely', async () => {
+		const {
+			listControlPlaneFlowSessions,
+			startControlPlaneFlowSession,
+			searchControlPlaneDomains,
+			purchaseControlPlaneDomain,
+			getControlPlaneDomainOrderStatus,
+			pollCubiCubeDeployment
+		} = await import('@open-creator-studio/addon-cubicube-manager');
+
+		const auth = {
+			token: 'sentinel-agent-jwt-123456',
+			refreshToken: null,
+			email: 'creator@example.com',
+			hasRefreshToken: false,
+			source: 'keyring' as const
+		};
+
+		// SSRF guard on new client functions
+		await expect(listControlPlaneFlowSessions('http://169.254.169.254', auth)).rejects.toThrow();
+		await expect(
+			purchaseControlPlaneDomain('http://10.0.0.5', auth, { domain: 'eacc.tv' })
+		).rejects.toThrow();
+
+		const deployedPayloads: Array<Record<string, unknown>> = [];
+		const advanceCalls: string[] = [];
+		const registeredOrders: Array<Record<string, unknown>> = [];
+
+		const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+
+			if (url.endsWith('/api/flow/sessions') && (!init?.method || init.method === 'GET')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						sessions: [{ id: 'bfsess-1', slug: 'broadcaster-v2-beta' }],
+						invitedFlows: [{ flowSlug: 'showrunner-v2-beta' }]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/flow/sessions') && init?.method === 'POST') {
+				if (body.slug === 'needs-eula') {
+					return new Response(
+						JSON.stringify({
+							success: true,
+							session: {
+								id: 'bfsess-eula',
+								buildFlowId: 'bf-eula',
+								slug: 'needs-eula',
+								status: 'active',
+								currentStageId: 's-welcome',
+								currentStageType: 'welcome',
+								programId: 'prog-1',
+								programParticipantId: 'pp-1'
+							},
+							stages: [
+								{ id: 's-welcome', stageType: 'welcome', stageOrder: 1 },
+								{ id: 's-agree', stageType: 'agreement', stageOrder: 2 },
+								{ id: 's-build', stageType: 'building', stageOrder: 3 }
+							],
+							agreementRequired: true,
+							agreement: { title: 'EULA', version: '2026-06-24', acceptPath: '/start/needs-eula' },
+							commerceRequired: false
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						success: true,
+						session: {
+							id: 'bfsess-ready',
+							buildFlowId: 'bf-ocme-broadcaster-v2-beta',
+							slug: 'broadcaster-v2-beta',
+							status: 'active',
+							currentStageId: 's-welcome',
+							currentStageType: 'welcome',
+							programId: 'prog_ocme_broadcastcubi',
+							programParticipantId: 'pp-1'
+						},
+						stages: [
+							{ id: 's-welcome', stageType: 'welcome', stageOrder: 1 },
+							{ id: 's-domain', stageType: 'domain_search', stageOrder: 2 },
+							{ id: 's-reg', stageType: 'registration', stageOrder: 3 },
+							{ id: 's-build', stageType: 'building', stageOrder: 4 }
+						],
+						agreementRequired: false,
+						commerceRequired: false
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/flow/advance')) {
+				advanceCalls.push(String(body.nextStageId));
+				const target = body.nextStageId === 's-domain' ? 's-domain' : 's-build';
+				return new Response(
+					JSON.stringify({
+						success: true,
+						session: { id: body.sessionId, currentStageId: target, status: 'active' },
+						skippedStageIds: target === 's-build' ? ['s-reg'] : []
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				deployedPayloads.push(body);
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deployment_id: 'deploy-bc-1',
+						domainStatus: 'queued',
+						message: 'Queued Broadcaster v2 replacement'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('/api/deployments/deploy-bc-1/status')) {
+				return new Response(
+					JSON.stringify({
+						deployment_id: 'deploy-bc-1',
+						domain: 'eacctv.com',
+						status: 'completed',
+						worker_url: 'https://eacctv.com'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/check')) {
+				return new Response(
+					JSON.stringify({
+						domain: body.domain,
+						purchasable: true,
+						purchasePrice: body.domain === 'eacc.tv' ? 46.93 : 244.84
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/suggest')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						suggestions: [{ domain: 'futureshow.tv', purchasePrice: 46.93 }]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/checkout/preview')) {
+				return new Response(
+					JSON.stringify({
+						domain: body.domain,
+						priceCents: 4693,
+						creditsApplicableCents: 250,
+						amountDueCents: 4443,
+						hasDefaultContact: true
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/checkout')) {
+				if (body.domain === 'free-promo.link') {
+					return new Response(
+						JSON.stringify({
+							requiresPayment: false,
+							orderId: 'order-free-1',
+							creditsCoverFull: true
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						requiresPayment: true,
+						url: 'https://checkout.stripe.com/c/pay/cs_test_123',
+						orderId: 'order-paid-1',
+						amount: 44.43,
+						creditApplied: 2.5
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/register')) {
+				registeredOrders.push(body);
+				return new Response(
+					JSON.stringify({
+						success: true,
+						orderId: body.orderId,
+						registrarOrderId: '991122',
+						setupStatus: 'healthy',
+						registration: { domainId: 'dom-free-1', domainName: body.domain }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/orders/order-paid-1/status')) {
+				return new Response(
+					JSON.stringify({
+						status: 'completed',
+						domainName: 'eacc.tv',
+						domainId: 'dom-eacc-tv',
+						amountCents: 4443
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({ error: 'unexpected_url' }), { status: 404 });
+		}) as unknown as typeof fetch;
+
+		// 1. Flow session listing & start
+		const listRes = await listControlPlaneFlowSessions('https://cubicube.com', auth, { fetchImpl: mockFetch });
+		expect(listRes.ok).toBe(true);
+		expect(listRes.sessions).toHaveLength(1);
+
+		const startRes = await startControlPlaneFlowSession(
+			'https://cubicube.com',
+			auth,
+			{ slug: 'broadcaster-v2-beta', domainId: 'dom-eacctv' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(startRes.ok).toBe(true);
+
+		// 2. Fail closed if agreement acceptance is required
+		const eulaBlocked = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-eacctv', coreCubiId: 'cc-ocme-broadcaster-v2', flowSlug: 'needs-eula', replaceConfirmed: true },
+			{ fetchImpl: mockFetch }
+		);
+		expect(eulaBlocked.ok).toBe(false);
+		expect(eulaBlocked.code).toBe('AGREEMENT_REQUIRED');
+		expect(deployedPayloads).toHaveLength(0);
+
+		// 3. Omit replace_confirmed by default, advance flowSlug cleanly when ready, and send replace_confirmed when true
+		const defaultDeploy = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-1', coreCubiId: 'cc-ocme-creator-v2' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(defaultDeploy.ok).toBe(true);
+		expect(Object.hasOwn(deployedPayloads[0], 'replace_confirmed')).toBe(false);
+
+		const replaceDeploy = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{
+				domainId: 'dom-eacctv',
+				coreCubiId: 'cc-ocme-broadcaster-v2',
+				flowSlug: 'broadcaster-v2-beta',
+				replaceConfirmed: true
+			},
+			{ fetchImpl: mockFetch }
+		);
+		expect(replaceDeploy.ok).toBe(true);
+		expect(replaceDeploy.buildFlowSessionId).toBe('bfsess-ready');
+		expect(advanceCalls).toEqual(['s-domain', 's-reg']);
+		expect(deployedPayloads[1].replace_confirmed).toBe(true);
+		expect(deployedPayloads[1].build_flow_session_id).toBe('bfsess-ready');
+
+		const depStatus = await pollCubiCubeDeployment('https://cubicube.com', auth, 'deploy-bc-1', {
+			fetchImpl: mockFetch
+		});
+		expect(depStatus.ok).toBe(true);
+		expect(depStatus.deployment?.workerUrl).toBe('https://eacctv.com');
+
+		// 4. Domain search + invalid domain rejection
+		const badSearch = await searchControlPlaneDomains(
+			'https://cubicube.com',
+			auth,
+			{ domains: ['not_a_domain'] },
+			{ fetchImpl: mockFetch }
+		);
+		expect(badSearch.ok).toBe(false);
+
+		const goodSearch = await searchControlPlaneDomains(
+			'https://cubicube.com',
+			auth,
+			{ domains: ['EACC.TV', 'futureshow.ai'], query: 'futureshow', includeSuggestions: true },
+			{ fetchImpl: mockFetch }
+		);
+		expect(goodSearch.ok).toBe(true);
+		expect(goodSearch.results).toHaveLength(2);
+		expect(goodSearch.suggestions).toHaveLength(1);
+
+		// 5. Domain purchase: preview, Stripe checkout URL, and creditsCoverFull auto-register
+		const previewRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'eacc.tv', mode: 'preview' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(previewRes.ok).toBe(true);
+		expect(previewRes.status).toBe('preview');
+		expect(previewRes.preview?.amountDueCents).toBe(4443);
+
+		const checkoutRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'eacc.tv', mode: 'checkout', returnUrl: 'https://cubicube.com/cubicubes' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(checkoutRes.ok).toBe(true);
+		expect(checkoutRes.status).toBe('checkout_required');
+		expect(checkoutRes.checkoutUrl).toBe('https://checkout.stripe.com/c/pay/cs_test_123');
+		expect(checkoutRes.orderId).toBe('order-paid-1');
+
+		const freeRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'free-promo.link', mode: 'checkout' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(freeRes.ok).toBe(true);
+		expect(freeRes.status).toBe('registered');
+		expect(freeRes.domainId).toBe('dom-free-1');
+		expect(registeredOrders).toEqual([{ orderId: 'order-free-1', domain: 'free-promo.link' }]);
+
+		const orderStatusRes = await getControlPlaneDomainOrderStatus(
+			'https://cubicube.com',
+			auth,
+			'order-paid-1',
+			{ fetchImpl: mockFetch }
+		);
+		expect(orderStatusRes.ok).toBe(true);
+		expect(orderStatusRes.domainId).toBe('dom-eacc-tv');
+
+		// 6. Verify subdomainName omits subdomain_name, aiPrompt saves via session-data, stalled advance & unsafe checkout URL fail closed
+		const savedPrompts: Array<Record<string, unknown>> = [];
+		const edgeCaseFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+			if (url.endsWith('/api/subdomains/prepare-platform')) {
+				return new Response(
+					JSON.stringify({ success: true, subdomainId: 'dom-sub-1', domainName: 'eacc.cubicube.com' }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/flow/sessions') && init?.method === 'POST') {
+				if (body.slug === 'stalled-flow') {
+					return new Response(
+						JSON.stringify({
+							success: true,
+							session: {
+								id: 'bfsess-stalled',
+								buildFlowId: 'bf-stalled',
+								slug: 'stalled-flow',
+								status: 'active',
+								currentStageId: 's-welcome',
+								currentStageType: 'welcome',
+								programId: null,
+								programParticipantId: null
+							},
+							stages: [
+								{ id: 's-welcome', stageType: 'welcome', stageOrder: 1 },
+								{ id: 's-build', stageType: 'building', stageOrder: 2 }
+							],
+							agreementRequired: false,
+							commerceRequired: false
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						success: true,
+						session: {
+							id: 'bfsess-ai',
+							buildFlowId: 'bf-ai',
+							slug: 'ai-flow',
+							status: 'active',
+							currentStageId: 's-ai',
+							currentStageType: 'ai_prompt',
+							programId: 'prog-1',
+							programParticipantId: 'pp-1'
+						},
+						stages: [
+							{ id: 's-ai', stageType: 'ai_prompt', stageOrder: 1 },
+							{ id: 's-build', stageType: 'building', stageOrder: 2 }
+						],
+						agreementRequired: false,
+						commerceRequired: false
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/flow/session-data')) {
+				savedPrompts.push(body);
+				return new Response(JSON.stringify({ success: true, currentStageId: 's-ai' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/flow/advance')) {
+				const target = body.sessionId === 'bfsess-stalled' ? 's-welcome' : 's-build';
+				return new Response(
+					JSON.stringify({ success: true, session: { id: body.sessionId, currentStageId: target, status: 'active' } }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				expect(Object.hasOwn(body, 'subdomain_name')).toBe(false);
+				return new Response(
+					JSON.stringify({ success: true, deployment_id: 'deploy-ai-1', domainStatus: 'queued' }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/checkout')) {
+				return new Response(
+					JSON.stringify({
+						requiresPayment: true,
+						url: 'javascript:alert(1)',
+						orderId: 'order-bad-url'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const aiFlowDeploy = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{
+				subdomainName: 'eacc',
+				platformDomain: 'cubicube.com',
+				coreCubiId: 'cc-ocme-broadcaster-v2',
+				flowSlug: 'ai-flow',
+				aiPrompt: 'Launch Channel 7'
+			},
+			{ fetchImpl: edgeCaseFetch }
+		);
+		expect(aiFlowDeploy.ok).toBe(true);
+		expect(savedPrompts).toEqual([
+			{ sessionId: 'bfsess-ai', stageId: 's-ai', data: { aiPrompt: 'Launch Channel 7' } }
+		]);
+
+		const stalledDeploy = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-1', coreCubiId: 'cc-ocme-broadcaster-v2', flowSlug: 'stalled-flow' },
+			{ fetchImpl: edgeCaseFetch }
+		);
+		expect(stalledDeploy.ok).toBe(false);
+		expect(stalledDeploy.code).toBe('FLOW_ADVANCE_STALLED');
+
+		const unsafeCheckout = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'eacc.tv', mode: 'checkout' },
+			{ fetchImpl: edgeCaseFetch }
+		);
+		expect(unsafeCheckout.ok).toBe(false);
+		expect(unsafeCheckout.error).toBe('domain_checkout_unsafe_url');
+
+		// 7. Strict HTTP sub-route input validation
+		let subRouteHandler: PluginHttpHandler | null = null;
+		const validationPlugin = createCubiCubeManagerPlugin({ fetchImpl: edgeCaseFetch });
+		await validationPlugin.activate({
+			pluginId: 'cubicube-manager',
+			getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({}) as T,
+			setConfig: () => {},
+			getMeta: () => null,
+			setMeta: () => {},
+			getCubiAuth: () => auth,
+			getActiveCubiSiteUrl: () => '',
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerAction: () => {},
+			registerHttpHandler: (h) => {
+				subRouteHandler = h;
+			}
+		});
+		const badModeRes = await subRouteHandler!({
+			method: 'POST',
+			path: 'domains/purchase',
+			query: {},
+			body: { domain: 'eacc.tv', mode: 'dry_run' },
+			headers: {}
+		});
+		expect(badModeRes.status).toBe(400);
+
+		const badPlatformRes = await subRouteHandler!({
+			method: 'POST',
+			path: 'deploy',
+			query: {},
+			body: { coreCubiId: 'cc-ocme-creator-v2', subdomainName: 'x', platformDomain: 'evil.com' },
+			headers: {}
+		});
+		expect(badPlatformRes.status).toBe(400);
+
+		const tooManyDomainsRes = await subRouteHandler!({
+			method: 'POST',
+			path: 'domains/search',
+			query: {},
+			body: { domains: Array.from({ length: 21 }, (_, i) => `d${i}.com`) },
+			headers: {}
+		});
+		expect(tooManyDomainsRes.status).toBe(400);
 	});
 });

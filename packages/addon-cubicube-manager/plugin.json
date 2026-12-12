@@ -36,7 +36,14 @@
 			"cubicube_inspect_stack",
 			"cubicube_list_templates",
 			"cubicube_set_archetype",
-			"cubicube_deploy_stack"
+			"cubicube_deploy_stack",
+			"cubicube_manage_url_forward",
+			"cubicube_list_flow_sessions",
+			"cubicube_start_flow_session",
+			"cubicube_get_deployment_status",
+			"cubicube_search_domains",
+			"cubicube_purchase_domain",
+			"cubicube_get_domain_order_status"
 		],
 		"skills": ["cubicube-fullstack-builder"]
 	}

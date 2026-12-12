@@ -4,20 +4,12 @@
 // and user-installed packages under `<dataDir>/plugins/<id>/`, with persisted SQLite activation state,
 // capability enforcement, dynamic station/MCP/skill mounting, and plugin HTTP sub-routing.
 
-import {
-	cpSync,
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync
-} from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { CUBICUBE_MANAGER_PLUGIN } from '@open-creator-studio/addon-cubicube-manager';
 import {
-	discoverPluginManifests,
-	validatePluginManifest,
 	type CopilotSkillPlugin,
+	discoverPluginManifests,
 	type PluginActionSpec,
 	type PluginHostContext,
 	type PluginHttpHandler,
@@ -27,26 +19,24 @@ import {
 	type PluginManifest,
 	type PluginSourceKind,
 	type StationPlugin,
-	type StudioPluginModule
+	type StudioPluginModule,
+	validatePluginManifest
 } from '@open-creator-studio/plugin-sdk';
-import { CUBICUBE_MANAGER_PLUGIN } from '@open-creator-studio/addon-cubicube-manager';
+import type { ScopedToolDescriptor } from '$lib/server/agent-os/agent-backend';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import {
 	getStudioAction,
 	registerStudioAction,
 	unregisterStudioAction
 } from '$lib/server/agent-os/studio-actions';
-import type { ScopedToolDescriptor } from '$lib/server/agent-os/agent-backend';
 import {
 	resolveCubiBearerToken,
-	resolveCubiRefreshToken
+	resolveCubiRefreshToken,
+	saveCubiBearerToken,
+	saveCubiRefreshToken
 } from '$lib/server/creator-cubi-client';
 import { studioRegistries } from '$lib/server/plugins/registry';
-import {
-	getStudioStore,
-	resolveMediaRoot,
-	resolveStudioDataDir
-} from '$lib/server/studio-store';
+import { getStudioStore, resolveMediaRoot, resolveStudioDataDir } from '$lib/server/studio-store';
 
 const PLUGINS_STATE_META_KEY = 'studio_plugins_state_v1';
 
@@ -151,10 +141,7 @@ function normalizeContributes(manifest: PluginManifest): NonNullable<PluginManif
 	};
 }
 
-function buildHostContext(
-	manifest: PluginManifest,
-	handle: ActivePluginHandle
-): PluginHostContext {
+function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle): PluginHostContext {
 	const caps = new Set(manifest.capabilities);
 	const pluginId = manifest.id;
 
@@ -162,7 +149,7 @@ function buildHostContext(
 		pluginId,
 		getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => {
 			const state = readPersistedState();
-			return ((state[pluginId]?.config ?? {}) as T);
+			return (state[pluginId]?.config ?? {}) as T;
 		},
 		setConfig: (next) => {
 			const state = readPersistedState();
@@ -187,6 +174,18 @@ function buildHostContext(
 				// Best-effort
 			}
 		},
+		saveCubiAuth: (next) => {
+			try {
+				if (next.token?.trim()) {
+					saveCubiBearerToken(next.token);
+				}
+				if (next.refreshToken?.trim()) {
+					saveCubiRefreshToken(next.refreshToken);
+				}
+			} catch {
+				// Best-effort token persistence
+			}
+		},
 		getCubiAuth: (siteUrl) => {
 			const resolved = resolveCubiBearerToken(siteUrl);
 			const refreshToken = resolveCubiRefreshToken(siteUrl);
@@ -195,7 +194,19 @@ function buildHostContext(
 				refreshToken,
 				email: resolved.status.email,
 				hasRefreshToken: Boolean(refreshToken || resolved.status.hasRefreshToken),
-				source: resolved.status.source
+				source: resolved.status.source,
+				onTokenRotated: (next) => {
+					try {
+						if (next.token?.trim()) {
+							saveCubiBearerToken(next.token);
+						}
+						if (next.refreshToken?.trim()) {
+							saveCubiRefreshToken(next.refreshToken);
+						}
+					} catch {
+						// Best-effort token persistence
+					}
+				}
 			};
 		},
 		getActiveCubiSiteUrl: () => {
@@ -257,9 +268,7 @@ function buildHostContext(
 				'cubicubes',
 				'plugin'
 			]);
-			const normalizedCategory = allowedCategories.has(
-				spec.category as ScopedToolDescriptor['category']
-			)
+			const normalizedCategory = allowedCategories.has(spec.category as ScopedToolDescriptor['category'])
 				? (spec.category as ScopedToolDescriptor['category'])
 				: 'plugin';
 
@@ -636,9 +645,7 @@ export async function installLocalPluginPackage(
 	return activatePlugin(manifest.id, { persist: true });
 }
 
-export async function uninstallPluginPackage(
-	pluginId: string
-): Promise<{ ok: boolean; error?: string }> {
+export async function uninstallPluginPackage(pluginId: string): Promise<{ ok: boolean; error?: string }> {
 	if (findBundledModule(pluginId)) {
 		return {
 			ok: false,

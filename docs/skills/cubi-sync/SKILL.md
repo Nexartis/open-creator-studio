@@ -13,8 +13,8 @@ Use this skill when a creator wants to customize their CubiCube website, add ima
 
 ## Security & Operator Rules (Non-Negotiable)
 
-1. **Cubi-Scoped Token Only (`cubi_dev_...`):** Never ask the user for raw Sentinel JWTs or Cloudflare API keys. Use a domain-pinned `cubi_dev_...` token minted from `cubicube.com` → **Local Workspace Sync** (or exchanged via `POST /api/v1/workspace/exchange`).
-2. **Never Attempt Auto-Promotion to Production:** Agent tokens are strictly preview-only (`source:read`, `assets:upload`, `preview:deploy`, `diagnostics:read`). Production promotion (`POST /api/v1/workspace/:domainId/previews/:previewId/promote`) returns `403` to all Bearer callers and MUST be clicked manually by the human creator in their logged-in `cubicube.com` browser session.
+1. **Cubi-Scoped Token Only (`cubi_dev_...`) or Paired Operator Sentinel JWT:** Never ask the user for raw Cloudflare API keys. Use a domain-pinned `cubi_dev_...` token minted from `cubicube.com` → **Local Workspace Sync** (or exchanged via `POST /api/v1/workspace/exchange`), or an authenticated Operator Sentinel Bearer session from `cubicube_connect`.
+2. **Mandatory Operator HITL & Hash Pinning on Production Promotion:** Preview operations use `source:read`, `assets:upload`, `preview:deploy`, and `diagnostics:read`. Production promotion (`POST /api/v1/workspace/:domainId/previews/:previewId/promote`) accepts a logged-in `cubicube.com` browser session, an Operator Sentinel Bearer JWT, or a `cubi_dev_...` token explicitly minted with `prod:promote`, and requires exact `artifactSha256` pinning plus `alwaysConfirm` (`operator_confirm`) HITL approval when called via `cubi_code_promote_preview`. Note: `managed_core_cubi` domains currently return `501 MANAGED_CORE_CUBI_USE_PEGASUS_DEPLOY` on preview/promote until the 3-stage overlay pipeline is enabled.
 3. **Respect the Two-Track Boundary:**
    - `managed_core_cubi`: Edit pages (`src/routes/**`), UI components, CSS/Tailwind, fonts, and `static/**` assets freely. NEVER modify `src/hooks.server.*`, `src/lib/server/**`, `src/lib/auth/**`, `src/lib/db/**`, `+*.server.ts`, `+server.ts`, `drizzle/**`, `wrangler.*`, or `cube.jsonc`.
    - `universal_app`: Zero platform bindings at runtime — build anything supported by our 7-stack auto-detect CI (`static`, `vite-spa`, `vite-cloudflare`, `nextjs-opennext`, `astro`, `node-worker`, `python-worker`). Still NEVER submit `wrangler.*`, `.npmrc`, or `.git/`.
@@ -22,7 +22,7 @@ Use this skill when a creator wants to customize their CubiCube website, add ima
 
 ## Recommended Workflow (Via Open Creator Studio MCP)
 
-When connected to Open Creator Studio's MCP server (`/api/mcp` or stdio `mcp/server.ts`), use these 4 tools:
+When connected to Open Creator Studio's MCP server (`/api/mcp` or stdio `mcp/server.ts`), use these 5 tools:
 
 1. **Pull workspace locally** (auto-creates a `.snapshots/` backup and `_context/CUBI_AGENT_GUIDE.md`):
    - Call `cubi_code_pull({ domainId, agentToken })`
@@ -35,15 +35,19 @@ When connected to Open Creator Studio's MCP server (`/api/mcp` or stdio `mcp/ser
    - Call `cubi_code_push_preview({ workspaceDir, agentToken })`
    - Poll `cubi_code_preview_status({ domainId, previewId, agentToken })` until `status` is `"ready"` or `"failed"`.
    - If `"failed"`, inspect `diagnostics.errors`, fix locally, and re-push (respecting the 30-second cooldown and 5-failure circuit breaker).
-   - If `"ready"`, give the creator the `previewId` and `artifactSha256` and ask them to open **Local Workspace Sync** on `cubicube.com` to inspect the private preview and click **"Approve & promote to live"**.
+5. **Approve & promote to live (Operator HITL + SHA-256 Pinning)**:
+   - Share the `previewUrl`, `previewId`, and `artifactSha256` with the creator/operator.
+   - Either have them click **"Approve & promote to live"** on `cubicube.com` or invoke `cubi_code_promote_preview({ domainId, previewId, artifactSha256, agentToken })`, which always pauses for explicit operator confirmation (`operator_confirm`) even in autopilot mode.
 
 ## Standalone HTTP Fallback (No Studio Required)
 
 If Open Creator Studio is not running, call the exact same REST endpoints directly with `Authorization: Bearer $CUBICUBE_AGENT_TOKEN`:
 
+- Exchange bootstrap token: `POST https://cubicube.com/api/v1/workspace/exchange`
 - Pull: `POST https://cubicube.com/api/v1/workspace/$DOMAIN_ID/pull`
 - Check/upload binary asset (`≤25 MiB`):
   - `HEAD https://cubicube.com/api/v1/workspace/$DOMAIN_ID/assets/$SHA256`
   - If `404`: `PUT https://cubicube.com/api/v1/workspace/$DOMAIN_ID/assets/$SHA256` (raw binary body + `Content-Type`)
 - Trigger isolated preview: `POST https://cubicube.com/api/v1/workspace/$DOMAIN_ID/preview`
 - Poll status & diagnostics: `GET https://cubicube.com/api/v1/workspace/$DOMAIN_ID/previews/$PREVIEW_ID`
+- Promote verified preview: `POST https://cubicube.com/api/v1/workspace/$DOMAIN_ID/previews/$PREVIEW_ID/promote` (`{ "artifactSha256": "..." }`)

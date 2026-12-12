@@ -1741,8 +1741,18 @@ window.runStream = async () => {
 	await new Promise((r) => server.listen(0, '127.0.0.1', r));
 	const port = server.address().port;
 
+	const resolvedChromeExecutable = [
+		process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+		'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+		'/Applications/Chromium.app/Contents/MacOS/Chromium',
+		'/usr/bin/google-chrome-stable',
+		'/usr/bin/google-chrome',
+		'/usr/bin/chromium',
+		'/usr/bin/chromium-browser'
+	].find((p) => p && existsSync(p));
+
 	const browser = await chromium.launch({
-		executablePath: '/usr/bin/google-chrome-stable',
+		...(resolvedChromeExecutable ? { executablePath: resolvedChromeExecutable } : {}),
 		headless: true,
 		args: ['--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle', '--use-angle=swiftshader-webgl']
 	});

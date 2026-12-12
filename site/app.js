@@ -43,8 +43,7 @@
 			explorerImg.setAttribute('src', info.src);
 			explorerImg.setAttribute('alt', info.title);
 			explorerDesc.textContent = info.desc;
-			explorerZoomBtn.setAttribute('data-lightbox', info.src);
-			explorerZoomBtn.setAttribute('data-caption', info.title);
+			explorerZoomBtn.setAttribute('data-lightbox-shot', key);
 		});
 	}
 
@@ -101,15 +100,16 @@
 		if (lastFocus instanceof HTMLElement) lastFocus.focus();
 	}
 
-	for (const trigger of document.querySelectorAll('[data-lightbox]')) {
+	for (const trigger of document.querySelectorAll('[data-lightbox-shot]')) {
 		trigger.addEventListener('click', () => {
 			if (!lightbox || !lightboxImg || !lightboxCap) return;
-			const src = trigger.getAttribute('data-lightbox') || '';
-			const caption = trigger.getAttribute('data-caption') || '';
+			const shotKey = trigger.getAttribute('data-lightbox-shot') || '';
+			const shot = Object.hasOwn(SHOTS, shotKey) ? SHOTS[shotKey] : undefined;
+			if (!shot) return;
 			lastFocus = document.activeElement;
-			lightboxImg.setAttribute('src', src);
-			lightboxImg.setAttribute('alt', caption);
-			lightboxCap.textContent = caption;
+			lightboxImg.src = shot.src;
+			lightboxImg.alt = shot.title;
+			lightboxCap.textContent = shot.title;
 			lightbox.hidden = false;
 			const closeBtn = lightbox.querySelector('.lightbox-close');
 			if (closeBtn instanceof HTMLElement) closeBtn.focus();

@@ -120,6 +120,7 @@
 		cubiConnected = false,
 		cubiOffline = false,
 		sidebarOpen = true,
+		activeTasksCount = 0,
 		assetsTrayOpen = false,
 		notice = null,
 		localAssets = [],
@@ -155,6 +156,7 @@
 		cubiConnected?: boolean;
 		cubiOffline?: boolean;
 		sidebarOpen?: boolean;
+		activeTasksCount?: number;
 		assetsTrayOpen?: boolean;
 		notice?: { tone: 'info' | 'error'; text: string } | null;
 		localAssets?: LocalAssetRecord[];
@@ -245,6 +247,7 @@
 			} else {
 				window.sessionStorage.removeItem(PEGASUS_BUILD_STORAGE_KEY);
 			}
+			window.dispatchEvent(new CustomEvent('ocs:pegasus-build-updated'));
 		} catch {
 			// ignore storage quota errors
 		}
@@ -1433,9 +1436,15 @@
 					type="button"
 					onclick={onToggleSidebar}
 					aria-label="Open sidebar"
-					class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+					class="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
 				>
-					☰ Menu
+					<span>☰ Menu</span>
+					{#if activeTasksCount > 0}
+						<span class="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[9px] text-amber-300">
+							<span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" aria-hidden="true"></span>
+							{activeTasksCount}
+						</span>
+					{/if}
 				</button>
 			{/if}
 		</div>

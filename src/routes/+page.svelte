@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import BlankCanvasSidebar, {
+		type ActiveTaskItem,
 		type RevealableTool,
 		type WorkflowThread
 	} from '$lib/components/BlankCanvasSidebar.svelte';
@@ -252,6 +253,156 @@
 	let pendingApprovalsCount = $derived(
 		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length
 	);
+	let persistedPegasusBuild = $state<{
+		domain: string;
+		status: 'submitting' | 'queued' | 'building' | 'deploying' | 'completed' | 'failed';
+		detail: string;
+	} | null>(null);
+	let backgroundStudioJobs = $state<
+		Array<{ id: string; kind?: string; status?: string; progressPct?: number; detail?: string; title?: string }>
+	>([]);
+
+	function syncPersistedPegasusBuildFromStorage() {
+		if (typeof window === 'undefined') return;
+		try {
+			const raw = window.sessionStorage.getItem('ocs_active_pegasus_build_v1');
+			if (!raw) {
+				persistedPegasusBuild = null;
+				return;
+			}
+			const parsed = JSON.parse(raw) as {
+				domain?: string;
+				status?: 'submitting' | 'queued' | 'building' | 'deploying' | 'completed' | 'failed';
+				detail?: string;
+			};
+			if (parsed?.domain && parsed?.status) {
+				persistedPegasusBuild = {
+					domain: parsed.domain,
+					status: parsed.status,
+					detail: parsed.detail || `Status: ${parsed.status}`
+				};
+			} else {
+				persistedPegasusBuild = null;
+			}
+		} catch {
+			persistedPegasusBuild = null;
+		}
+	}
+
+	async function refreshBackgroundJobs() {
+		try {
+			const res = await fetch('/api/jobs?limit=10').then((r) => r.json());
+			if (res?.ok && Array.isArray(res.jobs)) {
+				backgroundStudioJobs = res.jobs as typeof backgroundStudioJobs;
+			}
+		} catch {
+			// non-fatal
+		}
+	}
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		syncPersistedPegasusBuildFromStorage();
+		void refreshBackgroundJobs();
+		const onBuildUpdate = () => syncPersistedPegasusBuildFromStorage();
+		window.addEventListener('ocs:pegasus-build-updated', onBuildUpdate);
+		window.addEventListener('storage', onBuildUpdate);
+		return () => {
+			window.removeEventListener('ocs:pegasus-build-updated', onBuildUpdate);
+			window.removeEventListener('storage', onBuildUpdate);
+		};
+	});
+
+	$effect(() => {
+		const hasActiveJob = backgroundStudioJobs.some((j) => j.status === 'queued' || j.status === 'running');
+		if (!hasActiveJob) return;
+		const timer = setInterval(() => void refreshBackgroundJobs(), 4000);
+		return () => clearInterval(timer);
+	});
+
+	function humanizeSidebarAction(actionName: string): string {
+		const map: Record<string, string> = {
+			studio_ocme_upload_publish: 'Upload & Register on OCME',
+			studio_publish_showrunner: 'Send to Showrunner',
+			studio_batch_publish_showrunners: 'Send to Showrunners',
+			studio_render_director_cut: 'Render Director Cut',
+			studio_render_timeline: 'Render Timeline',
+			cubi_code_pull: 'Download Site Files',
+			cubi_code_push_preview: 'Build Live Preview',
+			cubi_code_promote_preview: 'Publish Site Live',
+			cubicube_deploy_stack: 'Deploy CubiCube'
+		};
+		if (map[actionName]) return map[actionName];
+		return actionName
+			.replace(/^(studio_|cubi_code_|cubicube_)/, '')
+			.replace(/_/g, ' ')
+			.replace(/\b\w/g, (c) => c.toUpperCase());
+	}
+
+	let liveActiveTasks = $derived.by<ActiveTaskItem[]>(() => {
+		const items: ActiveTaskItem[] = [];
+		for (const p of (agentSnapshot?.pendingApprovals ?? []).filter((a) => a.status === 'pending')) {
+			items.push({
+				id: `approval:${p.id}`,
+				title: humanizeSidebarAction(p.actionName),
+				stage: 'Needs your approval — click to review',
+				status: 'approval',
+				kind: 'approval',
+				updatedAt: p.createdAt
+			});
+		}
+		for (const c of (agentSnapshot?.pendingChoices ?? []).filter((ch) => ch.status === 'pending')) {
+			items.push({
+				id: `choice:${c.id}`,
+				title: c.question || 'Decision Needed',
+				stage: 'Waiting for your choice',
+				status: 'decision',
+				kind: 'choice'
+			});
+		}
+		if (agentSnapshot?.activeTurn) {
+			items.push({
+				id: `turn:${agentSnapshot.activeTurn.turnId}`,
+				title: 'Studio Agent',
+				stage: agentSnapshot.activeTurn.detail || `Phase: ${agentSnapshot.activeTurn.phase}`,
+				status: 'running',
+				kind: 'turn'
+			});
+		}
+		if (persistedPegasusBuild) {
+			const st = persistedPegasusBuild.status;
+			items.push({
+				id: `pegasus:${persistedPegasusBuild.domain}`,
+				title: `Customize ${persistedPegasusBuild.domain}`,
+				stage: persistedPegasusBuild.detail,
+				status: st === 'completed' ? 'completed' : st === 'failed' ? 'failed' : 'running',
+				kind: 'pegasus'
+			});
+		}
+		for (const job of backgroundStudioJobs) {
+			if (job.status === 'queued' || job.status === 'running') {
+				const pct = typeof job.progressPct === 'number' ? ` · ${Math.round(job.progressPct)}%` : '';
+				items.push({
+					id: `job:${job.id}`,
+					title: job.title || humanizeSidebarAction(job.kind || 'Background Job'),
+					stage: `${job.detail || job.status}${pct}`,
+					status: 'running',
+					kind: 'job'
+				});
+			}
+		}
+		return items;
+	});
+
+	let liveAttentionTasksCount = $derived(
+		liveActiveTasks.filter((t) => t.status === 'approval' || t.status === 'decision' || t.status === 'running').length
+	);
+
+	function handleOpenActiveTask(_task: ActiveTaskItem) {
+		viewMode = 'workflow';
+		projectsDrawerOpen = false;
+		if (isCompactViewport) setLeftRailOpen(false);
+	}
 	let allStations = $derived<StationMeta[]>([...STATIONS, ...pluginStations]);
 	let activeStationIndex = $derived(Math.max(1, allStations.findIndex((s) => s.id === activeStation) + 1));
 	let activeStationMeta = $derived(allStations.find((s) => s.id === activeStation) ?? allStations[1] ?? STATIONS[1]);
@@ -2003,6 +2154,7 @@
 				{viewMode}
 				{workflows}
 				{activeWorkflowId}
+				activeTasks={liveActiveTasks}
 				allTools={revealableTools}
 				{revealedToolIds}
 				activeToolId={projectsDrawerOpen ? 'projects' : activeStation}
@@ -2014,6 +2166,7 @@
 				onNewWorkflow={() => void startNewWorkflow()}
 				onSelectWorkflow={selectWorkflow}
 				onDeleteWorkflow={deleteWorkflow}
+				onOpenActiveTask={handleOpenActiveTask}
 				onSelectTool={openTool}
 				onToggleRevealTool={toggleRevealTool}
 				onOpenConnectAgent={() => (connectAgentOpen = true)}
@@ -2078,6 +2231,7 @@
 				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel && cubiSiteReachable === 'online')}
 				cubiOffline={Boolean(pairedDomainLabel && cubiSiteReachable === 'offline')}
 				sidebarOpen={leftRailOpen}
+				activeTasksCount={liveAttentionTasksCount}
 				{assetsTrayOpen}
 				notice={workflowNotice}
 				localAssets={projectAssets}

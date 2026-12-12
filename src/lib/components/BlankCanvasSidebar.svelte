@@ -10,6 +10,15 @@
 		messages: CoDriveMessage[];
 	}
 
+	export interface ActiveTaskItem {
+		id: string;
+		title: string;
+		stage: string;
+		status: 'approval' | 'decision' | 'running' | 'completed' | 'failed';
+		kind: 'approval' | 'choice' | 'turn' | 'pegasus' | 'job';
+		updatedAt?: string;
+	}
+
 	export interface RevealableTool {
 		id: string;
 		label: string;
@@ -23,6 +32,7 @@
 		viewMode = 'workflow',
 		workflows = [],
 		activeWorkflowId = null,
+		activeTasks = [],
 		allTools = [],
 		revealedToolIds = [],
 		activeToolId = null,
@@ -34,6 +44,7 @@
 		onNewWorkflow,
 		onSelectWorkflow,
 		onDeleteWorkflow,
+		onOpenActiveTask,
 		onSelectTool,
 		onToggleRevealTool,
 		onOpenConnectAgent,
@@ -46,6 +57,7 @@
 		viewMode?: 'workflow' | 'tool';
 		workflows?: WorkflowThread[];
 		activeWorkflowId?: string | null;
+		activeTasks?: ActiveTaskItem[];
 		allTools?: RevealableTool[];
 		revealedToolIds?: string[];
 		activeToolId?: string | null;
@@ -57,6 +69,7 @@
 		onNewWorkflow: () => void;
 		onSelectWorkflow: (id: string) => void;
 		onDeleteWorkflow: (id: string) => void;
+		onOpenActiveTask?: (task: ActiveTaskItem) => void;
 		onSelectTool: (id: string) => void;
 		onToggleRevealTool: (id: string) => void;
 		onOpenConnectAgent: () => void;
@@ -116,8 +129,80 @@
 			</button>
 		</div>
 
-		<!-- Scrollable Two-Category Body: Workflows & Tools -->
+		<!-- Scrollable Body: Active Tasks, Workflows & Tools -->
 		<div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6">
+			{#if activeTasks.length > 0}
+				<section aria-label="Active tasks" data-testid="sidebar-active-tasks" class="mb-6 flex flex-col gap-3">
+					<div class="flex items-center justify-between">
+						<span class="bc-caption text-white">Active Tasks</span>
+						<span class="rounded-full border border-[#2a2a2a] bg-[#060606] px-2 py-0.5 font-mono text-[10px] text-white">
+							{activeTasks.length}
+						</span>
+					</div>
+
+					<ul class="flex flex-col gap-2">
+						{#each activeTasks as task (task.id)}
+							<li>
+								<button
+									type="button"
+									data-testid="sidebar-active-task-{task.kind}"
+									onclick={() => onOpenActiveTask?.(task)}
+									class="group flex w-full flex-col gap-1 border bg-[#060606] px-3 py-2.5 text-left transition-colors {task.status === 'approval' || task.status === 'decision'
+										? 'border-amber-400/50 hover:border-amber-300'
+										: task.status === 'running'
+											? 'border-[#22c55e]/50 hover:border-[#4ade80]'
+											: task.status === 'failed'
+												? 'border-amber-500/40 hover:border-amber-300'
+												: 'border-[#222222] hover:border-white'}"
+								>
+									<div class="flex items-center justify-between gap-2">
+										<span class="flex min-w-0 items-center gap-2">
+											<span
+												class="h-1.5 w-1.5 shrink-0 rounded-full {task.status === 'approval' || task.status === 'decision'
+													? 'animate-pulse bg-amber-400'
+													: task.status === 'running'
+														? 'animate-pulse bg-[#22c55e]'
+														: task.status === 'failed'
+															? 'bg-amber-400'
+															: 'bg-[#22c55e]'}"
+												aria-hidden="true"
+											></span>
+											<span class="truncate text-[12px] font-medium text-white">
+												{task.title}
+											</span>
+										</span>
+										<span
+											class="shrink-0 font-mono text-[9px] uppercase tracking-[0.08em] {task.status === 'approval' || task.status === 'decision'
+												? 'text-amber-300'
+												: task.status === 'running'
+													? 'text-[#4ade80]'
+													: task.status === 'failed'
+														? 'text-amber-300'
+														: 'text-[#737373]'}"
+										>
+											{task.status === 'approval'
+												? 'Approve'
+												: task.status === 'decision'
+													? 'Choose'
+													: task.status === 'running'
+														? 'Live'
+														: task.status === 'failed'
+															? 'Failed'
+															: 'Done'}
+										</span>
+									</div>
+									<span class="truncate font-mono text-[10px] text-[#8c8c8c] group-hover:text-[#d4d4d4]">
+										{task.stage}
+									</span>
+								</button>
+							</li>
+						{/each}
+					</ul>
+				</section>
+
+				<hr class="bc-hairline mb-6" />
+			{/if}
+
 			<!-- Category 1: Workflows -->
 			<section aria-label="Workflows" class="flex flex-col gap-4">
 				<div class="flex items-center justify-between">

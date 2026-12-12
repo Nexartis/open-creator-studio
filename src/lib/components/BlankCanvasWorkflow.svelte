@@ -211,8 +211,12 @@
 	async function submitDraft() {
 		const text = draft.trim();
 		if (!text || sending) return;
+		const isCustomizePreset = activePresetId === 'customize-cubicube';
+		const outgoing = isCustomizePreset
+			? `Customize my connected CubiCube${cubiDomain ? ` (${cubiDomain})` : ''}: ${text}\n\nUse CubiCode to pull the site code, apply these changes, validate the build, push a live preview, and share the preview link.`
+			: text;
 		draft = '';
-		await onSend(text);
+		await onSend(outgoing);
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
@@ -234,9 +238,10 @@
 
 	function selectPreset(preset: WorkflowPreset) {
 		activePresetId = preset.id;
-		draft = preset.starterPrompt;
+		draft = preset.primaryAction === 'prompt' ? '' : preset.starterPrompt;
 		commonWorkflowsOpen = false;
 		onRevealTools(preset.revealTools);
+		queueMicrotask(() => promptTextareaEl?.focus());
 	}
 
 	function triggerPresetAction(preset: WorkflowPreset) {
@@ -460,7 +465,9 @@
 							bind:value={draft}
 							onkeydown={handleKeydown}
 							rows={3}
-							placeholder="Start a workflow or choose one below..."
+							placeholder={activePreset?.id === 'customize-cubicube'
+								? `Describe what you want changed on ${cubiDomain || 'your CubiCube'} (e.g. headline, colors, layout)…`
+								: 'Start a workflow or choose one below...'}
 							aria-label="Workflow prompt"
 							data-testid="workflow-prompt-input"
 							class="bc-body bc-no-ring block w-full resize-none border-0 bg-transparent px-5 py-4 text-white placeholder-[#525252]"
@@ -513,19 +520,25 @@
 						>
 							<div class="flex flex-wrap items-center justify-between gap-3">
 								<div>
-									<p class="bc-caption text-white">{activePreset.title}</p>
+									<p class="bc-caption text-white">
+										{activePreset.title}{activePreset.id === 'customize-cubicube' && cubiDomain ? ` · ${cubiDomain}` : ''}
+									</p>
 									<p class="mt-0.5 text-[12px] text-[#9a9a9a]">
-										Tools revealed in sidebar — open any step directly or add your local files.
+										{activePreset.id === 'customize-cubicube'
+											? 'Type what you want changed above and press Enter — your agent handles pulling, editing, validating, and previewing.'
+											: 'Tools revealed in sidebar — open any step directly or add your local files.'}
 									</p>
 								</div>
 								<div class="flex items-center gap-2">
-									<button
-										type="button"
-										onclick={() => triggerPresetAction(activePreset)}
-										class="bc-pill-cta py-1.5 text-[12px]"
-									>
-										{activePreset.primaryActionLabel}
-									</button>
+									{#if activePreset.primaryAction !== 'prompt'}
+										<button
+											type="button"
+											onclick={() => triggerPresetAction(activePreset)}
+											class="bc-pill-cta py-1.5 text-[12px]"
+										>
+											{activePreset.primaryActionLabel}
+										</button>
+									{/if}
 									<button
 										type="button"
 										aria-label="Clear selected workflow preset"

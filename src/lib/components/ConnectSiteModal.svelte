@@ -25,6 +25,27 @@
 	}
 
 	const DEFAULT_CONTROL_PLANE_URL = 'https://cubicube.com';
+	const DEV_CONTROL_PLANE_URL = 'https://dev.cubicube.com';
+
+	function inferControlPlaneUrl(rawUrl: string): string {
+		const trimmed = rawUrl.trim().toLowerCase();
+		if (!trimmed) return DEFAULT_CONTROL_PLANE_URL;
+		try {
+			const host = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).hostname.toLowerCase();
+			if (
+				host === 'dev.cubicube.com' ||
+				host === 'cubicubes.ai' ||
+				host.endsWith('.cubicubes.ai') ||
+				host === 'localhost' ||
+				host === '127.0.0.1'
+			) {
+				return DEV_CONTROL_PLANE_URL;
+			}
+		} catch {
+			// fall back to prod
+		}
+		return DEFAULT_CONTROL_PLANE_URL;
+	}
 
 	let {
 		open = false,
@@ -106,6 +127,7 @@
 			showReauthForm = false;
 			sessionExpired = false;
 			siteInput = !isPlaceholderSite(currentSiteUrl) ? currentSiteUrl : '';
+			controlPlaneUrl = inferControlPlaneUrl(siteInput);
 			if (!emailInput && authStatus?.email) {
 				emailInput = authStatus.email;
 			}
@@ -268,6 +290,7 @@
 		statusMessage = null;
 		try {
 			siteInput = normalized;
+			controlPlaneUrl = inferControlPlaneUrl(normalized);
 			await onSaveSiteUrl(normalized);
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',

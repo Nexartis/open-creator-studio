@@ -23,10 +23,10 @@
 	const WORKFLOW_PRESETS: WorkflowPreset[] = [
 		{
 			id: 'upload-videos-showrunner',
-			title: 'Upload Video(s) → Series → Showrunner',
-			category: 'Video · Single or Folder',
+			title: 'Upload Videos',
+			category: 'Video',
 			description:
-				'Grab 1 or many local videos, tag 100% to you, group into a series or playlist on your site, and pick Showrunners.',
+				'Publish videos to your Cubi, group them into a series, and send them to Showrunners.',
 			revealTools: ['editor', 'splits', 'publish'],
 			primaryAction: 'files',
 			primaryActionLabel: 'Choose Videos / Folder',
@@ -35,10 +35,10 @@
 		},
 		{
 			id: 'upload-album',
-			title: 'Upload Audio / Album → Showrunner',
-			category: 'Audio · Single or Album',
+			title: 'Upload Music & Audio',
+			category: 'Audio',
 			description:
-				'Drop 1 track or an album folder locally, check loudness, tag to you, bundle into an album, and publish.',
+				'Publish tracks or a full album to your Cubi and send them to Showrunners.',
 			revealTools: ['audio', 'splits', 'publish'],
 			primaryAction: 'folder',
 			primaryActionLabel: 'Open Audio / Album Folder',
@@ -47,10 +47,10 @@
 		},
 		{
 			id: 'send-collection-showrunners',
-			title: 'Send Album / Playlist to Showrunners',
-			category: 'OCME Cloud · Multi-Showrunner',
+			title: 'Send to Showrunners',
+			category: 'Distribution',
 			description:
-				'Pick an existing album, series, or release already on OCME and send it to 1 or multiple Showrunners (zero re-uploads).',
+				'Share releases or albums already on your Cubi to one or more Showrunner channels.',
 			revealTools: ['publish'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open OCME Cloud',
@@ -60,10 +60,10 @@
 		},
 		{
 			id: 'auto-edit-cut',
-			title: 'Edit / Auto-Cut First',
-			category: 'Agent · Director Cut',
+			title: 'Stitch & Edit a Video',
+			category: 'Editor',
 			description:
-				'Assemble local clips and audio on the timeline into a beat-locked cut with broadcast QC before publishing.',
+				'Combine your clips, images, and music into a finished video ready to publish.',
 			revealTools: ['editor', 'audio'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open Timeline',
@@ -73,10 +73,10 @@
 		},
 		{
 			id: 'generate-new-media',
-			title: 'Generate New Media',
-			category: 'Local AI · Model Lab',
+			title: 'Generate Media',
+			category: 'Create',
 			description:
-				'Generate fresh keyframes, motion clips, or AethrMusik songs locally into your Assets tray before editing.',
+				'Create images, short motion clips, or audio loops right on your computer.',
 			revealTools: ['lab'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open Model Lab',
@@ -86,10 +86,10 @@
 		},
 		{
 			id: 'customize-cubicube',
-			title: 'Customize My CubiCube',
-			category: 'CubiCode · Build & Preview',
+			title: 'Customize My Site',
+			category: 'Website',
 			description:
-				'Prompt design or layout changes for your connected CubiCube, watch it build and validate, then open the live preview link.',
+				'Describe design or layout changes for your CubiCube and watch it build live.',
 			revealTools: ['cubicubes'],
 			primaryAction: 'prompt',
 			primaryActionLabel: 'Customize CubiCube',
@@ -1539,7 +1539,7 @@
 						{:else if customPromptOpen}
 							Tell your agent what you want to create, edit, master, or publish.
 						{:else}
-							Choose a workflow below to upload media, edit a cut, generate locally, or customize your CubiCube.
+							What would you like to do?
 						{/if}
 					</p>
 				</header>
@@ -1589,13 +1589,6 @@
 										<p class="text-[13px] leading-relaxed text-[#8c8c8c]">
 											{preset.description}
 										</p>
-									</div>
-									<div class="flex flex-wrap gap-1.5 pt-1">
-										{#each preset.revealTools as toolId (toolId)}
-											<span class="border border-[#222222] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-												{TOOL_LABELS[toolId] ?? toolId}
-											</span>
-										{/each}
 									</div>
 								</button>
 							{/each}

@@ -123,9 +123,14 @@ export function readDailyCeilingUsd(): number {
 	return Number.isFinite(env) && env > 0 ? env : DEFAULT_CEILING_USD;
 }
 
+const EXTENDED_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '21:9', '7:3', '4:3', '3:4', '3:2', '2:3', '4:5'] as const;
+const CUSTOM_FAL_MODEL_ID = 'fal-custom';
+const FAL_ENDPOINT_RE = /^[a-z0-9][a-z0-9._/-]{2,140}$/i;
+const ASPECT_RATIO_RE = /^\d{1,2}:\d{1,2}$/;
+
 export function setDailyCeilingUsd(value: number): { ok: boolean; ceilingUsd?: number; error?: string } {
-	if (!Number.isFinite(value) || value <= 0 || value > 1000) {
-		return { ok: false, error: 'Daily cap must be between $1 and $1,000.' };
+	if (!Number.isFinite(value) || value <= 0 || value > 10_000) {
+		return { ok: false, error: 'Daily cap must be between $1 and $10,000.' };
 	}
 	const rounded = Math.round(value * 100) / 100;
 	getStudioStore().setMeta(CEILING_META_KEY, String(rounded));
@@ -150,16 +155,28 @@ export function cloudClipOverview() {
 		key: falKeyStatus(),
 		spentTodayUsd: ledger.spentToday(),
 		dailyCeilingUsd: ledger.ceiling(),
-		models: liveCloudClipModels().map((m) => ({
-			id: m.id,
-			label: m.label,
-			notes: m.notes ?? '',
-			durations: m.durations,
-			resolutions: m.resolutions,
-			aspects: m.aspects,
-			audioOut: m.caps.audioOut,
-			usdPerSecondHint: estimateCost(m.id, 1).usd
-		})),
+		models: [
+			...liveCloudClipModels().map((m) => ({
+				id: m.id,
+				label: m.label,
+				notes: m.notes ?? '',
+				durations: m.durations,
+				resolutions: m.resolutions,
+				aspects: [...new Set([...m.aspects, ...EXTENDED_ASPECT_RATIOS])],
+				audioOut: m.caps.audioOut,
+				usdPerSecondHint: estimateCost(m.id, 1).usd
+			})),
+			{
+				id: CUSTOM_FAL_MODEL_ID,
+				label: 'Custom fal.ai Model (Any Endpoint)',
+				notes: 'Run any fal.ai queue model endpoint with your own key (e.g. fal-ai/kling-video/v2.1/pro/image-to-video, fal-ai/wan/v2.2-a14b/image-to-video).',
+				durations: [4, 5, 6, 8, 10],
+				resolutions: ['720p', '1080p', '480p'],
+				aspects: [...EXTENDED_ASPECT_RATIOS],
+				audioOut: false,
+				usdPerSecondHint: 0.1
+			}
+		],
 		jobs: listCloudClipJobs()
 	};
 }
@@ -240,6 +257,7 @@ export interface SubmitCloudClipInput {
 	projectId: string;
 	sceneId?: string | null;
 	modelId: string;
+	customFalEndpoint?: string;
 	prompt: string;
 	startAssetId: string;
 	durationSeconds?: number;
@@ -258,8 +276,18 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	const key = readFalKey();
 	if (!key) return { ok: false, code: 'fal_key_missing', error: 'Add your fal key first.' };
 
-	const model = getClipModel(input.modelId);
-	if (model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId) {
+	const isCustomFal = input.modelId === CUSTOM_FAL_MODEL_ID;
+	const customEndpoint = (input.customFalEndpoint ?? '').trim().replace(/^\/+|\/+$/g, '');
+	const model = isCustomFal ? null : getClipModel(input.modelId);
+	if (isCustomFal) {
+		if (!customEndpoint || customEndpoint.includes('..') || !FAL_ENDPOINT_RE.test(customEndpoint)) {
+			return {
+				ok: false,
+				code: 'invalid_fal_endpoint',
+				error: 'Enter a valid fal.ai model endpoint (e.g. fal-ai/kling-video/v2.1/pro/image-to-video).'
+			};
+		}
+	} else if (model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId) {
 		return { ok: false, code: 'model_unavailable', error: 'That cloud model is not available yet.' };
 	}
 
@@ -286,37 +314,63 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	}
 	const dataUri = `data:${mime};base64,${readFileSync(startAsset.outputPath).toString('base64')}`;
 
-	const duration =
-		typeof input.durationSeconds === 'number' && model.durations.includes(input.durationSeconds)
+	const duration = isCustomFal
+		? typeof input.durationSeconds === 'number' && input.durationSeconds >= 1 && input.durationSeconds <= 30
 			? input.durationSeconds
-			: model.durations[0];
-	const aspect = input.aspect && model.aspects.includes(input.aspect) ? input.aspect : model.aspects[0];
-	const resolution =
-		input.resolution && model.resolutions.includes(input.resolution) ? input.resolution : model.resolutions[0];
+			: 5
+		: typeof input.durationSeconds === 'number' && model!.durations.includes(input.durationSeconds)
+			? input.durationSeconds
+			: model!.durations[0];
+	const aspect =
+		input.aspect && ASPECT_RATIO_RE.test(input.aspect.trim())
+			? input.aspect.trim()
+			: isCustomFal
+				? '16:9'
+				: model!.aspects[0];
+	const resolution = isCustomFal
+		? input.resolution?.trim() || '720p'
+		: input.resolution && model!.resolutions.includes(input.resolution)
+			? input.resolution
+			: model!.resolutions[0];
 
-	let submitted: Awaited<ReturnType<typeof submitWithSpendGuard>>;
+	let submission: { statusUrl?: string; responseUrl?: string };
+	let estimatedUsd = 0;
 	try {
-		submitted = await submitWithSpendGuard({
-			modelId: model.id,
-			job: {
+		if (isCustomFal) {
+			const payload: Record<string, unknown> = {
 				prompt,
-				negative: input.negativePrompt?.trim() || undefined,
-				startImage: dataUri,
-				duration,
-				aspect,
+				image_url: dataUri,
+				duration: String(duration),
+				aspect_ratio: aspect,
 				resolution
-			},
-			spendLedger: spendLedger(),
-			submitter: (_modelId, providerInput) =>
-				falSubmit(model.providerModelId as string, providerInput, { apiKey: key })
-		});
+			};
+			if (input.negativePrompt?.trim()) payload.negative_prompt = input.negativePrompt.trim();
+			submission = await falSubmit(customEndpoint, payload, { apiKey: key });
+			estimatedUsd = Math.round(duration * 0.1 * 100) / 100;
+		} else {
+			const submitted = await submitWithSpendGuard({
+				modelId: model!.id,
+				job: {
+					prompt,
+					negative: input.negativePrompt?.trim() || undefined,
+					startImage: dataUri,
+					duration,
+					aspect,
+					resolution
+				},
+				spendLedger: spendLedger(),
+				submitter: (_modelId, providerInput) =>
+					falSubmit(model!.providerModelId as string, providerInput, { apiKey: key })
+			});
+			submission = submitted.submission;
+			estimatedUsd = submitted.estimatedUsd;
+		}
 	} catch (err) {
 		const code = (err as { code?: string }).code ?? 'submit_failed';
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, code, error: message.replaceAll(key, '[redacted]') };
 	}
 
-	const { submission, estimatedUsd } = submitted;
 	if (!isFalHost(submission.statusUrl) || !isFalHost(submission.responseUrl)) {
 		return {
 			ok: false,
@@ -328,8 +382,8 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	const now = new Date().toISOString();
 	const job: InternalJob = {
 		id: `clip-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
-		modelId: model.id,
-		modelLabel: model.label,
+		modelId: isCustomFal ? customEndpoint : model!.id,
+		modelLabel: isCustomFal ? customEndpoint : model!.label,
 		projectId: project.id,
 		sceneId: input.sceneId ?? startAsset.sceneId ?? null,
 		prompt,

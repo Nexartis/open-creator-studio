@@ -26,7 +26,7 @@ import {
 	uploadAndPublishToOcme,
 	uploadRenditionToCreatorCubi
 } from '$lib/server/creator-cubi-client';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import {
 	importOcmeRemixAsset,
 	type OcmeRemixCatalogItem,
@@ -58,9 +58,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/publish/cubi' });
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event, { pathname: '/api/publish/cubi' });
 	if (blocked) return blocked;
+	const { request } = event;
 	let body: Record<string, unknown>;
 	try {
 		body = (await request.json()) as Record<string, unknown>;

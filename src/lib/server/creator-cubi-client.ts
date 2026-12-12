@@ -388,11 +388,23 @@ export function registerTrustedCubiOrigin(origin: string): void {
 	}
 }
 
+const TRUSTED_CANONICAL_CUBI_HOSTS = new Set([
+	'cubicube.com',
+	'www.cubicube.com',
+	'dev.cubicube.com',
+	'cubicubes.ai',
+	'www.cubicubes.ai',
+	'creatorcubi.link',
+	'www.creatorcubi.link',
+	'creatorcubi.test',
+	'www.creatorcubi.test'
+]);
+
 /**
  * Returns true if `origin` is trusted to automatically receive the stored Sentinel Bearer JWT
  * during an unauthenticated probe (loopback, configured default Cubi origin, explicit allowlist env,
- * operator-paired custom origins persisted in SQLite, or canonical CubiCube/CreatorCubi domains).
- * Prevents leaking Sentinel tokens to arbitrary domains.
+ * operator-paired custom origins persisted in SQLite, or exact canonical control-plane domains).
+ * Explicitly rejects `--preview.` workers and arbitrary tenant subdomains.
  */
 export function isTrustedCubiTokenOrigin(origin: string): boolean {
 	let parsed: URL;
@@ -402,6 +414,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 		return false;
 	}
 	const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+	if (host.includes('--preview.')) return false;
 	if (isLoopbackHostname(host)) return true;
 	try {
 		const defOrigin = new URL(resolveDefaultCubiSiteUrl()).origin;
@@ -427,15 +440,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 			// ignore invalid stored entry
 		}
 	}
-	return (
-		host === 'creatorcubi.link' ||
-		host.endsWith('.creatorcubi.link') ||
-		host === 'cubicube.com' ||
-		host.endsWith('.cubicube.com') ||
-		host === 'creatorcubi.test' ||
-		host.endsWith('.cubicube.test') ||
-		host.endsWith('.theric.link')
-	);
+	return TRUSTED_CANONICAL_CUBI_HOSTS.has(host);
 }
 
 export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string): string {

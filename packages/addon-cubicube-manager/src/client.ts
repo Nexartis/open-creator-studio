@@ -27,6 +27,14 @@ function isLoopbackHost(hostname: string): boolean {
 	return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
+function isPreviewOrigin(origin: string): boolean {
+	try {
+		return new URL(origin).hostname.toLowerCase().includes('--preview.');
+	} catch {
+		return true;
+	}
+}
+
 function isPrivateOrMetadataHost(hostname: string): boolean {
 	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
 	if (isLoopbackHost(host)) return false;
@@ -187,11 +195,11 @@ function extractCookieToken(headers: Headers, names: readonly string[]): string 
 
 async function tryRefreshCubiToken(
 	origin: string,
-	currentToken: string,
 	refreshToken: string,
 	fetchImpl: typeof fetch,
 	timeoutMs = 8000
 ): Promise<{ accessToken: string; refreshToken: string | null } | null> {
+	if (isPreviewOrigin(origin)) return null;
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
@@ -200,7 +208,6 @@ async function tryRefreshCubiToken(
 			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
-				authorization: `Bearer ${currentToken}`,
 				cookie: `sentinel_refresh_token=${encodeURIComponent(refreshToken)}; refresh_token=${encodeURIComponent(refreshToken)}`
 			},
 			body: JSON.stringify({ refreshToken, refresh_token: refreshToken }),
@@ -245,7 +252,7 @@ async function callCubiMcp(
 ): Promise<Record<string, unknown> | null> {
 	const token = typeof authOrToken === 'string' ? authOrToken : authOrToken.token;
 	const refreshToken = typeof authOrToken === 'string' ? null : (authOrToken.refreshToken ?? null);
-	if (!token) return null;
+	if (!token || isPreviewOrigin(origin)) return null;
 
 	const sendOnce = async (bearer: string) => {
 		const ctrl = new AbortController();
@@ -276,7 +283,7 @@ async function callCubiMcp(
 	try {
 		let res = await sendOnce(token);
 		if ((res.status === 401 || res.status === 403) && refreshToken) {
-			const rotated = await tryRefreshCubiToken(origin, token, refreshToken, fetchImpl, timeoutMs);
+			const rotated = await tryRefreshCubiToken(origin, refreshToken, fetchImpl, timeoutMs);
 			if (rotated) {
 				if (typeof authOrToken !== 'string') {
 					authOrToken.token = rotated.accessToken;
@@ -338,13 +345,10 @@ function buildControlPlaneBearerHeaders(auth: PluginCubiAuthContext): Record<str
 
 function buildControlPlaneCookieFallbackHeaders(auth: PluginCubiAuthContext): Record<string, string> | null {
 	if (!auth.token) return null;
-	const cookies = [`access_token=${encodeURIComponent(auth.token)}`];
-	if (auth.refreshToken) {
-		cookies.push(`refresh_token=${encodeURIComponent(auth.refreshToken)}`);
-	}
+	// Never forward refresh_token inside fallback Cookie headers.
 	return {
 		accept: 'application/json',
-		cookie: cookies.join('; ')
+		cookie: `access_token=${encodeURIComponent(auth.token)}`
 	};
 }
 
@@ -355,22 +359,53 @@ async function fetchControlPlaneJson(
 	fetchImpl: typeof fetch,
 	timeoutMs = 7000
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
-	const bearerRes = await fetchJsonSafe(
-		url,
-		{
-			...init,
-			headers: {
-				...buildControlPlaneBearerHeaders(auth),
-				...(init.headers ?? {})
+	let parsedOrigin = '';
+	try {
+		parsedOrigin = new URL(url).origin;
+	} catch {
+		return { ok: false, status: 0, data: null };
+	}
+	if (isPreviewOrigin(parsedOrigin)) {
+		return { ok: false, status: 403, data: { error: 'preview_origin_credential_blocked' } };
+	}
+
+	const sendWithBearer = () =>
+		fetchJsonSafe(
+			url,
+			{
+				...init,
+				headers: {
+					...buildControlPlaneBearerHeaders(auth),
+					...(init.headers ?? {})
+				}
+			},
+			fetchImpl,
+			timeoutMs
+		);
+
+	let res = await sendWithBearer();
+	if (res.status === 401 && auth.refreshToken) {
+		const rotated = await tryRefreshCubiToken(parsedOrigin, auth.refreshToken, fetchImpl, timeoutMs);
+		if (rotated) {
+			auth.token = rotated.accessToken;
+			if (rotated.refreshToken) {
+				auth.refreshToken = rotated.refreshToken;
 			}
-		},
-		fetchImpl,
-		timeoutMs
-	);
-	if (bearerRes.status !== 401) return bearerRes;
-	// Fallback for pre-Bearer deployments of cubicube.com
+			try {
+				auth.onTokenRotated?.({
+					token: rotated.accessToken,
+					refreshToken: rotated.refreshToken
+				});
+			} catch {
+				// Non-fatal persistence
+			}
+			res = await sendWithBearer();
+		}
+	}
+	if (res.status !== 401) return res;
+	// Fallback for pre-Bearer deployments of cubicube.com (access_token only)
 	const cookieHeaders = buildControlPlaneCookieFallbackHeaders(auth);
-	if (!cookieHeaders) return bearerRes;
+	if (!cookieHeaders) return res;
 	return fetchJsonSafe(
 		url,
 		{
@@ -739,11 +774,21 @@ export async function hydrateSingleCubiCube(
 
 export async function fetchControlPlaneTemplates(
 	controlPlaneUrl: string,
-	options?: { fetchImpl?: typeof fetch }
+	options?: {
+		auth?: PluginCubiAuthContext;
+		buildFlowSessionId?: string;
+		fetchImpl?: typeof fetch;
+	}
 ): Promise<{ ok: boolean; templates: CubiCubeTemplateSummary[]; error?: string }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const res = await fetchJsonSafe(`${origin}/api/templates/curated-bases`, { method: 'GET' }, fetchImpl);
+	const target = new URL(`${origin}/api/templates/curated-bases`);
+	if (options?.buildFlowSessionId?.trim()) {
+		target.searchParams.set('build_flow_session_id', options.buildFlowSessionId.trim());
+	}
+	const res = options?.auth?.token
+		? await fetchControlPlaneJson(target.toString(), { method: 'GET' }, options.auth, fetchImpl)
+		: await fetchJsonSafe(target.toString(), { method: 'GET' }, fetchImpl);
 	if (!res.ok || !res.data) {
 		return { ok: false, templates: [], error: `templates_http_${res.status || 'network'}` };
 	}
@@ -786,7 +831,10 @@ export async function fetchControlPlaneFleet(
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const templatesRes = await fetchControlPlaneTemplates(origin, { fetchImpl });
+	const templatesRes = await fetchControlPlaneTemplates(origin, {
+		...(auth.token ? { auth } : {}),
+		fetchImpl
+	});
 
 	if (!auth.token) {
 		return {
@@ -984,7 +1032,13 @@ export async function deployFullStackCubiCube(
 	let resolvedCoreCubiId = payload.coreCubiId?.trim() || '';
 	const requestedSlug = payload.templateSlug?.trim().toLowerCase() || '';
 	if (!resolvedCoreCubiId && requestedSlug) {
-		const templatesRes = await fetchControlPlaneTemplates(origin, { fetchImpl });
+		const templatesRes = await fetchControlPlaneTemplates(origin, {
+			auth,
+			...(payload.buildFlowSessionId?.trim()
+				? { buildFlowSessionId: payload.buildFlowSessionId.trim() }
+				: {}),
+			fetchImpl
+		});
 		if (!templatesRes.ok) {
 			return {
 				ok: false,
@@ -1122,5 +1176,115 @@ export async function pollCubiCubeDeployment(
 				? (res.data.phases as CubiCubeDeploymentSummary['phases'])
 				: undefined
 		}
+	};
+}
+
+export async function manageDomainUrlForward(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+		operation: 'list' | 'upsert' | 'delete';
+		host?: '@' | 'www' | '*';
+		forwardsTo?: string;
+		redirectType?: '301' | '302';
+		preservePath?: boolean;
+		forwardId?: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	forwards?: Array<Record<string, unknown>>;
+	forward?: Record<string, unknown>;
+	deleted?: boolean;
+	wwwProvisioning?: { attempted: boolean; dnsEnsured: boolean; hostnameEnsured: boolean };
+	error?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	const domainId = payload.domainId.trim();
+	if (!domainId) {
+		return { ok: false, error: 'domain_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const endpoint = `${origin}/api/domains/${encodeURIComponent(domainId)}/url-forwards`;
+
+	if (payload.operation === 'list') {
+		const res = await fetchControlPlaneJson(endpoint, { method: 'GET' }, auth, fetchImpl);
+		if (!res.ok || !res.data?.success) {
+			return {
+				ok: false,
+				error: String(res.data?.error || res.data?.message || `url_forwards_http_${res.status || 'network'}`)
+			};
+		}
+		return {
+			ok: true,
+			forwards: Array.isArray(res.data.forwards) ? (res.data.forwards as Array<Record<string, unknown>>) : []
+		};
+	}
+
+	if (payload.operation === 'delete') {
+		const forwardId = payload.forwardId?.trim();
+		const host = payload.host;
+		if (!forwardId && !host) {
+			return { ok: false, error: 'forward_id_or_host_required' };
+		}
+		const target = new URL(endpoint);
+		if (forwardId) target.searchParams.set('id', forwardId);
+		if (host) target.searchParams.set('host', host);
+		const res = await fetchControlPlaneJson(target.toString(), { method: 'DELETE' }, auth, fetchImpl);
+		if (!res.ok || !res.data?.success) {
+			return {
+				ok: false,
+				error: String(res.data?.error || res.data?.message || `url_forwards_http_${res.status || 'network'}`)
+			};
+		}
+		return {
+			ok: true,
+			deleted: Boolean(res.data.deleted)
+		};
+	}
+
+	const forwardsTo = payload.forwardsTo?.trim();
+	if (!forwardsTo) {
+		return { ok: false, error: 'forwards_to_required' };
+	}
+	const res = await fetchControlPlaneJson(
+		endpoint,
+		{
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				host: payload.host ?? '*',
+				forwardsTo,
+				redirectType: payload.redirectType ?? '301',
+				preservePath: payload.preservePath ?? true
+			})
+		},
+		auth,
+		fetchImpl
+	);
+	if (!res.ok || !res.data?.success) {
+		return {
+			ok: false,
+			error: String(res.data?.error || res.data?.message || `url_forwards_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		...(res.data.forward && typeof res.data.forward === 'object'
+			? { forward: res.data.forward as Record<string, unknown> }
+			: {}),
+		...(res.data.wwwProvisioning && typeof res.data.wwwProvisioning === 'object'
+			? {
+					wwwProvisioning: res.data.wwwProvisioning as {
+						attempted: boolean;
+						dnsEnsured: boolean;
+						hostnameEnsured: boolean;
+					}
+				}
+			: {})
 	};
 }

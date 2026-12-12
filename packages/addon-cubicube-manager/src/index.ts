@@ -20,6 +20,7 @@ import {
 	fetchControlPlaneFleet,
 	fetchControlPlaneTemplates,
 	hydrateSingleCubiCube,
+	manageDomainUrlForward,
 	normalizeSafeCubiOrigin,
 	pollCubiCubeDeployment,
 	setCreatorCubiArchetype
@@ -70,7 +71,8 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 			'cubicube_inspect_stack',
 			'cubicube_list_templates',
 			'cubicube_set_archetype',
-			'cubicube_deploy_stack'
+			'cubicube_deploy_stack',
+			'cubicube_manage_url_forward'
 		],
 		skills: ['cubicube-fullstack-builder']
 	}
@@ -378,12 +380,18 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				authorityTier: 'observe',
 				riskLevel: 'low',
 				schema: z.object({
-					controlPlaneUrl: z.string().optional()
+					controlPlaneUrl: z.string().optional(),
+					buildFlowSessionId: z.string().optional()
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
 					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
-					const res = await fetchControlPlaneTemplates(cpUrl, { fetchImpl });
+					const auth = host.getCubiAuth(cpUrl);
+					const res = await fetchControlPlaneTemplates(cpUrl, {
+						...(auth.token ? { auth } : {}),
+						...(args.buildFlowSessionId ? { buildFlowSessionId: args.buildFlowSessionId } : {}),
+						fetchImpl
+					});
 					if (res.ok && res.templates.length > 0) {
 						writeFleetState(host, { ...state, templates: res.templates });
 					}
@@ -459,6 +467,42 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}
 			});
 
+			host.registerAction({
+				name: 'cubicube_manage_url_forward',
+				description:
+					'List, upsert, or delete HTTPS edge URL redirect rules (@, www, *) on a CubiCube-owned domain (e.g. eacctv.com -> 301 https://eacc.tv).',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z
+					.object({
+						controlPlaneUrl: z.string().optional(),
+						domainId: z.string().min(1),
+						operation: z.enum(['list', 'upsert', 'delete']),
+						host: z.enum(['@', 'www', '*']).optional(),
+						forwardsTo: z.string().url().optional(),
+						redirectType: z.enum(['301', '302']).optional(),
+						preservePath: z.boolean().optional(),
+						forwardId: z.string().min(1).optional()
+					})
+					.refine(
+						(v) =>
+							v.operation === 'list' ||
+							(v.operation === 'upsert' && Boolean(v.forwardsTo?.trim())) ||
+							(v.operation === 'delete' && Boolean(v.forwardId?.trim() || v.host)),
+						{ message: 'Invalid parameters for requested url-forward operation' }
+					),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return manageDomainUrlForward(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
 			// 4. Register Plugin HTTP Sub-Handler (`/api/plugins/cubicube-manager/*`)
 			host.registerHttpHandler(async (req: PluginHttpRequest): Promise<PluginHttpResponse> => {
 				const routePath = req.path.replace(/^\/+|\/+$/g, '');
@@ -524,11 +568,50 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					if (req.method === 'GET' && routePath === 'templates') {
 						const state = readFleetState(host);
 						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
-						const res = await fetchControlPlaneTemplates(cpUrl, { fetchImpl });
-						if (res.ok && res.templates.length > 0) {
-							writeFleetState(host, { ...state, templates: res.templates });
-						}
+						const auth = host.getCubiAuth(cpUrl);
+						const buildFlowSessionId = req.query.buildFlowSessionId?.trim() || undefined;
+						const res = await fetchControlPlaneTemplates(cpUrl, {
+							...(auth.token ? { auth } : {}),
+							...(buildFlowSessionId ? { buildFlowSessionId } : {}),
+							fetchImpl
+						});
 						return { status: res.ok ? 200 : 502, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'url-forwards') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
+						const operation =
+							body.operation === 'list' || body.operation === 'upsert' || body.operation === 'delete'
+								? body.operation
+								: null;
+						if (!domainId || !operation) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'domainId and valid operation (list|upsert|delete) are required' }
+							};
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await manageDomainUrlForward(
+							cpUrl,
+							auth,
+							{
+								domainId,
+								operation,
+								host: body.host === '@' || body.host === 'www' || body.host === '*' ? body.host : undefined,
+								forwardsTo: typeof body.forwardsTo === 'string' ? body.forwardsTo : undefined,
+								redirectType:
+									body.redirectType === '301' || body.redirectType === '302' ? body.redirectType : undefined,
+								preservePath: typeof body.preservePath === 'boolean' ? body.preservePath : undefined,
+								forwardId: typeof body.forwardId === 'string' ? body.forwardId : undefined
+							},
+							{ fetchImpl }
+						);
+						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'archetype') {

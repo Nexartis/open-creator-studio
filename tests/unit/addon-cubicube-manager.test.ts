@@ -63,7 +63,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(cc?.packageName).toBe('@open-creator-studio/addon-cubicube-manager');
 		expect(cc?.activeStations).toEqual(['cubicubes']);
 		expect(cc?.activeSkills).toEqual(['cubicube-fullstack-builder']);
-		expect(cc?.activeMcpTools).toHaveLength(7);
+		expect(cc?.activeMcpTools).toHaveLength(8);
 
 		// Station registered in unified registry
 		expect(studioRegistries.stations.get('cubicubes')?.componentKey).toBe('cubicube-manager');
@@ -500,11 +500,14 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		});
 	});
 
-	it('resolves templateSlug via curated-bases and forwards buildFlowSessionId on deployFullStackCubiCube', async () => {
+	it('resolves templateSlug via curated-bases with auth + buildFlowSessionId and forwards on deployFullStackCubiCube', async () => {
 		const postedPayloads: Array<Record<string, unknown>> = [];
+		const templateRequestAuthHeaders: Array<string | null> = [];
 		const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input);
-			if (url.endsWith('/api/templates/curated-bases')) {
+			if (url.includes('/api/templates/curated-bases')) {
+				const headers = new Headers(init?.headers);
+				templateRequestAuthHeaders.push(headers.get('authorization'));
 				return new Response(
 					JSON.stringify({
 						success: true,
@@ -547,6 +550,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 
 		expect(okRes.ok).toBe(true);
 		expect(okRes.deploymentId).toBe('dep-broadcaster-7');
+		expect(templateRequestAuthHeaders[0]).toBe('Bearer sentinel-jwt-1234567890');
 		expect(postedPayloads).toHaveLength(1);
 		expect(postedPayloads[0]).toMatchObject({
 			domain_id: 'domain-eacc-tv',
@@ -573,5 +577,115 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		);
 		expect(missingRes.ok).toBe(false);
 		expect(missingRes.error).toBe('core_cubi_id_or_template_slug_required');
+	});
+
+	it('hardens token origin trust, avoids refresh_token cookie leakage, and exposes HITL url-forward tool', async () => {
+		const { isTrustedCubiTokenOrigin } = await import('../../src/lib/server/creator-cubi-client');
+		const { manageDomainUrlForward } = await import('@open-creator-studio/addon-cubicube-manager');
+		expect(isTrustedCubiTokenOrigin('https://cubicube.com')).toBe(true);
+		expect(isTrustedCubiTokenOrigin('https://dev.cubicube.com')).toBe(true);
+		expect(isTrustedCubiTokenOrigin('https://evil--preview.cubicube.com')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://tenant.creatorcubi.link')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://tenant.cubicube.com')).toBe(false);
+
+		const seenCookies: Array<string | null> = [];
+		const previewCallFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+			seenCookies.push(new Headers(init?.headers).get('cookie'));
+			return new Response('{}', { status: 401 });
+		}) as unknown as typeof fetch;
+
+		const blockedPreview = await manageDomainUrlForward(
+			'https://evil--preview.cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', refreshToken: 'ref-123', hasRefreshToken: true, source: 'keyring' },
+			{ domainId: 'dom-1', operation: 'list' },
+			{ fetchImpl: previewCallFetch }
+		);
+		expect(blockedPreview.ok).toBe(false);
+		expect(seenCookies).toHaveLength(0);
+
+		const rotated: Array<{ token: string; refreshToken?: string | null }> = [];
+		const urlFwdFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/api/auth/refresh')) {
+				const h = new Headers(init?.headers);
+				expect(h.get('authorization')).toBeNull();
+				return new Response(
+					JSON.stringify({ access_token: 'new-jwt-1234567890', refresh_token: 'new-ref-123' }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/api/domains/dom-eacctv/url-forwards')) {
+				const authHdr = new Headers(init?.headers).get('authorization');
+				if (authHdr === 'Bearer stale-jwt-1234567890') {
+					return new Response('{}', { status: 401 });
+				}
+				expect(authHdr).toBe('Bearer new-jwt-1234567890');
+				return new Response(
+					JSON.stringify({
+						success: true,
+						forward: { id: 'fwd-1', host: '*', forwardsTo: 'https://eacc.tv/', redirectType: '301' },
+						wwwProvisioning: { attempted: true, dnsEnsured: true, hostnameEnsured: true }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const upsertRes = await manageDomainUrlForward(
+			'https://cubicube.com',
+			{
+				token: 'stale-jwt-1234567890',
+				refreshToken: 'ref-123',
+				hasRefreshToken: true,
+				source: 'keyring',
+				onTokenRotated: (next) => rotated.push(next)
+			},
+			{
+				domainId: 'dom-eacctv',
+				operation: 'upsert',
+				host: '*',
+				forwardsTo: 'https://eacc.tv',
+				redirectType: '301'
+			},
+			{ fetchImpl: urlFwdFetch }
+		);
+		expect(upsertRes.ok).toBe(true);
+		expect(upsertRes.forward?.forwardsTo).toBe('https://eacc.tv/');
+		expect(rotated).toHaveLength(1);
+
+		const controlPlaneCookies: Array<string | null> = [];
+		const cookieNoRefreshFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input).includes('/api/domains/')) {
+				controlPlaneCookies.push(new Headers(init?.headers).get('cookie'));
+			}
+			return new Response('{}', { status: 401 });
+		}) as unknown as typeof fetch;
+		await manageDomainUrlForward(
+			'https://cubicube.com',
+			{ token: 'jwt-only', refreshToken: 'secret-refresh-token', hasRefreshToken: true, source: 'keyring' },
+			{ domainId: 'dom-eacctv', operation: 'list' },
+			{ fetchImpl: cookieNoRefreshFetch }
+		);
+		expect(controlPlaneCookies.length).toBeGreaterThanOrEqual(1);
+		for (const ck of controlPlaneCookies) {
+			if (ck) expect(ck).not.toContain('refresh_token=');
+		}
+	});
+
+	it('requires operator nonce on POST /api/publish/cubi when enforced', async () => {
+		const { POST: publishCubiPost } = await import('../../src/routes/api/publish/cubi/+server');
+		const spoofedReq = new Request('http://127.0.0.1:5185/api/publish/cubi', {
+			method: 'POST',
+			headers: {
+				host: '127.0.0.1:5185',
+				origin: 'http://127.0.0.1:5185',
+				'x-studio-operator-nonce': 'forged-nonce',
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify({ action: 'disconnect' })
+		});
+		const blocked = await publishCubiPost({ request: spoofedReq } as never);
+		expect(blocked.status).toBe(403);
 	});
 });

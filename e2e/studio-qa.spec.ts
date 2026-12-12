@@ -30,7 +30,7 @@ test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timelin
 		await page.goto('/');
 		await expect(page).toHaveTitle(/Open Creator Studio/);
 		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
-		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('New Workflow');
+		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('Open Creator Studio');
 		await expect(page.getByTestId('blank-canvas-sidebar')).toBeVisible();
 		await expect(page.getByTestId('top-assets-tray-btn')).toBeVisible();
 		await expect(page.getByTestId('footer-connect-site-btn')).toBeVisible();

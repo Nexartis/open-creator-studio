@@ -443,7 +443,7 @@
 				<!-- Blank Canvas Opening State -->
 				<header class="space-y-6">
 					<p class="bc-caption">Open Creator Studio · Workflow</p>
-					<h1 class="bc-display" data-testid="blank-canvas-headline">New Workflow</h1>
+					<h1 class="bc-display" data-testid="blank-canvas-headline">Open Creator Studio</h1>
 					<hr class="bc-hairline" />
 					<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
 						Pick a workflow below, drop local files or a folder, or tell your agent what you want to
@@ -577,7 +577,7 @@
 							data-testid="workflow-send-btn"
 							class="bc-pill-cta"
 						>
-							{sending ? 'Running…' : 'Start Workflow'}
+							{sending ? 'Running…' : 'Start Task'}
 						</button>
 					</div>
 				</form>

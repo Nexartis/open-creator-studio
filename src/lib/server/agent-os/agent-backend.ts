@@ -714,13 +714,22 @@ export async function runAgenticCoDriveTurn(options: {
 				);
 
 				if (!res.ok) {
+					let detail = '';
+					try {
+						const errBody = (await res.json()) as { error?: { message?: string } };
+						if (typeof errBody?.error?.message === 'string' && errBody.error.message.trim()) {
+							detail = `: ${errBody.error.message.trim().slice(0, 180)}`;
+						}
+					} catch {
+						// ignore non-json error body
+					}
 					return {
 						ok: false,
 						provider: 'anthropic',
 						model: cfg.model,
 						toolTraces,
 						reply: '',
-						error: `anthropic_http_${res.status}`
+						error: `anthropic_http_${res.status}${detail}`
 					};
 				}
 

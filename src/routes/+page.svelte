@@ -117,9 +117,9 @@
 			body: JSON.stringify({ action: 'probe', siteUrl })
 		})
 			.then((r) => r.json())
-			.then((res: { ok?: boolean; health?: unknown }) => {
+			.then((res: { ok?: boolean }) => {
 				if (lastProbedCubiOrigin !== siteUrl) return;
-				cubiSiteReachable = res?.ok && res?.health ? 'online' : 'offline';
+				cubiSiteReachable = res?.ok ? 'online' : 'offline';
 			})
 			.catch(() => {
 				if (lastProbedCubiOrigin === siteUrl) {
@@ -1924,8 +1924,14 @@
 		isConnected={Boolean(pairedDomainLabel)}
 		authStatus={health?.cubiAuth ?? null}
 		onClose={() => (connectSiteOpen = false)}
-		onSaveSiteUrl={saveCubiSiteUrl}
-		onRefreshAuth={loadAll}
+		onSaveSiteUrl={async (url) => {
+			lastProbedCubiOrigin = '';
+			await saveCubiSiteUrl(url);
+		}}
+		onRefreshAuth={async () => {
+			lastProbedCubiOrigin = '';
+			await loadAll();
+		}}
 		onOpenOcmeCloud={() => openTool('publish')}
 		onOpenCubiCubesManager={() => openTool('cubicubes')}
 		onStartWorkflowPrompt={(prompt) => {

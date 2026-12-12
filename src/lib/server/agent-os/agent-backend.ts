@@ -1456,3 +1456,281 @@ export async function testAgentBackendConnection(options?: {
 		...(ping.ok ? { reply: ping.reply } : { error: ping.error })
 	};
 }
+
+export interface DiscoveredProviderModel {
+	id: string;
+	label: string;
+}
+
+export interface ProviderModelDiscoveryResult {
+	ok: boolean;
+	provider: AgentProviderId;
+	providerLabel: string;
+	autoDetected: boolean;
+	models: DiscoveredProviderModel[];
+	latencyMs: number;
+	error?: string;
+}
+
+/**
+ * Heuristically identifies a cloud LLM provider from common API key prefixes.
+ * Returns null when the key format is ambiguous or unprefixed.
+ */
+export function detectProviderFromApiKey(rawKey: string): AgentProviderId | null {
+	const key = rawKey.trim();
+	if (!key) return null;
+	if (key.startsWith('sk-ant-')) return 'anthropic';
+	if (key.startsWith('AIza')) return 'gemini';
+	if (key.startsWith('sk-or-')) return 'openrouter';
+	if (key.startsWith('xai-')) return 'xai';
+	if (key.startsWith('gsk_')) return 'groq';
+	if (key.startsWith('fw_')) return 'fireworks';
+	if (key.startsWith('sk-proj-') || key.startsWith('sk-')) return 'openai';
+	return null;
+}
+
+function candidateProvidersForKey(
+	rawKey: string,
+	explicitProvider?: AgentProviderId
+): { candidates: AgentProviderId[]; autoDetected: boolean } {
+	const detected = detectProviderFromApiKey(rawKey);
+	if (explicitProvider && PROVIDER_META[explicitProvider].requiresKey) {
+		// If user pasted a key with a clear non-ambiguous prefix for a different provider,
+		// prefer the detected provider first so "paste key -> detect provider" works seamlessly.
+		if (detected && detected !== explicitProvider && !rawKey.trim().startsWith('sk-')) {
+			return { candidates: [detected, explicitProvider], autoDetected: true };
+		}
+		if (detected === 'anthropic' || detected === 'openrouter' || detected === 'gemini') {
+			return {
+				candidates: detected === explicitProvider ? [explicitProvider] : [detected, explicitProvider],
+				autoDetected: detected !== explicitProvider
+			};
+		}
+		return { candidates: [explicitProvider], autoDetected: false };
+	}
+	if (detected === 'openai' && !rawKey.trim().startsWith('sk-proj-')) {
+		return { candidates: ['openai', 'deepseek'], autoDetected: true };
+	}
+	if (detected) {
+		return { candidates: [detected], autoDetected: true };
+	}
+	return { candidates: ['mistral', 'openrouter', 'openai'], autoDetected: true };
+}
+
+function modelsEndpointForProvider(provider: AgentProviderId): string | null {
+	if (provider === 'gemini') {
+		return 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200';
+	}
+	if (provider === 'anthropic') {
+		return 'https://api.anthropic.com/v1/models?limit=100';
+	}
+	const compat = PROVIDER_META[provider].openaiCompatUrl;
+	if (!compat) return null;
+	return compat.replace(/\/chat\/completions$/u, '/models');
+}
+
+const NON_CHAT_MODEL_RE =
+	/(?:^|\/)(?:text-embedding|embedding|whisper|tts-|dall-e|omni-moderation|moderation|babbage|davinci|aqa|imagen|veo|lyria)/iu;
+
+async function fetchModelsForSingleProvider(
+	provider: AgentProviderId,
+	apiKey: string,
+	fetchImpl: typeof fetch
+): Promise<{ ok: true; models: DiscoveredProviderModel[] } | { ok: false; status: number; error: string }> {
+	const url = modelsEndpointForProvider(provider);
+	if (!url) {
+		return { ok: false, status: 400, error: `model_discovery_unsupported:${provider}` };
+	}
+
+	const headers: Record<string, string> = { accept: 'application/json' };
+	if (provider === 'gemini') {
+		headers['x-goog-api-key'] = apiKey;
+	} else if (provider === 'anthropic') {
+		headers['x-api-key'] = apiKey;
+		headers['anthropic-version'] = '2023-06-01';
+	} else {
+		headers.authorization = `Bearer ${apiKey}`;
+	}
+
+	const res = await fetchImpl(url, {
+		method: 'GET',
+		headers,
+		signal: AbortSignal.timeout(10_000)
+	});
+	if (!res.ok) {
+		const errText = await res.text().catch(() => '');
+		return {
+			ok: false,
+			status: res.status,
+			error: scrubSecrets(errText.slice(0, 180) || `${provider}_http_${res.status}`)
+		};
+	}
+
+	const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	const models: DiscoveredProviderModel[] = [];
+
+	if (provider === 'gemini') {
+		const rawList = Array.isArray(payload.models) ? payload.models : [];
+		for (const item of rawList) {
+			if (!item || typeof item !== 'object') continue;
+			const rec = item as {
+				name?: string;
+				displayName?: string;
+				supportedGenerationMethods?: string[];
+			};
+			const methods = Array.isArray(rec.supportedGenerationMethods)
+				? rec.supportedGenerationMethods
+				: [];
+			if (methods.length > 0 && !methods.includes('generateContent')) continue;
+			const id = String(rec.name ?? '').replace(/^models\//u, '').trim();
+			if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
+			const label = String(rec.displayName ?? id).trim() || id;
+			models.push({ id, label });
+		}
+	} else {
+		const rawList = Array.isArray(payload.data)
+			? payload.data
+			: Array.isArray(payload.models)
+				? payload.models
+				: [];
+		for (const item of rawList) {
+			if (!item || typeof item !== 'object') continue;
+			const rec = item as { id?: string; display_name?: string; name?: string };
+			const id = String(rec.id ?? rec.name ?? '').trim();
+			if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
+			const label = String(rec.display_name ?? rec.name ?? id).trim() || id;
+			models.push({ id, label });
+		}
+	}
+
+	const deduped = new Map<string, DiscoveredProviderModel>();
+	for (const m of models) {
+		if (!deduped.has(m.id)) deduped.set(m.id, m);
+	}
+	const sorted = [...deduped.values()].sort((a, b) => b.id.localeCompare(a.id));
+	return { ok: true, models: sorted };
+}
+
+/**
+ * Auto-detects (or validates) a provider using a pasted or stored API key,
+ * then fetches its live catalog of available models from `/models`.
+ */
+export async function discoverProviderModels(options: {
+	provider?: AgentProviderId;
+	apiKey?: string;
+	ollamaBaseUrl?: string;
+	fetchImpl?: typeof fetch;
+}): Promise<ProviderModelDiscoveryResult> {
+	const t0 = performance.now();
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const pastedKey = options.apiKey?.trim() ?? '';
+
+	if (options.provider === 'ollama' && !pastedKey) {
+		const probe = await probeOllamaModels(options.ollamaBaseUrl, fetchImpl);
+		return {
+			ok: probe.ok,
+			provider: 'ollama',
+			providerLabel: PROVIDER_META.ollama.label,
+			autoDetected: false,
+			models: probe.models.map((m) => ({ id: m.name, label: m.name })),
+			latencyMs: probe.latencyMs,
+			...(probe.ok ? {} : { error: probe.error })
+		};
+	}
+
+	if (options.provider && !PROVIDER_META[options.provider].requiresKey && !pastedKey) {
+		const meta = PROVIDER_META[options.provider];
+		return {
+			ok: true,
+			provider: options.provider,
+			providerLabel: meta.label,
+			autoDetected: false,
+			models: meta.presets.map((id) => ({ id, label: id })),
+			latencyMs: Math.round(performance.now() - t0)
+		};
+	}
+
+	// If no key was pasted, try the stored keyring secret for the selected provider.
+	if (!pastedKey) {
+		const targetProvider: AgentProviderId = options.provider ?? loadAgentBackendConfig().provider;
+		const resolved = resolveProviderApiKey(targetProvider);
+		if (!resolved.secret) {
+			return {
+				ok: false,
+				provider: targetProvider,
+				providerLabel: PROVIDER_META[targetProvider].label,
+				autoDetected: false,
+				models: [],
+				latencyMs: Math.round(performance.now() - t0),
+				error: 'Paste an API key first so Studio can verify the provider and fetch live models.'
+			};
+		}
+		try {
+			const res = await fetchModelsForSingleProvider(targetProvider, resolved.secret, fetchImpl);
+			const latencyMs = Math.round(performance.now() - t0);
+			if (res.ok) {
+				return {
+					ok: true,
+					provider: targetProvider,
+					providerLabel: PROVIDER_META[targetProvider].label,
+					autoDetected: false,
+					models: res.models,
+					latencyMs
+				};
+			}
+			return {
+				ok: false,
+				provider: targetProvider,
+				providerLabel: PROVIDER_META[targetProvider].label,
+				autoDetected: false,
+				models: [],
+				latencyMs,
+				error: res.error
+			};
+		} catch (err) {
+			return {
+				ok: false,
+				provider: targetProvider,
+				providerLabel: PROVIDER_META[targetProvider].label,
+				autoDetected: false,
+				models: [],
+				latencyMs: Math.round(performance.now() - t0),
+				error: scrubSecrets(err instanceof Error ? err.message : 'model_discovery_failed')
+			};
+		}
+	}
+
+	const { candidates, autoDetected } = candidateProvidersForKey(pastedKey, options.provider);
+	let lastError = 'Unable to verify API key with any supported provider.';
+	let lastProvider: AgentProviderId = candidates[0] ?? 'openai';
+
+	for (const candidate of candidates) {
+		lastProvider = candidate;
+		try {
+			const res = await fetchModelsForSingleProvider(candidate, pastedKey, fetchImpl);
+			if (res.ok) {
+				return {
+					ok: true,
+					provider: candidate,
+					providerLabel: PROVIDER_META[candidate].label,
+					autoDetected,
+					models: res.models,
+					latencyMs: Math.round(performance.now() - t0)
+				};
+			}
+			lastError = res.error;
+		} catch (err) {
+			lastError = scrubSecrets(err instanceof Error ? err.message : 'model_discovery_failed');
+		}
+	}
+
+	return {
+		ok: false,
+		provider: lastProvider,
+		providerLabel: PROVIDER_META[lastProvider].label,
+		autoDetected,
+		models: [],
+		latencyMs: Math.round(performance.now() - t0),
+		error: lastError
+	};
+}

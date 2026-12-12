@@ -22,7 +22,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
-import { getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
+import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { streamSha256File } from '$lib/server/process-guard';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 
@@ -245,6 +245,25 @@ export function resolveCubiBearerToken(siteUrl?: string): { token: string | null
 		};
 	}
 	return { token: null, status: { configured: false, source: 'none', hasRefreshToken } };
+}
+
+export function clearCubiSession(): { ok: boolean } {
+	try {
+		deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
+	} catch {
+		// ignore missing secret
+	}
+	try {
+		deleteKeyringSecret(KEYRING_SERVICE, KEYRING_REFRESH_ACCOUNT);
+	} catch {
+		// ignore missing secret
+	}
+	try {
+		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, '');
+	} catch {
+		// ignore store unavailable
+	}
+	return { ok: true };
 }
 
 export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: string; error?: string } {

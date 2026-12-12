@@ -1,0 +1,306 @@
+<!-- SPDX-License-Identifier: MIT -->
+<script lang="ts">
+	import type { CoDriveMessage } from '@open-creator-studio/agent-os/types';
+
+	export interface WorkflowThread {
+		id: string;
+		title: string;
+		createdAt: number;
+		updatedAt: number;
+		messages: CoDriveMessage[];
+	}
+
+	export interface RevealableTool {
+		id: string;
+		label: string;
+		hint: string;
+		badge?: string;
+	}
+
+	let {
+		open = true,
+		isDrawer = false,
+		viewMode = 'workflow',
+		workflows = [],
+		activeWorkflowId = null,
+		allTools = [],
+		revealedToolIds = [],
+		activeToolId = null,
+		agentLabel = 'Local Router',
+		cubiDomain = null,
+		cubiConnected = false,
+		pendingApprovalsCount = 0,
+		onNewWorkflow,
+		onSelectWorkflow,
+		onDeleteWorkflow,
+		onSelectTool,
+		onToggleRevealTool,
+		onOpenConnectAgent,
+		onOpenConnectSite,
+		onOpenPalette,
+		onClose
+	}: {
+		open?: boolean;
+		isDrawer?: boolean;
+		viewMode?: 'workflow' | 'tool';
+		workflows?: WorkflowThread[];
+		activeWorkflowId?: string | null;
+		allTools?: RevealableTool[];
+		revealedToolIds?: string[];
+		activeToolId?: string | null;
+		agentLabel?: string;
+		cubiDomain?: string | null;
+		cubiConnected?: boolean;
+		pendingApprovalsCount?: number;
+		onNewWorkflow: () => void;
+		onSelectWorkflow: (id: string) => void;
+		onDeleteWorkflow: (id: string) => void;
+		onSelectTool: (id: string) => void;
+		onToggleRevealTool: (id: string) => void;
+		onOpenConnectAgent: () => void;
+		onOpenConnectSite: () => void;
+		onOpenPalette: () => void;
+		onClose?: () => void;
+	} = $props();
+
+	let manageToolsOpen = $state(false);
+
+	let revealedTools = $derived(
+		allTools.filter((tool) => revealedToolIds.includes(tool.id))
+	);
+
+	function formatShortTime(ts: number): string {
+		try {
+			const d = new Date(ts);
+			const now = new Date();
+			const sameDay = d.toDateString() === now.toDateString();
+			return sameDay
+				? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+				: d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+		} catch {
+			return '';
+		}
+	}
+</script>
+
+{#if open}
+	{#if isDrawer}
+		<button
+			type="button"
+			aria-label="Close navigation sidebar"
+			onclick={() => onClose?.()}
+			class="fixed inset-0 z-30 bg-black/75"
+		></button>
+	{/if}
+
+	<aside
+		data-testid="blank-canvas-sidebar"
+		aria-label="Studio Navigation"
+		class="{isDrawer
+			? 'fixed inset-y-0 left-0 z-40 w-[272px]'
+			: 'relative w-[264px] shrink-0'} flex h-full flex-col border-r border-[#1e1e1e] bg-[#0e0e0e] text-white"
+	>
+		<!-- Top Minimal Header -->
+		<div class="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1e1e] px-5">
+			<span class="bc-caption tracking-[0.14em] text-[#a3a3a3]">OPEN CREATOR STUDIO</span>
+			<button
+				type="button"
+				onclick={() => onClose?.()}
+				title="Hide sidebar (Ctrl+B)"
+				aria-label="Hide sidebar"
+				class="font-mono text-[11px] text-[#737373] transition-colors hover:text-white"
+			>
+				×
+			</button>
+		</div>
+
+		<!-- Scrollable Two-Category Body: Workflows & Tools -->
+		<div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6">
+			<!-- Category 1: Workflows -->
+			<section aria-label="Workflows" class="flex flex-col gap-4">
+				<div class="flex items-center justify-between">
+					<span class="bc-caption">Workflows</span>
+					<span class="font-mono text-[10px] text-[#525252]">{workflows.length}</span>
+				</div>
+
+				<button
+					type="button"
+					data-testid="sidebar-new-workflow-btn"
+					onclick={onNewWorkflow}
+					class="bc-pill-cta w-full py-2 text-[12px]"
+				>
+					<span>+ New Workflow</span>
+				</button>
+
+				{#if workflows.length === 0}
+					<p class="py-1 font-mono text-[11px] leading-relaxed text-[#525252]">
+						No saved workflows yet. Start one on the canvas.
+					</p>
+				{:else}
+					<ul class="flex flex-col divide-y divide-[#181818] border-t border-b border-[#181818]">
+						{#each workflows as wf (wf.id)}
+							{@const isActive = viewMode === 'workflow' && activeWorkflowId === wf.id}
+							<li class="group flex items-center justify-between">
+								<button
+									type="button"
+									onclick={() => onSelectWorkflow(wf.id)}
+									class="flex min-w-0 flex-1 flex-col gap-0.5 py-2.5 text-left transition-colors {isActive
+										? 'border-l-2 border-white pl-3 text-white'
+										: 'pl-0 text-[#9a9a9a] hover:text-white'}"
+								>
+									<span class="truncate text-[13px] font-medium leading-snug">
+										{wf.title}
+									</span>
+									<span class="font-mono text-[10px] text-[#525252]">
+										{wf.messages.length} {wf.messages.length === 1 ? 'turn' : 'turns'} · {formatShortTime(wf.updatedAt)}
+									</span>
+								</button>
+								<button
+									type="button"
+									aria-label="Remove workflow {wf.title}"
+									title="Remove workflow"
+									onclick={(e) => {
+										e.stopPropagation();
+										onDeleteWorkflow(wf.id);
+									}}
+									class="px-1.5 py-1 font-mono text-[11px] text-[#525252] opacity-0 transition-opacity group-hover:opacity-100 hover:text-white"
+								>
+									×
+								</button>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</section>
+
+			<hr class="bc-hairline my-7" />
+
+			<!-- Category 2: Tools (Hidden by default; revealed one by one) -->
+			<section aria-label="Tools" class="flex flex-col gap-3">
+				<div class="flex items-center justify-between">
+					<span class="bc-caption">Tools</span>
+					<button
+						type="button"
+						data-testid="sidebar-manage-tools-btn"
+						onclick={() => (manageToolsOpen = !manageToolsOpen)}
+						class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white"
+					>
+						{manageToolsOpen ? 'Done' : '+ Reveal'}
+					</button>
+				</div>
+
+				{#if manageToolsOpen}
+					<div
+						data-testid="sidebar-tools-picker"
+						class="flex flex-col divide-y divide-[#1a1a1a] border border-[#222222] bg-[#060606]"
+					>
+						{#each allTools as tool (tool.id)}
+							{@const revealed = revealedToolIds.includes(tool.id)}
+							<button
+								type="button"
+								onclick={() => onToggleRevealTool(tool.id)}
+								class="flex items-center justify-between px-3 py-2 text-left transition-colors hover:bg-[#141414]"
+							>
+								<span class="truncate text-[12px] {revealed ? 'text-white' : 'text-[#737373]'}">
+									{tool.label}
+								</span>
+								<span class="ml-2 font-mono text-[10px] uppercase {revealed ? 'text-white' : 'text-[#525252]'}">
+									{revealed ? 'Shown' : 'Hidden'}
+								</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+
+				{#if revealedTools.length === 0}
+					<p class="py-1 font-mono text-[11px] leading-relaxed text-[#525252]">
+						All studio pages are hidden. Use <span class="text-[#9a9a9a]">+ Reveal</span> to surface one when needed.
+					</p>
+				{:else}
+					<ul class="flex flex-col divide-y divide-[#181818] border-t border-b border-[#181818]">
+						{#each revealedTools as tool (tool.id)}
+							{@const isActive = viewMode === 'tool' && activeToolId === tool.id}
+							<li class="group flex items-center justify-between">
+								<button
+									type="button"
+									data-testid="sidebar-tool-{tool.id}"
+									onclick={() => onSelectTool(tool.id)}
+									class="flex min-w-0 flex-1 flex-col gap-0.5 py-2.5 text-left transition-colors {isActive
+										? 'border-l-2 border-white pl-3 text-white'
+										: 'pl-0 text-[#9a9a9a] hover:text-white'}"
+								>
+									<span class="truncate text-[13px] font-medium leading-snug">
+										{tool.label}
+									</span>
+									{#if tool.badge}
+										<span class="font-mono text-[10px] uppercase text-[#525252]">
+											{tool.badge}
+										</span>
+									{/if}
+								</button>
+								<button
+									type="button"
+									aria-label="Hide {tool.label}"
+									title="Hide from sidebar"
+									onclick={(e) => {
+										e.stopPropagation();
+										onToggleRevealTool(tool.id);
+									}}
+									class="px-1.5 py-1 font-mono text-[11px] text-[#525252] opacity-0 transition-opacity group-hover:opacity-100 hover:text-white"
+								>
+									×
+								</button>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</section>
+		</div>
+
+		<!-- Quiet Hairline Footer -->
+		<footer class="shrink-0 border-t border-[#1e1e1e] px-5 py-3.5">
+			<div class="flex flex-col gap-2">
+				<button
+					type="button"
+					data-testid="sidebar-connect-agent-btn"
+					onclick={onOpenConnectAgent}
+					class="flex items-center justify-between text-left font-mono text-[11px] text-[#9a9a9a] transition-colors hover:text-white"
+				>
+					<span class="truncate">Agent · {agentLabel}</span>
+					{#if pendingApprovalsCount > 0}
+						<span class="text-white">({pendingApprovalsCount})</span>
+					{:else}
+						<span class="text-[#525252]">Config</span>
+					{/if}
+				</button>
+
+				<div class="flex items-center justify-between font-mono text-[10px] text-[#525252]">
+					<button
+						type="button"
+						data-testid="sidebar-connect-site-btn"
+						onclick={onOpenConnectSite}
+						class="inline-flex min-w-0 items-center gap-1.5 truncate text-left transition-colors {cubiConnected && cubiDomain
+							? 'text-[#4ade80] hover:text-[#86efac]'
+							: 'text-[#737373] hover:text-white'}"
+					>
+						{#if cubiConnected && cubiDomain}
+							<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
+							<span class="truncate">Cubi · {cubiDomain}</span>
+						{:else if cubiDomain}
+							<span class="truncate">Cubi · {cubiDomain}</span>
+						{:else}
+							<span>Connect Cubi</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						onclick={onOpenPalette}
+						class="text-[#737373] transition-colors hover:text-white"
+					>
+						⌘K
+					</button>
+				</div>
+			</div>
+		</footer>
+	</aside>
+{/if}

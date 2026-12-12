@@ -6,6 +6,9 @@
 // persists custom paired origins, and probes Cubi.
 
 import { createDecipheriv } from 'node:crypto';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
 	isTrustedCubiTokenOrigin,
 	normalizeCubiOrigin,
@@ -101,6 +104,76 @@ export function decryptCubiPairingCiphertext(
 		creatorEmail: typeof parsed.creatorEmail === 'string' ? parsed.creatorEmail.trim() : '',
 		issuedAt: parsed.issuedAt
 	};
+}
+
+export async function consumeAutoConnectBootstrapFile(options?: {
+	fetchImpl?: typeof fetch;
+}): Promise<{
+	found: boolean;
+	connected: boolean;
+	siteUrl?: string;
+	creatorEmail?: string;
+	error?: string;
+}> {
+	const home = homedir();
+	const candidates = [
+		join(home, '.open-creator-studio', 'auto-pair.json'),
+		join(home, 'Downloads', 'open-creator-studio-pair.json')
+	];
+	for (const candidate of candidates) {
+		if (!existsSync(candidate)) continue;
+		let rawText = '';
+		try {
+			rawText = readFileSync(candidate, 'utf8');
+		} catch {
+			continue;
+		}
+		// Single-use bootstrap file: always remove once read so ephemeral pairing codes never linger.
+		try {
+			unlinkSync(candidate);
+		} catch {
+			// best effort
+		}
+		try {
+			const parsed = JSON.parse(rawText) as {
+				siteUrl?: string;
+				site?: string;
+				pairCode?: string;
+				code?: string;
+				ephemeralKey?: string;
+				k?: string;
+			};
+			const siteUrl = String(parsed.siteUrl ?? parsed.site ?? '').trim();
+			const pairCode = String(parsed.pairCode ?? parsed.code ?? '').trim();
+			const ephemeralKey = String(parsed.ephemeralKey ?? parsed.k ?? '').trim();
+			if (!siteUrl || !pairCode || !ephemeralKey) {
+				return { found: true, connected: false, error: 'incomplete_auto_pair_payload' };
+			}
+			// Never auto-trust a new origin from a file on disk: only already-trusted origins
+			// (previously paired / env allowlist / default) can complete silently.
+			const result = await completeCubiPairingHandoff({
+				siteUrl,
+				pairCode,
+				ephemeralKey,
+				allowCustomOrigin: false,
+				fetchImpl: options?.fetchImpl
+			});
+			return {
+				found: true,
+				connected: result.ok,
+				siteUrl: result.siteUrl,
+				creatorEmail: result.creatorEmail,
+				...(result.error ? { error: result.error } : {})
+			};
+		} catch (err) {
+			return {
+				found: true,
+				connected: false,
+				error: err instanceof Error ? err.message : 'invalid_auto_pair_file'
+			};
+		}
+	}
+	return { found: false, connected: false };
 }
 
 export async function completeCubiPairingHandoff(options: {

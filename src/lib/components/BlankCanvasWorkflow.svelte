@@ -1,0 +1,803 @@
+<!-- SPDX-License-Identifier: MIT -->
+<script lang="ts">
+	import type {
+		ActiveTurnState,
+		AgentOsSnapshot,
+		CoDriveMessage,
+		InteractiveChoicePrompt
+	} from '@open-creator-studio/agent-os/types';
+	import type { LocalAssetRecord } from '$lib/studio/types';
+
+	export interface WorkflowPreset {
+		id: string;
+		title: string;
+		category: string;
+		description: string;
+		revealTools: string[];
+		primaryAction: 'folder' | 'files' | 'single-audio' | 'single-video' | 'open-tool' | 'prompt';
+		primaryActionLabel: string;
+		primaryToolId?: string;
+		starterPrompt: string;
+	}
+
+	const WORKFLOW_PRESETS: WorkflowPreset[] = [
+		{
+			id: 'upload-videos-showrunner',
+			title: 'Upload Video(s) → Series → Showrunner',
+			category: 'Video · Single or Folder',
+			description:
+				'Grab 1 or many local videos, tag 100% to you, group into a series or playlist on your site, and pick Showrunners.',
+			revealTools: ['editor', 'splits', 'publish'],
+			primaryAction: 'files',
+			primaryActionLabel: 'Choose Videos / Folder',
+			starterPrompt:
+				'Inspect my local videos, default ownership to 100% me unless I add collaborators, ask what series or playlist name I want on my site, and list my active Showrunners so I can choose which channels to send them to.'
+		},
+		{
+			id: 'upload-album',
+			title: 'Upload Audio / Album → Showrunner',
+			category: 'Audio · Single or Album',
+			description:
+				'Drop 1 track or an album folder locally, check loudness, tag to you, bundle into an album, and publish.',
+			revealTools: ['audio', 'splits', 'publish'],
+			primaryAction: 'folder',
+			primaryActionLabel: 'Open Audio / Album Folder',
+			starterPrompt:
+				'Inspect my local audio tracks, check loudness/mastering readiness, default splits to 100% me, ask for the album or single title, and show active Showrunners before publishing.'
+		},
+		{
+			id: 'send-collection-showrunners',
+			title: 'Send Album / Playlist to Showrunners',
+			category: 'OCME Cloud · Multi-Showrunner',
+			description:
+				'Pick an existing album, series, or release already on OCME and send it to 1 or multiple Showrunners (zero re-uploads).',
+			revealTools: ['publish'],
+			primaryAction: 'open-tool',
+			primaryActionLabel: 'Open OCME Cloud',
+			primaryToolId: 'publish',
+			starterPrompt:
+				'Fetch my existing OCME collections and releases along with all active Showrunners, and let me pick which album, playlist, or releases to publish to which Showrunner channels.'
+		},
+		{
+			id: 'auto-edit-cut',
+			title: 'Edit / Auto-Cut First',
+			category: 'Agent · Director Cut',
+			description:
+				'Assemble local clips and audio on the timeline into a beat-locked cut with broadcast QC before publishing.',
+			revealTools: ['editor', 'audio'],
+			primaryAction: 'open-tool',
+			primaryActionLabel: 'Open Timeline',
+			primaryToolId: 'editor',
+			starterPrompt:
+				'Inspect my local video and audio assets, suggest a director preset, and build a beat-locked auto-edit cut on the timeline.'
+		},
+		{
+			id: 'generate-new-media',
+			title: 'Generate New Media',
+			category: 'Local AI · Model Lab',
+			description:
+				'Generate fresh keyframes, motion clips, or AethrMusik songs locally into your Assets tray before editing.',
+			revealTools: ['lab'],
+			primaryAction: 'open-tool',
+			primaryActionLabel: 'Open Model Lab',
+			primaryToolId: 'lab',
+			starterPrompt:
+				'Check which local generators and AethrMusik tools are ready, and help me generate new audio or visuals into my local Assets.'
+		}
+	];
+
+	const TOOL_LABELS: Record<string, string> = {
+		editor: 'Timeline',
+		audio: 'Audio',
+		splits: 'Splits',
+		publish: 'OCME Cloud',
+		lab: 'Model Lab',
+		projects: 'Projects'
+	};
+
+	let {
+		workflowTitle = 'New Workflow',
+		messages = [],
+		snapshot = null,
+		connected = false,
+		sending = false,
+		agentLabel = 'Local Router',
+		cubiDomain = null,
+		cubiConnected = false,
+		sidebarOpen = true,
+		assetsTrayOpen = false,
+		notice = null,
+		localAssets = [],
+		importingFiles = false,
+		importProgress = null,
+		initialPromptDraft = null,
+		onConsumeInitialPrompt,
+		onSend,
+		onAbort,
+		onDecideApproval,
+		onAnswerChoice,
+		onToggleSidebar,
+		onToggleAssetsTray,
+		onOpenPalette,
+		onOpenConnectAgent,
+		onOpenConnectSite,
+		onImportFiles,
+		onRevealTools,
+		onOpenTool
+	}: {
+		workflowTitle?: string;
+		messages?: CoDriveMessage[];
+		snapshot?: AgentOsSnapshot | null;
+		connected?: boolean;
+		sending?: boolean;
+		agentLabel?: string;
+		cubiDomain?: string | null;
+		cubiConnected?: boolean;
+		sidebarOpen?: boolean;
+		assetsTrayOpen?: boolean;
+		notice?: { tone: 'info' | 'error'; text: string } | null;
+		localAssets?: LocalAssetRecord[];
+		importingFiles?: boolean;
+		importProgress?: string | null;
+		initialPromptDraft?: string | null;
+		onConsumeInitialPrompt?: () => void;
+		onSend: (text: string) => Promise<void> | void;
+		onAbort: () => Promise<void> | void;
+		onDecideApproval: (
+			promptId: string,
+			actionName: string,
+			args: Record<string, unknown>,
+			decision: 'approved' | 'rejected',
+			executeImmediately?: boolean
+		) => Promise<void> | void;
+		onAnswerChoice: (choiceId: string, optionId: string) => Promise<void> | void;
+		onToggleSidebar: () => void;
+		onToggleAssetsTray: () => void;
+		onOpenPalette: () => void;
+		onOpenConnectAgent: () => void;
+		onOpenConnectSite: () => void;
+		onImportFiles: (files: FileList | File[]) => Promise<void>;
+		onRevealTools: (toolIds: string[]) => void;
+		onOpenTool: (toolId: string) => void;
+	} = $props();
+
+	let draft = $state('');
+	let commonWorkflowsOpen = $state(false);
+	let activePresetId = $state<string | null>(null);
+	let busyChoiceId = $state<string | null>(null);
+	let dragActive = $state(false);
+	let scrollContainer = $state<HTMLElement | null>(null);
+	let multiFileInputEl = $state<HTMLInputElement | null>(null);
+	let folderInputEl = $state<HTMLInputElement | null>(null);
+	let singleAudioInputEl = $state<HTMLInputElement | null>(null);
+	let singleVideoInputEl = $state<HTMLInputElement | null>(null);
+	let promptTextareaEl = $state<HTMLTextAreaElement | null>(null);
+
+	let activeTurn = $derived<ActiveTurnState | null>(snapshot?.activeTurn ?? null);
+	let pendingApprovals = $derived(
+		(snapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending')
+	);
+	let pendingChoices = $derived<InteractiveChoicePrompt[]>(
+		(snapshot?.pendingChoices ?? []).filter((c) => c.status === 'pending')
+	);
+	let isEmptyCanvas = $derived(
+		messages.length === 0 && !activeTurn && pendingApprovals.length === 0 && pendingChoices.length === 0
+	);
+	let activePreset = $derived<WorkflowPreset | null>(
+		activePresetId ? (WORKFLOW_PRESETS.find((p) => p.id === activePresetId) ?? null) : null
+	);
+
+	$effect(() => {
+		if (initialPromptDraft) {
+			draft = initialPromptDraft;
+			onConsumeInitialPrompt?.();
+			promptTextareaEl?.focus();
+		}
+	});
+
+	async function submitDraft() {
+		const text = draft.trim();
+		if (!text || sending) return;
+		draft = '';
+		await onSend(text);
+	}
+
+	function handleKeydown(event: KeyboardEvent) {
+		if (event.key === 'Enter' && !event.shiftKey) {
+			event.preventDefault();
+			void submitDraft();
+		}
+	}
+
+	async function handleChoice(choiceId: string, optionId: string) {
+		if (busyChoiceId) return;
+		busyChoiceId = choiceId;
+		try {
+			await onAnswerChoice(choiceId, optionId);
+		} finally {
+			busyChoiceId = null;
+		}
+	}
+
+	function selectPreset(preset: WorkflowPreset) {
+		activePresetId = preset.id;
+		draft = preset.starterPrompt;
+		commonWorkflowsOpen = false;
+		onRevealTools(preset.revealTools);
+	}
+
+	function triggerPresetAction(preset: WorkflowPreset) {
+		if (preset.primaryAction === 'folder') {
+			folderInputEl?.click();
+		} else if (preset.primaryAction === 'files') {
+			multiFileInputEl?.click();
+		} else if (preset.primaryAction === 'single-audio') {
+			singleAudioInputEl?.click();
+		} else if (preset.primaryAction === 'single-video') {
+			singleVideoInputEl?.click();
+		} else if (preset.primaryAction === 'open-tool' && preset.primaryToolId) {
+			onOpenTool(preset.primaryToolId);
+		} else {
+			promptTextareaEl?.focus();
+		}
+	}
+
+	function handleFileInputChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		if (input.files && input.files.length > 0) {
+			void onImportFiles(input.files);
+		}
+		input.value = '';
+	}
+
+	function handleDrop(e: DragEvent) {
+		e.preventDefault();
+		dragActive = false;
+		const files = e.dataTransfer?.files;
+		if (files && files.length > 0) {
+			void onImportFiles(files);
+		}
+	}
+
+	function formatTime(iso?: string): string {
+		if (!iso) return '';
+		try {
+			return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		} catch {
+			return '';
+		}
+	}
+
+	$effect(() => {
+		const count = messages.length;
+		if (count > 0 && scrollContainer) {
+			scrollContainer.scrollTop = scrollContainer.scrollHeight;
+		}
+	});
+</script>
+
+<div
+	data-testid="blank-canvas-workflow"
+	role="region"
+	aria-label="Workflow Canvas"
+	ondragover={(e) => {
+		e.preventDefault();
+		dragActive = true;
+	}}
+	ondragleave={() => (dragActive = false)}
+	ondrop={handleDrop}
+	class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#060606] text-white"
+>
+	<!-- Hidden Local File / Folder Pickers (100% local, zero OCME publish) -->
+	<input
+		bind:this={multiFileInputEl}
+		type="file"
+		multiple
+		accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.wav,.m4a,.mp3,.flac"
+		onchange={handleFileInputChange}
+		class="sr-only"
+	/>
+	<input
+		bind:this={folderInputEl}
+		type="file"
+		multiple
+		webkitdirectory
+		onchange={handleFileInputChange}
+		class="sr-only"
+	/>
+	<input
+		bind:this={singleAudioInputEl}
+		type="file"
+		accept=".wav,.m4a,.mp3,.flac"
+		onchange={handleFileInputChange}
+		class="sr-only"
+	/>
+	<input
+		bind:this={singleVideoInputEl}
+		type="file"
+		accept=".mp4,.webm,.mov"
+		onchange={handleFileInputChange}
+		class="sr-only"
+	/>
+
+	<!-- Drag Overlay -->
+	{#if dragActive}
+		<div class="pointer-events-none absolute inset-4 z-30 flex flex-col items-center justify-center border border-dashed border-white bg-[#060606]/95 px-6 text-center">
+			<p class="bc-caption text-white">Drop files or a folder into this workflow</p>
+			<p class="mt-2 text-[13px] text-[#737373]">
+				Videos, audio tracks, and images stay strictly local until you explicitly publish to OCME.
+			</p>
+		</div>
+	{/if}
+
+	<!-- Minimal Command Strip (Top-Right: Assets Tab + Command) -->
+	<div class="flex h-12 shrink-0 items-center justify-between px-6">
+		<div class="flex items-center gap-4">
+			{#if !sidebarOpen}
+				<button
+					type="button"
+					onclick={onToggleSidebar}
+					aria-label="Open sidebar"
+					class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+				>
+					☰ Menu
+				</button>
+			{/if}
+		</div>
+		<div class="flex items-center gap-5">
+			<button
+				type="button"
+				data-testid="top-assets-tray-btn"
+				aria-expanded={assetsTrayOpen}
+				onclick={onToggleAssetsTray}
+				class="font-mono text-[11px] uppercase tracking-[0.1em] transition-colors {assetsTrayOpen
+					? 'text-white'
+					: 'text-[#737373] hover:text-white'}"
+			>
+				Assets · {localAssets.length}
+			</button>
+			<span class="h-3 w-px bg-[#222222]" aria-hidden="true"></span>
+			<button
+				type="button"
+				onclick={onOpenPalette}
+				class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+			>
+				Command · ⌘K
+			</button>
+		</div>
+	</div>
+
+	<!-- Centered Single-Column Editorial Chat Canvas -->
+	<main bind:this={scrollContainer} class="min-h-0 flex-1 overflow-y-auto px-6">
+		<div
+			class="mx-auto w-full max-w-[720px] {isEmptyCanvas
+				? 'pt-20 pb-24 sm:pt-36 sm:pb-32'
+				: 'pt-12 pb-16 sm:pt-20'}"
+		>
+			{#if isEmptyCanvas}
+				<!-- Blank Canvas Opening State -->
+				<header class="space-y-6">
+					<p class="bc-caption">Open Creator Studio · Workflow</p>
+					<h1 class="bc-display" data-testid="blank-canvas-headline">New Workflow</h1>
+					<hr class="bc-hairline" />
+					<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
+						Pick a workflow below, drop local files or a folder, or tell your agent what you want to
+						create, edit, master, or publish.
+					</p>
+				</header>
+
+				<!-- Composer + Local Upload Controls -->
+				<form
+					onsubmit={(e) => {
+						e.preventDefault();
+						void submitDraft();
+					}}
+					class="mt-10 space-y-4"
+				>
+					<div class="border border-[#222222] bg-[#0e0e0e] transition-colors focus-within:border-white">
+						<textarea
+							bind:this={promptTextareaEl}
+							bind:value={draft}
+							onkeydown={handleKeydown}
+							rows={3}
+							placeholder="Start a workflow or choose one below..."
+							aria-label="Workflow prompt"
+							data-testid="workflow-prompt-input"
+							class="bc-body bc-no-ring block w-full resize-none border-0 bg-transparent px-5 py-4 text-white placeholder-[#525252]"
+						></textarea>
+						<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#181818] px-4 py-2.5">
+							<div class="flex flex-wrap items-center gap-4">
+								<button
+									type="button"
+									disabled={importingFiles}
+									data-testid="workflow-add-files-btn"
+									onclick={() => multiFileInputEl?.click()}
+									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
+								>
+									+ Add Files
+								</button>
+								<button
+									type="button"
+									disabled={importingFiles}
+									data-testid="workflow-open-folder-btn"
+									onclick={() => folderInputEl?.click()}
+									class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white disabled:opacity-40"
+								>
+									+ Open Folder
+								</button>
+								<span class="hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252] sm:inline">
+									Local Only · Not Published
+								</span>
+							</div>
+							<button
+								type="button"
+								onclick={onToggleAssetsTray}
+								class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+							>
+								{localAssets.length} Local {localAssets.length === 1 ? 'File' : 'Files'} →
+							</button>
+						</div>
+					</div>
+
+					{#if importProgress}
+						<div class="border border-[#222222] bg-[#0e0e0e] px-4 py-2.5 font-mono text-[11px] text-white">
+							{importProgress}
+						</div>
+					{/if}
+
+					<!-- Active Pre-Made Workflow Strip (Revealed Tools + Quick Action) -->
+					{#if activePreset}
+						<div
+							data-testid="active-preset-bar"
+							class="space-y-3 border border-[#222222] bg-[#0e0e0e] p-4"
+						>
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div>
+									<p class="bc-caption text-white">{activePreset.title}</p>
+									<p class="mt-0.5 text-[12px] text-[#9a9a9a]">
+										Tools revealed in sidebar — open any step directly or add your local files.
+									</p>
+								</div>
+								<div class="flex items-center gap-2">
+									<button
+										type="button"
+										onclick={() => triggerPresetAction(activePreset)}
+										class="bc-pill-cta py-1.5 text-[12px]"
+									>
+										{activePreset.primaryActionLabel}
+									</button>
+									<button
+										type="button"
+										aria-label="Clear selected workflow preset"
+										onclick={() => (activePresetId = null)}
+										class="px-2 py-1 font-mono text-[11px] text-[#737373] hover:text-white"
+									>
+										×
+									</button>
+								</div>
+							</div>
+							<div class="flex flex-wrap items-center gap-2 border-t border-[#181818] pt-3">
+								<span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#525252]">
+									Revealed UIs:
+								</span>
+								{#each activePreset.revealTools as toolId (toolId)}
+									<button
+										type="button"
+										onclick={() =>
+											toolId === 'assets' ? onToggleAssetsTray() : onOpenTool(toolId)}
+										class="border border-[#262626] bg-[#060606] px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#d4d4d4] transition-colors hover:border-white hover:text-white"
+									>
+										{TOOL_LABELS[toolId] ?? toolId} →
+									</button>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					<div class="flex flex-wrap items-center justify-between gap-4">
+						<span class="bc-caption text-[#525252]">
+							Enter to run · Shift+Enter for new line
+						</span>
+						<button
+							type="submit"
+							disabled={sending || !draft.trim()}
+							data-testid="workflow-send-btn"
+							class="bc-pill-cta"
+						>
+							{sending ? 'Running…' : 'Start Workflow'}
+						</button>
+					</div>
+				</form>
+
+				<!-- Collapsible Common Workflows Link -->
+				<section aria-label="Common workflows" class="mt-12 border-t border-[#1e1e1e] pt-5">
+					<button
+						type="button"
+						data-testid="toggle-common-workflows-btn"
+						aria-expanded={commonWorkflowsOpen}
+						onclick={() => (commonWorkflowsOpen = !commonWorkflowsOpen)}
+						class="flex w-full items-center justify-between gap-4 py-1 text-left transition-colors"
+					>
+						<span class="flex items-center gap-2.5">
+							<span class="bc-caption text-[#d4d4d4]">Common Workflows</span>
+							<span class="font-mono text-[11px] text-[#737373]" aria-hidden="true">
+								{commonWorkflowsOpen ? '▾' : '▸'}
+							</span>
+						</span>
+						<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252]">
+							{commonWorkflowsOpen ? 'Hide' : 'Videos · Album · Showrunners · Auto-Edit'}
+						</span>
+					</button>
+
+					{#if commonWorkflowsOpen}
+						<div
+							data-testid="workflow-presets-grid"
+							class="mt-5 grid grid-cols-1 gap-px border border-[#1e1e1e] bg-[#1e1e1e] sm:grid-cols-2"
+						>
+							{#each WORKFLOW_PRESETS as preset (preset.id)}
+								{@const isSelected = activePresetId === preset.id}
+								<button
+									type="button"
+									data-testid="preset-{preset.id}"
+									onclick={() => selectPreset(preset)}
+									class="group flex flex-col justify-between gap-3 p-5 text-left transition-colors {isSelected
+										? 'bg-[#141414]'
+										: 'bg-[#0e0e0e] hover:bg-[#131313]'}"
+								>
+									<div class="space-y-2">
+										<div class="flex items-center justify-between gap-2">
+											<span class="font-mono text-[10px] uppercase tracking-[0.1em] {isSelected ? 'text-white' : 'text-[#737373]'}">
+												{preset.category}
+											</span>
+											<span class="font-mono text-[10px] text-[#525252] transition-colors group-hover:text-white">
+												{isSelected ? 'ACTIVE' : '→'}
+											</span>
+										</div>
+										<h2 class="font-[var(--font-display)] text-[17px] font-medium tracking-[-0.02em] text-white">
+											{preset.title}
+										</h2>
+										<p class="text-[13px] leading-relaxed text-[#8c8c8c]">
+											{preset.description}
+										</p>
+									</div>
+									<div class="flex flex-wrap gap-1.5 pt-1">
+										{#each preset.revealTools as toolId (toolId)}
+											<span class="border border-[#222222] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
+												{TOOL_LABELS[toolId] ?? toolId}
+											</span>
+										{/each}
+									</div>
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</section>
+			{:else}
+				<!-- Active Long-Form Editorial Workflow Thread -->
+				<header class="mb-10 space-y-5">
+					<div class="flex items-center justify-between gap-4">
+						<p class="bc-caption">Workflow · {connected ? 'Live' : 'Local'}</p>
+						{#if localAssets.length > 0}
+							<button
+								type="button"
+								onclick={onToggleAssetsTray}
+								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] hover:text-white"
+							>
+								{localAssets.length} Local Assets →
+							</button>
+						{/if}
+					</div>
+					<h1 class="bc-display text-[clamp(2rem,4vw,2.75rem)]">{workflowTitle}</h1>
+					<hr class="bc-hairline" />
+				</header>
+
+				<div class="space-y-10">
+					{#each messages as msg (msg.id)}
+						<article class="space-y-3 border-b border-[#181818] pb-8 last:border-b-0">
+							<div class="flex items-center justify-between">
+								<span class="bc-caption {msg.role === 'operator' ? 'text-white' : 'text-[#737373]'}">
+									{msg.role === 'operator' ? 'You' : 'Studio Agent'}
+								</span>
+								{#if msg.timestamp}
+									<span class="font-mono text-[10px] text-[#525252]">
+										{formatTime(msg.timestamp)}
+									</span>
+								{/if}
+							</div>
+							<div class="bc-body whitespace-pre-wrap text-[#e5e5e5]">
+								{msg.text}
+							</div>
+						</article>
+					{/each}
+
+					{#if activeTurn}
+						<article class="space-y-3 border-b border-[#181818] pb-8">
+							<div class="flex items-center justify-between">
+								<span class="bc-caption text-white">Studio Agent · {activeTurn.phase}</span>
+								<button
+									type="button"
+									onclick={() => void onAbort()}
+									class="bc-pill-ghost py-1 text-[11px]"
+								>
+									Stop
+								</button>
+							</div>
+							<p class="font-mono text-[12px] text-[#737373]">
+								{activeTurn.detail || 'Thinking…'}
+							</p>
+							{#if activeTurn.steps.length > 0}
+								<ul class="space-y-1 border-l border-[#222222] pl-3 font-mono text-[11px] text-[#737373]">
+									{#each activeTurn.steps as step (step.id)}
+										<li>
+											<span class="text-[#a3a3a3]">{step.name}</span>
+											{#if step.summary}
+												<span> — {step.summary}</span>
+											{/if}
+										</li>
+									{/each}
+								</ul>
+							{/if}
+						</article>
+					{/if}
+
+					{#if pendingChoices.length > 0}
+						{#each pendingChoices as choice (choice.id)}
+							<div class="space-y-4 border border-[#222222] bg-[#0e0e0e] p-6">
+								<span class="bc-caption text-white">Decision Needed</span>
+								<p class="bc-body text-white">{choice.question}</p>
+								<div class="flex flex-wrap gap-2.5 pt-1">
+									{#each choice.options as opt (opt.id)}
+										<button
+											type="button"
+											disabled={busyChoiceId === choice.id}
+											onclick={() => void handleChoice(choice.id, opt.id)}
+											class="bc-pill-ghost text-[12px]"
+										>
+											{opt.label}
+										</button>
+									{/each}
+								</div>
+							</div>
+						{/each}
+					{/if}
+
+					{#if pendingApprovals.length > 0}
+						{#each pendingApprovals as approval (approval.id)}
+							<div class="space-y-4 border border-[#222222] bg-[#0e0e0e] p-6">
+								<span class="bc-caption text-white">Approval Required · {approval.actionName}</span>
+								<p class="bc-body text-[#a3a3a3]">{approval.summary}</p>
+								<div class="flex flex-wrap items-center gap-3 pt-1">
+									<button
+										type="button"
+										onclick={() =>
+											void onDecideApproval(
+												approval.id,
+												approval.actionName,
+												approval.argsPreview ?? {},
+												'approved',
+												true
+											)}
+										class="bc-pill-cta py-2 text-[12px]"
+									>
+										Approve &amp; Run
+									</button>
+									<button
+										type="button"
+										onclick={() =>
+											void onDecideApproval(
+												approval.id,
+												approval.actionName,
+												approval.argsPreview ?? {},
+												'rejected',
+												false
+											)}
+										class="bc-pill-ghost py-2 text-[12px]"
+									>
+										Decline
+									</button>
+								</div>
+							</div>
+						{/each}
+					{/if}
+
+					{#if notice}
+						<div class="border border-[#222222] bg-[#0e0e0e] px-5 py-3.5 font-mono text-[12px] text-[#a3a3a3]">
+							{notice.text}
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	</main>
+
+	<!-- Bottom Composer (shown once workflow has messages) -->
+	{#if !isEmptyCanvas}
+		<div class="shrink-0 border-t border-[#1e1e1e] bg-[#060606] px-6 py-4">
+			<form
+				onsubmit={(e) => {
+					e.preventDefault();
+					void submitDraft();
+				}}
+				class="mx-auto flex w-full max-w-[720px] items-end gap-3"
+			>
+				<div class="min-w-0 flex-1 border border-[#222222] bg-[#0e0e0e] focus-within:border-white">
+					<textarea
+						bind:value={draft}
+						onkeydown={handleKeydown}
+						rows={2}
+						placeholder="Continue this workflow..."
+						aria-label="Follow-up message"
+						data-testid="workflow-prompt-input"
+						class="bc-body bc-no-ring block w-full resize-none border-0 bg-transparent px-4 py-3 text-white placeholder-[#525252]"
+					></textarea>
+					<div class="flex items-center gap-4 border-t border-[#181818] px-4 py-1.5">
+						<button
+							type="button"
+							disabled={importingFiles}
+							onclick={() => multiFileInputEl?.click()}
+							class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] hover:text-white"
+						>
+							+ Add Files
+						</button>
+						<button
+							type="button"
+							disabled={importingFiles}
+							onclick={() => folderInputEl?.click()}
+							class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] hover:text-white"
+						>
+							+ Open Folder
+						</button>
+					</div>
+				</div>
+				{#if activeTurn}
+					<button
+						type="button"
+						onclick={() => void onAbort()}
+						class="bc-pill-ghost shrink-0"
+					>
+						Stop
+					</button>
+				{:else}
+					<button
+						type="submit"
+						disabled={sending || !draft.trim()}
+						data-testid="workflow-send-btn"
+						class="bc-pill-cta shrink-0"
+					>
+						{sending ? 'Running…' : 'Send'}
+					</button>
+				{/if}
+			</form>
+		</div>
+	{/if}
+
+	<!-- Quiet Hairline Footer Line -->
+	<footer class="shrink-0 border-t border-[#181818] px-6 py-3">
+		<div class="mx-auto flex w-full max-w-[720px] flex-wrap items-center justify-between gap-3">
+			<button
+				type="button"
+				onclick={onOpenConnectAgent}
+				class="bc-caption text-[#525252] transition-colors hover:text-white"
+			>
+				Agent · {agentLabel}
+			</button>
+			<button
+				type="button"
+				data-testid="footer-connect-site-btn"
+				onclick={onOpenConnectSite}
+				class={cubiConnected && cubiDomain
+					? 'inline-flex items-center gap-2 rounded-full border border-[#22c55e]/60 bg-[#22c55e]/15 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#4ade80] transition-colors hover:border-[#4ade80] hover:bg-[#22c55e]/25'
+					: 'bc-caption text-[#737373] transition-colors hover:text-white'}
+			>
+				{#if cubiConnected && cubiDomain}
+					<span class="h-1.5 w-1.5 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
+					<span>Cubi · {cubiDomain}</span>
+				{:else if cubiDomain}
+					<span>Cubi · {cubiDomain} · Sign In</span>
+				{:else}
+					<span>Connect Cubi</span>
+				{/if}
+			</button>
+		</div>
+	</footer>
+</div>

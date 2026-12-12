@@ -1,7 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import StudioHeader from '$lib/components/StudioHeader.svelte';
+	import BlankCanvasSidebar, {
+		type RevealableTool,
+		type WorkflowThread
+	} from '$lib/components/BlankCanvasSidebar.svelte';
+	import BlankCanvasWorkflow from '$lib/components/BlankCanvasWorkflow.svelte';
+	import BlankCanvasAssetsTray from '$lib/components/BlankCanvasAssetsTray.svelte';
 	import CommandPalette from '$lib/components/CommandPalette.svelte';
 	import ProjectSceneRail from '$lib/components/ProjectSceneRail.svelte';
 	import SplitHandle from '$lib/components/ui/SplitHandle.svelte';
@@ -16,6 +21,7 @@
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
 	import ConnectAgentModal from '$lib/components/ConnectAgentModal.svelte';
+	import ConnectSiteModal from '$lib/components/ConnectSiteModal.svelte';
 	import PluginManagerModal from '$lib/components/PluginManagerModal.svelte';
 	import CubiCubeManagerStation from '$lib/components/CubiCubeManagerStation.svelte';
 	import CubiPairingModal, {
@@ -59,6 +65,18 @@
 	const skinStore = getStudioSkinStore();
 
 	let activeStation = $state<StationId>('editor');
+	let viewMode = $state<'workflow' | 'tool'>('workflow');
+	let projectsDrawerOpen = $state(false);
+	let assetsTrayOpen = $state(false);
+	let workflows = $state<WorkflowThread[]>([]);
+	let activeWorkflowId = $state<string | null>(null);
+	let revealedToolIds = $state<string[]>([]);
+	let workflowSending = $state(false);
+	let workflowNotice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
+	let workflowInitialPrompt = $state<string | null>(null);
+	let importingFiles = $state(false);
+	let importProgress = $state<string | null>(null);
+	let agentBackendLabel = $state('Local Router');
 	let skinId = $derived<HotSkinId>(skinStore.activeSkinId);
 	let viewportWidth = $state(1440);
 	let isCompactViewport = $derived(viewportWidth < 1100);
@@ -71,6 +89,7 @@
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
+	let connectSiteOpen = $state(false);
 	let pluginManagerOpen = $state(false);
 	let pluginStations = $state<StationMeta[]>([]);
 	let activeAddonsCount = $state(0);
@@ -225,7 +244,7 @@
 		if (command === 'studio.navigateStation') {
 			const station = String(args.station ?? '') as StationId;
 			if (allStations.some((s) => s.id === station)) {
-				activeStation = station;
+				openTool(station);
 				const meta = allStations.find((s) => s.id === station);
 				showToast(`Co-Drive navigated to ${meta?.label ?? station}`);
 			}
@@ -237,7 +256,7 @@
 			return;
 		}
 		if (command === 'studio.openRemixSearch') {
-			activeStation = 'lab';
+			openTool('lab');
 			labRemixSearchOpen = true;
 			showToast('Co-Drive opened Federated OCME Remix Search');
 			return;
@@ -808,22 +827,67 @@
 		}
 	}
 
+	const SUPPORTED_MEDIA_EXT_RE = /\.(png|jpe?g|webp|mp4|webm|mov|wav|m4a|mp3|flac)$/i;
+
+	async function importLocalFiles(files: FileList | File[]) {
+		if (!activeProject) {
+			showToast('No active project available for local import.');
+			return;
+		}
+		const all = Array.from(files);
+		const supported = all.filter(
+			(f) => f.name && !f.name.startsWith('.') && SUPPORTED_MEDIA_EXT_RE.test(f.name)
+		);
+		if (supported.length === 0) {
+			showToast('No supported video, audio, or image files found.');
+			return;
+		}
+
+		importingFiles = true;
+		let importedCount = 0;
+		let failedCount = 0;
+		const created: LocalAssetRecord[] = [];
+		try {
+			for (let i = 0; i < supported.length; i += 1) {
+				const file = supported[i];
+				importProgress = `Importing locally ${i + 1} / ${supported.length}: ${file.name} (not published)`;
+				try {
+					const fd = new FormData();
+					fd.set('file', file);
+					fd.set('projectId', activeProject.id);
+					if (activeScene) fd.set('sceneId', activeScene.id);
+					const res = await fetch('/api/assets', { method: 'POST', body: fd }).then((r) => r.json());
+					if (res.ok && res.asset) {
+						created.push(res.asset as LocalAssetRecord);
+						importedCount += 1;
+					} else {
+						failedCount += 1;
+					}
+				} catch {
+					failedCount += 1;
+				}
+			}
+			if (created.length > 0) {
+				assets = [...created.reverse(), ...assets];
+				assetsTrayOpen = true;
+			}
+			const skipped = all.length - supported.length;
+			const parts = [`Imported ${importedCount} local ${importedCount === 1 ? 'file' : 'files'}`];
+			if (skipped > 0) parts.push(`${skipped} non-media skipped`);
+			if (failedCount > 0) parts.push(`${failedCount} failed`);
+			showToast(`${parts.join(' · ')} (Local Only)`);
+		} finally {
+			importingFiles = false;
+			importProgress = null;
+		}
+	}
+
 	async function handleFileImport(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file || !activeProject) return;
-		const fd = new FormData();
-		fd.set('file', file);
-		fd.set('projectId', activeProject.id);
-		if (activeScene) fd.set('sceneId', activeScene.id);
-		const res = await fetch('/api/assets', { method: 'POST', body: fd }).then((r) => r.json());
+		const files = input.files;
+		if (!files || files.length === 0) return;
+		await importLocalFiles(files);
 		input.value = '';
-		if (res.ok && res.asset) {
-			assets = [res.asset, ...assets];
-			showToast(`Imported ${file.name} into Take Bin`);
-		} else {
-			showToast(`Import failed: ${res.error}`);
-		}
 	}
 
 	async function toggleAssetHeart(asset: LocalAssetRecord) {
@@ -1220,6 +1284,352 @@
 		}
 	}
 
+	let revealableTools = $derived<RevealableTool[]>([
+		...allStations.map((s) => ({
+			id: s.id,
+			label: s.label,
+			hint: s.hint,
+			badge: s.source === 'plugin' ? 'Add-On' : undefined
+		})),
+		{
+			id: 'projects',
+			label: 'Projects & Scenes',
+			hint: 'Switch projects, create scenes, and inspect local media counts'
+		}
+	]);
+
+	let activeWorkflow = $derived<WorkflowThread | null>(
+		activeWorkflowId ? (workflows.find((w) => w.id === activeWorkflowId) ?? null) : null
+	);
+
+	let activeWorkflowMessages = $derived<CoDriveMessage[]>(
+		activeWorkflow ? activeWorkflow.messages : []
+	);
+
+	let pairedDomainLabel = $derived.by(() => {
+		const isAuthed = Boolean(health?.cubiAuth?.configured);
+		const raw = (activeProject?.cubiSiteUrl || health?.cubiAuth?.siteUrl || '').trim();
+		if (!raw) return null;
+		let host = raw;
+		try {
+			host = new URL(raw).host;
+		} catch {
+			host = raw;
+		}
+		const defaultHost = (() => {
+			try {
+				return new URL(DEFAULT_CUBI_SITE_URL).host.toLowerCase();
+			} catch {
+				return 'creatorcubi.link';
+			}
+		})();
+		// Never display the seeded default placeholder as a connected domain unless actually authenticated.
+		if (!isAuthed && host.toLowerCase() === defaultHost) {
+			return null;
+		}
+		return host;
+	});
+
+	function persistWorkflows(next: WorkflowThread[]) {
+		persistLayout('ocs.blankCanvas.workflows.v1', JSON.stringify(next.slice(0, 40)));
+	}
+
+	function persistRevealedTools(next: string[]) {
+		persistLayout('ocs.blankCanvas.revealedTools.v1', JSON.stringify(next));
+	}
+
+	async function loadAgentBackendLabel() {
+		try {
+			const res = await fetch('/api/local/agent-os/backend');
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				backend?: { provider?: string; model?: string; providers?: Array<{ id: string; label: string }> };
+			};
+			const b = data.backend;
+			if (!b) return;
+			const match = b.providers?.find((p) => p.id === b.provider);
+			agentBackendLabel = match ? match.label.replace(/\s*\([^)]*\)\s*$/, '') : b.provider || 'Local Router';
+		} catch {
+			// keep fallback label
+		}
+	}
+
+	function revealTools(toolIds: string[]) {
+		let changed = false;
+		const next = [...revealedToolIds];
+		for (const id of toolIds) {
+			if (!next.includes(id)) {
+				next.push(id);
+				changed = true;
+			}
+		}
+		if (changed) {
+			revealedToolIds = next;
+			persistRevealedTools(next);
+		}
+	}
+
+	function startWorkflowWithAsset(asset: LocalAssetRecord) {
+		const name = asset.outputPath.split(/[\\/]/).pop() || asset.prompt || asset.id;
+		activeWorkflowId = null;
+		viewMode = 'workflow';
+		projectsDrawerOpen = false;
+		workflowInitialPrompt =
+			asset.kind === 'audio'
+				? `Work with my local audio "${name}" — check mastering/loudness and help me prep splits or a release.`
+				: asset.kind === 'video'
+					? `Work with my local video "${name}" — place it on the timeline for editing/QC and prepare it for release.`
+					: `Work with my local image "${name}" — animate it into motion or use it in a timeline cut.`;
+	}
+
+	function toggleRevealTool(toolId: string) {
+		const isShown = revealedToolIds.includes(toolId);
+		const next = isShown
+			? revealedToolIds.filter((id) => id !== toolId)
+			: [...revealedToolIds, toolId];
+		revealedToolIds = next;
+		persistRevealedTools(next);
+		if (isShown && viewMode === 'tool' && (activeStation === toolId || (toolId === 'projects' && projectsDrawerOpen))) {
+			projectsDrawerOpen = false;
+			viewMode = 'workflow';
+		}
+	}
+
+	function openTool(toolId: string) {
+		if (!revealedToolIds.includes(toolId)) {
+			const next = [...revealedToolIds, toolId];
+			revealedToolIds = next;
+			persistRevealedTools(next);
+		}
+		if (toolId === 'projects') {
+			projectsDrawerOpen = true;
+			if (isCompactViewport) leftRailOpen = false;
+			return;
+		}
+		activeStation = toolId as StationId;
+		viewMode = 'tool';
+		projectsDrawerOpen = false;
+		if (isCompactViewport) leftRailOpen = false;
+	}
+
+	async function startNewWorkflow() {
+		activeWorkflowId = null;
+		viewMode = 'workflow';
+		projectsDrawerOpen = false;
+		workflowNotice = null;
+		if (isCompactViewport) leftRailOpen = false;
+		try {
+			const res = await fetch('/api/local/agent-os/chat', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'clear_history' })
+			});
+			if (res.ok) {
+				const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+				if (data.snapshot) agentSnapshot = data.snapshot;
+			}
+		} catch {
+			// non-fatal
+		}
+	}
+
+	function selectWorkflow(id: string) {
+		activeWorkflowId = id;
+		viewMode = 'workflow';
+		projectsDrawerOpen = false;
+		workflowNotice = null;
+		if (isCompactViewport) leftRailOpen = false;
+	}
+
+	function deleteWorkflow(id: string) {
+		const next = workflows.filter((w) => w.id !== id);
+		workflows = next;
+		persistWorkflows(next);
+		if (activeWorkflowId === id) {
+			activeWorkflowId = null;
+		}
+	}
+
+	function deriveWorkflowTitle(text: string): string {
+		const clean = text.replace(/\s+/g, ' ').trim();
+		if (!clean) return 'Untitled Workflow';
+		return clean.length > 48 ? `${clean.slice(0, 48).trimEnd()}…` : clean;
+	}
+
+	function mergeThreadMessages(existing: CoDriveMessage[], incoming: CoDriveMessage[]): CoDriveMessage[] {
+		const map = new Map<string, CoDriveMessage>();
+		for (const m of existing) map.set(m.id, m);
+		for (const m of incoming) map.set(m.id, m);
+		return [...map.values()];
+	}
+
+	async function sendWorkflowMessage(text: string) {
+		const msg = text.trim();
+		if (!msg || workflowSending) return;
+		workflowNotice = null;
+		workflowSending = true;
+
+		const now = Date.now();
+		let targetId = activeWorkflowId;
+		const optimisticId = `local_${now}`;
+		const optimisticMsg: CoDriveMessage = {
+			id: optimisticId,
+			role: 'operator',
+			text: msg,
+			timestamp: new Date(now).toISOString()
+		};
+
+		if (!targetId) {
+			targetId = `wf_${now}_${Math.random().toString(36).slice(2, 7)}`;
+			const created: WorkflowThread = {
+				id: targetId,
+				title: deriveWorkflowTitle(msg),
+				createdAt: now,
+				updatedAt: now,
+				messages: [optimisticMsg]
+			};
+			workflows = [created, ...workflows];
+			activeWorkflowId = targetId;
+			persistWorkflows(workflows);
+		} else {
+			workflows = workflows.map((w) =>
+				w.id === targetId
+					? { ...w, updatedAt: now, messages: [...w.messages, optimisticMsg] }
+					: w
+			);
+			persistWorkflows(workflows);
+		}
+
+		try {
+			const res = await fetch('/api/local/agent-os/chat', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ message: msg, station: activeStation })
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				error?: string;
+				snapshot?: AgentOsSnapshot;
+			};
+			if (data.snapshot) {
+				agentSnapshot = data.snapshot;
+				const snapMsgs = (data.snapshot.messages ?? []).slice(-40);
+				if (snapMsgs.length > 0) {
+					workflows = workflows.map((w) => {
+						if (w.id !== targetId) return w;
+						const withoutOptimistic = w.messages.filter((m) => m.id !== optimisticId);
+						return {
+							...w,
+							updatedAt: Date.now(),
+							messages: mergeThreadMessages(withoutOptimistic, snapMsgs)
+						};
+					});
+					persistWorkflows(workflows);
+				}
+			}
+			if (res.status === 409) {
+				workflowNotice = {
+					tone: 'info',
+					text: 'A turn is already running. Click Stop to cancel it first.'
+				};
+			} else if (!res.ok || data.ok === false) {
+				workflowNotice = {
+					tone: 'error',
+					text: data.error || `Workflow request failed (HTTP ${res.status}).`
+				};
+			}
+		} catch (err) {
+			workflowNotice = {
+				tone: 'error',
+				text: err instanceof Error ? err.message : 'Unable to reach local Agent OS.'
+			};
+		} finally {
+			workflowSending = false;
+		}
+	}
+
+	async function abortWorkflowTurn() {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'abort_turn', reason: 'operator_stop_button' })
+		});
+		if (res.ok) {
+			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+			if (data.snapshot) agentSnapshot = data.snapshot;
+		}
+	}
+
+	async function decideWorkflowApproval(
+		promptId: string,
+		actionName: string,
+		args: Record<string, unknown>,
+		decision: 'approved' | 'rejected',
+		executeImmediately = true
+	) {
+		workflowNotice = null;
+		const res = await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'decide_approval', promptId, decision })
+		});
+		if (res.ok) {
+			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+			if (data.snapshot) agentSnapshot = data.snapshot;
+		}
+		if (decision === 'approved' && executeImmediately) {
+			const exec = await fetch('/api/local/agent-os/chat', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ actionName, args, approvalPromptId: promptId })
+			});
+			const data = (await exec.json().catch(() => ({}))) as {
+				ok?: boolean;
+				error?: string;
+				snapshot?: AgentOsSnapshot;
+			};
+			if (data.snapshot) agentSnapshot = data.snapshot;
+			if (!exec.ok || data.ok === false) {
+				workflowNotice = {
+					tone: 'error',
+					text: data.error || `Action ${actionName} failed after approval.`
+				};
+			}
+		}
+	}
+
+	async function answerWorkflowChoice(choiceId: string, optionId: string) {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'answer_choice', choiceId, optionId })
+		});
+		if (res.ok) {
+			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+			if (data.snapshot) agentSnapshot = data.snapshot;
+		}
+	}
+
+	$effect(() => {
+		const targetId = activeWorkflowId;
+		const snapMsgs = agentSnapshot?.messages ?? [];
+		if (!targetId || snapMsgs.length === 0) return;
+		untrack(() => {
+			const current = workflows.find((w) => w.id === targetId);
+			if (!current) return;
+			const merged = mergeThreadMessages(
+				current.messages.filter((m) => !m.id.startsWith('local_')),
+				snapMsgs.slice(-40)
+			);
+			if (merged.length !== current.messages.length) {
+				workflows = workflows.map((w) =>
+					w.id === targetId ? { ...w, updatedAt: Date.now(), messages: merged } : w
+				);
+				persistWorkflows(workflows);
+			}
+		});
+	});
+
 	function isSafePairingSiteUrl(raw: string): boolean {
 		try {
 			const parsed = new URL(raw);
@@ -1229,6 +1639,69 @@
 			return parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost' || host === '::1');
 		} catch {
 			return false;
+		}
+	}
+
+	async function completeAutoPairing(pairing: PendingCubiPairing): Promise<boolean> {
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'complete_pairing',
+					siteUrl: pairing.siteUrl,
+					pairCode: pairing.pairCode,
+					ephemeralKey: pairing.ephemeralKey,
+					allowCustomOrigin: false,
+					projectId: activeProject?.id || selectedProjectId
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				siteUrl?: string;
+			};
+			if (!res.ok || !data.ok) return false;
+			await loadAll();
+			let host = data.siteUrl || pairing.siteUrl;
+			try {
+				host = new URL(host).host;
+			} catch {
+				// keep raw
+			}
+			showToast(`Auto-connected to ${host}`);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	async function checkAutoConnectBootstrap() {
+		if (health?.cubiAuth?.configured) return;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'check_auto_connect',
+					projectId: activeProject?.id || selectedProjectId
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				connected?: boolean;
+				siteUrl?: string;
+			};
+			if (res.ok && data.connected) {
+				await loadAll();
+				let host = data.siteUrl || 'your site';
+				try {
+					host = new URL(host).host;
+				} catch {
+					// keep raw
+				}
+				showToast(`Auto-connected to ${host}`);
+			}
+		} catch {
+			// non-fatal
 		}
 	}
 
@@ -1261,8 +1734,13 @@
 			const pairedSite = data.siteUrl || pendingPairing.siteUrl;
 			pendingPairing = null;
 			await loadAll();
-			activeStation = 'publish';
-			showToast(`Paired with ${pairedSite} (saved to OS Keyring)`);
+			let host = pairedSite;
+			try {
+				host = new URL(pairedSite).host;
+			} catch {
+				// keep raw
+			}
+			showToast(`Connected to ${host} (saved to OS Keyring)`);
 		} catch (err) {
 			pairingError = err instanceof Error ? err.message : 'Network error completing pairing';
 		} finally {
@@ -1273,6 +1751,7 @@
 	onMount(() => {
 		// Detect 1-click Browser -> Open Creator Studio pairing handoff (`/?pair=1#site=...&code=...&k=...`)
 		// Immediately scrub URL #fragment so the ephemeral key never stays in browser history.
+		let autoPairCandidate: PendingCubiPairing | null = null;
 		try {
 			const currentUrl = new URL(window.location.href);
 			if (currentUrl.searchParams.get('pair') === '1' && currentUrl.hash.length > 1) {
@@ -1282,7 +1761,10 @@
 				const ephemeralKey = frag.get('k')?.trim() ?? '';
 				window.history.replaceState(null, '', currentUrl.pathname);
 				if (siteUrl && pairCode && ephemeralKey && isSafePairingSiteUrl(siteUrl)) {
-					pendingPairing = { siteUrl, pairCode, ephemeralKey };
+					// Try silent completion first; the server only accepts already-trusted origins
+					// (allowCustomOrigin: false) and rejects before the single-use code is consumed,
+					// in which case Tony's approval modal is shown.
+					autoPairCandidate = { siteUrl, pairCode, ephemeralKey };
 				}
 			}
 		} catch {
@@ -1317,14 +1799,33 @@
 			} else if (savedLeftOpen !== null) {
 				leftRailOpen = savedLeftOpen === 'true';
 			}
+			const savedWorkflows = localStorage.getItem('ocs.blankCanvas.workflows.v1');
+			if (savedWorkflows) {
+				const parsedWfs = JSON.parse(savedWorkflows) as WorkflowThread[];
+				if (Array.isArray(parsedWfs)) workflows = parsedWfs;
+			}
+			const savedTools = localStorage.getItem('ocs.blankCanvas.revealedTools.v1');
+			if (savedTools) {
+				const parsedTools = JSON.parse(savedTools) as string[];
+				if (Array.isArray(parsedTools)) revealedToolIds = parsedTools;
+			}
 		} catch {
 			applySkin(skinStore.activeSkinId);
 		}
+		void loadAgentBackendLabel();
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
-		void loadAll().then(() => {
+		void loadAll().then(async () => {
+			if (autoPairCandidate) {
+				const ok = await completeAutoPairing(autoPairCandidate);
+				if (!ok) {
+					pendingPairing = autoPairCandidate;
+				}
+			} else {
+				void checkAutoConnectBootstrap();
+			}
 			if (st && allStations.some((s) => s.id === st)) {
-				activeStation = st;
+				openTool(st);
 			}
 		});
 	});
@@ -1332,63 +1833,7 @@
 
 <svelte:window bind:innerWidth={viewportWidth} onkeydown={handleKeydown} />
 
-<div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-body)] text-[var(--ink-main)]">
-	{#if !focusMode}
-		<StudioHeader
-			stations={allStations}
-			{activeStation}
-			onSelectStation={(id) => (activeStation = id)}
-			{skinId}
-			onSelectSkin={applySkin}
-			{activeProject}
-			{focusMode}
-			{leftRailOpen}
-			{coDriveOpen}
-			wheelHeld={agentSnapshot?.wheelHeldByOperator ?? false}
-			{pendingApprovalsCount}
-			{activeAddonsCount}
-			onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
-			onToggleFocus={() => (focusMode = !focusMode)}
-			onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
-			onOpenConnectAgent={() => (connectAgentOpen = true)}
-			onOpenPlugins={() => (pluginManagerOpen = true)}
-			onOpenPalette={() => (paletteOpen = true)}
-		/>
-	{:else}
-		<div
-			data-testid="focus-stage-bar"
-			class="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-[var(--border-panel)] bg-[var(--bg-titlebar)]/95 px-3.5 py-1.5 shadow-2xl backdrop-blur-md"
-		>
-			<span class="font-mono text-[10px] font-semibold text-[var(--accent-primary-ink)]">
-				{activeStationIndex} · {activeStationMeta.shortLabel}
-			</span>
-			{#if activeProject}
-				<span class="hidden max-w-[180px] truncate text-[11px] text-[var(--ink-muted)] sm:inline">
-					{activeProject.title}
-				</span>
-			{/if}
-			{#if pendingApprovalsCount > 0}
-				<button
-					type="button"
-					onclick={() => {
-						focusMode = false;
-						coDriveOpen = true;
-					}}
-					class="rounded-full border border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-warn-ink)]"
-				>
-					{pendingApprovalsCount} Approval{pendingApprovalsCount === 1 ? '' : 's'} Pending
-				</button>
-			{/if}
-			<button
-				type="button"
-				onclick={() => (focusMode = false)}
-				class="studio-btn studio-btn-sm studio-btn-accent rounded-full"
-			>
-				Exit Focus Stage (F)
-			</button>
-		</div>
-	{/if}
-
+<div class="flex h-screen w-screen flex-col overflow-hidden bg-[#060606] text-white">
 	<CommandPalette
 		open={paletteOpen}
 		stations={allStations}
@@ -1399,7 +1844,7 @@
 		{leftRailOpen}
 		{coDriveOpen}
 		onClose={() => (paletteOpen = false)}
-		onSelectStation={(id) => (activeStation = id)}
+		onSelectStation={(id) => openTool(id)}
 		onSelectProject={(id) => void switchProject(id)}
 		onSelectScene={(id) => {
 			selectedSceneId = id;
@@ -1412,7 +1857,7 @@
 		onOpenConnectAgent={() => (connectAgentOpen = true)}
 		onOpenPlugins={() => (pluginManagerOpen = true)}
 		onOpenRemixSearch={() => {
-			activeStation = 'lab';
+			openTool('lab');
 			labRemixSearchOpen = true;
 		}}
 		onGenerateImage={generateImageTake}
@@ -1421,14 +1866,30 @@
 
 	<ConnectAgentModal
 		open={connectAgentOpen}
-		onClose={() => (connectAgentOpen = false)}
+		onClose={() => {
+			connectAgentOpen = false;
+			void loadAgentBackendLabel();
+		}}
+	/>
+
+	<ConnectSiteModal
+		open={connectSiteOpen}
+		projectId={activeProject?.id ?? null}
+		currentSiteUrl={activeProject?.cubiSiteUrl || health?.cubiAuth?.siteUrl || ''}
+		isConnected={Boolean(pairedDomainLabel)}
+		authStatus={health?.cubiAuth ?? null}
+		onClose={() => (connectSiteOpen = false)}
+		onSaveSiteUrl={saveCubiSiteUrl}
+		onRefreshAuth={loadAll}
+		onOpenOcmeCloud={() => openTool('publish')}
+		onToast={showToast}
 	/>
 
 	<PluginManagerModal
 		open={pluginManagerOpen}
 		onClose={() => (pluginManagerOpen = false)}
 		onPluginsUpdated={loadPlugins}
-		onNavigateStation={(id) => (activeStation = id)}
+		onNavigateStation={(id) => openTool(id)}
 	/>
 
 	{#if pendingPairing}
@@ -1450,70 +1911,171 @@
 		<div
 			role="status"
 			aria-live="polite"
-			class="fixed right-4 bottom-4 z-50 rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-titlebar)] px-3.5 py-2 text-[11px] font-medium text-[var(--ink-bright)] shadow-xl"
+			class="fixed right-5 bottom-5 z-50 border border-[#222222] bg-[#0e0e0e] px-4 py-2.5 font-mono text-[11px] text-white"
 		>
 			{statusToast}
 		</div>
 	{/if}
 
-	<!-- Main Workspace Body -->
+	<!-- Blank Canvas Shell: Left Sidebar (Workflows + Tools) + Main Stage -->
 	<div class="relative flex min-h-0 flex-1">
-		{#if !focusMode && leftRailOpen}
-			{#if isCompactViewport}
-				<button
-					type="button"
-					aria-label="Close projects rail"
-					onclick={() => (leftRailOpen = false)}
-					class="fixed inset-0 top-[44px] z-30 bg-black/50 backdrop-blur-[1px]"
-				></button>
-			{/if}
-			<ProjectSceneRail
-				{projects}
-				{activeProject}
-				{selectedProjectId}
-				{selectedSceneId}
-				{activeStation}
-				projectAssetCount={projectAssets.length}
-				projectReceiptCount={projectReceipts.length}
-				hostPlatform={health?.platform ?? 'local'}
-				hostArch={health?.arch ?? ''}
-				hwEncoder={health?.hardwareAcceleration ?? 'cpu'}
-				bind:newProjectOpen
-				bind:newProjectTitle
-				bind:newProjectCategory
-				bind:newProjectBpm
-				{creatingProject}
+		{#if !focusMode}
+			<BlankCanvasSidebar
+				open={leftRailOpen}
 				isDrawer={isCompactViewport}
-				widthPx={leftRailWidth}
-				onSwitchProject={(id) => {
-					void switchProject(id);
-					if (isCompactViewport) leftRailOpen = false;
-				}}
-				onCreateProject={() => void createNewProject()}
-				onSelectScene={(sceneId) => {
-					selectedSceneId = sceneId;
-					syncInputsFromSelection();
-					if (isCompactViewport) leftRailOpen = false;
-				}}
+				{viewMode}
+				{workflows}
+				{activeWorkflowId}
+				allTools={revealableTools}
+				{revealedToolIds}
+				activeToolId={projectsDrawerOpen ? 'projects' : activeStation}
+				agentLabel={agentBackendLabel}
+				cubiDomain={pairedDomainLabel}
+				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel)}
+				{pendingApprovalsCount}
+				onNewWorkflow={() => void startNewWorkflow()}
+				onSelectWorkflow={selectWorkflow}
+				onDeleteWorkflow={deleteWorkflow}
+				onSelectTool={openTool}
+				onToggleRevealTool={toggleRevealTool}
+				onOpenConnectAgent={() => (connectAgentOpen = true)}
+				onOpenConnectSite={() => (connectSiteOpen = true)}
+				onOpenPalette={() => (paletteOpen = true)}
 				onClose={() => setLeftRailOpen(false)}
 			/>
-			{#if !isCompactViewport}
-				<SplitHandle
-					orientation="vertical"
-					value={leftRailWidth}
-					min={200}
-					max={380}
-					label="Resize projects rail"
-					onChange={setLeftRailWidth}
-					onReset={() => setLeftRailWidth(244)}
-				/>
-			{/if}
 		{/if}
 
-		<!-- Center/Right Active Station Surface + Collapsible Co-Drive Dock -->
-		<div class="flex min-h-0 min-w-0 flex-1 {coDriveDock === 'bottom' ? 'flex-col' : 'flex-row'}">
-			<main class="@container min-h-0 min-w-0 flex-1 overflow-y-auto p-4 lg:p-5 {focusMode ? 'pb-16' : ''}">
-				<div class="{focusMode ? 'max-w-none' : 'mx-auto max-w-[1600px]'}">
+		<!-- Projects & Scenes Drawer (only when revealed & selected from Tools) -->
+		{#if projectsDrawerOpen}
+			<button
+				type="button"
+				aria-label="Close projects drawer"
+				onclick={() => (projectsDrawerOpen = false)}
+				class="fixed inset-0 z-30 bg-black/65"
+			></button>
+			<div class="fixed inset-y-0 left-0 z-40 flex h-full">
+				<ProjectSceneRail
+					{projects}
+					{activeProject}
+					{selectedProjectId}
+					{selectedSceneId}
+					{activeStation}
+					projectAssetCount={projectAssets.length}
+					projectReceiptCount={projectReceipts.length}
+					hostPlatform={health?.platform ?? 'local'}
+					hostArch={health?.arch ?? ''}
+					hwEncoder={health?.hardwareAcceleration ?? 'cpu'}
+					bind:newProjectOpen
+					bind:newProjectTitle
+					bind:newProjectCategory
+					bind:newProjectBpm
+					{creatingProject}
+					isDrawer={true}
+					widthPx={280}
+					onSwitchProject={(id) => {
+						void switchProject(id);
+						projectsDrawerOpen = false;
+					}}
+					onCreateProject={() => void createNewProject()}
+					onSelectScene={(sceneId) => {
+						selectedSceneId = sceneId;
+						syncInputsFromSelection();
+						projectsDrawerOpen = false;
+					}}
+					onClose={() => (projectsDrawerOpen = false)}
+				/>
+			</div>
+		{/if}
+
+		{#if viewMode === 'workflow'}
+			<BlankCanvasWorkflow
+				workflowTitle={activeWorkflow ? activeWorkflow.title : 'New Workflow'}
+				messages={activeWorkflowMessages}
+				snapshot={agentSnapshot}
+				connected={agentStreamConnected}
+				sending={workflowSending}
+				agentLabel={agentBackendLabel}
+				cubiDomain={pairedDomainLabel}
+				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel)}
+				sidebarOpen={leftRailOpen}
+				{assetsTrayOpen}
+				notice={workflowNotice}
+				localAssets={projectAssets}
+				{importingFiles}
+				{importProgress}
+				initialPromptDraft={workflowInitialPrompt}
+				onConsumeInitialPrompt={() => (workflowInitialPrompt = null)}
+				onSend={sendWorkflowMessage}
+				onAbort={abortWorkflowTurn}
+				onDecideApproval={decideWorkflowApproval}
+				onAnswerChoice={answerWorkflowChoice}
+				onToggleSidebar={() => setLeftRailOpen(!leftRailOpen)}
+				onToggleAssetsTray={() => (assetsTrayOpen = !assetsTrayOpen)}
+				onOpenPalette={() => (paletteOpen = true)}
+				onOpenConnectAgent={() => (connectAgentOpen = true)}
+				onOpenConnectSite={() => (connectSiteOpen = true)}
+				onImportFiles={importLocalFiles}
+				onRevealTools={revealTools}
+				onOpenTool={openTool}
+			/>
+		{:else}
+			<!-- Revealed Tool Viewport (One page at a time, preserving all existing functionality) -->
+			<div class="flex min-h-0 min-w-0 flex-1 flex-col bg-[#060606]">
+				<div class="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1e1e] px-5">
+					<div class="flex items-center gap-4">
+						{#if !leftRailOpen}
+							<button
+								type="button"
+								onclick={() => setLeftRailOpen(true)}
+								class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+							>
+								☰ Menu
+							</button>
+						{/if}
+						<button
+							type="button"
+							onclick={() => (viewMode = 'workflow')}
+							class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#9a9a9a] transition-colors hover:text-white"
+						>
+							← Workflow
+						</button>
+						<span class="h-3.5 w-px bg-[#222222]" aria-hidden="true"></span>
+						<span class="bc-caption text-white">{activeStationMeta.label}</span>
+					</div>
+					<div class="flex items-center gap-4">
+						<button
+							type="button"
+							onclick={() => (projectsDrawerOpen = !projectsDrawerOpen)}
+							class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+						>
+							{activeProject?.title ?? 'Projects'}
+						</button>
+						<span class="h-3 w-px bg-[#222222]" aria-hidden="true"></span>
+						<button
+							type="button"
+							data-testid="top-assets-tray-btn"
+							aria-expanded={assetsTrayOpen}
+							onclick={() => (assetsTrayOpen = !assetsTrayOpen)}
+							class="font-mono text-[11px] uppercase tracking-[0.1em] transition-colors {assetsTrayOpen
+								? 'text-white'
+								: 'text-[#737373] hover:text-white'}"
+						>
+							Assets · {projectAssets.length}
+						</button>
+						<span class="h-3 w-px bg-[#222222]" aria-hidden="true"></span>
+						<button
+							type="button"
+							onclick={() => (paletteOpen = true)}
+							class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+						>
+							⌘K
+						</button>
+					</div>
+				</div>
+
+				<div class="flex min-h-0 min-w-0 flex-1 {coDriveDock === 'bottom' ? 'flex-col' : 'flex-row'}">
+					<main class="@container min-h-0 min-w-0 flex-1 overflow-y-auto p-5 lg:p-8">
+						<div class="{focusMode ? 'max-w-none' : 'mx-auto max-w-[1440px]'}">
 				{#if activeStation === 'lab' && activeScene}
 					<StationModelLab
 						{activeProject}
@@ -1743,88 +2305,78 @@
 				</div>
 			</main>
 
-			{#if !focusMode && coDriveOpen}
-				{#if coDriveDock === 'side' && isCompactViewport}
-					<button
-						type="button"
-						aria-label="Close Co-Drive rail"
-						onclick={() => (coDriveOpen = false)}
-						class="fixed inset-0 top-[44px] z-30 bg-black/50 backdrop-blur-[1px]"
-					></button>
-				{:else if coDriveDock === 'side'}
-					<SplitHandle
-						orientation="vertical"
-						inverted
-						value={coDriveWidth}
-						min={280}
-						max={520}
-						label="Resize Co-Drive rail"
-						onChange={setCoDriveWidth}
-						onReset={() => setCoDriveWidth(340)}
-					/>
-				{:else if activePluginStation}
-					{#if activePluginStation.componentKey === 'cubicube-manager'}
-						<CubiCubeManagerStation
-							{activeProject}
-							authStatus={health?.cubiAuth ?? null}
-							onSaveSiteUrl={saveCubiSiteUrl}
-							onOpenPlugins={() => (pluginManagerOpen = true)}
-							onGoToPublish={() => (activeStation = 'publish')}
-							onToast={showToast}
+				{#if !focusMode && coDriveOpen}
+					{#if coDriveDock === 'side' && isCompactViewport}
+						<button
+							type="button"
+							aria-label="Close Co-Drive rail"
+							onclick={() => (coDriveOpen = false)}
+							class="fixed inset-0 top-12 z-30 bg-black/65"
+						></button>
+					{:else if coDriveDock === 'side'}
+						<SplitHandle
+							orientation="vertical"
+							inverted
+							value={coDriveWidth}
+							min={280}
+							max={520}
+							label="Resize Co-Drive rail"
+							onChange={setCoDriveWidth}
+							onReset={() => setCoDriveWidth(340)}
 						/>
 					{:else}
-						<div class="space-y-4">
-							<StationHeader
-								title={activePluginStation.label}
-								subtitle={activePluginStation.hint}
-							>
-								{#snippet badges()}
-									<span class="studio-pill studio-pill-accent">
-										External Add-On: {activePluginStation.pluginId ?? activePluginStation.id}
-									</span>
-								{/snippet}
-								{#snippet actions()}
-									<button
-										type="button"
-										onclick={() => (pluginManagerOpen = true)}
-										class="studio-btn studio-btn-sm"
-									>
-										Manage Add-Ons
-									</button>
-								{/snippet}
-							</StationHeader>
-							<div class="studio-panel p-5 text-[12px] text-[var(--ink-muted)]">
-								External add-on station <span class="font-mono text-[var(--ink-bright)]">{activePluginStation.id}</span> is active and mounted.
-							</div>
-						</div>
+						<SplitHandle
+							orientation="horizontal"
+							inverted
+							value={coDriveHeight}
+							min={180}
+							max={520}
+							label="Resize Co-Drive dock"
+							onChange={setCoDriveHeight}
+							onReset={() => setCoDriveHeight(280)}
+						/>
 					{/if}
-
-				{:else}
-					<SplitHandle
-						orientation="horizontal"
-						inverted
-						value={coDriveHeight}
-						min={180}
-						max={520}
-						label="Resize Co-Drive dock"
-						onChange={setCoDriveHeight}
-						onReset={() => setCoDriveHeight(280)}
+					<AgentCoDriveRail
+						bind:dock={coDriveDock}
+						bind:snapshot={agentSnapshot}
+						connected={agentStreamConnected}
+						{activeStation}
+						{selfDevBranch}
+						{selfDevVerified}
+						isDrawer={coDriveDock === 'side' && isCompactViewport}
+						widthPx={coDriveWidth}
+						heightPx={coDriveHeight}
+						onOpenConnectModal={() => (connectAgentOpen = true)}
+						onClose={() => (coDriveOpen = false)}
 					/>
 				{/if}
-				<AgentCoDriveRail
-					bind:dock={coDriveDock}
-					bind:snapshot={agentSnapshot}
-					connected={agentStreamConnected}
-					{activeStation}
-					{selfDevBranch}
-					{selfDevVerified}
-					isDrawer={coDriveDock === 'side' && isCompactViewport}
-					widthPx={coDriveWidth}
-					heightPx={coDriveHeight}
-					onOpenConnectModal={() => (connectAgentOpen = true)}
-					onClose={() => (coDriveOpen = false)}
-				/>
-			{/if}
-		</div>
+				</div>
+			</div>
+		{/if}
+
+		<!-- Collapsible Right-Side Assets Tray -->
+		<BlankCanvasAssetsTray
+			open={assetsTrayOpen}
+			isDrawer={isCompactViewport}
+			assets={projectAssets}
+			cubiSiteUrl={activeProject?.cubiSiteUrl || health?.cubiAuth?.siteUrl || DEFAULT_CUBI_SITE_URL}
+			cubiDomain={pairedDomainLabel}
+			authConfigured={Boolean(health?.cubiAuth?.configured)}
+			importing={importingFiles}
+			{importProgress}
+			{animatingAssetId}
+			onClose={() => (assetsTrayOpen = false)}
+			onImportFiles={importLocalFiles}
+			onScanAssets={scanProjectAssets}
+			onToggleHeart={toggleAssetHeart}
+			onAddToTimeline={addAssetToTimeline}
+			onAnimateStill={animateStillTake}
+			onStartWorkflowWithAsset={(asset) => {
+				startWorkflowWithAsset(asset);
+				if (isCompactViewport) assetsTrayOpen = false;
+			}}
+			onOpenTool={openTool}
+			onOpenConnectSite={() => (connectSiteOpen = true)}
+		/>
 	</div>
 </div>

@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: MIT
+// Cloud Clip Service: wires Tony's `@open-creator-studio/media-generation` package
+// (fal catalog, per-model input mapping, spend-ceiling ledger) into the desktop app.
+//
+// - The creator's own fal key lives in the OS keychain (same pattern as AethrMusik),
+//   never in SQLite, env files, logs, or API responses.
+// - Every submission goes through Tony's `submitWithSpendGuard` daily ceiling.
+// - Live catalog models are image-to-video endpoints, so a start keyframe from the
+//   project's local assets is required (generate one locally for $0 or import one).
+// - Finished clips download into `<mediaRoot>/projects/<slug>/assets/cloud-clips/`
+//   and are registered as local video assets so they appear in the Assets tray.
+
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import {
+	CLIP_MODELS,
+	createSpendLedger,
+	estimateCost,
+	falSubmit,
+	getClipModel,
+	submitWithSpendGuard,
+	type ClipModel,
+	type SpendLedger
+} from '@open-creator-studio/media-generation';
+import { writeFileAtomic } from '$lib/server/db/atomic-fs';
+import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
+import { assertSafeOutboundUrl } from '$lib/server/net-guard';
+import { getStudioStore, resolveMediaRoot, resolveStudioDataDir } from '$lib/server/studio-store';
+import type { LocalAssetRecord } from '$lib/studio/types';
+
+const KEYRING_SERVICE = 'open-creator-studio-fal';
+const KEYRING_ACCOUNT = 'personal-key';
+const CEILING_META_KEY = 'cloud_clip_daily_ceiling_usd_v1';
+const DEFAULT_CEILING_USD = 25;
+const MAX_START_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_OUTPUT_BYTES = 500 * 1024 * 1024;
+const POLL_INTERVAL_MS = 5_000;
+const MAX_JOB_MS = 20 * 60_000;
+
+const IMAGE_MIME: Record<string, string> = {
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.webp': 'image/webp'
+};
+
+export type CloudClipJobStatus = 'queued' | 'running' | 'downloading' | 'succeeded' | 'failed';
+
+export interface CloudClipJob {
+	id: string;
+	modelId: string;
+	modelLabel: string;
+	projectId: string;
+	sceneId: string | null;
+	prompt: string;
+	durationSeconds: number;
+	estimatedUsd: number;
+	status: CloudClipJobStatus;
+	createdAt: string;
+	updatedAt: string;
+	assetId?: string;
+	error?: string;
+}
+
+interface InternalJob extends CloudClipJob {
+	statusUrl?: string;
+	responseUrl?: string;
+}
+
+const jobs = new Map<string, InternalJob>();
+
+// ---------- Key management (OS keychain) ----------
+
+export function readFalKey(): string | null {
+	try {
+		const fromKeyring = getKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT).secret;
+		if (fromKeyring) return fromKeyring;
+	} catch {
+		// fall through
+	}
+	const env = process.env.FAL_KEY?.trim();
+	return env ? env : null;
+}
+
+export function falKeyStatus(): { configured: boolean; source: 'keychain' | 'env' | 'none' } {
+	try {
+		const res = getKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
+		if (res.secret) return { configured: true, source: 'keychain' };
+	} catch {
+		// ignore
+	}
+	if (process.env.FAL_KEY?.trim()) return { configured: true, source: 'env' };
+	return { configured: false, source: 'none' };
+}
+
+export function saveFalKey(raw: string): { ok: boolean; store?: string; error?: string } {
+	const cleaned = raw.replace(/^Key\s+/i, '').trim();
+	if (cleaned.length < 16 || /\s/.test(cleaned)) {
+		return { ok: false, error: 'That does not look like a fal API key.' };
+	}
+	const res = setKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT, cleaned, {
+		label: 'Open Creator Studio (fal cloud video)'
+	});
+	return res.ok ? { ok: true, store: res.store } : { ok: false, error: res.error ?? 'keychain_write_failed' };
+}
+
+export function clearFalKey(): { ok: boolean } {
+	return deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
+}
+
+// ---------- Spend ceiling (Tony's ledger) ----------
+
+export function readDailyCeilingUsd(): number {
+	try {
+		const raw = Number(getStudioStore().getMeta(CEILING_META_KEY));
+		if (Number.isFinite(raw) && raw > 0) return raw;
+	} catch {
+		// ignore
+	}
+	const env = Number(process.env.MAX_DAILY_SPEND_USD);
+	return Number.isFinite(env) && env > 0 ? env : DEFAULT_CEILING_USD;
+}
+
+export function setDailyCeilingUsd(value: number): { ok: boolean; ceilingUsd?: number; error?: string } {
+	if (!Number.isFinite(value) || value <= 0 || value > 1000) {
+		return { ok: false, error: 'Daily cap must be between $1 and $1,000.' };
+	}
+	const rounded = Math.round(value * 100) / 100;
+	getStudioStore().setMeta(CEILING_META_KEY, String(rounded));
+	return { ok: true, ceilingUsd: rounded };
+}
+
+function spendLedger(): SpendLedger {
+	return createSpendLedger(join(resolveStudioDataDir(), 'cloud-clips'), {
+		ceilingUsd: readDailyCeilingUsd()
+	});
+}
+
+// ---------- Catalog ----------
+
+export function liveCloudClipModels(): ClipModel[] {
+	return CLIP_MODELS.filter((m) => m.status === 'live' && m.provider === 'fal' && m.providerModelId);
+}
+
+export function cloudClipOverview() {
+	const ledger = spendLedger();
+	return {
+		key: falKeyStatus(),
+		spentTodayUsd: ledger.spentToday(),
+		dailyCeilingUsd: ledger.ceiling(),
+		models: liveCloudClipModels().map((m) => ({
+			id: m.id,
+			label: m.label,
+			notes: m.notes ?? '',
+			durations: m.durations,
+			resolutions: m.resolutions,
+			aspects: m.aspects,
+			audioOut: m.caps.audioOut,
+			usdPerSecondHint: estimateCost(m.id, 1).usd
+		})),
+		jobs: listCloudClipJobs()
+	};
+}
+
+export function listCloudClipJobs(projectId?: string): CloudClipJob[] {
+	return [...jobs.values()]
+		.filter((j) => !projectId || j.projectId === projectId)
+		.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+		.slice(0, 30)
+		.map(publicJob);
+}
+
+function publicJob(j: InternalJob): CloudClipJob {
+	const { statusUrl: _s, responseUrl: _r, ...rest } = j;
+	return { ...rest };
+}
+
+// ---------- Helpers ----------
+
+function isFalHost(rawUrl: string | undefined): rawUrl is string {
+	if (!rawUrl) return false;
+	try {
+		const u = new URL(rawUrl);
+		const host = u.hostname.toLowerCase();
+		return u.protocol === 'https:' && (host === 'fal.run' || host.endsWith('.fal.run'));
+	} catch {
+		return false;
+	}
+}
+
+function sanitizeSlug(text: string): string {
+	return (
+		text
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-+|-+$/g, '')
+			.slice(0, 40) || 'cloud-clip'
+	);
+}
+
+function probeDurationSeconds(filePath: string, fallback: number): number {
+	const ffprobe = process.env.OPEN_CREATOR_FFPROBE_PATH?.trim() || 'ffprobe';
+	try {
+		const res = spawnSync(
+			ffprobe,
+			['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+			{ encoding: 'utf8', timeout: 5000 }
+		);
+		if (res.status === 0) {
+			const parsed = Number.parseFloat((res.stdout || '').trim());
+			if (Number.isFinite(parsed) && parsed > 0) return Number(parsed.toFixed(2));
+		}
+	} catch {
+		// ignore
+	}
+	return fallback;
+}
+
+function extractVideoUrl(result: unknown): string | undefined {
+	if (!result || typeof result !== 'object') return undefined;
+	const r = result as Record<string, unknown>;
+	const video = r.video;
+	if (video && typeof video === 'object') {
+		const url = (video as Record<string, unknown>).url;
+		if (typeof url === 'string') return url;
+	}
+	if (typeof r.url === 'string') return r.url;
+	return undefined;
+}
+
+function touch(job: InternalJob, patch: Partial<InternalJob>) {
+	Object.assign(job, patch, { updatedAt: new Date().toISOString() });
+}
+
+// ---------- Submit ----------
+
+export interface SubmitCloudClipInput {
+	projectId: string;
+	sceneId?: string | null;
+	modelId: string;
+	prompt: string;
+	startAssetId: string;
+	durationSeconds?: number;
+	aspect?: string;
+	resolution?: string;
+	negativePrompt?: string;
+}
+
+export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
+	ok: boolean;
+	job?: CloudClipJob;
+	estimatedUsd?: number;
+	error?: string;
+	code?: string;
+}> {
+	const key = readFalKey();
+	if (!key) return { ok: false, code: 'fal_key_missing', error: 'Add your fal key first.' };
+
+	const model = getClipModel(input.modelId);
+	if (!model || model.status !== 'live' || model.provider !== 'fal' || !model.providerModelId) {
+		return { ok: false, code: 'model_unavailable', error: 'That cloud model is not available yet.' };
+	}
+
+	const prompt = input.prompt.trim();
+	if (!prompt) return { ok: false, code: 'prompt_required', error: 'Describe the motion you want.' };
+
+	const store = getStudioStore();
+	const project = store.getProject(input.projectId);
+	if (!project) return { ok: false, code: 'project_not_found', error: 'Project not found.' };
+
+	// Only use a registered local image asset as the start frame (no arbitrary path reads).
+	const startAsset = store
+		.listLocalAssets(project.id)
+		.find((a) => a.id === input.startAssetId && a.kind === 'image');
+	if (!startAsset) {
+		return { ok: false, code: 'start_image_required', error: 'Pick a keyframe image from your assets.' };
+	}
+	const mime = IMAGE_MIME[extname(startAsset.outputPath).toLowerCase()];
+	if (!mime || !existsSync(startAsset.outputPath)) {
+		return { ok: false, code: 'start_image_invalid', error: 'Start image must be a PNG, JPG, or WebP.' };
+	}
+	if (statSync(startAsset.outputPath).size > MAX_START_IMAGE_BYTES) {
+		return { ok: false, code: 'start_image_too_large', error: 'Start image must be under 10 MB.' };
+	}
+	const dataUri = `data:${mime};base64,${readFileSync(startAsset.outputPath).toString('base64')}`;
+
+	const duration =
+		typeof input.durationSeconds === 'number' && model.durations.includes(input.durationSeconds)
+			? input.durationSeconds
+			: model.durations[0];
+	const aspect = input.aspect && model.aspects.includes(input.aspect) ? input.aspect : model.aspects[0];
+	const resolution =
+		input.resolution && model.resolutions.includes(input.resolution) ? input.resolution : model.resolutions[0];
+
+	let submitted: Awaited<ReturnType<typeof submitWithSpendGuard>>;
+	try {
+		submitted = await submitWithSpendGuard({
+			modelId: model.id,
+			job: {
+				prompt,
+				negative: input.negativePrompt?.trim() || undefined,
+				startImage: dataUri,
+				duration,
+				aspect,
+				resolution
+			},
+			spendLedger: spendLedger(),
+			submitter: (_modelId, providerInput) =>
+				falSubmit(model.providerModelId as string, providerInput, { apiKey: key })
+		});
+	} catch (err) {
+		const code = (err as { code?: string }).code ?? 'submit_failed';
+		const message = err instanceof Error ? err.message : String(err);
+		return { ok: false, code, error: message.replace(key, '[redacted]') };
+	}
+
+	const { submission, estimatedUsd } = submitted;
+	if (!isFalHost(submission.statusUrl) || !isFalHost(submission.responseUrl)) {
+		return {
+			ok: false,
+			code: 'unexpected_provider_response',
+			error: 'fal accepted the job but returned no trusted status URL.'
+		};
+	}
+
+	const now = new Date().toISOString();
+	const job: InternalJob = {
+		id: `clip-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+		modelId: model.id,
+		modelLabel: model.label,
+		projectId: project.id,
+		sceneId: input.sceneId ?? startAsset.sceneId ?? null,
+		prompt,
+		durationSeconds: duration,
+		estimatedUsd,
+		status: 'queued',
+		createdAt: now,
+		updatedAt: now,
+		statusUrl: submission.statusUrl,
+		responseUrl: submission.responseUrl
+	};
+	jobs.set(job.id, job);
+	void runPollLoop(job, key, startAsset.id);
+	return { ok: true, job: publicJob(job), estimatedUsd };
+}
+
+// ---------- Poll + download ----------
+
+async function runPollLoop(job: InternalJob, key: string, startAssetId: string) {
+	const started = Date.now();
+	while (Date.now() - started < MAX_JOB_MS) {
+		await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+		try {
+			const st = await fetch(job.statusUrl as string, {
+				headers: { Authorization: `Key ${key}` },
+				redirect: 'error'
+			});
+			if (!st.ok) {
+				touch(job, { status: 'failed', error: `fal status ${st.status}` });
+				return;
+			}
+			const body = (await st.json()) as Record<string, unknown>;
+			const raw = String(body.status ?? '').toUpperCase();
+			if (raw === 'IN_QUEUE') {
+				touch(job, { status: 'queued' });
+				continue;
+			}
+			if (raw === 'IN_PROGRESS') {
+				touch(job, { status: 'running' });
+				continue;
+			}
+			if (raw === 'COMPLETED') {
+				await downloadResult(job, key, startAssetId);
+				return;
+			}
+			if (raw === 'FAILED' || raw === 'ERROR' || raw === 'CANCELLED') {
+				touch(job, { status: 'failed', error: 'fal reported the job failed.' });
+				return;
+			}
+		} catch (err) {
+			touch(job, {
+				status: 'failed',
+				error: (err instanceof Error ? err.message : String(err)).replace(key, '[redacted]')
+			});
+			return;
+		}
+	}
+	touch(job, { status: 'failed', error: 'Timed out waiting for fal (20 min).' });
+}
+
+async function downloadResult(job: InternalJob, key: string, startAssetId: string) {
+	touch(job, { status: 'downloading' });
+	const rr = await fetch(job.responseUrl as string, {
+		headers: { Authorization: `Key ${key}` },
+		redirect: 'error'
+	});
+	if (!rr.ok) {
+		const detail = await rr.text().catch(() => '');
+		touch(job, {
+			status: 'failed',
+			error: `fal result ${rr.status}${detail ? `: ${detail.slice(0, 160)}` : ''}`
+		});
+		return;
+	}
+	const videoUrl = extractVideoUrl(await rr.json());
+	if (!videoUrl) {
+		touch(job, { status: 'failed', error: 'fal finished but returned no video URL.' });
+		return;
+	}
+	// Media CDN download: never send the fal key here.
+	const safe = await assertSafeOutboundUrl(videoUrl, { resolveDns: true });
+	const media = await fetch(safe.toString(), { redirect: 'follow' });
+	if (!media.ok || !media.body) {
+		touch(job, { status: 'failed', error: `Video download failed (${media.status}).` });
+		return;
+	}
+	const declared = Number(media.headers.get('content-length') ?? '0');
+	if (Number.isFinite(declared) && declared > MAX_OUTPUT_BYTES) {
+		touch(job, { status: 'failed', error: 'Generated video is larger than 500 MB.' });
+		return;
+	}
+	const reader = media.body.getReader();
+	const chunks: Buffer[] = [];
+	let total = 0;
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		if (value) {
+			total += value.byteLength;
+			if (total > MAX_OUTPUT_BYTES) {
+				await reader.cancel().catch(() => {});
+				touch(job, { status: 'failed', error: 'Generated video is larger than 500 MB.' });
+				return;
+			}
+			chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+		}
+	}
+	const bytes = Buffer.concat(chunks, total);
+	if (bytes.length === 0) {
+		touch(job, { status: 'failed', error: 'Downloaded video was empty.' });
+		return;
+	}
+
+	const store = getStudioStore();
+	const project = store.getProject(job.projectId);
+	if (!project) {
+		touch(job, { status: 'failed', error: 'Project was removed before the clip finished.' });
+		return;
+	}
+	const sha256 = createHash('sha256').update(bytes).digest('hex');
+	const destDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'cloud-clips');
+	mkdirSync(destDir, { recursive: true });
+	const ext = extname(new URL(safe).pathname).toLowerCase() === '.webm' ? '.webm' : '.mp4';
+	const outputPath = join(destDir, `${sanitizeSlug(job.prompt)}-${job.modelId}-${sha256.slice(0, 10)}${ext}`);
+	writeFileAtomic(outputPath, bytes);
+
+	const asset: LocalAssetRecord = {
+		id: `asset-cloud-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+		projectId: project.id,
+		sceneId: job.sceneId,
+		engine: `fal:${job.modelId}`,
+		kind: 'video',
+		prompt: job.prompt,
+		outputPath,
+		sha256,
+		durationSeconds: probeDurationSeconds(outputPath, job.durationSeconds),
+		elapsedSeconds: Math.round((Date.now() - Date.parse(job.createdAt)) / 1000),
+		hearted: false,
+		meta: {
+			source: 'cloud-clip',
+			provider: 'fal',
+			modelId: job.modelId,
+			modelLabel: job.modelLabel,
+			startAssetId,
+			estimatedUsd: job.estimatedUsd
+		},
+		createdAt: new Date().toISOString()
+	};
+	store.saveLocalAsset(asset);
+	touch(job, { status: 'succeeded', assetId: asset.id });
+}

@@ -87,7 +87,7 @@
 		"@sveltejs/kit": "3.5.2",
 		"@sveltejs/vite-plugin-svelte": "7.3.3",
 		"@tailwindcss/vite": "4.3.5",
-		"@types/better-sqlite3": "7.6.13",
+		"@types/better-sqlite3": "9.6.0",
 		"@types/node": "22.15.29",
 		"dependency-cruiser": "^18.9.1",
 		"drizzle-kit": "^0.31.11",
@@ -99,6 +99,6 @@
 		"tsx": "4.23.15",
 		"typescript": "6.0.3",
 		"vite": "8.4.2",
-		"vitest": "4.1.12"
+		"vitest": "5.1.2"
 	}
 }

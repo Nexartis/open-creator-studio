@@ -12,7 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **ACE-Music V1 Flash & 15-Model Registry (`#26`):** Integrated ACE-Music V1 Flash local music generation engine and timeline MCP actions, expanding the curated open-weight catalog to 15 models.
 - **V5 Kinetic Compositor Resilience (`#24`):** Added 15 fps default director cut preset, async job progress reporting, libplacebo capability fallback, and cross-platform Chromium detection.
 - **Agentic CubiCube & Studio Sync MCP Tools (`#27`, `#28`, `#29`):** Added domain search/purchase/URL-forward, Build Flow, Pegasus deploy, `cubi_code_status` / HITL-gated `cubi_code_rollback`, and `studio_sync_*` MCP actions (expanding the unified MCP registry to `103` tools: `89` built-in + `14` CubiCube add-on).
-- **Public Showcase & Contributor Docs:** Added `SUPPORT.md`, `.github/ISSUE_TEMPLATE/config.yml`, Getting Started / MCP & Agents / Plugins & Theming guides in `docs/`, and the static GitHub Pages showcase site in `site/`.
+- **Public Showcase & Contributor Docs:** Added `ROADMAP.md`, `SUPPORT.md`, `.github/ISSUE_TEMPLATE/config.yml`, Getting Started / MCP & Agents / Plugins & Theming guides in `docs/`, and the static GitHub Pages showcase site in `site/`.
+
+### Fixed & Maintenance
+- Resolved the remaining Biome `useOptionalChain` lint warning in `src/lib/server/cloud-clip-service.ts`, added `precedence = "override"` `OFL-1.1` attribution for `site/fonts/**` in `REUSE.toml`, pinned `@types/node` to Node 22 LTS in `.github/dependabot.yml`, and updated dev tooling (`@sveltejs/kit@3.5.2`, `svelte@5.60.2`, `vite@8.4.2`, `vitest@5.1.2`, `@types/better-sqlite3@9.6.0`).
 
 ### Security & Brand Consistency
 - **PR #25 Follow-Up Security Hardening:** Added bounded manual redirect SSRF re-validation on cloud-clip downloads, full secret redaction, unambiguous-only API key prefix auto-detection (eliminating multi-provider key probing), and `lstatSync` symlink/size guards on auto-pair bootstrap files.

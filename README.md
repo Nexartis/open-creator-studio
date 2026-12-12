@@ -173,7 +173,7 @@ pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
 - [**Plugins, Shaders & Skins**](./docs/PLUGINS_AND_THEMING.md) — `@open-creator-studio/plugin-sdk`, 7 registries, [`examples/`](./examples/)
 - [**Architecture Reference**](./ARCHITECTURE.md) — Mermaid system diagram, hexagonal packages, Drizzle SQLite & security model
 - [**AI Agent Playbook**](./AGENTS.md) — Contributor & agent rules enforced by CI
-- [**Contributing**](./CONTRIBUTING.md) · [**Support**](./SUPPORT.md) · [**Security Policy**](./SECURITY.md) · [**Changelog**](./CHANGELOG.md)
+- [**Contributing**](./CONTRIBUTING.md) · [**Roadmap**](./ROADMAP.md) · [**Support**](./SUPPORT.md) · [**Security Policy**](./SECURITY.md) · [**Changelog**](./CHANGELOG.md)
 
 ---
 

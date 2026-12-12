@@ -10,6 +10,9 @@ updates:
       # SvelteKit 3.x / svelte-check require TypeScript >= 7.1 when moving past TS 6.x
       - dependency-name: "typescript"
         versions: [">= 7.0.0, < 7.1.0"]
+      # Stay aligned with package.json engines.node (>=22.17) and Node 22 LTS CI/release runners
+      - dependency-name: "@types/node"
+        versions: [">= 23.0.0"]
     groups:
       dev-tooling:
         dependency-type: "development"

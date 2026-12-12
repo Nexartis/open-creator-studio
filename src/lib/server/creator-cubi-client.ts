@@ -1277,7 +1277,7 @@ export async function fetchCubiCloudSnapshot(
 	const [cfgRes, colRes, relRes, srRes] = await Promise.all([
 		callCubiMcpTool(probe.origin, 'cubi_get_site_config', {}),
 		callCubiMcpTool(probe.origin, 'cubi_list_collections', {}),
-		callCubiMcpTool(probe.origin, 'cubi_list_releases', {}),
+		callCubiMcpTool(probe.origin, 'cubi_list_releases', { limit: 200 }),
 		fetchOcmeShowrunners(probe.origin, gatewayUrl)
 	]);
 
@@ -1295,6 +1295,18 @@ export async function fetchCubiCloudSnapshot(
 		return [];
 	};
 
+	const rawReleases = relRes.ok ? extractList(relRes.data, ['releases', 'items', 'content']) : [];
+	const parseTimestamp = (rec: Record<string, unknown>): number => {
+		const raw = rec.updatedAt ?? rec.updated_at ?? rec.createdAt ?? rec.created_at;
+		if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+		if (typeof raw === 'string' && raw.trim()) {
+			const parsed = Date.parse(raw);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+		return 0;
+	};
+	const sortedReleases = [...rawReleases].sort((a, b) => parseTimestamp(b) - parseTimestamp(a));
+
 	return {
 		ok: true,
 		origin: probe.origin,
@@ -1302,7 +1314,7 @@ export async function fetchCubiCloudSnapshot(
 		auth: probe.auth,
 		siteConfig: cfgRes.ok ? cfgRes.data : null,
 		collections: colRes.ok ? extractList(colRes.data, ['collections', 'items']) : [],
-		releases: relRes.ok ? extractList(relRes.data, ['releases', 'items', 'content']) : [],
+		releases: sortedReleases,
 		showrunners: srRes.sites,
 		mcpToolsCount: probe.mcpTools.length
 	};

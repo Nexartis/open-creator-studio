@@ -5,6 +5,7 @@
 import type { AgentOsSessionHub, AutonomyMode, CoDriveMessage } from '@open-creator-studio/agent-os';
 import type { CopilotSkillPlugin } from '@open-creator-studio/plugin-sdk';
 import { getStudioStore } from '$lib/server/studio-store';
+import { resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
 import { listActiveCopilotSkills } from '$lib/server/plugins/manager';
 
 export interface PromptToolSummary {
@@ -346,11 +347,32 @@ export function collectStudioLiveContext(hub: AgentOsSessionHub): Record<string,
 		context.projectCount = projects.length;
 		if (activeProject) {
 			const timeline = store.getTimeline(activeProject.id);
+			const localAssets = store.listLocalAssets(activeProject.id);
+			const publishedReleases = store.listPublishedReleases(activeProject.id);
+			const cubiSiteUrl = activeProject.cubiSiteUrl || undefined;
+			let creatorIdentity: Record<string, unknown> = {
+				pairedSiteUrl: cubiSiteUrl ?? null,
+				signedIn: false,
+				email: null
+			};
+			try {
+				const { status } = resolveCubiBearerToken(cubiSiteUrl);
+				creatorIdentity = {
+					pairedSiteUrl: cubiSiteUrl ?? publishedReleases[0]?.cubiSiteUrl ?? null,
+					signedIn: Boolean(status.configured),
+					email: status.email ?? null,
+					source: status.source ?? null
+				};
+			} catch {
+				// Keyring unavailable in isolated unit tests
+			}
+			context.creatorIdentity = creatorIdentity;
 			context.activeProject = {
 				id: activeProject.id,
 				slug: activeProject.slug,
 				title: activeProject.title,
 				revision: activeProject.revision,
+				cubiSiteUrl: cubiSiteUrl ?? null,
 				targetLufs: activeProject.targetLufs,
 				sceneCount: activeProject.scenes.length,
 				scenes: activeProject.scenes.slice(0, 12).map((s) => ({
@@ -364,7 +386,19 @@ export function collectStudioLiveContext(hub: AgentOsSessionHub): Record<string,
 				splitCount: activeProject.splits.length,
 				timelineVideoClips: timeline?.videoClips.length ?? 0,
 				timelineAudioClips: timeline?.audioClips.length ?? 0,
-				timelineBpm: timeline?.bpm ?? 120
+				timelineBpm: timeline?.bpm ?? 120,
+				localAssetCount: localAssets.length,
+				publishedReleaseCount: publishedReleases.length,
+				localAssets: localAssets.slice(0, 24).map((a) => ({
+					id: a.id,
+					kind: a.kind,
+					engine: a.engine,
+					label: a.prompt,
+					outputPath: a.outputPath,
+					durationSeconds: a.durationSeconds,
+					hearted: a.hearted,
+					scope: 'local_only'
+				}))
 			};
 		}
 	} catch {

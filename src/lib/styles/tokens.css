@@ -5,44 +5,44 @@
 :root[data-skin='midnight-console'],
 :root[data-skin='studio-obsidian'] {
 	--font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-	--font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--font-display: 'Space Grotesk', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
 	--font-mono: 'JetBrainsMono Nerd Font', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-	/* Core Studio Surface Ladder */
-	--bg-page: #0e0e0e;
-	--bg-body: #050505;
-	--bg-titlebar: #181818;
-	--bg-toolbar: #141414;
-	--bg-sidebar: #131313;
-	--bg-inspector: #0b0b0b;
-	--bg-card: #101010;
-	--bg-switcher: #111111;
-	--bg-preview: #030303;
-	--bg-timeline: #171717;
+	/* Blank Canvas Monochrome Surface Ladder */
+	--bg-page: #060606;
+	--bg-body: #060606;
+	--bg-titlebar: #0e0e0e;
+	--bg-toolbar: #0e0e0e;
+	--bg-sidebar: #0e0e0e;
+	--bg-inspector: #0a0a0a;
+	--bg-card: #0e0e0e;
+	--bg-switcher: #0e0e0e;
+	--bg-preview: #060606;
+	--bg-timeline: #0e0e0e;
 
-	/* WCAG AA Ink Hierarchy (>= 4.6:1 across all surfaces) */
-	--ink-bright: #f1f3f5;
-	--ink-active: #dfe3e8;
-	--ink-main: #c2c8d0;
-	--ink-muted: #a3aab4;
-	--ink-label: #969da8;
-	--ink-dim: #828995;
+	/* High-Contrast Monochrome Ink Hierarchy */
+	--ink-bright: #ffffff;
+	--ink-active: #ffffff;
+	--ink-main: #e5e5e5;
+	--ink-muted: #9a9a9a;
+	--ink-label: #737373;
+	--ink-dim: #525252;
 
-	/* 1px Hairline Borders */
-	--border-window: #2b2d31;
-	--border-panel: #34373d;
-	--border-subtle: #222428;
-	--border-track: #444850;
+	/* 1px Hairline Dividers */
+	--border-window: #1e1e1e;
+	--border-panel: #222222;
+	--border-subtle: #181818;
+	--border-track: #2e2e2e;
 
 	/* Interactive States */
-	--state-active: #252830;
-	--state-hover: #1b1d22;
+	--state-active: #1a1a1a;
+	--state-hover: #141414;
 
-	/* Disciplined Signal Accents */
-	--accent-primary: #468be8;
-	--accent-primary-soft: rgba(70, 139, 232, 0.16);
-	--accent-primary-border: rgba(70, 139, 232, 0.52);
-	--accent-primary-ink: #9ec5ff;
+	/* Blank Canvas White Accent */
+	--accent-primary: #ffffff;
+	--accent-primary-soft: rgba(255, 255, 255, 0.08);
+	--accent-primary-border: rgba(255, 255, 255, 0.28);
+	--accent-primary-ink: #ffffff;
 
 	--accent-ready: #22c55e;
 	--accent-ready-soft: rgba(34, 197, 94, 0.12);

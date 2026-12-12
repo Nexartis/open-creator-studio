@@ -950,7 +950,18 @@ try {
 	}
 
 	const baseShadedMp4 = join(SCRATCH, 'base-vulkan-shaded.mp4');
-	if (SHADER_PATH && existsSync(SHADER_PATH)) {
+	const hasLibplacebo = (() => {
+		try {
+			const res = spawnSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 3000 });
+			return res.status === 0 && /\blibplacebo\b/u.test(res.stdout || '');
+		} catch {
+			return false;
+		}
+	})();
+	if (SHADER_PATH && existsSync(SHADER_PATH) && !hasLibplacebo) {
+		console.log('[v5] Skipping Vulkan GLSL shader pass (ffmpeg built without libplacebo); continuing with BT.709 pass.');
+	}
+	if (SHADER_PATH && existsSync(SHADER_PATH) && hasLibplacebo) {
 		runFfmpeg(
 			[
 				'-i',
@@ -1730,8 +1741,18 @@ window.runStream = async () => {
 	await new Promise((r) => server.listen(0, '127.0.0.1', r));
 	const port = server.address().port;
 
+	const resolvedChromeExecutable = [
+		process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+		'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+		'/Applications/Chromium.app/Contents/MacOS/Chromium',
+		'/usr/bin/google-chrome-stable',
+		'/usr/bin/google-chrome',
+		'/usr/bin/chromium',
+		'/usr/bin/chromium-browser'
+	].find((p) => p && existsSync(p));
+
 	const browser = await chromium.launch({
-		executablePath: '/usr/bin/google-chrome-stable',
+		...(resolvedChromeExecutable ? { executablePath: resolvedChromeExecutable } : {}),
 		headless: true,
 		args: ['--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle', '--use-angle=swiftshader-webgl']
 	});

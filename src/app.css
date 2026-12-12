@@ -4,6 +4,7 @@
 
 @theme inline {
 	--font-sans: var(--font-sans);
+	--font-display: var(--font-display);
 	--font-mono: var(--font-mono);
 }
 
@@ -52,16 +53,112 @@ pre,
 }
 
 :where(button, a, select, input, textarea, [role='slider'], [role='separator'], [tabindex]):focus-visible {
-	outline: 2px solid var(--accent-primary);
+	outline: 1px solid #ffffff;
 	outline-offset: 2px;
 }
 
-/* Unified Monolithic Studio Primitives — properly layered so Tailwind v4 utilities can override cleanly */
+.bc-no-ring:focus,
+.bc-no-ring:focus-visible {
+	outline: none !important;
+	box-shadow: none !important;
+}
+
+/* Blank Canvas Minimalist Primitives — 0px surfaces, 999px pill CTAs, zero shadows */
 @layer components {
+	.bc-display {
+		font-family: var(--font-display);
+		font-size: clamp(2.25rem, 5vw, 3.5rem);
+		font-weight: 500;
+		line-height: 1.05;
+		letter-spacing: -0.03em;
+		color: #ffffff;
+	}
+
+	.bc-body {
+		font-family: var(--font-sans);
+		font-size: 16px;
+		line-height: 1.65;
+		letter-spacing: -0.01em;
+		color: #ffffff;
+	}
+
+	.bc-caption {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		line-height: 1.4;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		color: var(--ink-label);
+	}
+
+	.bc-hairline {
+		height: 1px;
+		width: 100%;
+		background: var(--border-panel);
+		border: 0;
+	}
+
+	.bc-pill-cta {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		border-radius: 999px;
+		background: #ffffff;
+		color: #060606;
+		border: 1px solid #ffffff;
+		font-family: var(--font-sans);
+		font-size: 13px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		padding: 9px 20px;
+		cursor: pointer;
+		box-shadow: none;
+		transition:
+			opacity 140ms ease,
+			background-color 140ms ease,
+			color 140ms ease;
+	}
+
+	.bc-pill-cta:hover:not(:disabled) {
+		opacity: 0.88;
+	}
+
+	.bc-pill-cta:disabled {
+		opacity: 0.35;
+		cursor: not-allowed;
+	}
+
+	.bc-pill-ghost {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		border-radius: 999px;
+		background: transparent;
+		color: #ffffff;
+		border: 1px solid var(--border-panel);
+		font-family: var(--font-sans);
+		font-size: 13px;
+		font-weight: 500;
+		padding: 8px 18px;
+		cursor: pointer;
+		box-shadow: none;
+		transition:
+			border-color 140ms ease,
+			background-color 140ms ease;
+	}
+
+	.bc-pill-ghost:hover:not(:disabled) {
+		border-color: #ffffff;
+		background: var(--state-hover);
+	}
+
 	.studio-panel {
 		background: var(--bg-card);
 		border: 1px solid var(--border-panel);
-		border-radius: 7px;
+		border-radius: 0px;
+		box-shadow: none;
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
@@ -100,21 +197,21 @@ pre,
 	}
 
 	.studio-empty {
-		border-radius: 6px;
-		border: 1px dashed var(--border-panel);
+		border-radius: 0px;
+		border: 1px solid var(--border-panel);
 		background: var(--bg-inspector);
-		padding: 14px 12px;
+		padding: 16px 14px;
 		text-align: center;
-		font-size: 11px;
+		font-size: 12px;
 		color: var(--ink-label);
 	}
 
 	.studio-alert {
-		border-radius: 6px;
+		border-radius: 0px;
 		border: 1px solid var(--border-panel);
 		background: var(--bg-inspector);
-		padding: 8px 11px;
-		font-size: 11px;
+		padding: 10px 12px;
+		font-size: 12px;
 		color: var(--ink-bright);
 	}
 
@@ -155,7 +252,8 @@ pre,
 		color: var(--ink-main);
 		background: var(--bg-titlebar);
 		border: 1px solid var(--border-panel);
-		border-radius: 5px;
+		border-radius: 0px;
+		box-shadow: none;
 		white-space: nowrap;
 		cursor: pointer;
 		transition:
@@ -194,15 +292,16 @@ pre,
 	}
 
 	.studio-btn-primary {
-		background: var(--ink-active);
-		color: var(--bg-body);
-		border-color: var(--ink-bright);
-		font-weight: 700;
+		background: #ffffff;
+		color: #060606;
+		border-color: #ffffff;
+		border-radius: 999px;
+		font-weight: 600;
 	}
 
 	.studio-btn-primary:hover:not(:disabled) {
-		background: var(--ink-bright);
-		color: var(--bg-body);
+		background: #e5e5e5;
+		color: #060606;
 	}
 
 	.studio-btn-accent {
@@ -224,7 +323,7 @@ pre,
 		padding: 2px;
 		background: var(--bg-switcher);
 		border: 1px solid var(--border-subtle);
-		border-radius: 6px;
+		border-radius: 0px;
 	}
 
 	.studio-seg-btn {
@@ -239,7 +338,7 @@ pre,
 		color: var(--ink-muted);
 		background: transparent;
 		border: 1px solid transparent;
-		border-radius: 4px;
+		border-radius: 0px;
 		white-space: nowrap;
 		cursor: pointer;
 		transition:
@@ -299,14 +398,14 @@ pre,
 	}
 
 	.studio-select {
-		min-height: 24px;
-		height: 24px;
-		padding: 0 7px;
-		font-size: 10px;
+		min-height: 26px;
+		height: 26px;
+		padding: 0 8px;
+		font-size: 11px;
 		color: var(--ink-main);
 		background: var(--bg-titlebar);
 		border: 1px solid var(--border-panel);
-		border-radius: 5px;
+		border-radius: 0px;
 		cursor: pointer;
 	}
 
@@ -314,9 +413,9 @@ pre,
 		width: 100%;
 		background: var(--bg-inspector);
 		border: 1px solid var(--border-panel);
-		border-radius: 5px;
-		padding: 6px 9px;
-		font-size: 11px;
+		border-radius: 0px;
+		padding: 7px 10px;
+		font-size: 12px;
 		color: var(--ink-bright);
 	}
 }

@@ -245,6 +245,25 @@ export function resolveCubiBearerToken(siteUrl?: string): { token: string | null
 	return { token: null, status: { configured: false, source: 'none', hasRefreshToken } };
 }
 
+export function clearCubiSession(): { ok: boolean } {
+	try {
+		deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
+	} catch {
+		// ignore missing secret
+	}
+	try {
+		deleteKeyringSecret(KEYRING_SERVICE, KEYRING_REFRESH_ACCOUNT);
+	} catch {
+		// ignore missing secret
+	}
+	try {
+		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, '');
+	} catch {
+		// ignore store unavailable
+	}
+	return { ok: true };
+}
+
 export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: string; error?: string } {
 	const cleaned = rawToken.replace(/^Bearer\s+/i, '').trim();
 	if (cleaned.length < 16) {
@@ -447,7 +466,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 
 export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string): string {
 	if (explicitGateway?.trim()) return normalizeCubiOrigin(explicitGateway);
-	const isDev = /dev\.|localhost|127\.0\.0\.1/i.test(siteUrl);
+	const isDev = /dev\.|\.cubicubes\.ai|localhost|127\.0\.0\.1/i.test(siteUrl);
 	return isDev ? 'https://gateway-dev.theric.link' : 'https://gateway.theric.link';
 }
 
@@ -2749,7 +2768,7 @@ export async function uploadAndPublishToOcme(options: {
 }> {
 	const origin = normalizeCubiOrigin(options.siteUrl);
 	const gateway = resolveOcmeGatewayUrl(origin, options.gatewayUrl);
-	const token = options.token?.trim() || resolveCubiBearerToken(origin).token;
+	let token = options.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) return { ok: false, error: 'missing_cubi_bearer_token' };
 
 	const fetchImpl = options.fetchImpl ?? fetch;
@@ -2808,7 +2827,7 @@ export async function uploadAndPublishToOcme(options: {
 	let draftDid = '';
 	let isDuplicate = false;
 	try {
-		const dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
+		let dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
 			method: 'POST',
 			redirect: 'error',
 			headers: {
@@ -2817,6 +2836,27 @@ export async function uploadAndPublishToOcme(options: {
 			},
 			body: JSON.stringify({ fileHash, fileName: filename, fileSize })
 		});
+		if (dupRes.status === 401 && !options.token?.trim()) {
+			const refreshOrigin = gateway.includes('gateway-dev.')
+				? 'https://dev.cubicube.com'
+				: 'https://cubicube.com';
+			const refreshed = await refreshSentinelToken(refreshOrigin, { fetchImpl });
+			if (refreshed.ok) {
+				const freshToken = resolveCubiBearerToken(origin).token;
+				if (freshToken) {
+					token = freshToken;
+					dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
+						method: 'POST',
+						redirect: 'error',
+						headers: {
+							'content-type': 'application/json',
+							authorization: `Bearer ${token}`
+						},
+						body: JSON.stringify({ fileHash, fileName: filename, fileSize })
+					});
+				}
+			}
+		}
 		const dupBody = (await dupRes.json().catch(() => ({}))) as Record<string, unknown>;
 		if (dupRes.ok && dupBody.success !== false) {
 			const dupData = unwrapGatewayData(dupBody);
@@ -3098,15 +3138,27 @@ export async function uploadAndPublishToOcme(options: {
 				(typeof a.shares === 'number' && Number.isInteger(a.shares) && a.shares > 0) ||
 				(typeof a.basisPoints === 'number' && Number.isInteger(a.basisPoints) && a.basisPoints > 0)
 		);
-		const normalizedAllocations = options.allocations.map((a) => {
+		const normalizedAllocations = options.allocations.map((a, idx) => {
 			const shares = a.shares ?? a.basisPoints;
+			const normalizedRole =
+				a.role === 'primary' || a.role === 'collaborator' || a.role === 'featured'
+					? a.role
+					: idx === 0
+						? 'primary'
+						: 'collaborator';
+			const normalizedPercentage =
+				typeof a.percentage === 'number' && Number.isFinite(a.percentage)
+					? a.percentage
+					: typeof shares === 'number' && Number.isFinite(shares)
+						? Math.round((shares / 100) * 100) / 100
+						: 100;
 			return {
 				...(a.creatorEmail?.trim() ? { creatorEmail: a.creatorEmail.trim() } : {}),
 				...(a.creatorName ? { creatorName: a.creatorName } : {}),
 				...(a.creatorDid ? { creatorDid: a.creatorDid } : {}),
-				percentage: a.percentage,
+				percentage: normalizedPercentage,
 				...(hasExplicitBps && typeof shares === 'number' ? { shares } : {}),
-				role: a.role
+				role: normalizedRole
 			};
 		});
 

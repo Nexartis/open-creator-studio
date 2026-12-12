@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const EXPECTED_CONNECTORS = [
 	'Claude Desktop',
@@ -36,8 +36,16 @@ function buildSilentWavBuffer(durationSec = 0.25, sampleRate = 16_000): Buffer {
 	return buf;
 }
 
+async function runPaletteCommand(page: Page, query: string) {
+	await page.keyboard.press('Control+k');
+	await expect(page.getByTestId('command-palette')).toBeVisible();
+	await page.getByTestId('command-palette-input').fill(query);
+	await page.keyboard.press('Enter');
+	await expect(page.getByTestId('command-palette')).toHaveCount(0);
+}
+
 test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OCME Search & Security Guard E2E', () => {
-	test('Studio Shell & Skins: loads with zero console/page errors and switches all 3 hot skins cleanly', async ({
+	test('Blank Canvas Shell: loads with zero console/page errors and opens Connect Cubi & Assets tray cleanly', async ({
 		page
 	}) => {
 		const consoleErrors: string[] = [];
@@ -52,19 +60,16 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 			if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`);
 		});
 
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
 		await expect(page).toHaveTitle(/Open Creator Studio/);
-		await expect(page.getByTestId('studio-header')).toBeVisible();
+		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
+		await expect(page.getByTestId('blank-canvas-sidebar')).toBeVisible();
 
-		const skinSwitcher = page.getByTestId('skin-switcher');
-		await expect(skinSwitcher).toBeVisible();
-
-		for (const skin of ['midnight-console', 'analog-tape', 'cobalt-broadcast', 'midnight-console'] as const) {
-			await skinSwitcher.selectOption(skin);
-			await expect
-				.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-skin')))
-				.toBe(skin);
-		}
+		await page.getByTestId('footer-connect-site-btn').click();
+		await expect(page.getByTestId('connect-site-modal')).toBeVisible();
+		await page.getByRole('button', { name: 'Done' }).click();
+		await expect(page.getByTestId('connect-site-modal')).toHaveCount(0);
 
 		expect(consoleErrors).toEqual([]);
 		expect(pageErrors).toEqual([]);
@@ -107,16 +112,14 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 			}
 		});
 
-		await page.goto('/');
-		await expect(page.getByTestId('studio-header')).toBeVisible();
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto('/?station=editor');
+		await expect(page.getByText('Station 2 · Timeline & Visual Editor')).toBeVisible();
 		await expect(page.getByTestId('agent-codrive-rail')).toHaveCount(0);
 
 		try {
-			// 1. Toggle Co-Drive rail open
-			const toggleBtn = page.getByTestId('codrive-toggle-btn');
-			await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
-			await toggleBtn.click();
-			await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+			// 1. Toggle Co-Drive rail open via Command Palette
+			await runPaletteCommand(page, 'Open Co-Drive Agent Rail');
 
 			const rail = page.getByTestId('agent-codrive-rail');
 			await expect(rail).toBeVisible();
@@ -180,7 +183,6 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 			// 4. Collapse Co-Drive rail and verify page-shell SSE stays alive (receives live UI_COMMAND without reopening stream)
 			await rail.getByRole('button', { name: 'Collapse Co-Drive rail' }).click();
 			await expect(rail).toHaveCount(0);
-			await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
 
 			const navCall = await request.post('/api/mcp', {
 				data: {
@@ -230,12 +232,14 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 			expect(conn.endpointUrl).toMatch(LOOPBACK_MCP_RE);
 		}
 
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
-		await page.getByTestId('connect-agent-btn').click();
+		await page.getByTestId('sidebar-connect-agent-btn').click();
 
 		const modal = page.getByTestId('connect-agent-modal');
 		await expect(modal).toBeVisible();
-		await expect(modal).toContainText(`Streamable HTTP MCP: ${apiBody.endpointUrl}`);
+		await modal.getByTestId('connect-tab-connectors').click();
+		await expect(modal).toContainText(apiBody.endpointUrl);
 
 		for (const connectorName of EXPECTED_CONNECTORS) {
 			await expect(modal.getByText(connectorName, { exact: true })).toBeVisible();
@@ -299,10 +303,9 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		expect(liveSearchJson.succeededSites.length).toBeGreaterThanOrEqual(1);
 		expect(liveSearchJson.succeededSites).toContain(targetCatalogSite);
 
-		await page.goto('/');
-
 		// 2. Station 1: open OCME Remix Search toggle & verify query input, media filters, and site-fleet popover
-		await page.getByTestId('station-tab-lab').click();
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto('/?station=lab');
 		await expect(page.getByText('Station 1 · Open Model Lab & Media Ingest')).toBeVisible();
 
 		const labRemixToggle = page.getByTestId('lab-remix-search-toggle');
@@ -327,7 +330,7 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		await expect(labSitesDialog).toHaveCount(0);
 
 		// 3. Station 5 (StationOcmeCloud): verify OCME Remix Search panel & live UI search
-		await page.getByTestId('station-tab-publish').click();
+		await runPaletteCommand(page, 'OCME & Cubi Cloud');
 		await expect(page.getByText(/Station 5 · OCME Cloud, Remix Catalog/i)).toBeVisible();
 
 		const pubSearchPanel = page.getByTestId('ocme-remix-search-panel');

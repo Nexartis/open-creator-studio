@@ -27,6 +27,7 @@
 		splitDrafts = [],
 		fallbackEmail = '',
 		collections = [],
+		showrunners = [],
 		onClose,
 		onToast,
 		onCompleted
@@ -37,6 +38,7 @@
 		splitDrafts?: SplitCollaborator[];
 		fallbackEmail?: string;
 		collections?: Array<Record<string, unknown>>;
+		showrunners?: Array<{ siteDid: string; name: string; domain: string }>;
 		onClose: () => void;
 		onToast: (msg: string) => void;
 		onCompleted?: () => Promise<void> | void;
@@ -57,6 +59,13 @@
 	let enableRemix = $state(true);
 	let remixRevShareMode = $state<'pro_rata_audible' | 'fixed_pool_bps' | 'equal_split'>('pro_rata_audible');
 	let minAudioPoolBps = $state(5000);
+	let selectedShowrunnerDids = $state<string[]>([]);
+
+	function toggleShowrunnerDid(siteDid: string) {
+		selectedShowrunnerDids = selectedShowrunnerDids.includes(siteDid)
+			? selectedShowrunnerDids.filter((id) => id !== siteDid)
+			: [...selectedShowrunnerDids, siteDid];
+	}
 
 	let executing = $state(false);
 	let batchResult = $state<{
@@ -66,6 +75,13 @@
 		failedCount?: number;
 		collectionSlug?: string;
 		manifestSynced?: boolean;
+		showrunnerDispatches?: {
+			mode: 'propose' | 'publish';
+			totalDispatches: number;
+			succeededCount: number;
+			failedCount: number;
+			reviewPendingCount: number;
+		};
 		results?: Array<{
 			localPath: string;
 			title: string;
@@ -202,13 +218,27 @@
 								revShareMode: remixRevShareMode,
 								minAudioPoolBps
 							}
-						: undefined
+						: undefined,
+					...(selectedShowrunnerDids.length > 0
+						? {
+								showrunnerSiteDids: selectedShowrunnerDids,
+								showrunnerMode: 'publish',
+								showrunnerLabels: Object.fromEntries(
+									showrunners
+										.filter((s) => selectedShowrunnerDids.includes(s.siteDid))
+										.map((s) => [s.siteDid, s.name || s.domain || s.siteDid])
+								)
+							}
+						: {})
 				})
 			}).then((r) => r.json());
 			batchResult = res;
 			if (res.ok) {
+				const srSummary = res.showrunnerDispatches
+					? ` · sent ${res.showrunnerDispatches.succeededCount}/${res.showrunnerDispatches.totalDispatches} to Showrunner(s)`
+					: '';
 				onToast(
-					`Bulk ported ${res.succeededCount}/${res.totalFiles} release(s) to OCME${res.collectionSlug ? ` · bound to /${res.collectionSlug}` : ''}`
+					`Bulk ported ${res.succeededCount}/${res.totalFiles} release(s) to OCME${res.collectionSlug ? ` · bound to /${res.collectionSlug}` : ''}${srSummary}`
 				);
 				await onCompleted?.();
 			} else {
@@ -445,6 +475,47 @@
 					</div>
 				</div>
 
+				<!-- Optional Multi-Select Showrunner Distribution (Zero Re-Uploads) -->
+				{#if showrunners.length > 0}
+					<div class="space-y-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="text-[10px] font-bold text-[var(--ink-label)] uppercase">
+								Showrunner Broadcast Targets ({selectedShowrunnerDids.length === 0 ? 'My Site Only' : `${selectedShowrunnerDids.length} Selected`})
+							</div>
+							<div class="flex items-center gap-1.5">
+								<button
+									type="button"
+									onclick={() => (selectedShowrunnerDids = showrunners.map((s) => s.siteDid))}
+									class="studio-btn studio-btn-sm studio-btn-ghost"
+								>
+									Select All
+								</button>
+								<button
+									type="button"
+									onclick={() => (selectedShowrunnerDids = [])}
+									class="studio-btn studio-btn-sm studio-btn-ghost"
+								>
+									My Site Only
+								</button>
+							</div>
+						</div>
+						<div class="flex flex-wrap gap-1.5">
+							{#each showrunners as sr (sr.siteDid)}
+								{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
+								<button
+									type="button"
+									onclick={() => toggleShowrunnerDid(sr.siteDid)}
+									class="border px-2.5 py-1 text-[11px] transition-colors {active
+										? 'border-white bg-white font-semibold text-[#060606]'
+										: 'border-[var(--border-subtle)] bg-[var(--bg-toolbar)] text-[var(--ink-muted)] hover:border-white hover:text-white'}"
+								>
+									{active ? '✓ ' : ''}{sr.name}{sr.domain ? ` · ${sr.domain}` : ''}
+								</button>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<span class="text-[10px] text-[var(--ink-label)]">
 						Uploads directly to OCME Gateway (direct-to-R2), binds collection items, and triggers CubiCube manifest sync.
@@ -473,6 +544,11 @@
 						</span>
 						{#if batchResult.manifestSynced}
 							<span class="studio-pill studio-pill-ready">Manifest Synced</span>
+						{/if}
+						{#if batchResult.showrunnerDispatches}
+							<span class="studio-pill studio-pill-accent">
+								Showrunners: {batchResult.showrunnerDispatches.succeededCount}/{batchResult.showrunnerDispatches.totalDispatches} Sent
+							</span>
 						{/if}
 					</div>
 					{#if batchResult.results && batchResult.results.length > 0}

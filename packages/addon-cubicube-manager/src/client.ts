@@ -864,6 +864,33 @@ export async function fetchControlPlaneFleet(
 		Partial<HydratedCubiCubeRecord> & { origin: string; domainName: string }
 	>();
 
+	const isDevControlPlane = new URL(origin).hostname.toLowerCase() === 'dev.cubicube.com';
+	const resolveFleetSiteOrigin = (rawDomain: string, rec?: Record<string, unknown>): string => {
+		const explicitUrl =
+			(typeof rec?.liveUrl === 'string' && rec.liveUrl.trim()) ||
+			(typeof rec?.workerUrl === 'string' && rec.workerUrl.trim()) ||
+			'';
+		if (explicitUrl) {
+			try {
+				return normalizeSafeCubiOrigin(explicitUrl);
+			} catch {
+				// fall back to domain mapping
+			}
+		}
+		const clean = rawDomain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+		if (
+			isDevControlPlane &&
+			clean &&
+			!clean.toLowerCase().endsWith('.cubicubes.ai') &&
+			!clean.toLowerCase().includes('localhost') &&
+			!clean.startsWith('127.0.0.1')
+		) {
+			const devSlug = clean.toLowerCase().replace(/\./g, '-');
+			return normalizeSafeCubiOrigin(`https://${devSlug}.cubicubes.ai`);
+		}
+		return normalizeSafeCubiOrigin(clean);
+	};
+
 	const voiceList = Array.isArray(voiceRes.data?.cubicubes) ? voiceRes.data.cubicubes : [];
 	for (const raw of voiceList) {
 		if (!raw || typeof raw !== 'object') continue;
@@ -871,7 +898,8 @@ export async function fetchControlPlaneFleet(
 		const domainName = String(rec.domainName ?? '').trim();
 		if (!domainName) continue;
 		try {
-			const siteOrigin = normalizeSafeCubiOrigin(domainName);
+			const siteOrigin = resolveFleetSiteOrigin(domainName, rec);
+			const liveHost = new URL(siteOrigin).hostname;
 			const lastDep =
 				rec.lastDeployment && typeof rec.lastDeployment === 'object'
 					? (rec.lastDeployment as Record<string, unknown>)
@@ -879,7 +907,7 @@ export async function fetchControlPlaneFleet(
 			byOrigin.set(siteOrigin, {
 				id: String(rec.id ?? `cc_${domainName}`),
 				origin: siteOrigin,
-				domainName,
+				domainName: isDevControlPlane ? liveHost : domainName,
 				domainId: typeof rec.domainId === 'string' ? rec.domainId : null,
 				title: String(rec.cubiTitle ?? domainName),
 				description: typeof rec.cubiDescription === 'string' ? rec.cubiDescription : undefined,
@@ -910,13 +938,14 @@ export async function fetchControlPlaneFleet(
 		const domainName = String(rec.domainName ?? '').trim();
 		if (!domainName) continue;
 		try {
-			const siteOrigin = normalizeSafeCubiOrigin(domainName);
+			const siteOrigin = resolveFleetSiteOrigin(domainName, rec);
+			const liveHost = new URL(siteOrigin).hostname;
 			const prev = byOrigin.get(siteOrigin);
 			byOrigin.set(siteOrigin, {
 				...prev,
 				id: prev?.id || String(rec.id ?? `cc_${domainName}`),
 				origin: siteOrigin,
-				domainName,
+				domainName: isDevControlPlane ? liveHost : domainName,
 				domainId: prev?.domainId ?? (typeof rec.domainId === 'string' ? rec.domainId : null),
 				repoUrl: typeof rec.repoUrl === 'string' ? rec.repoUrl : (prev?.repoUrl ?? null),
 				branchName: typeof rec.branchName === 'string' ? rec.branchName : (prev?.branchName ?? null),

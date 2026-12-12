@@ -19,6 +19,8 @@ import {
 	cubiCodePromotePreview,
 	cubiCodePull,
 	cubiCodePushPreview,
+	cubiCodeRollback,
+	cubiCodeStatus,
 	cubiCodeValidate
 } from '$lib/server/cubicube-workspace-client';
 import { getOperatorNonce, OPERATOR_NONCE_HEADER } from '$lib/server/loopback-guard';
@@ -44,7 +46,7 @@ afterEach(() => {
 });
 
 describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', () => {
-	it('exposes all 5 cubi_code_* tools including Operator-directed cubi_code_promote_preview', async () => {
+	it('exposes all 7 cubi_code_* tools including Operator-directed promote, status & rollback', async () => {
 		const tools = listMcpToolDefinitions();
 		const names = tools.map((t) => t.name);
 		expect(names).toContain('cubi_code_pull');
@@ -52,10 +54,18 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		expect(names).toContain('cubi_code_push_preview');
 		expect(names).toContain('cubi_code_preview_status');
 		expect(names).toContain('cubi_code_promote_preview');
+		expect(names).toContain('cubi_code_status');
+		expect(names).toContain('cubi_code_rollback');
 		const validateTool = tools.find((t) => t.name === 'cubi_code_validate');
 		expect(validateTool?.annotations?.readOnlyHint).toBe(true);
 		const promoteTool = tools.find((t) => t.name === 'cubi_code_promote_preview');
 		expect(promoteTool?.annotations?.openWorldHint).toBe(true);
+		const statusTool = tools.find((t) => t.name === 'cubi_code_status');
+		expect(statusTool?.annotations?.readOnlyHint).toBe(true);
+		expect(statusTool?.annotations?.openWorldHint).toBe(true);
+		const rollbackTool = tools.find((t) => t.name === 'cubi_code_rollback');
+		expect(rollbackTool?.annotations?.openWorldHint).toBe(true);
+		expect(rollbackTool?.annotations?.destructiveHint).toBe(true);
 
 		// Verify cubiCodePromotePreview enforces exact 64-char artifactSha256 and posts cleanly
 		await expect(
@@ -273,6 +283,90 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		expect(res.ok).toBe(false);
 		expect(res.blockedBy).toBe('approval_required');
 		expect(res.approvalPrompt?.id).toBeTruthy();
+	});
+
+	it('implements cubi_code_status (observe) and requires operator_confirm + alwaysConfirm on cubi_code_rollback even in autopilot mode', async () => {
+		const statusRes = await cubiCodeStatus({
+			domainId: 'dom-777',
+			agentToken: 'hdr.pay.sig',
+			controlPlaneUrl: 'https://cubicube.com',
+			fetchFn: async (input, init) => {
+				expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-777/status');
+				expect(init?.method).toBe('GET');
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						domainId: 'dom-777',
+						mode: 'managed_core_cubi',
+						activeRelease: { id: 'rel_2', artifactSha256: 'b'.repeat(64) },
+						rollbackTarget: { id: 'rel_1', artifactSha256: 'a'.repeat(64) }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+		});
+		expect(statusRes.ok).toBe(true);
+		expect(statusRes.mode).toBe('managed_core_cubi');
+
+		await expect(
+			cubiCodeRollback({
+				domainId: 'dom-777',
+				targetArtifactSha256: 'bad-sha',
+				agentToken: 'hdr.pay.sig',
+				controlPlaneUrl: 'https://cubicube.com',
+				fetchFn: async () => new Response('{}', { status: 200 })
+			})
+		).rejects.toThrow(/64-character/);
+
+		const rollbackRes = await cubiCodeRollback({
+			domainId: 'dom-777',
+			targetArtifactSha256: 'A'.repeat(64),
+			targetReleaseId: 'rel_1',
+			reason: 'Revert regression',
+			agentToken: 'hdr.pay.sig',
+			controlPlaneUrl: 'https://cubicube.com',
+			fetchFn: async (input, init) => {
+				expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-777/rollback');
+				expect(init?.method).toBe('POST');
+				expect(JSON.parse(String(init?.body))).toEqual({
+					targetArtifactSha256: 'a'.repeat(64),
+					targetReleaseId: 'rel_1',
+					reason: 'Revert regression'
+				});
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						targetReleaseId: 'rel_1',
+						status: 'rolling_back',
+						targetArtifactSha256: 'a'.repeat(64)
+					}),
+					{ status: 202, headers: { 'content-type': 'application/json' } }
+				);
+			}
+		});
+		expect(rollbackRes.ok).toBe(true);
+		expect(rollbackRes.status).toBe('rolling_back');
+
+		const actionDef = STUDIO_ACTIONS.find((a) => a.name === 'cubi_code_rollback');
+		expect(actionDef).toBeDefined();
+		expect(actionDef?.authorityTier).toBe('operator_confirm');
+		expect(actionDef?.riskLevel).toBe('high');
+		expect(actionDef?.alwaysConfirm).toBe(true);
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+		consent.setConsent('safe_local_writes', true, 'operator');
+		const blocked = await executeStudioAction(
+			'cubi_code_rollback',
+			{
+				domainId: 'dom-777',
+				targetArtifactSha256: 'a'.repeat(64)
+			},
+			{ hub, consent }
+		);
+		expect(blocked.ok).toBe(false);
+		expect(blocked.blockedBy).toBe('approval_required');
+		expect(blocked.approvalPrompt?.id).toBeTruthy();
 	});
 
 	it('enforces loopback + operator nonce guards on plugin HTTP sub-routes', async () => {

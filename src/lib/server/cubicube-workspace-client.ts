@@ -842,3 +842,119 @@ export async function cubiCodePromotePreview(options: {
 		ok: true
 	};
 }
+
+export interface WorkspaceStatusResult {
+	ok: boolean;
+	domainId?: string;
+	domainName?: string;
+	domainStatus?: string;
+	workerUrl?: string | null;
+	mode?: WorkspaceTrackMode;
+	lineage?: Record<string, unknown> | null;
+	activeRelease?: Record<string, unknown> | null;
+	rollbackTarget?: Record<string, unknown> | null;
+	recentReleases?: Array<Record<string, unknown>>;
+	latestPreview?: Record<string, unknown> | null;
+	recentPreviews?: Array<Record<string, unknown>>;
+	[key: string]: unknown;
+}
+
+/**
+ * 6. Fetch authoritative workspace status, Core Cubi provisioning lineage,
+ * active/rollbackable durable releases, and recent preview builds.
+ */
+export async function cubiCodeStatus(options: {
+	domainId: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspaceStatusResult> {
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/status`,
+		{
+			method: 'GET',
+			headers: { Authorization: `Bearer ${token}` }
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Workspace status check failed (${res.status})`));
+	}
+
+	return {
+		...data,
+		ok: true
+	};
+}
+
+export interface WorkspaceRollbackResult {
+	ok: boolean;
+	rollbackReleaseId?: string;
+	targetReleaseId?: string;
+	targetArtifactSha256?: string;
+	releaseKey?: string;
+	deploymentId?: string | null;
+	queued?: boolean;
+	domainId?: string;
+	domainName?: string;
+	status?: string;
+	[key: string]: unknown;
+}
+
+/**
+ * 7. Roll back production to a verified prior durable R2 release bundle (`targetArtifactSha256`)
+ * when explicitly confirmed by the Operator (`alwaysConfirm: true`).
+ */
+export async function cubiCodeRollback(options: {
+	domainId: string;
+	targetArtifactSha256: string;
+	targetReleaseId?: string;
+	reason?: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspaceRollbackResult> {
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const digest = options.targetArtifactSha256.trim().toLowerCase();
+	if (!/^[a-f0-9]{64}$/.test(digest)) {
+		throw new Error('Exact 64-character verified targetArtifactSha256 is required to roll back a release.');
+	}
+
+	const payload: Record<string, string> = { targetArtifactSha256: digest };
+	if (options.targetReleaseId?.trim()) payload.targetReleaseId = options.targetReleaseId.trim();
+	if (options.reason?.trim()) payload.reason = options.reason.trim();
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/rollback`,
+		{
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify(payload)
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Workspace release rollback failed (${res.status})`));
+	}
+
+	return {
+		...data,
+		ok: true
+	};
+}

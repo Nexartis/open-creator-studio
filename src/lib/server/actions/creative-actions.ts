@@ -4,15 +4,24 @@
 
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { z } from 'zod';
 import {
 	assertPathWithinMediaRoots,
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
 import { CLIP_MODELS } from '@open-creator-studio/media-generation';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
+import { z } from 'zod';
 import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
 import { generateAceMusicSong, probeAceMusic } from '$lib/server/acemusic-client';
+import {
+	generateDiaDialogue,
+	generateQwenTtsVoice,
+	generateTangoFluxFoley,
+	rankAudioTakesClap,
+	separateAudioStems,
+	upscaleAudioFlashSr
+} from '$lib/server/audio-ai-suite';
+import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
 import {
 	bindReleaseToCubiCollection,
 	bulkPortLocalFilesToOcme,
@@ -29,13 +38,25 @@ import {
 	syncCubiManifest,
 	uploadAndPublishToOcme
 } from '$lib/server/creator-cubi-client';
+import {
+	cubiCodePreviewStatus,
+	cubiCodePromotePreview,
+	cubiCodePull,
+	cubiCodePushPreview,
+	cubiCodeRollback,
+	cubiCodeStatus,
+	cubiCodeValidate
+} from '$lib/server/cubicube-workspace-client';
+import { listDirectorPresets } from '$lib/server/director-presets';
 import { runLayerReview } from '$lib/server/layer-review-service';
+import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { auditAndGcMediaRoot } from '$lib/server/media-gc';
+import { getStudioModelRegistryReport } from '$lib/server/model-registry';
 import {
 	importOcmeRemixAsset,
-	searchOcmeRemixCatalog,
 	type OcmeRemixCatalogItem,
-	type OcmeRemixPurpose
+	type OcmeRemixPurpose,
+	searchOcmeRemixCatalog
 } from '$lib/server/ocme-remix-catalog';
 import {
 	animateStillToMotion,
@@ -48,19 +69,7 @@ import {
 	probeOpenToolbox,
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
-import { getStudioModelRegistryReport } from '$lib/server/model-registry';
-import {
-	generateDiaDialogue,
-	generateQwenTtsVoice,
-	generateTangoFluxFoley,
-	rankAudioTakesClap,
-	separateAudioStems,
-	upscaleAudioFlashSr
-} from '$lib/server/audio-ai-suite';
-import { listDirectorPresets } from '$lib/server/director-presets';
-import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
 import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
-import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
@@ -68,17 +77,10 @@ import { applyUsbExportPlan, discoverRemovableVolumes, planUsbExport } from '$li
 import { STUDIO_VERSION } from '$lib/server/version';
 import { renderSceneProof } from '$lib/server/visual-engines';
 import {
-	validateExplicitOcmeAllocations,
-	type RawExplicitOcmeAllocation
+	type RawExplicitOcmeAllocation,
+	validateExplicitOcmeAllocations
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
-import {
-	cubiCodePreviewStatus,
-	cubiCodePromotePreview,
-	cubiCodePull,
-	cubiCodePushPreview,
-	cubiCodeValidate
-} from '$lib/server/cubicube-workspace-client';
 
 function resolveRenderRenditions(
 	projectId: string,
@@ -1417,6 +1419,41 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional()
 		}),
 		run: (args) => cubiCodePromotePreview(args)
+	}),
+	defineAction({
+		name: 'cubi_code_status',
+		description:
+			'Inspect authoritative CubiCube workspace mode, Core Cubi provisioning lineage, active & rollbackable durable releases, and recent preview builds.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodeStatus(args)
+	}),
+	defineAction({
+		name: 'cubi_code_rollback',
+		description:
+			'Roll back a live CubiCube production deployment to a verified prior durable release bundle (matching exact 64-char targetArtifactSha256) when directed by the Operator.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		requiredConsent: 'safe_local_writes',
+		schema: z.object({
+			domainId: z.string().min(1),
+			targetArtifactSha256: z.string().regex(/^[a-f0-9]{64}$/i),
+			targetReleaseId: z.string().min(1).optional(),
+			reason: z.string().max(300).optional(),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodeRollback(args)
 	}),
 	defineAction({
 		name: 'studio_model_registry',

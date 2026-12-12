@@ -240,10 +240,54 @@
 		}
 	});
 
+	interface DirectMediaSyncItem {
+		assetId: string;
+		title: string;
+		status: 'pending' | 'uploading' | 'synced' | 'failed';
+		contentDid?: string;
+		error?: string;
+	}
+
+	interface DirectMediaSyncJob {
+		domain: string;
+		collectionTitle: string;
+		status: 'running' | 'completed' | 'failed';
+		detail: string;
+		items: DirectMediaSyncItem[];
+		showrunnerCount: number;
+		liveUrl: string;
+		error?: string;
+	}
+
+	let directSyncJob = $state<DirectMediaSyncJob | null>(null);
+	let selectedSyncAssetIds = $state<string[]>([]);
+	let syncCollectionTitle = $state('');
+	let availableShowrunners = $state<Array<{ siteDid: string; name: string; domain: string }>>([]);
+	let selectedShowrunnerDids = $state<string[]>([]);
+	let loadingSyncShowrunners = $state(false);
+
+	let isMediaSyncPreset = $derived(
+		activePresetId === 'upload-videos-showrunner' || activePresetId === 'upload-album'
+	);
+
+	let matchingSyncAssets = $derived.by(() => {
+		const desiredKind =
+			activePresetId === 'upload-videos-showrunner'
+				? 'video'
+				: activePresetId === 'upload-album'
+					? 'audio'
+					: null;
+		const filtered = desiredKind
+			? localAssets.filter((a) => a.kind === desiredKind || (desiredKind === 'audio' && a.kind === 'voice'))
+			: localAssets;
+		return filtered.length > 0 ? filtered : localAssets;
+	});
+
 	let isEmptyCanvas = $derived(
 		messages.length === 0 &&
 			!activeTurn &&
 			!directBuild &&
+			!directSyncJob &&
 			pendingApprovals.length === 0 &&
 			pendingChoices.length === 0
 	);
@@ -448,7 +492,185 @@
 		}
 	});
 
+	function slugifyCollection(title: string): string {
+		return title
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-+|-+$/g, '')
+			.slice(0, 60);
+	}
+
+	function assetDisplayName(asset: LocalAssetRecord): string {
+		const base = asset.outputPath.split(/[\\/]/).pop() || asset.id;
+		return base.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() || asset.prompt || asset.id;
+	}
+
+	async function loadShowrunnersForSync() {
+		if (!cubiDomain || !cubiConnected || loadingSyncShowrunners) return;
+		loadingSyncShowrunners = true;
+		try {
+			const res = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'cloud_snapshot',
+					siteUrl: `https://${cubiDomain}`
+				})
+			}).then((r) => r.json());
+			if (res?.ok && Array.isArray(res.showrunners)) {
+				availableShowrunners = res.showrunners as Array<{ siteDid: string; name: string; domain: string }>;
+			}
+		} catch {
+			// non-fatal
+		} finally {
+			loadingSyncShowrunners = false;
+		}
+	}
+
+	function toggleSyncAsset(assetId: string) {
+		selectedSyncAssetIds = selectedSyncAssetIds.includes(assetId)
+			? selectedSyncAssetIds.filter((id) => id !== assetId)
+			: [...selectedSyncAssetIds, assetId];
+	}
+
+	function toggleSyncShowrunner(siteDid: string) {
+		selectedShowrunnerDids = selectedShowrunnerDids.includes(siteDid)
+			? selectedShowrunnerDids.filter((id) => id !== siteDid)
+			: [...selectedShowrunnerDids, siteDid];
+	}
+
+	async function runDirectMediaSync() {
+		if (!cubiDomain) {
+			onOpenConnectSite();
+			return;
+		}
+		const chosen = matchingSyncAssets.filter((a) => selectedSyncAssetIds.includes(a.id));
+		if (chosen.length === 0) {
+			return;
+		}
+		const siteUrl = `https://${cubiDomain}`;
+		const colTitle = syncCollectionTitle.trim();
+		const colSlug = colTitle ? slugifyCollection(colTitle) : undefined;
+		const items: DirectMediaSyncItem[] = chosen.map((a) => ({
+			assetId: a.id,
+			title: assetDisplayName(a),
+			status: 'pending'
+		}));
+
+		directSyncJob = {
+			domain: cubiDomain,
+			collectionTitle: colTitle,
+			status: 'running',
+			detail: `Syncing ${items.length} ${items.length === 1 ? 'file' : 'files'} to ${cubiDomain}…`,
+			items,
+			showrunnerCount: selectedShowrunnerDids.length,
+			liveUrl: siteUrl
+		};
+
+		const syncedDids: string[] = [];
+		let failures = 0;
+
+		for (let i = 0; i < chosen.length; i++) {
+			const asset = chosen[i];
+			directSyncJob = {
+				...directSyncJob,
+				detail: `Uploading & registering ${i + 1}/${chosen.length}: ${items[i].title}…`,
+				items: directSyncJob.items.map((it, idx) =>
+					idx === i ? { ...it, status: 'uploading' } : it
+				)
+			};
+			try {
+				const res = await fetch('/api/publish/cubi', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						action: 'ocme_upload_publish',
+						siteUrl,
+						localFilePath: asset.outputPath,
+						title: items[i].title,
+						genre: asset.kind === 'audio' || asset.kind === 'voice' ? 'music' : 'music_video',
+						...(colTitle ? { collectionTitle: colTitle, collectionSlug: colSlug } : {}),
+						syncManifest: true,
+						projectId: asset.projectId
+					})
+				}).then((r) => r.json());
+				if (res?.ok) {
+					const did = typeof res.contentDid === 'string' ? res.contentDid : undefined;
+					if (did) syncedDids.push(did);
+					directSyncJob = {
+						...directSyncJob,
+						items: directSyncJob.items.map((it, idx) =>
+							idx === i ? { ...it, status: 'synced', contentDid: did } : it
+						)
+					};
+				} else {
+					failures++;
+					directSyncJob = {
+						...directSyncJob,
+						items: directSyncJob.items.map((it, idx) =>
+							idx === i ? { ...it, status: 'failed', error: res?.error || 'Upload failed' } : it
+						)
+					};
+				}
+			} catch (err) {
+				failures++;
+				directSyncJob = {
+					...directSyncJob,
+					items: directSyncJob.items.map((it, idx) =>
+						idx === i
+							? { ...it, status: 'failed', error: err instanceof Error ? err.message : 'Network error' }
+							: it
+					)
+				};
+			}
+		}
+
+		// Optional Showrunner fan-out (zero media byte re-uploads)
+		if (syncedDids.length > 0 && selectedShowrunnerDids.length > 0) {
+			directSyncJob = {
+				...directSyncJob,
+				detail: `Publishing to ${selectedShowrunnerDids.length} Showrunner channel(s)…`
+			};
+			try {
+				await fetch('/api/publish/cubi', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						action: 'batch_publish_showrunners',
+						siteUrl,
+						contentDids: syncedDids,
+						showrunnerSiteDids: selectedShowrunnerDids
+					})
+				});
+			} catch {
+				// non-fatal; files are already synced to creator's Cubi
+			}
+		}
+
+		if (failures === chosen.length) {
+			directSyncJob = {
+				...directSyncJob,
+				status: 'failed',
+				detail: 'Media sync did not complete.',
+				error: directSyncJob.items[0]?.error || 'Could not upload to your CubiCube. Check your Sentinel sign-in.'
+			};
+		} else {
+			directSyncJob = {
+				...directSyncJob,
+				status: 'completed',
+				detail:
+					failures > 0
+						? `Synced ${chosen.length - failures}/${chosen.length} files to ${cubiDomain} (${failures} failed).`
+						: `Synced ${chosen.length} ${chosen.length === 1 ? 'file' : 'files'} to ${cubiDomain}${selectedShowrunnerDids.length > 0 ? ` + ${selectedShowrunnerDids.length} Showrunner(s)` : ''}.`
+			};
+		}
+	}
+
 	async function submitDraft() {
+		if (isMediaSyncPreset && selectedSyncAssetIds.length > 0) {
+			await runDirectMediaSync();
+			return;
+		}
 		const text = draft.trim();
 		if (!text || sending) return;
 		if (activePresetId === 'customize-cubicube') {
@@ -479,10 +701,25 @@
 
 	function selectPreset(preset: WorkflowPreset) {
 		activePresetId = preset.id;
-		draft = preset.primaryAction === 'prompt' ? '' : preset.starterPrompt;
+		const isDirectFormPreset =
+			preset.primaryAction === 'prompt' ||
+			preset.id === 'upload-videos-showrunner' ||
+			preset.id === 'upload-album';
+		draft = isDirectFormPreset ? '' : preset.starterPrompt;
 		commonWorkflowsOpen = false;
 		onRevealTools(preset.revealTools);
-		queueMicrotask(() => promptTextareaEl?.focus());
+		if (preset.id === 'upload-videos-showrunner' || preset.id === 'upload-album') {
+			const desiredKind = preset.id === 'upload-videos-showrunner' ? 'video' : 'audio';
+			const filtered = localAssets.filter(
+				(a) => a.kind === desiredKind || (desiredKind === 'audio' && a.kind === 'voice')
+			);
+			const initial = filtered.length > 0 ? filtered : localAssets;
+			selectedSyncAssetIds = initial.map((a) => a.id);
+			selectedShowrunnerDids = [];
+			void loadShowrunnersForSync();
+		} else {
+			queueMicrotask(() => promptTextareaEl?.focus());
+		}
 	}
 
 	function triggerPresetAction(preset: WorkflowPreset) {
@@ -823,12 +1060,16 @@
 							<div class="flex flex-wrap items-center justify-between gap-3">
 								<div>
 									<p class="bc-caption text-white">
-										{activePreset.title}{activePreset.id === 'customize-cubicube' && cubiDomain ? ` · ${cubiDomain}` : ''}
+										{activePreset.title}{(activePreset.id === 'customize-cubicube' || isMediaSyncPreset) && cubiDomain ? ` · ${cubiDomain}` : ''}
 									</p>
 									<p class="mt-0.5 text-[12px] text-[#9a9a9a]">
-										{activePreset.id === 'customize-cubicube'
-											? 'Type what you want changed above and press Enter — your agent handles pulling, editing, validating, and previewing.'
-											: 'Tools revealed in sidebar — open any step directly or add your local files.'}
+										{#if activePreset.id === 'customize-cubicube'}
+											Type what you want changed above and press Enter — Pegasus builds directly under your Sentinel account (no AI key needed).
+										{:else if isMediaSyncPreset}
+											Pick your local files below and click Sync — uploads directly to OCME &amp; your CubiCube (no AI key needed).
+										{:else}
+											Tools revealed in sidebar — open any step directly or add your local files.
+										{/if}
 									</p>
 								</div>
 								<div class="flex items-center gap-2">
@@ -836,7 +1077,7 @@
 										<button
 											type="button"
 											onclick={() => triggerPresetAction(activePreset)}
-											class="bc-pill-cta py-1.5 text-[12px]"
+											class="{isMediaSyncPreset ? 'bc-pill-ghost' : 'bc-pill-cta'} py-1.5 text-[12px]"
 										>
 											{activePreset.primaryActionLabel}
 										</button>
@@ -851,6 +1092,88 @@
 									</button>
 								</div>
 							</div>
+
+							{#if isMediaSyncPreset}
+								<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-media-sync-setup">
+									{#if matchingSyncAssets.length > 0}
+										<div class="space-y-1.5">
+											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+												Select Local Files ({selectedSyncAssetIds.length}/{matchingSyncAssets.length})
+											</span>
+											<div class="max-h-36 space-y-1 overflow-y-auto">
+												{#each matchingSyncAssets as asset (asset.id)}
+													{@const checked = selectedSyncAssetIds.includes(asset.id)}
+													<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
+														<span class="flex min-w-0 items-center gap-2.5">
+															<input
+																type="checkbox"
+																{checked}
+																onchange={() => toggleSyncAsset(asset.id)}
+																class="accent-white"
+															/>
+															<span class="truncate">{assetDisplayName(asset)}</span>
+														</span>
+														<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
+															{asset.kind}
+														</span>
+													</label>
+												{/each}
+											</div>
+										</div>
+									{:else}
+										<p class="font-mono text-[11px] text-[#737373]">
+											No local files yet — click {activePreset.primaryActionLabel} above or drop files onto the canvas.
+										</p>
+									{/if}
+
+									<div class="flex flex-wrap items-center gap-2">
+										<input
+											type="text"
+											bind:value={syncCollectionTitle}
+											placeholder={activePreset.id === 'upload-videos-showrunner'
+												? 'Series or playlist name (optional)'
+												: 'Album or release title (optional)'}
+											data-testid="direct-sync-collection-input"
+											class="bc-no-ring min-w-[200px] flex-1 border border-[#222222] bg-[#060606] px-3 py-2 text-[12px] text-white placeholder-[#525252] focus:border-white"
+										/>
+										<button
+											type="button"
+											disabled={selectedSyncAssetIds.length === 0}
+											data-testid="direct-sync-run-btn"
+											onclick={() => void runDirectMediaSync()}
+											class="bc-pill-cta shrink-0 py-2 text-[12px] disabled:opacity-40"
+										>
+											{#if !cubiDomain}
+												Connect Cubi to Sync
+											{:else}
+												Sync {selectedSyncAssetIds.length} {selectedSyncAssetIds.length === 1 ? 'File' : 'Files'} to {cubiDomain}
+											{/if}
+										</button>
+									</div>
+
+									{#if availableShowrunners.length > 0}
+										<div class="space-y-1.5">
+											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+												Also Broadcast to Showrunners (optional)
+											</span>
+											<div class="flex flex-wrap gap-1.5">
+												{#each availableShowrunners as sr (sr.siteDid)}
+													{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
+													<button
+														type="button"
+														onclick={() => toggleSyncShowrunner(sr.siteDid)}
+														class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {active
+															? 'border-white bg-white text-[#060606]'
+															: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+													>
+														{active ? '✓ ' : ''}{sr.name}
+													</button>
+												{/each}
+											</div>
+										</div>
+									{/if}
+								</div>
+							{/if}
 							<div class="flex flex-wrap items-center gap-2 border-t border-[#181818] pt-3">
 								<span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#525252]">
 									Revealed UIs:
@@ -957,6 +1280,7 @@
 								data-testid="workflow-back-new-task-btn"
 								onclick={() => {
 									directBuild = null;
+									directSyncJob = null;
 									onNewWorkflow?.();
 								}}
 								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#9a9a9a] transition-colors hover:text-white"
@@ -981,6 +1305,91 @@
 				</header>
 
 				<div class="space-y-10">
+					{#if directSyncJob}
+						<article class="space-y-5 border border-[#222222] bg-[#0e0e0e] p-6" data-testid="direct-media-sync-card">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div class="flex items-center gap-2.5">
+									<span
+										class="h-2 w-2 rounded-full {directSyncJob.status === 'completed'
+											? 'bg-[#22c55e]'
+											: directSyncJob.status === 'failed'
+												? 'bg-amber-400'
+												: 'animate-pulse bg-[#22c55e]'}"
+										aria-hidden="true"
+									></span>
+									<span class="bc-caption text-white">
+										Media Sync · {directSyncJob.domain}
+										{directSyncJob.collectionTitle ? ` · ${directSyncJob.collectionTitle}` : ''}
+									</span>
+								</div>
+								<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+									{directSyncJob.status}
+								</span>
+							</div>
+
+							<p class="font-mono text-[12px] text-[#9a9a9a]">{directSyncJob.detail}</p>
+
+							<ul class="space-y-1.5 border-t border-[#181818] pt-3">
+								{#each directSyncJob.items as item (item.assetId)}
+									<li class="flex items-center justify-between gap-3 border border-[#1a1a1a] bg-[#060606] px-3.5 py-2 font-mono text-[11px]">
+										<span class="truncate text-[#e5e5e5]">{item.title}</span>
+										<span
+											class="shrink-0 uppercase {item.status === 'synced'
+												? 'text-[#4ade80]'
+												: item.status === 'failed'
+													? 'text-amber-300'
+													: 'text-[#737373]'}"
+										>
+											{item.status === 'synced'
+												? '✓ Synced'
+												: item.status === 'uploading'
+													? 'Uploading…'
+													: item.status === 'failed'
+														? `Failed${item.error ? `: ${item.error.slice(0, 60)}` : ''}`
+														: 'Queued'}
+										</span>
+									</li>
+								{/each}
+							</ul>
+
+							{#if directSyncJob.error}
+								<div class="border border-amber-500/40 bg-[#060606] px-4 py-3 font-mono text-[11px] text-amber-200">
+									{directSyncJob.error}
+								</div>
+							{/if}
+
+							<div class="flex flex-wrap items-center gap-3 pt-1">
+								{#if directSyncJob.status === 'completed'}
+									<a
+										href={directSyncJob.liveUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="bc-pill-cta inline-flex items-center gap-2 py-2 text-[12px]"
+									>
+										<span>Open {directSyncJob.domain}</span>
+										<span aria-hidden="true">↗</span>
+									</a>
+								{/if}
+								{#if directSyncJob.status === 'failed'}
+									<button
+										type="button"
+										onclick={onOpenConnectSite}
+										class="bc-pill-cta py-2 text-[12px]"
+									>
+										Check Cubi Connection
+									</button>
+								{/if}
+								<button
+									type="button"
+									onclick={() => (directSyncJob = null)}
+									class="bc-pill-ghost py-2 text-[12px]"
+								>
+									New Task
+								</button>
+							</div>
+						</article>
+					{/if}
+
 					{#if directBuild}
 						{@const stage = mapPegasusStageIndex(directBuild.status)}
 						<article class="space-y-5 border border-[#222222] bg-[#0e0e0e] p-6" data-testid="pegasus-direct-build-card">

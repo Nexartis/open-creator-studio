@@ -23,10 +23,10 @@
 	const WORKFLOW_PRESETS: WorkflowPreset[] = [
 		{
 			id: 'upload-videos-showrunner',
-			title: 'Upload Video(s) → Series → Showrunner',
-			category: 'Video · Single or Folder',
+			title: 'Upload Videos',
+			category: 'Video',
 			description:
-				'Grab 1 or many local videos, tag 100% to you, group into a series or playlist on your site, and pick Showrunners.',
+				'Publish videos to your Cubi, group them into a series, and send them to Showrunners.',
 			revealTools: ['editor', 'splits', 'publish'],
 			primaryAction: 'files',
 			primaryActionLabel: 'Choose Videos / Folder',
@@ -35,10 +35,10 @@
 		},
 		{
 			id: 'upload-album',
-			title: 'Upload Audio / Album → Showrunner',
-			category: 'Audio · Single or Album',
+			title: 'Upload Music & Audio',
+			category: 'Audio',
 			description:
-				'Drop 1 track or an album folder locally, check loudness, tag to you, bundle into an album, and publish.',
+				'Publish tracks or a full album to your Cubi and send them to Showrunners.',
 			revealTools: ['audio', 'splits', 'publish'],
 			primaryAction: 'folder',
 			primaryActionLabel: 'Open Audio / Album Folder',
@@ -47,10 +47,10 @@
 		},
 		{
 			id: 'send-collection-showrunners',
-			title: 'Send Album / Playlist to Showrunners',
-			category: 'OCME Cloud · Multi-Showrunner',
+			title: 'Send to Showrunners',
+			category: 'Distribution',
 			description:
-				'Pick an existing album, series, or release already on OCME and send it to 1 or multiple Showrunners (zero re-uploads).',
+				'Share releases or albums already on your Cubi to one or more Showrunner channels.',
 			revealTools: ['publish'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open OCME Cloud',
@@ -60,10 +60,10 @@
 		},
 		{
 			id: 'auto-edit-cut',
-			title: 'Edit / Auto-Cut First',
-			category: 'Agent · Director Cut',
+			title: 'Stitch & Edit a Video',
+			category: 'Editor',
 			description:
-				'Assemble local clips and audio on the timeline into a beat-locked cut with broadcast QC before publishing.',
+				'Combine your clips, images, and music into a finished video ready to publish.',
 			revealTools: ['editor', 'audio'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open Timeline',
@@ -73,10 +73,10 @@
 		},
 		{
 			id: 'generate-new-media',
-			title: 'Generate New Media',
-			category: 'Local AI · Model Lab',
+			title: 'Generate Media',
+			category: 'Create',
 			description:
-				'Generate fresh keyframes, motion clips, or AethrMusik songs locally into your Assets tray before editing.',
+				'Create images, short motion clips, or audio loops right on your computer.',
 			revealTools: ['lab'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open Model Lab',
@@ -86,10 +86,10 @@
 		},
 		{
 			id: 'customize-cubicube',
-			title: 'Customize My CubiCube',
-			category: 'CubiCode · Build & Preview',
+			title: 'Customize My Site',
+			category: 'Website',
 			description:
-				'Prompt design or layout changes for your connected CubiCube, watch it build and validate, then open the live preview link.',
+				'Describe design or layout changes for your CubiCube and watch it build live.',
 			revealTools: ['cubicubes'],
 			primaryAction: 'prompt',
 			primaryActionLabel: 'Customize CubiCube',
@@ -120,6 +120,8 @@
 		cubiConnected = false,
 		cubiOffline = false,
 		sidebarOpen = true,
+		activeTasksCount = 0,
+		controlState = { actor: 'you', label: 'You' },
 		assetsTrayOpen = false,
 		notice = null,
 		localAssets = [],
@@ -132,6 +134,8 @@
 		onDecideApproval,
 		onAnswerChoice,
 		onToggleSidebar,
+		onTakeControl,
+		onResumeAgent,
 		onToggleAssetsTray,
 		onOpenPalette,
 		onOpenConnectAgent,
@@ -155,6 +159,8 @@
 		cubiConnected?: boolean;
 		cubiOffline?: boolean;
 		sidebarOpen?: boolean;
+		activeTasksCount?: number;
+		controlState?: { actor: 'you' | 'external-mcp' | 'studio-llm'; label: string; detail?: string; paused?: boolean };
 		assetsTrayOpen?: boolean;
 		notice?: { tone: 'info' | 'error'; text: string } | null;
 		localAssets?: LocalAssetRecord[];
@@ -173,6 +179,8 @@
 		) => Promise<void> | void;
 		onAnswerChoice: (choiceId: string, optionId: string) => Promise<void> | void;
 		onToggleSidebar: () => void;
+		onTakeControl?: () => void;
+		onResumeAgent?: () => void;
 		onToggleAssetsTray: () => void;
 		onOpenPalette: () => void;
 		onOpenConnectAgent: () => void;
@@ -245,6 +253,7 @@
 			} else {
 				window.sessionStorage.removeItem(PEGASUS_BUILD_STORAGE_KEY);
 			}
+			window.dispatchEvent(new CustomEvent('ocs:pegasus-build-updated'));
 		} catch {
 			// ignore storage quota errors
 		}
@@ -1433,10 +1442,59 @@
 					type="button"
 					onclick={onToggleSidebar}
 					aria-label="Open sidebar"
-					class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+					class="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
 				>
-					☰ Menu
+					<span>☰ Menu</span>
+					{#if activeTasksCount > 0}
+						<span class="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[9px] text-amber-300">
+							<span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" aria-hidden="true"></span>
+							{activeTasksCount}
+						</span>
+					{/if}
 				</button>
+			{/if}
+			{#if controlState.actor !== 'you' || controlState.paused}
+				<div
+					data-testid="topbar-control-pill"
+					class="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] {controlState.paused
+						? 'border-[#2a2a2a] bg-[#0e0e0e] text-[#a3a3a3]'
+						: controlState.actor === 'external-mcp'
+							? 'border-sky-400/50 bg-sky-500/10 text-sky-200'
+							: 'border-[#22c55e]/50 bg-[#22c55e]/10 text-[#4ade80]'}"
+				>
+					<span
+						class="h-1.5 w-1.5 rounded-full {controlState.paused
+							? 'bg-[#737373]'
+							: controlState.actor === 'external-mcp'
+								? 'animate-pulse bg-sky-400'
+								: 'animate-pulse bg-[#22c55e]'}"
+						aria-hidden="true"
+					></span>
+					<span>
+						{controlState.paused
+							? 'Agent Paused'
+							: controlState.actor === 'external-mcp'
+								? 'External Agent in Control'
+								: `${controlState.label} in Control`}
+					</span>
+					{#if controlState.paused}
+						<button
+							type="button"
+							onclick={() => onResumeAgent?.()}
+							class="ml-1 text-white underline-offset-2 hover:underline"
+						>
+							Resume
+						</button>
+					{:else}
+						<button
+							type="button"
+							onclick={() => onTakeControl?.()}
+							class="ml-1 text-amber-200 underline-offset-2 hover:text-white hover:underline"
+						>
+							Pause
+						</button>
+					{/if}
+				</div>
 			{/if}
 		</div>
 		<div class="flex items-center gap-5">
@@ -1481,7 +1539,7 @@
 						{:else if customPromptOpen}
 							Tell your agent what you want to create, edit, master, or publish.
 						{:else}
-							Choose a workflow below to upload media, edit a cut, generate locally, or customize your CubiCube.
+							What would you like to do?
 						{/if}
 					</p>
 				</header>
@@ -1531,13 +1589,6 @@
 										<p class="text-[13px] leading-relaxed text-[#8c8c8c]">
 											{preset.description}
 										</p>
-									</div>
-									<div class="flex flex-wrap gap-1.5 pt-1">
-										{#each preset.revealTools as toolId (toolId)}
-											<span class="border border-[#222222] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-												{TOOL_LABELS[toolId] ?? toolId}
-											</span>
-										{/each}
 									</div>
 								</button>
 							{/each}

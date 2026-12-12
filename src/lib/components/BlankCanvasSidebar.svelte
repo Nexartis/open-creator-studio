@@ -10,6 +10,23 @@
 		messages: CoDriveMessage[];
 	}
 
+	export interface ActiveTaskItem {
+		id: string;
+		title: string;
+		stage: string;
+		status: 'approval' | 'decision' | 'running' | 'completed' | 'failed';
+		kind: 'approval' | 'choice' | 'turn' | 'pegasus' | 'job';
+		origin?: 'external-mcp' | 'studio-llm' | 'you';
+		updatedAt?: string;
+	}
+
+	export interface AgentControlState {
+		actor: 'you' | 'external-mcp' | 'studio-llm';
+		label: string;
+		detail?: string;
+		paused?: boolean;
+	}
+
 	export interface RevealableTool {
 		id: string;
 		label: string;
@@ -23,6 +40,8 @@
 		viewMode = 'workflow',
 		workflows = [],
 		activeWorkflowId = null,
+		activeTasks = [],
+		controlState = { actor: 'you', label: 'You' },
 		allTools = [],
 		revealedToolIds = [],
 		activeToolId = null,
@@ -34,6 +53,9 @@
 		onNewWorkflow,
 		onSelectWorkflow,
 		onDeleteWorkflow,
+		onOpenActiveTask,
+		onTakeControl,
+		onResumeAgent,
 		onSelectTool,
 		onToggleRevealTool,
 		onOpenConnectAgent,
@@ -46,6 +68,8 @@
 		viewMode?: 'workflow' | 'tool';
 		workflows?: WorkflowThread[];
 		activeWorkflowId?: string | null;
+		activeTasks?: ActiveTaskItem[];
+		controlState?: AgentControlState;
 		allTools?: RevealableTool[];
 		revealedToolIds?: string[];
 		activeToolId?: string | null;
@@ -57,6 +81,9 @@
 		onNewWorkflow: () => void;
 		onSelectWorkflow: (id: string) => void;
 		onDeleteWorkflow: (id: string) => void;
+		onOpenActiveTask?: (task: ActiveTaskItem) => void;
+		onTakeControl?: () => void;
+		onResumeAgent?: () => void;
 		onSelectTool: (id: string) => void;
 		onToggleRevealTool: (id: string) => void;
 		onOpenConnectAgent: () => void;
@@ -116,8 +143,149 @@
 			</button>
 		</div>
 
-		<!-- Scrollable Two-Category Body: Workflows & Tools -->
+		<!-- Scrollable Body: Control Indicator, Active Tasks, Workflows & Tools -->
 		<div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6">
+			{#if controlState.actor !== 'you' || controlState.paused}
+				<div
+					data-testid="sidebar-control-banner"
+					class="mb-5 space-y-2 border px-3 py-2.5 {controlState.paused
+						? 'border-[#2a2a2a] bg-[#060606]'
+						: controlState.actor === 'external-mcp'
+							? 'border-sky-400/50 bg-sky-500/10'
+							: 'border-[#22c55e]/50 bg-[#22c55e]/10'}"
+				>
+					<div class="flex items-center justify-between gap-2">
+						<span class="flex min-w-0 items-center gap-2">
+							<span
+								class="h-1.5 w-1.5 shrink-0 rounded-full {controlState.paused
+									? 'bg-[#737373]'
+									: controlState.actor === 'external-mcp'
+										? 'animate-pulse bg-sky-400'
+										: 'animate-pulse bg-[#22c55e]'}"
+								aria-hidden="true"
+							></span>
+							<span class="truncate font-mono text-[10px] uppercase tracking-[0.08em] text-white">
+								{controlState.paused
+									? 'Agent Paused'
+									: controlState.actor === 'external-mcp'
+										? 'External Agent Driving'
+										: 'Studio Agent Driving'}
+							</span>
+						</span>
+						{#if controlState.paused}
+							<button
+								type="button"
+								onclick={() => onResumeAgent?.()}
+								class="shrink-0 font-mono text-[9px] uppercase tracking-[0.08em] text-[#a3a3a3] underline-offset-2 hover:text-white hover:underline"
+							>
+								Resume
+							</button>
+						{:else}
+							<button
+								type="button"
+								data-testid="sidebar-pause-agent-btn"
+								onclick={() => onTakeControl?.()}
+								class="shrink-0 font-mono text-[9px] uppercase tracking-[0.08em] text-amber-200 underline-offset-2 hover:text-white hover:underline"
+							>
+								Pause
+							</button>
+						{/if}
+					</div>
+					<p class="truncate font-mono text-[10px] text-[#a3a3a3]">
+						{controlState.detail || controlState.label}
+					</p>
+				</div>
+			{/if}
+
+			{#if activeTasks.length > 0}
+				<section aria-label="Active tasks" data-testid="sidebar-active-tasks" class="mb-6 flex flex-col gap-3">
+					<div class="flex items-center justify-between">
+						<span class="bc-caption text-white">Active Tasks</span>
+						<span class="rounded-full border border-[#2a2a2a] bg-[#060606] px-2 py-0.5 font-mono text-[10px] text-white">
+							{activeTasks.length}
+						</span>
+					</div>
+
+					<ul class="flex flex-col gap-2">
+						{#each activeTasks as task (task.id)}
+							<li>
+								<button
+									type="button"
+									data-testid="sidebar-active-task-{task.kind}"
+									onclick={() => onOpenActiveTask?.(task)}
+									class="group flex w-full flex-col gap-1 border bg-[#060606] px-3 py-2.5 text-left transition-colors {task.status === 'approval' || task.status === 'decision'
+										? 'border-amber-400/50 hover:border-amber-300'
+										: task.status === 'running'
+											? 'border-[#22c55e]/50 hover:border-[#4ade80]'
+											: task.status === 'failed'
+												? 'border-amber-500/40 hover:border-amber-300'
+												: 'border-[#222222] hover:border-white'}"
+								>
+									<div class="flex items-center justify-between gap-2">
+										<span class="flex min-w-0 items-center gap-2">
+											<span
+												class="h-1.5 w-1.5 shrink-0 rounded-full {task.status === 'approval' || task.status === 'decision'
+													? 'animate-pulse bg-amber-400'
+													: task.status === 'running'
+														? 'animate-pulse bg-[#22c55e]'
+														: task.status === 'failed'
+															? 'bg-amber-400'
+															: 'bg-[#22c55e]'}"
+												aria-hidden="true"
+											></span>
+											<span class="truncate text-[12px] font-medium text-white">
+												{task.title}
+											</span>
+										</span>
+										<span
+											class="shrink-0 font-mono text-[9px] uppercase tracking-[0.08em] {task.status === 'approval' || task.status === 'decision'
+												? 'text-amber-300'
+												: task.status === 'running'
+													? 'text-[#4ade80]'
+													: task.status === 'failed'
+														? 'text-amber-300'
+														: 'text-[#737373]'}"
+										>
+											{task.status === 'approval'
+												? 'Approve'
+												: task.status === 'decision'
+													? 'Choose'
+													: task.status === 'running'
+														? 'Live'
+														: task.status === 'failed'
+															? 'Failed'
+															: 'Done'}
+										</span>
+									</div>
+									<div class="flex items-center justify-between gap-2">
+										<span class="truncate font-mono text-[10px] text-[#8c8c8c] group-hover:text-[#d4d4d4]">
+											{task.stage}
+										</span>
+										{#if task.origin}
+											<span
+												class="shrink-0 border px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-[0.08em] {task.origin === 'external-mcp'
+													? 'border-sky-400/40 text-sky-300'
+													: task.origin === 'studio-llm'
+														? 'border-[#22c55e]/40 text-[#4ade80]'
+														: 'border-[#262626] text-[#737373]'}"
+											>
+												{task.origin === 'external-mcp'
+													? 'External MCP'
+													: task.origin === 'studio-llm'
+														? 'Studio LLM'
+														: 'You'}
+											</span>
+										{/if}
+									</div>
+								</button>
+							</li>
+						{/each}
+					</ul>
+				</section>
+
+				<hr class="bc-hairline mb-6" />
+			{/if}
+
 			<!-- Category 1: Workflows -->
 			<section aria-label="Workflows" class="flex flex-col gap-4">
 				<div class="flex items-center justify-between">

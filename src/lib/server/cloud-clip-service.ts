@@ -16,13 +16,13 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import {
 	CLIP_MODELS,
+	type ClipModel,
 	createSpendLedger,
 	estimateCost,
 	falSubmit,
 	getClipModel,
-	submitWithSpendGuard,
-	type ClipModel,
-	type SpendLedger
+	type SpendLedger,
+	submitWithSpendGuard
 } from '@open-creator-studio/media-generation';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
@@ -123,7 +123,18 @@ export function readDailyCeilingUsd(): number {
 	return Number.isFinite(env) && env > 0 ? env : DEFAULT_CEILING_USD;
 }
 
-const EXTENDED_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '21:9', '7:3', '4:3', '3:4', '3:2', '2:3', '4:5'] as const;
+const EXTENDED_ASPECT_RATIOS = [
+	'16:9',
+	'9:16',
+	'1:1',
+	'21:9',
+	'7:3',
+	'4:3',
+	'3:4',
+	'3:2',
+	'2:3',
+	'4:5'
+] as const;
 const CUSTOM_FAL_MODEL_ID = 'fal-custom';
 const FAL_ENDPOINT_RE = /^[a-z0-9][a-z0-9._/-]{2,140}$/i;
 const ASPECT_RATIO_RE = /^\d{1,2}:\d{1,2}$/;
@@ -397,7 +408,8 @@ export function cloudClipOverview() {
 			{
 				id: CUSTOM_FAL_MODEL_ID,
 				label: 'Custom fal.ai Model (Any Endpoint)',
-				notes: 'Run any fal.ai queue model endpoint with your own key (e.g. fal-ai/kling-video/v2.1/pro/image-to-video, fal-ai/wan/v2.2-a14b/image-to-video).',
+				notes:
+					'Run any fal.ai queue model endpoint with your own key (e.g. fal-ai/kling-video/v2.1/pro/image-to-video, fal-ai/wan/v2.2-a14b/image-to-video).',
 				durations: [4, 5, 6, 8, 10],
 				resolutions: ['720p', '1080p', '480p'],
 				aspects: [...EXTENDED_ASPECT_RATIOS],
@@ -450,7 +462,15 @@ function probeDurationSeconds(filePath: string, fallback: number): number {
 	try {
 		const res = spawnSync(
 			ffprobe,
-			['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+			[
+				'-v',
+				'error',
+				'-show_entries',
+				'format=duration',
+				'-of',
+				'default=noprint_wrappers=1:nokey=1',
+				filePath
+			],
 			{ encoding: 'utf8', timeout: 5000 }
 		);
 		if (res.status === 0) {
@@ -519,7 +539,10 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 				error: 'Enter a valid fal.ai model endpoint (e.g. fal-ai/kling-video/v2.1/pro/image-to-video).'
 			};
 		}
-	} else if (!extendedPreset && (model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId)) {
+	} else if (
+		!extendedPreset &&
+		(model?.status !== 'live' || model.provider !== 'fal' || !model.providerModelId)
+	) {
 		return { ok: false, code: 'model_unavailable', error: 'That cloud model is not available yet.' };
 	}
 
@@ -569,6 +592,11 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 	let estimatedUsd = 0;
 	try {
 		if (isDirectFalEndpoint) {
+			const rate = extendedPreset?.usdPerSecondHint ?? 0.1;
+			estimatedUsd = Math.round(duration * rate * 100) / 100;
+			const ledger = spendLedger();
+			ledger.assertUnderCeiling(estimatedUsd);
+
 			const payload: Record<string, unknown> = {
 				prompt,
 				image_url: dataUri,
@@ -578,8 +606,10 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 			};
 			if (input.negativePrompt?.trim()) payload.negative_prompt = input.negativePrompt.trim();
 			submission = await falSubmit(customEndpoint, payload, { apiKey: key });
-			const rate = extendedPreset?.usdPerSecondHint ?? 0.1;
-			estimatedUsd = Math.round(duration * rate * 100) / 100;
+			ledger.recordSpend({
+				modelId: extendedPreset ? extendedPreset.id : customEndpoint,
+				usd: estimatedUsd
+			});
 		} else {
 			const submitted = await submitWithSpendGuard({
 				modelId: model!.id,
@@ -599,7 +629,7 @@ export async function submitCloudClip(input: SubmitCloudClipInput): Promise<{
 			estimatedUsd = submitted.estimatedUsd;
 		}
 	} catch (err) {
-		const code = (err as { code?: string }).code ?? 'submit_failed';
+		const code = (err as { code?: string } | null | undefined)?.code ?? 'submit_failed';
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, code, error: message.replaceAll(key, '[redacted]') };
 	}

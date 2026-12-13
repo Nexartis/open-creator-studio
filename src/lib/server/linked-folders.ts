@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Persistent user-linked local media folders (outside the app bundle, symlink-safe).
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { resolveMediaRoots, type MediaRootEntry } from '@open-creator-studio/desktop-shell';
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { type MediaRootEntry, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { resolveMediaRoot, resolveStudioDataDir } from './studio-store';
 
 export interface LinkedFolderRecord {
@@ -89,9 +97,8 @@ function readRawLinkedFolders(): LinkedFolderRecord[] {
 	try {
 		const parsed = JSON.parse(readFileSync(file, 'utf8')) as { folders?: LinkedFolderRecord[] };
 		if (!Array.isArray(parsed?.folders)) return [];
-		return parsed.folders.filter(
-			(f): f is LinkedFolderRecord =>
-				Boolean(f && typeof f.id === 'string' && typeof f.path === 'string' && f.path.trim())
+		return parsed.folders.filter((f): f is LinkedFolderRecord =>
+			Boolean(f && typeof f.id === 'string' && typeof f.path === 'string' && f.path.trim())
 		);
 	} catch {
 		return [];
@@ -209,11 +216,79 @@ export function resolveAllAuthorizedMediaRoots(): MediaRootEntry[] {
 	return base;
 }
 
+function resolveCanonicalPathStrict(filePath: string): string | null {
+	if (!filePath?.trim() || filePath.includes('\0')) {
+		return null;
+	}
+	const trimmed = filePath.trim();
+	const parsed = parse(trimmed);
+	let current: string;
+	let tail: string;
+
+	if (isAbsolute(trimmed)) {
+		try {
+			current = realpathSync(parsed.root);
+		} catch {
+			current = parsed.root;
+		}
+		tail = trimmed.slice(parsed.root.length);
+	} else {
+		try {
+			current = realpathSync(process.cwd());
+		} catch {
+			current = resolve(process.cwd());
+		}
+		tail = trimmed;
+	}
+
+	const splitRe = sep === '/' ? /\/+/ : /[\\/]+/;
+	const segments = tail.split(splitRe).filter((seg) => seg.length > 0 && seg !== '.');
+
+	for (const seg of segments) {
+		if (seg === '..') {
+			current = dirname(current);
+			continue;
+		}
+		const next = join(current, seg);
+		try {
+			const st = lstatSync(next);
+			if (st.isSymbolicLink()) {
+				try {
+					current = realpathSync(next);
+				} catch {
+					// Dangling/unresolvable symlink must fail closed.
+					return null;
+				}
+			} else {
+				current = next;
+			}
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+			if (code === 'ENOENT' || code === 'ENOTDIR') {
+				current = next;
+			} else {
+				return null;
+			}
+		}
+	}
+
+	return current;
+}
+
 export function isPathInsideLinkedFolder(filePath: string): LinkedFolderStatus | null {
-	const norm = filePath.replace(/\\/g, '/');
+	const targetReal = resolveCanonicalPathStrict(filePath);
+	if (!targetReal) return null;
+
 	for (const folder of listLinkedFolders()) {
-		const fNorm = folder.path.replace(/\\/g, '/').replace(/\/+$/, '');
-		if (norm === fNorm || norm.startsWith(`${fNorm}/`) || filePath.startsWith(`${folder.path}${sep}`)) {
+		if (!folder.online) continue;
+		let folderReal: string;
+		try {
+			folderReal = realpathSync(folder.path);
+		} catch {
+			continue;
+		}
+		const rel = relative(folderReal, targetReal);
+		if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) {
 			return folder;
 		}
 	}

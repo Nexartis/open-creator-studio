@@ -12,16 +12,20 @@ import {
 	closeSync,
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	openSync,
 	readdirSync,
 	readFileSync,
 	readSync,
 	realpathSync,
-	statSync
+	statSync,
+	unlinkSync
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
+import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import { streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
@@ -1343,14 +1347,15 @@ export async function uploadRenditionToCreatorCubi(options: {
 	}
 
 	const rawTarget = resolve(options.localFilePath);
-	const mediaRootRaw = resolveMediaRoot();
-	if (!existsSync(rawTarget) || !existsSync(mediaRootRaw)) {
+	if (!existsSync(rawTarget)) {
 		return { ok: false, status: 404, response: { error: 'file_not_found' } };
 	}
 
-	const allowedRoot = realpathSync(mediaRootRaw);
-	const resolvedPath = realpathSync(rawTarget);
-	if (resolvedPath !== allowedRoot && !resolvedPath.startsWith(`${allowedRoot}${sep}`)) {
+	let resolvedPath: string;
+	try {
+		const roots = resolveAllAuthorizedMediaRoots();
+		resolvedPath = assertPathWithinMediaRoots(rawTarget, roots).realPath;
+	} catch {
 		return { ok: false, status: 403, response: { error: 'media_root_escape_refused' } };
 	}
 
@@ -1564,7 +1569,12 @@ function parsePublishedSitesField(raw: unknown): string[] | undefined {
 	}
 	if (!Array.isArray(candidate)) return undefined;
 	return Array.from(
-		new Set(candidate.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter(Boolean))
+		new Set(
+			candidate
+				.filter((s): s is string => typeof s === 'string')
+				.map((s) => s.trim())
+				.filter(Boolean)
+		)
 	);
 }
 
@@ -1877,11 +1887,9 @@ export async function setOcmeRemixLicense(
 			.find((r) => r.contentDid === payload.contentDid.trim());
 		if (existing) {
 			const preservedSites = options.store.getPublishedShowrunnerSites(existing.contentDid);
-			options.store.updatePublishedReleaseShowrunners(
-				existing.contentDid,
-				preservedSites,
-				{ remixEnabled: Boolean(payload.remixEnabled) }
-			);
+			options.store.updatePublishedReleaseShowrunners(existing.contentDid, preservedSites, {
+				remixEnabled: Boolean(payload.remixEnabled)
+			});
 		}
 	}
 	return res;
@@ -2927,6 +2935,8 @@ export async function uploadAndPublishToOcme(options: {
 	gatewayUrl?: string;
 	localFilePath: string;
 	audioProxyPath?: string | null;
+	videoProxyPath?: string | null;
+	posterPath?: string | null;
 	peaksPath?: string | null;
 	title: string;
 	description?: string;
@@ -3433,8 +3443,13 @@ export async function uploadAndPublishToOcme(options: {
 
 	const renditionsAttached: string[] = [];
 
-	// 6. Optional: Auto-attach companion audio proxy (.m4a) & peaks.json to your CubiCube
-	if (options.attachRenditions !== false) {
+	// 6. Optional: Auto-attach companion renditions (stream.m4a, peaks.json, stream.mp4, poster.webp)
+	//    to your Creator Cubi v2 so uploaded videos & audio play immediately on Showcase and in Assets.
+	if (
+		options.attachRenditions !== false &&
+		isCanonicalWebVhDid(contentDid) &&
+		/^[a-f0-9]{64}$/i.test(fileHash)
+	) {
 		if (options.audioProxyPath && existsSync(options.audioProxyPath)) {
 			const r = await uploadRenditionToCreatorCubi({
 				siteUrl: origin,
@@ -3458,6 +3473,142 @@ export async function uploadAndPublishToOcme(options: {
 				fetchImpl
 			});
 			if (r.ok) renditionsAttached.push('peaks.json');
+		}
+
+		if (mediaType === 'video') {
+			const MAX_SINGLE_PUT_BYTES = 24 * 1024 * 1024;
+			const tempFiles: string[] = [];
+			const ensureCacheDir = (): string => {
+				const dir = join(resolveMediaRoot(), '.rendition-cache');
+				if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+				return dir;
+			};
+
+			try {
+				// 6a. Attach web video proxy (stream.mp4)
+				let videoProxyToUpload: string | null = null;
+				if (options.videoProxyPath && existsSync(options.videoProxyPath)) {
+					videoProxyToUpload = options.videoProxyPath;
+				} else {
+					const ext = extname(filePath).toLowerCase();
+					const isWebVideo = ext === '.mp4' || ext === '.webm';
+					if (isWebVideo && fileSize > 0 && fileSize <= MAX_SINGLE_PUT_BYTES) {
+						videoProxyToUpload = filePath;
+					} else {
+						const cacheDir = ensureCacheDir();
+						const tempProxy = join(
+							cacheDir,
+							`${fileHash.slice(0, 16)}-${randomUUID().slice(0, 8)}-stream.mp4`
+						);
+						const transcode = spawnSync(
+							'ffmpeg',
+							[
+								'-y',
+								'-i',
+								filePath,
+								'-vf',
+								"scale='min(1280,iw)':-2",
+								'-c:v',
+								'libx264',
+								'-preset',
+								'veryfast',
+								'-crf',
+								'26',
+								'-pix_fmt',
+								'yuv420p',
+								'-c:a',
+								'aac',
+								'-b:a',
+								'128k',
+								'-movflags',
+								'+faststart',
+								tempProxy
+							],
+							{ stdio: 'ignore', timeout: 120_000 }
+						);
+						if (transcode.status === 0 && existsSync(tempProxy)) {
+							tempFiles.push(tempProxy);
+							const proxySize = statSync(tempProxy).size;
+							if (proxySize > 0 && proxySize <= MAX_SINGLE_PUT_BYTES) {
+								videoProxyToUpload = tempProxy;
+							}
+						}
+					}
+				}
+
+				if (videoProxyToUpload) {
+					const r = await uploadRenditionToCreatorCubi({
+						siteUrl: origin,
+						localFilePath: videoProxyToUpload,
+						hint: 'video_proxy',
+						contentDid,
+						fileHash,
+						token,
+						fetchImpl
+					});
+					if (r.ok) renditionsAttached.push('stream.mp4');
+				}
+
+				// 6b. Attach poster thumbnail (poster.webp)
+				let posterToUpload: string | null = null;
+				if (options.posterPath && existsSync(options.posterPath)) {
+					posterToUpload = options.posterPath;
+				} else {
+					const cacheDir = ensureCacheDir();
+					const tempPoster = join(
+						cacheDir,
+						`${fileHash.slice(0, 16)}-${randomUUID().slice(0, 8)}-poster.jpg`
+					);
+					for (const seek of ['0.5', '0']) {
+						const snap = spawnSync(
+							'ffmpeg',
+							[
+								'-y',
+								'-ss',
+								seek,
+								'-i',
+								filePath,
+								'-frames:v',
+								'1',
+								'-vf',
+								"scale='min(1280,iw)':-2",
+								'-q:v',
+								'3',
+								tempPoster
+							],
+							{ stdio: 'ignore', timeout: 20_000 }
+						);
+						if (snap.status === 0 && existsSync(tempPoster) && statSync(tempPoster).size > 0) {
+							tempFiles.push(tempPoster);
+							posterToUpload = tempPoster;
+							break;
+						}
+					}
+				}
+
+				if (posterToUpload) {
+					const r = await uploadRenditionToCreatorCubi({
+						siteUrl: origin,
+						localFilePath: posterToUpload,
+						hint: 'image',
+						contentDid,
+						fileHash,
+						token,
+						fetchImpl
+					});
+					if (r.ok) renditionsAttached.push('poster.webp');
+				}
+			} catch {
+				// Non-fatal: OCME publish already succeeded; rendition attach is best-effort
+			} finally {
+				for (const tf of tempFiles) {
+					try {
+						if (existsSync(tf)) unlinkSync(tf);
+					} catch {
+						// ignore cleanup errors
+					}
+				}
+			}
 		}
 	}
 

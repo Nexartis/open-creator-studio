@@ -1235,7 +1235,7 @@
 					modelLabel,
 					error: job.error
 				};
-				if (job.status === 'completed') {
+				if (job.status === 'succeeded' || job.status === 'completed') {
 					if (job.outputPath) {
 						const asset: LocalAssetRecord = {
 							id: job.assetId || `fal-${job.id}`,
@@ -1319,7 +1319,10 @@
 					}
 					void pollFalClipUntilDone(String(res.job.id), projectId, modelLabel);
 				} else {
-					directGenError = res?.error || 'Could not submit fal.ai video clip.';
+					directGenError =
+						res?.error === 'operator_nonce_required'
+							? 'Studio session refreshed — reload the page once (⌘R) and click Generate again.'
+							: res?.error || 'Could not submit fal.ai video clip.';
 				}
 			} catch (err) {
 				directGenError = err instanceof Error ? err.message : 'fal.ai submission failed.';
@@ -1871,7 +1874,9 @@
 										placeholder={activePreset?.id === 'customize-cubicube'
 											? `Describe what you want changed on ${cubiDomain || 'your CubiCube'} (e.g. headline, colors, layout)…`
 											: isGeneratePreset
-												? `Describe the ${directGenKind === 'audio' ? 'audio loop' : directGenKind === 'video' ? 'motion clip' : 'image'} you want to generate locally…`
+												? directGenKind === 'fal-video'
+													? 'Describe the motion you want fal.ai to animate (e.g. slow push-in, rain on windows, neon reflections)…'
+													: `Describe the ${directGenKind === 'audio' ? 'audio loop' : directGenKind === 'video' ? 'motion clip' : 'image'} you want to generate locally…`
 												: 'Tell your agent what you want to create, edit, or publish…'}
 										aria-label="Workflow prompt"
 										data-testid="workflow-prompt-input"
@@ -2493,7 +2498,7 @@
 															● {genFalActiveJob.modelLabel} · {genFalActiveJob.status.toUpperCase()}
 														</span>
 														<span class="text-[#737373]">
-															{genFalActiveJob.status === 'completed'
+															{genFalActiveJob.status === 'succeeded' || genFalActiveJob.status === 'completed'
 																? 'Saved in Assets →'
 																: 'Finished clip will open in Assets →'}
 														</span>

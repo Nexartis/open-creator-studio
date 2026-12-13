@@ -12,7 +12,13 @@ const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const OPERATOR_NONCE_COOKIE = 'ocs_operator_nonce';
 export const OPERATOR_NONCE_HEADER = 'x-studio-operator-nonce';
 
-const OPERATOR_NONCE = randomBytes(24).toString('hex');
+const OPERATOR_NONCE_GLOBAL_KEY = '__ocs_process_operator_nonce__';
+const globalForNonce = globalThis as typeof globalThis & {
+	[OPERATOR_NONCE_GLOBAL_KEY]?: string;
+};
+const OPERATOR_NONCE =
+	globalForNonce[OPERATOR_NONCE_GLOBAL_KEY] ??
+	(globalForNonce[OPERATOR_NONCE_GLOBAL_KEY] = randomBytes(24).toString('hex'));
 
 export function getOperatorNonce(): string {
 	return OPERATOR_NONCE;

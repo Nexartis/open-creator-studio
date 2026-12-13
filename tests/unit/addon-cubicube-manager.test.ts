@@ -609,6 +609,31 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		);
 		expect(missingRes.ok).toBe(false);
 		expect(missingRes.error).toBe('core_cubi_id_or_template_slug_required');
+
+		const objStatusFetch = (async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deployment_id: 'dep-obj-status',
+						domainStatus: { id: 'dom_1', status: 'pending' }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const objStatusRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			{ token: 'sentinel-jwt-1234567890', source: 'keyring', hasRefreshToken: false },
+			{ domainId: 'domain-obj', domainName: 'eacctv.com', coreCubiId: 'cc-broadcaster-uuid' },
+			{ fetchImpl: objStatusFetch }
+		);
+		expect(objStatusRes.ok).toBe(true);
+		expect(objStatusRes.status).toBe('pending');
+		expect(objStatusRes.status).not.toBe('[object Object]');
 	});
 
 	it('hardens token origin trust, avoids refresh_token cookie leakage, and exposes HITL url-forward tool', async () => {

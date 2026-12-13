@@ -1915,12 +1915,25 @@ export async function deployFullStackCubiCube(
 		};
 	}
 
+	const rawDomainStatus = deployRes.data.domainStatus;
+	const normalizedStatus =
+		typeof rawDomainStatus === 'string' && rawDomainStatus.trim()
+			? rawDomainStatus.trim()
+			: rawDomainStatus &&
+					typeof rawDomainStatus === 'object' &&
+					typeof (rawDomainStatus as Record<string, unknown>).status === 'string' &&
+					String((rawDomainStatus as Record<string, unknown>).status).trim()
+				? String((rawDomainStatus as Record<string, unknown>).status).trim()
+				: typeof deployRes.data.status === 'string' && deployRes.data.status.trim()
+					? deployRes.data.status.trim()
+					: 'queued';
+
 	return {
 		ok: true,
 		deploymentId: String(deployRes.data.deployment_id ?? ''),
 		domainName,
 		...(buildFlowSessionId ? { buildFlowSessionId } : {}),
-		status: String(deployRes.data.domainStatus ?? 'queued'),
+		status: normalizedStatus,
 		message:
 			typeof deployRes.data.message === 'string'
 				? deployRes.data.message

@@ -70,6 +70,7 @@ export interface AgentPresence {
 
 export type ApprovalRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
+export type ApprovalScopeStatus = 'pending' | 'active' | 'rejected' | 'revoked' | 'expired';
 
 export interface ApprovalPrompt {
 	id: string;
@@ -83,7 +84,38 @@ export interface ApprovalPrompt {
 	status: ApprovalStatus;
 	createdAt: string;
 	expiresAt: string;
+	executionExpiresAt?: string | null;
 	decidedAt: string | null;
+}
+
+export interface ApprovalScopeTarget {
+	domainId?: string;
+	domainName?: string;
+	siteUrl?: string;
+	controlPlaneUrl?: string;
+	projectId?: string;
+	workspaceDir?: string;
+}
+
+export interface ApprovalScopeGrant {
+	id: string;
+	label: string;
+	summary: string;
+	allowedActions: string[];
+	target?: ApprovalScopeTarget;
+	maxRiskLevel: ApprovalRiskLevel;
+	includesHighRisk: boolean;
+	maxCalls: number;
+	usedCalls: number;
+	ttlMs: number;
+	source: 'ui' | 'mcp';
+	agentId?: string;
+	status: ApprovalScopeStatus;
+	createdAt: string;
+	pendingExpiresAt: string;
+	decidedAt: string | null;
+	expiresAt: string | null;
+	revokedAt?: string | null;
 }
 
 export type TurnPhase =
@@ -174,6 +206,8 @@ export type AgentOsEventType =
 	| 'TELEMETRY_UPDATE'
 	| 'APPROVAL_REQUESTED'
 	| 'APPROVAL_DECIDED'
+	| 'APPROVAL_SCOPE_REQUESTED'
+	| 'APPROVAL_SCOPE_UPDATED'
 	| 'CHOICE_REQUESTED'
 	| 'CHOICE_ANSWERED'
 	| 'TURN_STATE'
@@ -205,6 +239,7 @@ export interface AgentOsSnapshot {
 	telemetry: OperatorTelemetry;
 	activeTurn: ActiveTurnState | null;
 	pendingApprovals: ApprovalPrompt[];
+	approvalScopes?: ApprovalScopeGrant[];
 	pendingChoices: InteractiveChoicePrompt[];
 	recentReceipts: OaeiReceipt[];
 	messages: CoDriveMessage[];

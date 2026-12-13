@@ -3,6 +3,9 @@
 // single-use argument-bound approval prompts, L1/L2/L3 SHA-256 receipts, and AG-UI SSE broadcast.
 
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, relative, resolve as resolvePath } from 'node:path';
 import type {
 	ActiveTurnState,
 	AgentOsEvent,
@@ -12,6 +15,8 @@ import type {
 	AgentSpotlight,
 	ApprovalPrompt,
 	ApprovalRiskLevel,
+	ApprovalScopeGrant,
+	ApprovalScopeTarget,
 	AutonomyMode,
 	CoDriveMessage,
 	InteractiveChoiceOption,
@@ -105,6 +110,19 @@ export interface ApprovalConsumeResult {
 	prompt?: ApprovalPrompt;
 }
 
+export interface ApprovalScopeConsumeResult {
+	ok: boolean;
+	reason?:
+		| 'not_found'
+		| 'not_active'
+		| 'expired'
+		| 'budget_exhausted'
+		| 'action_not_allowed'
+		| 'agent_mismatch'
+		| 'target_mismatch';
+	scope?: ApprovalScopeGrant;
+}
+
 export interface PersistedHubState {
 	mode: AutonomyMode;
 	receiptDepth: ReceiptDepth;
@@ -112,6 +130,7 @@ export interface PersistedHubState {
 	receipts: OaeiReceipt[];
 	approvals: ApprovalPrompt[];
 	consumedPromptIds: Record<string, number>;
+	approvalScopes?: ApprovalScopeGrant[];
 }
 
 export interface AgentOsPersistenceAdapter {
@@ -120,6 +139,269 @@ export interface AgentOsPersistenceAdapter {
 }
 
 const CONSUMED_REPLAY_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_PENDING_APPROVAL_TTL_MS = 30 * 60_000;
+const MIN_PENDING_APPROVAL_TTL_MS = 15_000;
+const MAX_PENDING_APPROVAL_TTL_MS = 60 * 60_000;
+const DEFAULT_EXECUTION_APPROVAL_TTL_MS = 30 * 60_000;
+const MIN_EXECUTION_APPROVAL_TTL_MS = 60_000;
+const MAX_EXECUTION_APPROVAL_TTL_MS = 120 * 60_000;
+const DEFAULT_SCOPE_PENDING_TTL_MS = 30 * 60_000;
+const DEFAULT_SCOPE_DURATION_MS = 45 * 60_000;
+const MIN_SCOPE_DURATION_MS = 5 * 60_000;
+const MAX_SCOPE_DURATION_MS = 120 * 60_000;
+
+function clampNumber(value: number, min: number, max: number): number {
+	return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function normalizeOriginSafe(raw: string): string | null {
+	try {
+		const parsed = new URL(raw);
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			return null;
+		}
+		if (parsed.username || parsed.password) {
+			return null;
+		}
+		return parsed.origin.toLowerCase();
+	} catch {
+		return null;
+	}
+}
+
+export function canonicalizeScopeWorkspacePath(rawDir: string): string | null {
+	if (typeof rawDir !== 'string') return null;
+	const trimmed = rawDir.trim();
+	if (!trimmed || trimmed.includes('\0')) return null;
+	const home = homedir();
+	const expanded =
+		trimmed === '~'
+			? home
+			: trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+				? join(home, trimmed.slice(2))
+				: trimmed;
+	const abs = resolvePath(expanded);
+
+	let probe = abs;
+	while (!existsSync(probe)) {
+		try {
+			const st = lstatSync(probe);
+			if (st.isSymbolicLink()) {
+				return null;
+			}
+		} catch {
+			// Non-existent path segment; continue walking up to existing ancestor
+		}
+		const parent = dirname(probe);
+		if (parent === probe) break;
+		probe = parent;
+	}
+
+	try {
+		const realAnc = existsSync(probe) ? realpathSync(probe) : probe;
+		return probe === abs ? realAnc : join(realAnc, relative(probe, abs));
+	} catch {
+		return null;
+	}
+}
+
+export function hasConcreteScopeTarget(target?: ApprovalScopeTarget | null): boolean {
+	if (!target) return false;
+	return Boolean(
+		target.domainId?.trim() ||
+			target.domainName?.trim() ||
+			target.siteUrl?.trim() ||
+			target.projectId?.trim() ||
+			target.workspaceDir?.trim()
+	);
+}
+
+export function hasAnyScopeTargetField(target?: ApprovalScopeTarget | null): boolean {
+	if (!target) return false;
+	return Boolean(hasConcreteScopeTarget(target) || target.controlPlaneUrl?.trim());
+}
+
+export function sanitizeScopeTarget(
+	raw?: ApprovalScopeTarget | null
+): ApprovalScopeTarget | undefined {
+	if (!raw || typeof raw !== 'object') return undefined;
+	const target: ApprovalScopeTarget = {};
+	if (typeof raw.domainId === 'string' && raw.domainId.trim()) {
+		target.domainId = raw.domainId.trim();
+	}
+	if (typeof raw.domainName === 'string' && raw.domainName.trim()) {
+		target.domainName = raw.domainName.trim().toLowerCase();
+	}
+	if (typeof raw.siteUrl === 'string' && raw.siteUrl.trim()) {
+		const normOrigin = normalizeOriginSafe(raw.siteUrl.trim());
+		if (normOrigin) target.siteUrl = normOrigin;
+	}
+	if (typeof raw.controlPlaneUrl === 'string' && raw.controlPlaneUrl.trim()) {
+		const normCp = normalizeOriginSafe(raw.controlPlaneUrl.trim());
+		if (normCp) target.controlPlaneUrl = normCp;
+	}
+	if (typeof raw.projectId === 'string' && raw.projectId.trim()) {
+		target.projectId = raw.projectId.trim();
+	}
+	if (typeof raw.workspaceDir === 'string' && raw.workspaceDir.trim()) {
+		const canonicalDir = canonicalizeScopeWorkspacePath(raw.workspaceDir);
+		if (canonicalDir) target.workspaceDir = canonicalDir;
+	}
+	return Object.keys(target).length > 0 ? target : undefined;
+}
+
+export function matchesScopeTarget(
+	target: ApprovalScopeTarget | undefined,
+	args: Record<string, unknown>,
+	actionName?: string
+): boolean {
+	if (!target) return true;
+	const keys = Object.keys(target) as Array<keyof ApprovalScopeTarget>;
+	if (keys.length === 0) return true;
+
+	if (target.domainId !== undefined) {
+		if (typeof args.domainId !== 'string' || args.domainId.trim() !== target.domainId.trim()) {
+			return false;
+		}
+	}
+	if (target.domainName !== undefined) {
+		if (
+			typeof args.domainName !== 'string' ||
+			args.domainName.trim().toLowerCase() !== target.domainName.trim().toLowerCase()
+		) {
+			return false;
+		}
+	}
+	if (target.siteUrl !== undefined) {
+		if (typeof args.siteUrl !== 'string') return false;
+		const actualOrigin = normalizeOriginSafe(args.siteUrl.trim());
+		const expectedOrigin = normalizeOriginSafe(target.siteUrl.trim());
+		if (!actualOrigin || !expectedOrigin || actualOrigin !== expectedOrigin) {
+			return false;
+		}
+	}
+	if (target.controlPlaneUrl !== undefined) {
+		const expectedCp = normalizeOriginSafe(target.controlPlaneUrl.trim());
+		const rawCp = typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()
+			? args.controlPlaneUrl.trim()
+			: 'https://cubicube.com';
+		const actualCp = normalizeOriginSafe(rawCp);
+		if (!expectedCp || !actualCp || actualCp !== expectedCp) {
+			return false;
+		}
+	} else if (typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()) {
+		// Prevent silent cross-environment controlPlaneUrl pivot when scope omitted controlPlaneUrl
+		if (normalizeOriginSafe(args.controlPlaneUrl.trim()) !== 'https://cubicube.com') {
+			return false;
+		}
+	}
+	if (target.projectId !== undefined) {
+		if (typeof args.projectId !== 'string' || args.projectId.trim() !== target.projectId.trim()) {
+			return false;
+		}
+	}
+	if (target.workspaceDir !== undefined) {
+		if (typeof args.workspaceDir !== 'string' || !args.workspaceDir.trim()) return false;
+		const actualPath = canonicalizeScopeWorkspacePath(args.workspaceDir);
+		const expectedPath = canonicalizeScopeWorkspacePath(target.workspaceDir);
+		if (!actualPath || !expectedPath || actualPath !== expectedPath) {
+			return false;
+		}
+	}
+
+	// Block subdomain/parentDomain/domainId pivots inside cubicube_deploy_stack
+	if (actionName === 'cubicube_deploy_stack') {
+		const hasSubPivot = Boolean(
+			(typeof args.subdomainName === 'string' && args.subdomainName.trim()) ||
+				(typeof args.parentDomainId === 'string' && args.parentDomainId.trim()) ||
+				(typeof args.parentDomainName === 'string' && args.parentDomainName.trim())
+		);
+		if (target.domainId !== undefined) {
+			if (
+				hasSubPivot
+			) {
+				return false;
+			}
+		} else if (hasSubPivot || (typeof args.domainId === 'string' && args.domainId.trim())) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+function redactPromptAgentId(prompt: ApprovalPrompt): ApprovalPrompt {
+	const copy = { ...prompt };
+	delete copy.agentId;
+	return copy;
+}
+
+function redactScopeAgentId(scope: ApprovalScopeGrant): ApprovalScopeGrant {
+	const copy: ApprovalScopeGrant = {
+		...scope,
+		allowedActions: [...scope.allowedActions],
+		...(scope.target ? { target: { ...scope.target } } : {})
+	};
+	delete copy.agentId;
+	return copy;
+}
+
+export function redactSnapshotForClient(snap: AgentOsSnapshot): AgentOsSnapshot {
+	return {
+		...snap,
+		presence: {
+			...snap.presence,
+			agentId: snap.presence.agentId.startsWith('ocs_mcp_') ? 'ocs_mcp' : snap.presence.agentId,
+			spotlight: { ...snap.presence.spotlight }
+		},
+		activeTurn: snap.activeTurn
+			? {
+					...snap.activeTurn,
+					agentId: snap.activeTurn.agentId.startsWith('ocs_mcp_')
+						? 'ocs_mcp'
+						: snap.activeTurn.agentId,
+					steps: snap.activeTurn.steps.map((s) => ({ ...s }))
+				}
+			: null,
+		pendingApprovals: snap.pendingApprovals.map(redactPromptAgentId),
+		...(snap.approvalScopes
+			? { approvalScopes: snap.approvalScopes.map(redactScopeAgentId) }
+			: {})
+	};
+}
+
+export function redactEventForClient(evt: AgentOsEvent): AgentOsEvent {
+	const payload = { ...evt.payload };
+	if (evt.type === 'SNAPSHOT' && payload.snapshot && typeof payload.snapshot === 'object') {
+		payload.snapshot = redactSnapshotForClient(payload.snapshot as AgentOsSnapshot);
+	}
+	if (payload.prompt && typeof payload.prompt === 'object') {
+		payload.prompt = redactPromptAgentId(payload.prompt as ApprovalPrompt);
+	}
+	if (payload.scope && typeof payload.scope === 'object') {
+		payload.scope = redactScopeAgentId(payload.scope as ApprovalScopeGrant);
+	}
+	if (payload.presence && typeof payload.presence === 'object') {
+		const pres = payload.presence as AgentPresence;
+		payload.presence = {
+			...pres,
+			agentId: pres.agentId?.startsWith('ocs_mcp_') ? 'ocs_mcp' : pres.agentId,
+			spotlight: pres.spotlight ? { ...pres.spotlight } : pres.spotlight
+		};
+	}
+	if (payload.activeTurn && typeof payload.activeTurn === 'object') {
+		const turn = payload.activeTurn as ActiveTurnState;
+		payload.activeTurn = {
+			...turn,
+			agentId: turn.agentId?.startsWith('ocs_mcp_') ? 'ocs_mcp' : turn.agentId,
+			steps: Array.isArray(turn.steps) ? turn.steps.map((s) => ({ ...s })) : []
+		};
+	}
+	return {
+		...evt,
+		payload
+	};
+}
 
 export class AgentOsSessionHub {
 	readonly sessionId: string;
@@ -135,6 +417,7 @@ export class AgentOsSessionHub {
 	private activeTurn: ActiveTurnState | null = null;
 	private activeTurnController: AbortController | null = null;
 	private readonly approvals = new Map<string, ApprovalPrompt>();
+	private readonly approvalScopes = new Map<string, ApprovalScopeGrant>();
 	private readonly consumedPromptIds = new Map<string, number>();
 	private readonly choices = new Map<string, InteractiveChoicePrompt>();
 	private readonly receipts: OaeiReceipt[] = [];
@@ -219,13 +502,97 @@ export class AgentOsSessionHub {
 				}
 			}
 			if (Array.isArray(saved.approvals)) {
-				for (const p of saved.approvals) {
-					if (p && typeof p.id === 'string') {
-						if (this.consumedPromptIds.has(p.id)) {
-							p.status = 'consumed';
-						}
-						this.approvals.set(p.id, p);
+				const validPromptStatuses = new Set(['pending', 'approved', 'rejected', 'consumed', 'expired']);
+				const validRisks = new Set(['low', 'medium', 'high', 'critical']);
+				for (const rawPrompt of saved.approvals) {
+					if (!rawPrompt || typeof rawPrompt !== 'object' || typeof rawPrompt.id !== 'string') continue;
+					if (typeof rawPrompt.actionName !== 'string' || !rawPrompt.actionName.trim()) continue;
+					const createdMs = Date.parse(String(rawPrompt.createdAt ?? ''));
+					const expiresMs = Date.parse(String(rawPrompt.expiresAt ?? ''));
+					if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs)) continue;
+					let status = validPromptStatuses.has(rawPrompt.status) ? rawPrompt.status : 'expired';
+					if (this.consumedPromptIds.has(rawPrompt.id)) {
+						status = 'consumed';
 					}
+					this.approvals.set(rawPrompt.id, {
+						...rawPrompt,
+						riskLevel: validRisks.has(rawPrompt.riskLevel) ? rawPrompt.riskLevel : 'medium',
+						source: rawPrompt.source === 'mcp' ? 'mcp' : 'ui',
+						status,
+						argsPreview:
+							rawPrompt.argsPreview && typeof rawPrompt.argsPreview === 'object'
+								? rawPrompt.argsPreview
+								: {}
+					});
+				}
+			}
+			if (Array.isArray(saved.approvalScopes)) {
+				const validScopeStatuses = new Set(['pending', 'active', 'rejected', 'revoked', 'expired']);
+				const validRisks = new Set(['low', 'medium', 'high', 'critical']);
+				for (const rawScope of saved.approvalScopes) {
+					if (!rawScope || typeof rawScope !== 'object' || typeof rawScope.id !== 'string') continue;
+					if (typeof rawScope.label !== 'string' || !rawScope.label.trim()) continue;
+					if (!Array.isArray(rawScope.allowedActions)) continue;
+					const allowedActions = Array.from(
+						new Set(
+							rawScope.allowedActions
+								.filter((a): a is string => typeof a === 'string')
+								.map((a) => a.trim())
+								.filter(Boolean)
+						)
+					);
+					if (allowedActions.length === 0) continue;
+					if (rawScope.source !== 'ui' && rawScope.source !== 'mcp') continue;
+					if (rawScope.source === 'mcp' && (typeof rawScope.agentId !== 'string' || !rawScope.agentId.trim())) {
+						continue;
+					}
+					const createdMs = Date.parse(String(rawScope.createdAt ?? ''));
+					const pendingExpMs = Date.parse(String(rawScope.pendingExpiresAt ?? ''));
+					if (!Number.isFinite(createdMs) || !Number.isFinite(pendingExpMs)) continue;
+					const status = validScopeStatuses.has(rawScope.status) ? rawScope.status : 'expired';
+					const expMs = rawScope.expiresAt ? Date.parse(String(rawScope.expiresAt)) : Number.NaN;
+					if (status === 'active' && !Number.isFinite(expMs)) continue;
+
+					const maxCalls =
+						typeof rawScope.maxCalls === 'number' && Number.isFinite(rawScope.maxCalls)
+							? clampNumber(rawScope.maxCalls, 1, 100)
+							: 25;
+					const usedCalls =
+						typeof rawScope.usedCalls === 'number' &&
+						Number.isFinite(rawScope.usedCalls) &&
+						rawScope.usedCalls >= 0
+							? Math.min(maxCalls, Math.floor(rawScope.usedCalls))
+							: maxCalls;
+					const ttlMs =
+						typeof rawScope.ttlMs === 'number' && Number.isFinite(rawScope.ttlMs)
+							? clampNumber(rawScope.ttlMs, MIN_SCOPE_DURATION_MS, MAX_SCOPE_DURATION_MS)
+							: DEFAULT_SCOPE_DURATION_MS;
+					const sanitizedTarget = sanitizeScopeTarget(rawScope.target);
+					const includesHighRisk = Boolean(rawScope.includesHighRisk);
+					if (includesHighRisk && !hasConcreteScopeTarget(sanitizedTarget)) continue;
+
+					this.approvalScopes.set(rawScope.id, {
+						id: rawScope.id,
+						label: rawScope.label.trim(),
+						summary: typeof rawScope.summary === 'string' ? rawScope.summary.trim() : rawScope.label.trim(),
+						allowedActions,
+						...(sanitizedTarget ? { target: sanitizedTarget } : {}),
+						maxRiskLevel: validRisks.has(rawScope.maxRiskLevel) ? rawScope.maxRiskLevel : 'high',
+						includesHighRisk,
+						maxCalls,
+						usedCalls,
+						ttlMs,
+						source: rawScope.source,
+						...(typeof rawScope.agentId === 'string' && rawScope.agentId.trim()
+							? { agentId: rawScope.agentId.trim() }
+							: {}),
+						status,
+						createdAt: rawScope.createdAt,
+						pendingExpiresAt: rawScope.pendingExpiresAt,
+						decidedAt: typeof rawScope.decidedAt === 'string' ? rawScope.decidedAt : null,
+						expiresAt: typeof rawScope.expiresAt === 'string' ? rawScope.expiresAt : null,
+						revokedAt: typeof rawScope.revokedAt === 'string' ? rawScope.revokedAt : null
+					});
 				}
 			}
 		} catch {
@@ -251,7 +618,8 @@ export class AgentOsSessionHub {
 				messages: this.messages.slice(-this.maxMessages),
 				receipts: this.receipts.slice(0, this.maxReceipts),
 				approvals: Array.from(this.approvals.values()).slice(-60),
-				consumedPromptIds: consumedRecord
+				consumedPromptIds: consumedRecord,
+				approvalScopes: Array.from(this.approvalScopes.values()).slice(-40)
 			});
 		} catch {
 			// Persistence is best-effort and never throws into live SSE/tool loops
@@ -707,7 +1075,11 @@ export class AgentOsSessionHub {
 		ttlMs?: number;
 	}): ApprovalPrompt {
 		const nowMs = Date.now();
-		const ttlMs = Math.max(15_000, Math.min(15 * 60_000, input.ttlMs ?? 5 * 60_000));
+		const ttlMs = clampNumber(
+			input.ttlMs ?? DEFAULT_PENDING_APPROVAL_TTL_MS,
+			MIN_PENDING_APPROVAL_TTL_MS,
+			MAX_PENDING_APPROVAL_TTL_MS
+		);
 		const prompt: ApprovalPrompt = {
 			id: `apr_${randomUUID().slice(0, 12)}`,
 			actionName: input.actionName,
@@ -720,6 +1092,7 @@ export class AgentOsSessionHub {
 			status: 'pending',
 			createdAt: new Date(nowMs).toISOString(),
 			expiresAt: new Date(nowMs + ttlMs).toISOString(),
+			executionExpiresAt: null,
 			decidedAt: null
 		};
 		this.approvals.set(prompt.id, prompt);
@@ -728,19 +1101,35 @@ export class AgentOsSessionHub {
 		return prompt;
 	}
 
-	decideApproval(promptId: string, decision: 'approved' | 'rejected'): ApprovalPrompt | null {
+	decideApproval(
+		promptId: string,
+		decision: 'approved' | 'rejected',
+		options?: { executionTtlMs?: number }
+	): ApprovalPrompt | null {
 		const prompt = this.approvals.get(promptId);
 		if (!prompt) return null;
 		if (prompt.status !== 'pending') return prompt;
-		if (Date.parse(prompt.expiresAt) < Date.now()) {
+		const nowMs = Date.now();
+		const pendingDeadlineMs = Date.parse(prompt.expiresAt);
+		if (!Number.isFinite(pendingDeadlineMs) || pendingDeadlineMs < nowMs) {
 			prompt.status = 'expired';
-			prompt.decidedAt = new Date().toISOString();
+			prompt.decidedAt = new Date(nowMs).toISOString();
 			this.persistState();
 			this.emit('APPROVAL_DECIDED', { prompt });
 			return prompt;
 		}
 		prompt.status = decision;
-		prompt.decidedAt = new Date().toISOString();
+		prompt.decidedAt = new Date(nowMs).toISOString();
+		if (decision === 'approved') {
+			const execTtlMs = clampNumber(
+				options?.executionTtlMs ?? DEFAULT_EXECUTION_APPROVAL_TTL_MS,
+				MIN_EXECUTION_APPROVAL_TTL_MS,
+				MAX_EXECUTION_APPROVAL_TTL_MS
+			);
+			const execDeadlineIso = new Date(nowMs + execTtlMs).toISOString();
+			prompt.executionExpiresAt = execDeadlineIso;
+			prompt.expiresAt = execDeadlineIso;
+		}
 		this.persistState();
 		this.emit('APPROVAL_DECIDED', { prompt });
 		return prompt;
@@ -748,8 +1137,8 @@ export class AgentOsSessionHub {
 
 	/**
 	 * Single-use, argument-bound approval consumption.
-	 * Verifies actionName + optional agentId + canonical SHA-256 argsDigest + 24h replay guard + expiry,
-	 * then immediately marks `consumed` and persists.
+	 * Verifies actionName + optional agentId + canonical SHA-256 argsDigest + 24h replay guard +
+	 * post-approval execution expiry (`executionExpiresAt ?? expiresAt`), then marks `consumed`.
 	 */
 	consumeApprovedPrompt(
 		promptId: string,
@@ -763,8 +1152,10 @@ export class AgentOsSessionHub {
 		const prompt = this.approvals.get(promptId);
 		if (!prompt) return { ok: false, reason: 'not_found' };
 		if (prompt.status === 'consumed') return { ok: false, reason: 'already_consumed', prompt };
+		if (prompt.status === 'expired') return { ok: false, reason: 'expired', prompt };
 		if (prompt.status !== 'approved') return { ok: false, reason: 'not_approved', prompt };
-		if (Date.parse(prompt.expiresAt) < Date.now()) {
+		const deadlineMs = Date.parse(prompt.executionExpiresAt ?? prompt.expiresAt);
+		if (!Number.isFinite(deadlineMs) || deadlineMs < Date.now()) {
 			prompt.status = 'expired';
 			this.persistState();
 			return { ok: false, reason: 'expired', prompt };
@@ -793,14 +1184,290 @@ export class AgentOsSessionHub {
 	listPendingApprovals(): ApprovalPrompt[] {
 		const now = Date.now();
 		const out: ApprovalPrompt[] = [];
+		let changed = false;
 		for (const p of this.approvals.values()) {
-			if (p.status === 'pending' && Date.parse(p.expiresAt) < now) {
+			const deadline =
+				p.status === 'approved' ? Date.parse(p.executionExpiresAt ?? p.expiresAt) : Date.parse(p.expiresAt);
+			if ((p.status === 'pending' || p.status === 'approved') && (!Number.isFinite(deadline) || deadline < now)) {
 				p.status = 'expired';
+				changed = true;
 			}
 			if (p.status === 'pending' || p.status === 'approved') {
 				out.push(p);
 			}
 		}
+		if (changed) this.persistState();
+		return out;
+	}
+
+	requestApprovalScope(input: {
+		label: string;
+		summary: string;
+		allowedActions: string[];
+		target?: ApprovalScopeTarget;
+		maxRiskLevel: ApprovalRiskLevel;
+		includesHighRisk: boolean;
+		maxCalls?: number;
+		ttlMs?: number;
+		source?: 'ui' | 'mcp';
+		agentId?: string;
+		pendingTtlMs?: number;
+	}): ApprovalScopeGrant {
+		const nowMs = Date.now();
+		const ttlMs = clampNumber(
+			input.ttlMs ?? DEFAULT_SCOPE_DURATION_MS,
+			MIN_SCOPE_DURATION_MS,
+			MAX_SCOPE_DURATION_MS
+		);
+		const pendingTtlMs = clampNumber(
+			input.pendingTtlMs ?? DEFAULT_SCOPE_PENDING_TTL_MS,
+			MIN_PENDING_APPROVAL_TTL_MS,
+			MAX_PENDING_APPROVAL_TTL_MS
+		);
+		const maxCalls = clampNumber(input.maxCalls ?? 25, 1, 100);
+		const allowedActions = Array.from(
+			new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean))
+		);
+		const target = sanitizeScopeTarget(input.target);
+		if (input.includesHighRisk && !hasConcreteScopeTarget(target)) {
+			throw new Error('high_risk_scope_requires_target');
+		}
+		const scope: ApprovalScopeGrant = {
+			id: `scp_${randomUUID().slice(0, 12)}`,
+			label: input.label.trim(),
+			summary: input.summary.trim(),
+			allowedActions,
+			...(target ? { target } : {}),
+			maxRiskLevel: input.maxRiskLevel,
+			includesHighRisk: input.includesHighRisk,
+			maxCalls,
+			usedCalls: 0,
+			ttlMs,
+			source: input.source ?? 'ui',
+			...(input.agentId ? { agentId: input.agentId } : {}),
+			status: 'pending',
+			createdAt: new Date(nowMs).toISOString(),
+			pendingExpiresAt: new Date(nowMs + pendingTtlMs).toISOString(),
+			decidedAt: null,
+			expiresAt: null,
+			revokedAt: null
+		};
+		this.approvalScopes.set(scope.id, scope);
+		this.persistState();
+		this.emit('APPROVAL_SCOPE_REQUESTED', { scope: { ...scope } });
+		return { ...scope };
+	}
+
+	/**
+	 * Operator-only direct grant used when the operator upgrades a single approval card
+	 * to an active time-bounded workflow scope (`Approve + Allow Xm`).
+	 */
+	grantScopeDirect(input: {
+		label: string;
+		summary: string;
+		allowedActions: string[];
+		target?: ApprovalScopeTarget;
+		maxRiskLevel: ApprovalRiskLevel;
+		includesHighRisk: boolean;
+		maxCalls?: number;
+		ttlMs?: number;
+		source?: 'ui' | 'mcp';
+		agentId?: string;
+	}): ApprovalScopeGrant {
+		const nowMs = Date.now();
+		const ttlMs = clampNumber(
+			input.ttlMs ?? DEFAULT_SCOPE_DURATION_MS,
+			MIN_SCOPE_DURATION_MS,
+			MAX_SCOPE_DURATION_MS
+		);
+		const maxCalls = clampNumber(input.maxCalls ?? 25, 1, 100);
+		const allowedActions = Array.from(
+			new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean))
+		);
+		const target = sanitizeScopeTarget(input.target);
+		if (input.includesHighRisk && !hasConcreteScopeTarget(target)) {
+			throw new Error('high_risk_scope_requires_target');
+		}
+		const nowIso = new Date(nowMs).toISOString();
+		const scope: ApprovalScopeGrant = {
+			id: `scp_${randomUUID().slice(0, 12)}`,
+			label: input.label.trim(),
+			summary: input.summary.trim(),
+			allowedActions,
+			...(target ? { target } : {}),
+			maxRiskLevel: input.maxRiskLevel,
+			includesHighRisk: input.includesHighRisk,
+			maxCalls,
+			usedCalls: 0,
+			ttlMs,
+			source: input.source ?? 'ui',
+			...(input.agentId ? { agentId: input.agentId } : {}),
+			status: 'active',
+			createdAt: nowIso,
+			pendingExpiresAt: nowIso,
+			decidedAt: nowIso,
+			expiresAt: new Date(nowMs + ttlMs).toISOString(),
+			revokedAt: null
+		};
+		this.approvalScopes.set(scope.id, scope);
+		this.persistState();
+		this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
+		return { ...scope };
+	}
+
+	decideApprovalScope(
+		scopeId: string,
+		decision: 'approved' | 'rejected',
+		options?: { ttlMs?: number; maxCalls?: number }
+	): ApprovalScopeGrant | null {
+		const scope = this.approvalScopes.get(scopeId);
+		if (!scope) return null;
+		if (scope.status !== 'pending') return { ...scope };
+		const nowMs = Date.now();
+		const pendingExpMs = Date.parse(scope.pendingExpiresAt);
+		if (!Number.isFinite(pendingExpMs) || pendingExpMs < nowMs) {
+			scope.status = 'expired';
+			scope.decidedAt = new Date(nowMs).toISOString();
+			this.persistState();
+			this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
+			return { ...scope };
+		}
+		scope.decidedAt = new Date(nowMs).toISOString();
+		if (decision === 'rejected') {
+			scope.status = 'rejected';
+			this.persistState();
+			this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
+			return { ...scope };
+		}
+		const effectiveTtlMs = clampNumber(
+			options?.ttlMs ?? scope.ttlMs ?? DEFAULT_SCOPE_DURATION_MS,
+			MIN_SCOPE_DURATION_MS,
+			MAX_SCOPE_DURATION_MS
+		);
+		if (typeof options?.maxCalls === 'number' && Number.isFinite(options.maxCalls)) {
+			scope.maxCalls = clampNumber(options.maxCalls, 1, 100);
+		}
+		scope.ttlMs = effectiveTtlMs;
+		scope.status = 'active';
+		scope.expiresAt = new Date(nowMs + effectiveTtlMs).toISOString();
+		this.persistState();
+		this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
+		return { ...scope };
+	}
+
+	revokeApprovalScope(scopeId: string): ApprovalScopeGrant | null {
+		const scope = this.approvalScopes.get(scopeId);
+		if (!scope) return null;
+		if (scope.status !== 'pending' && scope.status !== 'active') {
+			return { ...scope };
+		}
+		scope.status = 'revoked';
+		scope.revokedAt = new Date().toISOString();
+		this.persistState();
+		this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
+		return { ...scope };
+	}
+
+	getApprovalScope(scopeId: string): ApprovalScopeGrant | null {
+		const s = this.approvalScopes.get(scopeId);
+		return s ? { ...s } : null;
+	}
+
+	consumeApprovalScope(
+		actionName: string,
+		args: Record<string, unknown>,
+		options?: { scopeId?: string; agentId?: string }
+	): ApprovalScopeConsumeResult {
+		const nowMs = Date.now();
+
+		const validateCandidate = (
+			scope: ApprovalScopeGrant
+		): { ok: true } | { ok: false; reason: ApprovalScopeConsumeResult['reason'] } => {
+			if (scope.status === 'expired') return { ok: false, reason: 'expired' };
+			if (scope.status !== 'active') return { ok: false, reason: 'not_active' };
+			const expiryMs = scope.expiresAt ? Date.parse(scope.expiresAt) : Number.NaN;
+			if (!Number.isFinite(expiryMs) || expiryMs < nowMs) {
+				scope.status = 'expired';
+				this.persistState();
+				this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
+				return { ok: false, reason: 'expired' };
+			}
+			if (scope.usedCalls >= scope.maxCalls) {
+				return { ok: false, reason: 'budget_exhausted' };
+			}
+			if (!scope.allowedActions.includes(actionName)) {
+				return { ok: false, reason: 'action_not_allowed' };
+			}
+			// Fail-closed agent session binding: MCP callers MUST present matching agentId for MCP-bound scopes,
+			// and may never hijack a scope issued to another session.
+			if (scope.source === 'mcp') {
+				if (!scope.agentId || !options?.agentId || scope.agentId !== options.agentId) {
+					return { ok: false, reason: 'agent_mismatch' };
+				}
+			} else if (options?.agentId && scope.agentId && scope.agentId !== options.agentId) {
+				return { ok: false, reason: 'agent_mismatch' };
+			} else if (options?.agentId && scope.source === 'ui' && !scope.agentId) {
+				// Pure UI-created scopes without agentId may not be invoked implicitly by arbitrary external MCP agents
+				return { ok: false, reason: 'agent_mismatch' };
+			}
+			if (!matchesScopeTarget(scope.target, args, actionName)) {
+				return { ok: false, reason: 'target_mismatch' };
+			}
+			return { ok: true };
+		};
+
+		if (options?.scopeId) {
+			const explicit = this.approvalScopes.get(options.scopeId);
+			if (!explicit) return { ok: false, reason: 'not_found' };
+			const check = validateCandidate(explicit);
+			if (!check.ok) return { ok: false, reason: check.reason, scope: { ...explicit } };
+			explicit.usedCalls += 1;
+			this.persistState();
+			this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...explicit } });
+			return { ok: true, scope: { ...explicit } };
+		}
+
+		// Auto-match newest active matching scope when no explicit scopeId was passed
+		const candidates = Array.from(this.approvalScopes.values())
+			.filter((s) => s.status === 'active')
+			.sort((a, b) => Date.parse(b.decidedAt ?? b.createdAt) - Date.parse(a.decidedAt ?? a.createdAt));
+
+		for (const candidate of candidates) {
+			const check = validateCandidate(candidate);
+			if (check.ok) {
+				candidate.usedCalls += 1;
+				this.persistState();
+				this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...candidate } });
+				return { ok: true, scope: { ...candidate } };
+			}
+		}
+
+		return { ok: false, reason: 'not_found' };
+	}
+
+	listVisibleApprovalScopes(): ApprovalScopeGrant[] {
+		const nowMs = Date.now();
+		const out: ApprovalScopeGrant[] = [];
+		let changed = false;
+		for (const s of this.approvalScopes.values()) {
+			if (s.status === 'pending') {
+				const pendingMs = Date.parse(s.pendingExpiresAt);
+				if (!Number.isFinite(pendingMs) || pendingMs < nowMs) {
+					s.status = 'expired';
+					changed = true;
+				}
+			} else if (s.status === 'active') {
+				const expMs = s.expiresAt ? Date.parse(s.expiresAt) : Number.NaN;
+				if (!Number.isFinite(expMs) || expMs < nowMs) {
+					s.status = 'expired';
+					changed = true;
+				}
+			}
+			if (s.status === 'pending' || s.status === 'active') {
+				out.push({ ...s, allowedActions: [...s.allowedActions], ...(s.target ? { target: { ...s.target } } : {}) });
+			}
+		}
+		if (changed) this.persistState();
 		return out;
 	}
 
@@ -865,6 +1532,7 @@ export class AgentOsSessionHub {
 			telemetry: { ...this.telemetry },
 			activeTurn: this.getActiveTurn(),
 			pendingApprovals: this.listPendingApprovals(),
+			approvalScopes: this.listVisibleApprovalScopes(),
 			pendingChoices: this.listPendingChoices(),
 			recentReceipts: [...this.receipts],
 			messages: [...this.messages]

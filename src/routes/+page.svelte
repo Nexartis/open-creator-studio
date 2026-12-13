@@ -44,6 +44,7 @@
 		AgentPresence,
 		AgentSpotlight,
 		ApprovalPrompt,
+		ApprovalScopeGrant,
 		AutonomyMode,
 		CoDriveMessage,
 		InteractiveChoicePrompt,
@@ -252,7 +253,8 @@
 	);
 	let latestVideoPath = $derived(timeline?.lastMasterPath ?? activeScene?.renderedVisualPath ?? null);
 	let pendingApprovalsCount = $derived(
-		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length
+		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length +
+			(agentSnapshot?.approvalScopes ?? []).filter((s) => s.status === 'pending').length
 	);
 	let persistedPegasusBuild = $state<{
 		domain: string;
@@ -342,6 +344,20 @@
 
 	let liveActiveTasks = $derived.by<ActiveTaskItem[]>(() => {
 		const items: ActiveTaskItem[] = [];
+		for (const s of (agentSnapshot?.approvalScopes ?? []).filter((sc) => sc.status === 'pending')) {
+			items.push({
+				id: `scope:${s.id}`,
+				title: `Scope · ${s.label}`,
+				stage:
+					s.source === 'mcp'
+						? 'External agent requesting workflow scope'
+						: 'Workflow scope waiting for approval',
+				status: 'approval',
+				kind: 'approval',
+				origin: s.source === 'mcp' ? 'external-mcp' : 'studio-llm',
+				updatedAt: s.createdAt
+			});
+		}
 		for (const p of (agentSnapshot?.pendingApprovals ?? []).filter((a) => a.status === 'pending')) {
 			items.push({
 				id: `approval:${p.id}`,
@@ -415,7 +431,9 @@
 		const presence = agentSnapshot?.presence;
 		const isExternalPresence = Boolean(
 			presence &&
-				(presence.agentId?.startsWith('ocs_mcp_') || presence.name?.toLowerCase().includes('mcp')) &&
+				(presence.agentId === 'ocs_mcp' ||
+					presence.agentId?.startsWith('ocs_mcp_') ||
+					presence.name?.toLowerCase().includes('mcp')) &&
 				(presence.status === 'acting' || presence.status === 'thinking')
 		);
 		if (isExternalPresence || pendingMcp) {
@@ -649,6 +667,20 @@
 			agentSnapshot = {
 				...agentSnapshot,
 				pendingApprovals: nextApprovals
+			};
+			return;
+		}
+		if (
+			(evtType === 'APPROVAL_SCOPE_REQUESTED' || evtType === 'APPROVAL_SCOPE_UPDATED') &&
+			evt.payload.scope
+		) {
+			const scope = evt.payload.scope as ApprovalScopeGrant;
+			const others = (agentSnapshot.approvalScopes ?? []).filter((s) => s.id !== scope.id);
+			const nextScopes =
+				scope.status === 'pending' || scope.status === 'active' ? [...others, scope] : others;
+			agentSnapshot = {
+				...agentSnapshot,
+				approvalScopes: nextScopes
 			};
 			return;
 		}
@@ -1855,17 +1887,38 @@
 		actionName: string,
 		args: Record<string, unknown>,
 		decision: 'approved' | 'rejected',
-		executeImmediately = true
+		executeImmediately = true,
+		grantScope?: { durationMinutes: number; includeRelated?: boolean }
 	) {
 		workflowNotice = null;
 		const res = await fetch('/api/local/agent-os/mode', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'decide_approval', promptId, decision })
+			body: JSON.stringify({
+				action: 'decide_approval',
+				promptId,
+				decision,
+				...(grantScope ? { grantScope } : {})
+			})
 		});
+		let decidedPromptStatus: string | undefined;
+		let grantedScopeLabel: string | undefined;
 		if (res.ok) {
-			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+			const data = (await res.json()) as {
+				prompt?: ApprovalPrompt;
+				grantedScope?: ApprovalScopeGrant;
+				snapshot?: AgentOsSnapshot;
+			};
 			if (data.snapshot) agentSnapshot = data.snapshot;
+			decidedPromptStatus = data.prompt?.status;
+			grantedScopeLabel = data.grantedScope?.label;
+		}
+		if (decision === 'approved' && decidedPromptStatus === 'expired') {
+			workflowNotice = {
+				tone: 'error',
+				text: `Approval ${promptId} expired before confirmation. Ask the agent to re-request or approve a scoped bundle.`
+			};
+			return;
 		}
 		if (decision === 'approved' && !executeImmediately) {
 			const cleanAction = actionName
@@ -1874,7 +1927,9 @@
 				.replace(/\b\w/g, (c) => c.toUpperCase());
 			workflowNotice = {
 				tone: 'info',
-				text: `✓ Approved · ${cleanAction} — Antigravity can now run this step.`
+				text: grantedScopeLabel
+					? `✓ Approved · ${cleanAction} + allowed scope "${grantedScopeLabel}" (${grantScope?.durationMinutes ?? 45}m).`
+					: `✓ Approved · ${cleanAction} — Antigravity now has 30m to run this step.`
 			};
 		}
 		if (decision === 'approved' && executeImmediately) {
@@ -1895,6 +1950,72 @@
 					text: data.error || `Action ${actionName} failed after approval.`
 				};
 			}
+		}
+	}
+
+	async function decideWorkflowScope(
+		scopeId: string,
+		decision: 'approved' | 'rejected',
+		durationMinutes = 45
+	) {
+		workflowNotice = null;
+		const res = await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				action: 'decide_scope',
+				scopeId,
+				decision,
+				durationMinutes,
+				grantSafeLocalWrites: decision === 'approved'
+			})
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			error?: string;
+			scope?: ApprovalScopeGrant;
+			snapshot?: AgentOsSnapshot;
+		};
+		if (data.snapshot) agentSnapshot = data.snapshot;
+		if (!res.ok || data.ok === false) {
+			workflowNotice = {
+				tone: 'error',
+				text: data.error || 'Could not update approval scope.'
+			};
+			return;
+		}
+		if (decision === 'approved' && data.scope?.status === 'expired') {
+			workflowNotice = {
+				tone: 'error',
+				text: `Scope request ${scopeId} expired before confirmation.`
+			};
+			return;
+		}
+		if (decision === 'approved' && data.scope) {
+			workflowNotice = {
+				tone: 'info',
+				text: `✓ Allowed scope "${data.scope.label}" (${durationMinutes}m · up to ${data.scope.maxCalls} calls).`
+			};
+		}
+	}
+
+	async function revokeWorkflowScope(scopeId: string) {
+		workflowNotice = null;
+		const res = await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'revoke_scope', scopeId })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			scope?: ApprovalScopeGrant;
+			snapshot?: AgentOsSnapshot;
+		};
+		if (data.snapshot) agentSnapshot = data.snapshot;
+		if (data.scope) {
+			workflowNotice = {
+				tone: 'info',
+				text: `Revoked scope "${data.scope.label}".`
+			};
 		}
 	}
 
@@ -2329,6 +2450,8 @@
 				onSend={sendWorkflowMessage}
 				onAbort={abortWorkflowTurn}
 				onDecideApproval={decideWorkflowApproval}
+				onDecideScope={decideWorkflowScope}
+				onRevokeScope={revokeWorkflowScope}
 				onAnswerChoice={answerWorkflowChoice}
 				onToggleSidebar={() => setLeftRailOpen(!leftRailOpen)}
 				onTakeControl={() => void takeControlFromAgent()}

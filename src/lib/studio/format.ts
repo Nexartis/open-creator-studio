@@ -1,5 +1,71 @@
 // SPDX-License-Identifier: MIT
-// Shared pure formatting, media URL, and DOM keyboard helpers for Open Creator Studio.
+// Shared pure formatting, media URL, scope-preview, and DOM keyboard helpers for Open Creator Studio.
+
+import type { ApprovalPrompt, ApprovalScopeTarget } from '@open-creator-studio/agent-os/types';
+
+export const NON_BUNDLEABLE_STUDIO_ACTIONS = new Set([
+	'cubicube_purchase_domain',
+	'studio_install_connector',
+	'studio_dev_apply_patch',
+	'studio_dev_commit',
+	'studio_gc_media'
+]);
+
+function isValidHttpUrl(raw: unknown): boolean {
+	if (typeof raw !== 'string' || !raw.trim()) return false;
+	try {
+		const parsed = new URL(raw.trim());
+		return (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			!parsed.username &&
+			!parsed.password
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Determine whether a single approval card may safely offer a 45m scoped-bundle upgrade. */
+export function canOfferApprovalBundle(prompt: ApprovalPrompt): boolean {
+	if (NON_BUNDLEABLE_STUDIO_ACTIONS.has(prompt.actionName)) return false;
+	if (prompt.actionName === 'cubicube_deploy_stack') {
+		const args = prompt.argsPreview ?? {};
+		if (args.replaceConfirmed === true || args.subdomainName || args.parentDomainId || args.parentDomainName) {
+			return false;
+		}
+	}
+	if (prompt.riskLevel === 'high' || prompt.riskLevel === 'critical') {
+		const args = prompt.argsPreview ?? {};
+		const hasValidSiteUrl = isValidHttpUrl(args.siteUrl);
+		return Boolean(args.domainId || args.domainName || hasValidSiteUrl || args.projectId || args.workspaceDir);
+	}
+	return true;
+}
+
+/** Format remaining time until an ISO timestamp as concise minutes/hours. */
+export function formatRemainingMinutes(iso: string | null | undefined): string {
+	if (!iso) return '—';
+	const diffMs = Date.parse(iso) - Date.now();
+	if (!Number.isFinite(diffMs) || diffMs <= 0) return 'expired';
+	const mins = Math.ceil(diffMs / 60_000);
+	return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+}
+
+/** Format an approval scope's bound domain/project/workspace target into a readable summary. */
+export function formatScopeTarget(
+	target?: ApprovalScopeTarget,
+	fallback = 'Any project/domain in Studio'
+): string {
+	if (!target) return fallback;
+	const parts: string[] = [];
+	if (target.domainName) parts.push(target.domainName);
+	else if (target.domainId) parts.push(`domainId:${target.domainId}`);
+	if (target.siteUrl) parts.push(target.siteUrl);
+	if (target.controlPlaneUrl) parts.push(`cp:${target.controlPlaneUrl}`);
+	if (target.projectId) parts.push(`project:${target.projectId}`);
+	if (target.workspaceDir) parts.push(`dir:${target.workspaceDir}`);
+	return parts.join(' · ') || fallback;
+}
 
 export function mediaUrl(filePath: string): string {
 	return `/api/media?path=${encodeURIComponent(filePath)}`;

@@ -5,11 +5,18 @@
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
 import { createHash } from 'node:crypto';
-import type {
-	AgentOsConsentStore,
-	AgentOsSessionHub,
-	ApprovalPrompt,
-	OaeiReceipt
+import {
+	hasAnyScopeTargetField,
+	hasConcreteScopeTarget,
+	sanitizeScopeTarget,
+	type AgentOsConsentStore,
+	type AgentOsEvent,
+	type AgentOsSessionHub,
+	type ApprovalPrompt,
+	type ApprovalRiskLevel,
+	type ApprovalScopeGrant,
+	type ApprovalScopeTarget,
+	type OaeiReceipt
 } from '@open-creator-studio/agent-os';
 import { z } from 'zod';
 import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
@@ -61,8 +68,190 @@ export interface StudioActionResult {
 		| 'consent_required'
 		| 'validation_error';
 	approvalPrompt?: ApprovalPrompt;
+	approvalScope?: ApprovalScopeGrant;
+	approvalScopeId?: string;
 	retryWith?: Record<string, unknown>;
 	receipt?: OaeiReceipt;
+}
+
+export const NON_BUNDLEABLE_ACTIONS = new Set([
+	'cubicube_purchase_domain',
+	'studio_install_connector',
+	'studio_dev_apply_patch',
+	'studio_dev_commit',
+	'studio_gc_media'
+]);
+
+const RISK_ORDER: Record<ApprovalRiskLevel, number> = {
+	low: 1,
+	medium: 2,
+	high: 3,
+	critical: 4
+};
+
+export function isIndividualConfirmationForced(
+	actionName: string,
+	args: Record<string, unknown>
+): boolean {
+	if (NON_BUNDLEABLE_ACTIONS.has(actionName)) return true;
+	if (actionName === 'cubicube_deploy_stack' && args.replaceConfirmed === true) {
+		return true;
+	}
+	return false;
+}
+
+export function buildRelatedScopeSuggestion(
+	actionName: string,
+	args: Record<string, unknown>
+): {
+	label: string;
+	summary: string;
+	allowedActions: string[];
+	target?: ApprovalScopeTarget;
+	maxRiskLevel: ApprovalRiskLevel;
+	includesHighRisk: boolean;
+} | null {
+	if (isIndividualConfirmationForced(actionName, args)) return null;
+	const actionDef = getStudioAction(actionName);
+	if (!actionDef || !actionDef.mutates) return null;
+
+	const domainId = typeof args.domainId === 'string' && args.domainId.trim() ? args.domainId.trim() : undefined;
+	const domainName =
+		typeof args.domainName === 'string' && args.domainName.trim() ? args.domainName.trim() : undefined;
+	const siteUrl = typeof args.siteUrl === 'string' && args.siteUrl.trim() ? args.siteUrl.trim() : undefined;
+	const controlPlaneUrl =
+		typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()
+			? args.controlPlaneUrl.trim()
+			: undefined;
+	const projectId =
+		typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : undefined;
+	const workspaceDir =
+		typeof args.workspaceDir === 'string' && args.workspaceDir.trim() ? args.workspaceDir.trim() : undefined;
+
+	let label = `Allow ${actionName.replace(/^(studio_|cubi_code_|cubicube_)/, '').replace(/_/g, ' ')}`;
+	let summary = `Allow repeated runs of ${actionName} within this bounded scope.`;
+	let allowedActions: string[] = [actionName];
+	let rawTarget: ApprovalScopeTarget | undefined = {
+		...(domainId ? { domainId } : {}),
+		...(domainName ? { domainName } : {}),
+		...(siteUrl ? { siteUrl } : {}),
+		...(controlPlaneUrl ? { controlPlaneUrl } : {}),
+		...(projectId ? { projectId } : {}),
+		...(workspaceDir ? { workspaceDir } : {})
+	};
+
+	if (actionName === 'cubi_code_pull') {
+		label = 'CubiCube Workspace Edit & Preview';
+		summary =
+			'Allow pulling workspace files and building isolated preview builds (live promote still confirms separately).';
+		allowedActions = ['cubi_code_pull', 'cubi_code_push_preview'];
+		rawTarget = {
+			...(domainId ? { domainId } : {}),
+			...(workspaceDir ? { workspaceDir } : {}),
+			...(controlPlaneUrl ? { controlPlaneUrl } : {})
+		};
+	} else if (actionName === 'cubi_code_push_preview') {
+		if (domainId) {
+			label = 'CubiCube Workspace Edit & Preview';
+			summary =
+				'Allow pulling workspace files and building isolated preview builds (live promote still confirms separately).';
+			allowedActions = ['cubi_code_pull', 'cubi_code_push_preview'];
+			rawTarget = {
+				domainId,
+				...(workspaceDir ? { workspaceDir } : {}),
+				...(controlPlaneUrl ? { controlPlaneUrl } : {})
+			};
+		} else {
+			label = 'CubiCube Preview Builds';
+			summary = 'Allow building isolated preview builds for this local workspace directory.';
+			allowedActions = ['cubi_code_push_preview'];
+			rawTarget = {
+				...(workspaceDir ? { workspaceDir } : {}),
+				...(controlPlaneUrl ? { controlPlaneUrl } : {})
+			};
+		}
+	} else if (actionName === 'cubicube_start_flow_session') {
+		label = domainId ? 'CubiCube Flow & Deploy' : 'CubiCube Build Flow Start';
+		summary = domainId
+			? 'Allow starting the Build Flow session and queueing deployment (destructive replace still confirms separately).'
+			: 'Allow starting or resuming Build Flow sessions.';
+		allowedActions = domainId ? ['cubicube_start_flow_session', 'cubicube_deploy_stack'] : ['cubicube_start_flow_session'];
+		rawTarget = {
+			...(domainId ? { domainId } : {}),
+			...(controlPlaneUrl ? { controlPlaneUrl } : {})
+		};
+	} else if (actionName === 'cubicube_deploy_stack') {
+		const hasSubdomainFields = Boolean(
+			(typeof args.subdomainName === 'string' && args.subdomainName.trim()) ||
+				(typeof args.parentDomainId === 'string' && args.parentDomainId.trim()) ||
+				(typeof args.parentDomainName === 'string' && args.parentDomainName.trim())
+		);
+		if (hasSubdomainFields) return null;
+		label = 'CubiCube Stack Deploy';
+		summary = 'Allow queueing deployments for this domain (destructive replace still confirms separately).';
+		allowedActions =
+			domainId && !domainName ? ['cubicube_start_flow_session', 'cubicube_deploy_stack'] : ['cubicube_deploy_stack'];
+		rawTarget = {
+			...(domainId ? { domainId } : {}),
+			...(domainName ? { domainName } : {}),
+			...(controlPlaneUrl ? { controlPlaneUrl } : {})
+		};
+	} else if (actionName === 'studio_ocme_upload_publish') {
+		label = 'OCME Upload & Publish';
+		summary = 'Allow uploading and registering media from this project onto OCME.';
+		allowedActions = ['studio_ocme_upload_publish'];
+		rawTarget = {
+			...(projectId ? { projectId } : {}),
+			...(siteUrl ? { siteUrl } : {})
+		};
+	} else if (actionName === 'studio_publish_showrunner' || actionName === 'studio_batch_publish_showrunners') {
+		label = 'Showrunner Distribution';
+		summary = 'Allow publishing releases to this Showrunner target.';
+		allowedActions = ['studio_publish_showrunner', 'studio_batch_publish_showrunners'];
+		rawTarget = {
+			...(siteUrl ? { siteUrl } : {})
+		};
+	} else if (
+		actionName === 'studio_update_scene' ||
+		actionName === 'studio_render_timeline' ||
+		actionName === 'studio_render_director_cut'
+	) {
+		label = 'Studio Scene Edit & Render';
+		summary = 'Allow updating scenes and rendering local masters within the active project.';
+		allowedActions = ['studio_update_scene', 'studio_render_timeline', 'studio_render_director_cut'];
+		rawTarget = {
+			...(projectId ? { projectId } : {})
+		};
+	}
+
+	const sanitizedTarget = sanitizeScopeTarget(rawTarget);
+
+	let maxRisk: ApprovalRiskLevel = 'low';
+	let includesHighRisk = false;
+	for (const name of allowedActions) {
+		const def = getStudioAction(name);
+		if (!def) continue;
+		if (RISK_ORDER[def.riskLevel] > RISK_ORDER[maxRisk]) {
+			maxRisk = def.riskLevel;
+		}
+		if (def.riskLevel === 'high' || def.riskLevel === 'critical' || def.alwaysConfirm) {
+			includesHighRisk = true;
+		}
+	}
+
+	// Fail closed: high-risk scopes MUST retain at least one concrete domain/site/project/workspace target
+	if (includesHighRisk && !hasConcreteScopeTarget(sanitizedTarget)) {
+		return null;
+	}
+
+	return {
+		label,
+		summary,
+		allowedActions,
+		...(sanitizedTarget && hasAnyScopeTargetField(sanitizedTarget) ? { target: sanitizedTarget } : {}),
+		maxRiskLevel: maxRisk,
+		includesHighRisk
+	};
 }
 
 const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
@@ -169,6 +358,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				.array(
 					z.enum([
 						'APPROVAL_DECIDED',
+						'APPROVAL_SCOPE_UPDATED',
 						'CHOICE_ANSWERED',
 						'TEXT_MESSAGE',
 						'WHEEL_STATE',
@@ -179,12 +369,54 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				)
 				.optional()
 		}),
-		run: (args, { hub }) =>
-			hub.waitForSignal({
+		run: async (args, { hub }) => {
+			const res = await hub.waitForSignal({
 				timeoutMs: args.timeoutMs ?? 10_000,
 				sinceSeq: args.sinceSeq,
 				types: args.types
-			})
+			});
+			return {
+				timedOut: res.timedOut,
+				latestSeq: res.latestSeq,
+				events: res.events.map((evt: AgentOsEvent) => {
+					const p = evt.payload ?? {};
+					const promptObj = p.prompt as { id?: string; actionName?: string; status?: string } | undefined;
+					const scopeObj = p.scope as { id?: string; label?: string; status?: string } | undefined;
+					const choiceObj = p.choice as { id?: string; status?: string; selectedOptionId?: string } | undefined;
+					return {
+						type: evt.type,
+						seq: evt.seq,
+						timestamp: evt.timestamp,
+						...(promptObj
+							? {
+									promptId: promptObj.id,
+									actionName: promptObj.actionName,
+									status: promptObj.status
+								}
+							: {}),
+						...(scopeObj
+							? {
+									scopeId: scopeObj.id,
+									label: scopeObj.label,
+									status: scopeObj.status
+								}
+							: {}),
+						...(choiceObj
+							? {
+									choiceId: choiceObj.id,
+									status: choiceObj.status,
+									selectedOptionId: choiceObj.selectedOptionId
+								}
+							: {}),
+						...(typeof p.mode === 'string' ? { mode: p.mode } : {}),
+						...(typeof p.wheelHeldByOperator === 'boolean'
+							? { wheelHeldByOperator: p.wheelHeldByOperator }
+							: {}),
+						...(typeof p.signal === 'string' ? { signal: p.signal } : {})
+					};
+				})
+			};
+		}
 	}),
 	defineAction({
 		name: 'studio_codrive_point',
@@ -278,6 +510,87 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				options: args.options
 			});
 			return { choice };
+		}
+	}),
+	defineAction({
+		name: 'studio_codrive_request_scope',
+		description:
+			'Request a clear, bounded operator approval scope (`scp_*`) authorizing multiple related actions (up to maxCalls and durationMinutes) for a specific domain/project target instead of prompting on every step.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			label: z.string().min(3).max(120),
+			summary: z.string().min(5).max(400),
+			actions: z.array(z.string().min(1).max(80)).min(1).max(16),
+			target: z
+				.object({
+					domainId: z.string().min(1).max(120).optional(),
+					domainName: z.string().min(3).max(253).optional(),
+					siteUrl: z.string().url().max(300).optional(),
+					controlPlaneUrl: z.string().url().max(300).optional(),
+					projectId: z.string().min(1).max(120).optional(),
+					workspaceDir: z.string().min(1).max(400).optional()
+				})
+				.optional(),
+			durationMinutes: z.number().int().min(5).max(120).optional(),
+			maxCalls: z.number().int().min(1).max(100).optional()
+		}),
+		run: (args, { hub, agentId, approvalSource }) => {
+			const normalizedActions = Array.from(new Set(args.actions.map((a) => a.trim()).filter(Boolean)));
+			if (normalizedActions.length === 0) {
+				throw new Error('scope_actions_required');
+			}
+			let maxRisk: ApprovalRiskLevel = 'low';
+			let includesHighRisk = false;
+			for (const name of normalizedActions) {
+				if (NON_BUNDLEABLE_ACTIONS.has(name)) {
+					throw new Error(`action_not_bundleable:${name}`);
+				}
+				const actionDef = getStudioAction(name);
+				if (!actionDef) {
+					throw new Error(`unknown_action_in_scope:${name}`);
+				}
+				if (!actionDef.mutates) {
+					throw new Error(`readonly_action_does_not_need_scope:${name}`);
+				}
+				if (RISK_ORDER[actionDef.riskLevel] > RISK_ORDER[maxRisk]) {
+					maxRisk = actionDef.riskLevel;
+				}
+				if (
+					actionDef.riskLevel === 'high' ||
+					actionDef.riskLevel === 'critical' ||
+					actionDef.alwaysConfirm
+				) {
+					includesHighRisk = true;
+				}
+			}
+			const sanitizedTarget = sanitizeScopeTarget(args.target);
+			if (args.target && hasAnyScopeTargetField(args.target) && !hasAnyScopeTargetField(sanitizedTarget)) {
+				throw new Error('invalid_scope_target');
+			}
+			if (includesHighRisk && !hasConcreteScopeTarget(sanitizedTarget)) {
+				throw new Error('high_risk_scope_requires_target');
+			}
+			const ttlMs = (args.durationMinutes ?? 45) * 60_000;
+			const scope = hub.requestApprovalScope({
+				label: args.label,
+				summary: args.summary,
+				allowedActions: normalizedActions,
+				target: sanitizedTarget,
+				maxRiskLevel: maxRisk,
+				includesHighRisk,
+				maxCalls: args.maxCalls ?? 25,
+				ttlMs,
+				source: approvalSource ?? 'ui',
+				agentId
+			});
+			return {
+				scope,
+				waitHint:
+					'Operator can now approve this scope in Studio Co-Drive. Wait via `studio_codrive_wait_signal` (types: ["APPROVAL_SCOPE_UPDATED"]), then call the allowed tools directly (matching target + same Mcp-Session-Id) or pass `_approvalScopeId`.'
+			};
 		}
 	}),
 	defineAction({
@@ -593,7 +906,11 @@ function sha256Hex(input: string): string {
 
 const FORBIDDEN_MCP_TOOL_PATTERNS: readonly RegExp[] = [
 	/^.*_(commit|approve)_proposal$/i,
-	/decide_approval/i
+	/decide_approval/i,
+	/decide_scope/i,
+	/approve_scope/i,
+	/revoke_scope/i,
+	/grant_scope/i
 ];
 
 export function assertNoForbiddenMcpTools(actions: ReadonlyArray<{ name: string }>): void {
@@ -607,6 +924,7 @@ export function assertNoForbiddenMcpTools(actions: ReadonlyArray<{ name: string 
 const UI_SIDE_EFFECT_TOOLS = new Set([
 	'studio_codrive_say',
 	'studio_codrive_ask',
+	'studio_codrive_request_scope',
 	'studio_codrive_player',
 	'studio_navigate_station',
 	'studio_switch_skin',
@@ -679,6 +997,11 @@ export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
 						type: 'string',
 						description:
 							'Optional single-use approval prompt ID returned after operator confirmation in Studio Co-Drive.'
+					},
+					_approvalScopeId: {
+						type: 'string',
+						description:
+							'Optional active approval scope grant ID (`scp_*`) authorizing bounded calls in Studio Co-Drive.'
 					}
 				}
 			};
@@ -736,6 +1059,7 @@ export async function executeStudioAction(
 		hub?: AgentOsSessionHub;
 		consent?: AgentOsConsentStore;
 		approvalPromptId?: string;
+		approvalScopeId?: string;
 		approvalSource?: 'ui' | 'mcp';
 		agentId?: string;
 		timeoutMs?: number;
@@ -830,45 +1154,95 @@ export async function executeStudioAction(
 		};
 	}
 
-	// 5. Single-use argument-bound approval gate (`operator_confirm`)
+	// 5. Scoped approval grant OR single-use argument-bound approval gate (`operator_confirm`)
 	const needsApproval =
 		def.mutates && (mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
+	let authorizedScopeId: string | undefined;
 	if (needsApproval) {
-		if (!options?.approvalPromptId) {
-			const prompt = hub.requestApproval({
-				actionName,
-				summary: `${def.name}: ${def.description}`,
-				args: validatedArgs,
-				riskLevel: def.riskLevel,
-				source: options?.approvalSource ?? 'ui',
-				agentId: options?.agentId
-			});
-			return {
-				ok: false,
-				actionName,
-				blockedBy: 'approval_required',
-				error:
-					'Operator confirmation required before executing this action. After the operator approves the card in Studio Co-Drive, retry this exact tool call with `_approvalPromptId`.',
-				approvalPrompt: prompt,
-				retryWith: {
-					...validatedArgs,
-					_approvalPromptId: prompt.id
+		const forceIndividual = isIndividualConfirmationForced(actionName, validatedArgs);
+		let authorizedByScope = false;
+
+		if (!forceIndividual && !options?.approvalPromptId) {
+			if (options?.approvalScopeId) {
+				const scoped = hub.consumeApprovalScope(actionName, validatedArgs, {
+					scopeId: options.approvalScopeId,
+					agentId: options?.agentId
+				});
+				if (!scoped.ok) {
+					return {
+						ok: false,
+						actionName,
+						blockedBy: 'approval_invalid',
+						error:
+							scoped.reason === 'agent_mismatch'
+								? 'Approval scope rejected: agent_mismatch — pass the exact Mcp-Session-Id from initialize.'
+								: `Approval scope rejected: ${scoped.reason}`
+					};
 				}
-			};
+				authorizedByScope = true;
+				authorizedScopeId = scoped.scope?.id;
+			} else {
+				const autoScoped = hub.consumeApprovalScope(actionName, validatedArgs, {
+					agentId: options?.agentId
+				});
+				if (autoScoped.ok) {
+					authorizedByScope = true;
+					authorizedScopeId = autoScoped.scope?.id;
+				}
+			}
 		}
-		const consumed = hub.consumeApprovedPrompt(
-			options.approvalPromptId,
-			actionName,
-			validatedArgs,
-			options?.agentId
-		);
-		if (!consumed.ok) {
-			return {
-				ok: false,
+
+		if (!authorizedByScope) {
+			if (options?.approvalScopeId && forceIndividual) {
+				return {
+					ok: false,
+					actionName,
+					blockedBy: 'approval_invalid',
+					error: `Approval scope rejected: ${actionName} requires explicit individual operator confirmation.`
+				};
+			}
+			if (!options?.approvalPromptId) {
+				const prompt = hub.requestApproval({
+					actionName,
+					summary: `${def.name}: ${def.description}`,
+					args: validatedArgs,
+					riskLevel: def.riskLevel,
+					source: options?.approvalSource ?? 'ui',
+					agentId: options?.agentId
+				});
+				return {
+					ok: false,
+					actionName,
+					blockedBy: 'approval_required',
+					error:
+						'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
+					approvalPrompt: prompt,
+					retryWith: {
+						...validatedArgs,
+						_approvalPromptId: prompt.id
+					}
+				};
+			}
+			const consumed = hub.consumeApprovedPrompt(
+				options.approvalPromptId,
 				actionName,
-				blockedBy: 'approval_invalid',
-				error: `Approval rejected: ${consumed.reason}`
-			};
+				validatedArgs,
+				options?.agentId
+			);
+			if (!consumed.ok) {
+				const extraHint =
+					consumed.reason === 'agent_mismatch'
+						? ' (reuse the same Mcp-Session-Id header returned by initialize)'
+						: consumed.reason === 'expired'
+							? ' (request a fresh approval or bundle related steps with studio_codrive_request_scope)'
+							: '';
+				return {
+					ok: false,
+					actionName,
+					blockedBy: 'approval_invalid',
+					error: `Approval rejected: ${consumed.reason}${extraHint}`
+				};
+			}
 		}
 	}
 
@@ -909,7 +1283,15 @@ export async function executeStudioAction(
 		});
 		try {
 			return await Promise.race([
-				Promise.resolve(def.run(validatedArgs, { hub, consent, signal: controller.signal })),
+				Promise.resolve(
+					def.run(validatedArgs, {
+						hub,
+						consent,
+						agentId: options?.agentId,
+						approvalSource: options?.approvalSource,
+						signal: controller.signal
+					})
+				),
 				guardPromise
 			]);
 		} finally {
@@ -930,13 +1312,24 @@ export async function executeStudioAction(
 			input: validatedArgs,
 			output: data,
 			durationMs,
-			details: { actionName, riskLevel: def.riskLevel, authorityTier: def.authorityTier }
+			details: {
+				actionName,
+				riskLevel: def.riskLevel,
+				authorityTier: def.authorityTier,
+				...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {})
+			}
 		});
 		persistReceiptBestEffort(receipt);
 		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok: true, receiptId: receipt.id });
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
-		return { ok: true, actionName, data, receipt };
+		return {
+			ok: true,
+			actionName,
+			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
+			data,
+			receipt
+		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		const durationMs = performance.now() - t0;

@@ -3,10 +3,17 @@
 	import type {
 		ActiveTurnState,
 		AgentOsSnapshot,
+		ApprovalPrompt,
+		ApprovalScopeGrant,
 		AutonomyMode,
 		InteractiveChoicePrompt,
 		ReceiptDepth
 	} from '@open-creator-studio/agent-os/types';
+	import {
+		canOfferApprovalBundle,
+		formatRemainingMinutes,
+		formatScopeTarget
+	} from '$lib/studio/format';
 
 	let {
 		dock = $bindable<'side' | 'bottom'>('side'),
@@ -39,6 +46,7 @@
 	let feedTab = $state<'chat' | 'receipts'>('chat');
 	let confirmClearArmed = $state(false);
 	let busyChoiceId = $state<string | null>(null);
+	let selectedScopeDuration = $state<Record<string, number>>({});
 	let approvalNotice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
 
 	function formatArgValue(value: unknown): string {
@@ -145,23 +153,46 @@
 		actionName: string,
 		args: Record<string, unknown>,
 		decision: 'approved' | 'rejected',
-		executeImmediately = true
+		executeImmediately = true,
+		grantScope?: { durationMinutes: number; includeRelated?: boolean }
 	) {
 		approvalNotice = null;
 		const res = await fetch('/api/local/agent-os/mode', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'decide_approval', promptId, decision })
+			body: JSON.stringify({
+				action: 'decide_approval',
+				promptId,
+				decision,
+				...(grantScope ? { grantScope } : {})
+			})
 		});
+		let decidedStatus: string | undefined;
+		let grantedScopeLabel: string | undefined;
 		if (res.ok) {
-			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
+			const data = (await res.json()) as {
+				prompt?: ApprovalPrompt;
+				grantedScope?: ApprovalScopeGrant;
+				snapshot?: AgentOsSnapshot;
+			};
 			if (data.snapshot) snapshot = data.snapshot;
+			decidedStatus = data.prompt?.status;
+			grantedScopeLabel = data.grantedScope?.label;
+		}
+		if (decision === 'approved' && decidedStatus === 'expired') {
+			approvalNotice = {
+				tone: 'error',
+				text: `Prompt ${promptId} expired before confirmation. Re-trigger or request a scoped approval.`
+			};
+			return;
 		}
 		if (decision === 'approved') {
 			if (!executeImmediately) {
 				approvalNotice = {
 					tone: 'info',
-					text: `Approved ${actionName} (${promptId}). Your external MCP agent can now retry with _approvalPromptId.`
+					text: grantedScopeLabel
+						? `Approved ${actionName} + active scope "${grantedScopeLabel}" (${grantScope?.durationMinutes ?? 45}m).`
+						: `Approved ${actionName} (${promptId}). Your external MCP agent has 30m to retry with _approvalPromptId.`
 				};
 				return;
 			}
@@ -182,6 +213,63 @@
 					text: data.error || `Action ${actionName} failed after approval.`
 				};
 			}
+		}
+	}
+
+	async function decideScope(
+		scopeId: string,
+		decision: 'approved' | 'rejected',
+		durationMinutes = 45
+	) {
+		approvalNotice = null;
+		const res = await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				action: 'decide_scope',
+				scopeId,
+				decision,
+				durationMinutes,
+				grantSafeLocalWrites: decision === 'approved'
+			})
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			error?: string;
+			scope?: ApprovalScopeGrant;
+			snapshot?: AgentOsSnapshot;
+		};
+		if (data.snapshot) snapshot = data.snapshot;
+		if (!res.ok || data.ok === false) {
+			approvalNotice = { tone: 'error', text: data.error || 'Failed to update scope grant.' };
+			return;
+		}
+		if (decision === 'approved' && data.scope?.status === 'expired') {
+			approvalNotice = { tone: 'error', text: `Scope request ${scopeId} expired before approval.` };
+			return;
+		}
+		if (decision === 'approved' && data.scope) {
+			approvalNotice = {
+				tone: 'info',
+				text: `Scope "${data.scope.label}" active for ${durationMinutes}m (up to ${data.scope.maxCalls} calls).`
+			};
+		}
+	}
+
+	async function revokeScope(scopeId: string) {
+		approvalNotice = null;
+		const res = await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'revoke_scope', scopeId })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			scope?: ApprovalScopeGrant;
+			snapshot?: AgentOsSnapshot;
+		};
+		if (data.snapshot) snapshot = data.snapshot;
+		if (data.scope) {
+			approvalNotice = { tone: 'info', text: `Revoked scope "${data.scope.label}".` };
 		}
 	}
 
@@ -220,6 +308,12 @@
 	let activeTurn = $derived<ActiveTurnState | null>(snapshot?.activeTurn ?? null);
 	let pendingApprovals = $derived(
 		(snapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending')
+	);
+	let pendingScopes = $derived(
+		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'pending')
+	);
+	let activeScopes = $derived(
+		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'active')
 	);
 	let pendingChoices = $derived<InteractiveChoicePrompt[]>(
 		(snapshot?.pendingChoices ?? []).filter((c) => c.status === 'pending')
@@ -541,6 +635,106 @@
 		</div>
 	{/if}
 
+	<!-- Active Scoped Workflow Grants -->
+	{#if activeScopes.length > 0}
+		<div class="flex flex-col gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-3 py-2">
+			<div class="font-mono text-[9px] uppercase text-[var(--ink-label)]">
+				Active Workflow Scopes
+			</div>
+			{#each activeScopes as scope (scope.id)}
+				<div
+					data-testid="active-scope-pill"
+					class="flex items-center justify-between gap-2 rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2 py-1 text-[10px]"
+				>
+					<div class="min-w-0">
+						<div class="truncate font-medium text-[var(--accent-ready-ink)]">{scope.label}</div>
+						<div class="truncate font-mono text-[9px] text-[var(--ink-muted)]">
+							{scope.usedCalls}/{scope.maxCalls} calls · {formatRemainingMinutes(scope.expiresAt)} left
+						</div>
+					</div>
+					<button
+						type="button"
+						onclick={() => void revokeScope(scope.id)}
+						class="shrink-0 rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+					>
+						Revoke
+					</button>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	<!-- Pending Scoped Approval Cards -->
+	{#if pendingScopes.length > 0}
+		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
+			{#each pendingScopes as scope (scope.id)}
+				{@const chosenDuration = selectedScopeDuration[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000)))}
+				<div
+					data-testid="scope-approval-card"
+					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-card)] p-2.5"
+				>
+					<div class="flex items-center justify-between gap-2">
+						<span class="truncate text-[11px] font-semibold text-[var(--ink-bright)]">
+							Scope · {scope.label}
+						</span>
+						<div class="flex shrink-0 items-center gap-1">
+							{#if scope.source === 'mcp'}
+								<span class="rounded bg-[var(--accent-primary-soft)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--accent-primary-ink)]">
+									MCP
+								</span>
+							{/if}
+							{#if scope.includesHighRisk}
+								<span class="rounded bg-[var(--accent-danger-soft)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--accent-danger-ink)]">
+									High Risk
+								</span>
+							{/if}
+						</div>
+					</div>
+					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{scope.summary}</p>
+					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
+						Target: {formatScopeTarget(scope.target)} · max {scope.maxCalls} calls · grants workspace writes
+					</div>
+					<div class="mt-1.5 flex flex-wrap gap-1">
+						{#each scope.allowedActions as act (act)}
+							<span class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-active)]">
+								{act}
+							</span>
+						{/each}
+					</div>
+					<div class="mt-2 flex flex-wrap items-center gap-1">
+						{#each [15, 30, 45, 60] as mins (mins)}
+							<button
+								type="button"
+								onclick={() => (selectedScopeDuration = { ...selectedScopeDuration, [scope.id]: mins })}
+								class="rounded border px-1.5 py-0.5 font-mono text-[9px] {chosenDuration === mins
+									? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
+									: 'border-[var(--border-subtle)] bg-[var(--bg-body)] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
+							>
+								{mins}m
+							</button>
+						{/each}
+					</div>
+					<div class="mt-2 flex flex-wrap items-center gap-1.5">
+						<button
+							type="button"
+							onclick={() => void decideScope(scope.id, 'approved', chosenDuration)}
+							class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
+						>
+							Approve Scope ({chosenDuration}m)
+						</button>
+						<button
+							type="button"
+							onclick={() => void decideScope(scope.id, 'rejected', chosenDuration)}
+							class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+						>
+							Reject
+						</button>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
 	<!-- Pending Operator Approval Cards (with Structured Parameter Preview) -->
 	{#if pendingApprovals.length > 0}
 		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
@@ -575,7 +769,7 @@
 						</dl>
 					{/if}
 					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
-						id: {prompt.id} · sha256: {prompt.argsDigest.slice(0, 12)}…
+						id: {prompt.id} · expires in {formatRemainingMinutes(prompt.expiresAt)}
 					</div>
 					<div class="mt-2 flex flex-wrap items-center gap-1.5">
 						{#if prompt.source === 'mcp'}
@@ -586,6 +780,19 @@
 							>
 								Approve for Agent
 							</button>
+							{#if canOfferApprovalBundle(prompt)}
+								<button
+									type="button"
+									onclick={() =>
+										decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', false, {
+											durationMinutes: 45,
+											includeRelated: true
+										})}
+									class="rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2 py-1 text-[10px] font-medium text-[var(--accent-primary-ink)] hover:brightness-110"
+								>
+									Approve + Allow 45m
+								</button>
+							{/if}
 							<button
 								type="button"
 								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}

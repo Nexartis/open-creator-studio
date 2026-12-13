@@ -10,6 +10,7 @@ import type { RequestHandler } from './$types';
 import {
 	computeStudioToolSurfaceFingerprint,
 	executeStudioAction,
+	getStudioAction,
 	listMcpToolDefinitions
 } from '$lib/server/agent-os/studio-actions';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
@@ -26,6 +27,18 @@ const MCP_PROTOCOL_VERSION = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const MCP_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const RESERVED_MCP_SESSION_IDS = new Set(['studio-codrive', 'ui', 'operator']);
+const MAX_ISSUED_MCP_SESSIONS = 256;
+
+const issuedMcpSessions = new Map<string, number>();
+
+function registerIssuedMcpSession(sessionId: string): void {
+	if (issuedMcpSessions.size >= MAX_ISSUED_MCP_SESSIONS) {
+		const oldest = issuedMcpSessions.keys().next().value;
+		if (oldest) issuedMcpSessions.delete(oldest);
+	}
+	issuedMcpSessions.set(sessionId, Date.now());
+}
 
 const MCP_PROMPTS = [
 	{
@@ -89,10 +102,11 @@ const MCP_PROMPTS = [
 
 const MCP_INSTRUCTIONS = [
 	'Open Creator Studio (OAEI 2.0) local-first media production & CubiCube full-stack MCP server.',
-	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, and approvals.',
+	'Always call `initialize` once and send the returned `Mcp-Session-Id` header on every subsequent request so approval cards and scoped grants stay bound to your agent session.',
+	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, pending approvals, and active scope grants.',
 	'Use `studio_search_tools` to discover core and add-on tools (including CubiCube full-stack manager tools when activated).',
 	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
-	'When a mutating tool returns `blockedBy: "approval_required"`, wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
+	'For multi-step workflows, prefer calling `studio_codrive_request_scope` once with an explicit domain/project target and waiting via `studio_codrive_wait_signal` (`types: ["APPROVAL_SCOPE_UPDATED"]`). For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
 ].join(' ');
 
 const MCP_RESOURCES = [
@@ -316,7 +330,11 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (blocked) return blocked;
 
 	const rawSessionHeader = request.headers.get('mcp-session-id');
-	if (rawSessionHeader !== null && !MCP_SESSION_ID_RE.test(rawSessionHeader)) {
+	if (
+		rawSessionHeader !== null &&
+		(!MCP_SESSION_ID_RE.test(rawSessionHeader) ||
+			RESERVED_MCP_SESSION_IDS.has(rawSessionHeader.toLowerCase()))
+	) {
 		return rpcError(null, -32600, 'Invalid Mcp-Session-Id header', 400);
 	}
 	const incomingSessionId = rawSessionHeader || undefined;
@@ -354,17 +372,12 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const method = payload.method;
 	const id = payload.id ?? null;
-	const sessionId =
-		incomingSessionId ??
-		(method === 'initialize'
-			? `ocs_mcp_${randomUUID().slice(0, 12)}`
-			: `ocs_mcp_${randomUUID().slice(0, 12)}`);
 
 	// Notification: MUST return 202 Accepted with empty body per Streamable HTTP 2025-06-18
 	if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
 		return new Response(null, {
 			status: 202,
-			headers: buildBaseHeaders(sessionId)
+			headers: buildBaseHeaders(incomingSessionId)
 		});
 	}
 
@@ -376,6 +389,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		const negotiatedProtocol = SUPPORTED_PROTOCOL_VERSIONS.has(requestedProtocol)
 			? requestedProtocol
 			: MCP_PROTOCOL_VERSION;
+		const sessionId = `ocs_mcp_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+		registerIssuedMcpSession(sessionId);
 		const fingerprint = computeStudioToolSurfaceFingerprint();
 		return rpcResult(
 			id,
@@ -396,6 +411,8 @@ export const POST: RequestHandler = async ({ request }) => {
 			sessionId
 		);
 	}
+
+	const sessionId = incomingSessionId;
 
 	if (method === 'ping') {
 		return rpcResult(id, {}, sessionId);
@@ -499,17 +516,53 @@ export const POST: RequestHandler = async ({ request }) => {
 				: {};
 		const approvalPromptId =
 			typeof toolArgs._approvalPromptId === 'string' ? toolArgs._approvalPromptId : undefined;
+		const approvalScopeId =
+			typeof toolArgs._approvalScopeId === 'string' ? toolArgs._approvalScopeId : undefined;
 		const cleanedArgs = { ...toolArgs };
 		delete cleanedArgs._approvalPromptId;
+		delete cleanedArgs._approvalScopeId;
 
 		if (!toolName) {
 			return rpcError(id, -32602, 'Invalid params: tool name required', 200, undefined, sessionId);
 		}
 
+		const actionDef = getStudioAction(toolName);
+		const requiresIssuedSession =
+			toolName === 'studio_codrive_request_scope' ||
+			Boolean(approvalPromptId) ||
+			Boolean(approvalScopeId) ||
+			Boolean(actionDef?.mutates);
+
+		let boundAgentId: string;
+		if (incomingSessionId) {
+			if (!issuedMcpSessions.has(incomingSessionId)) {
+				return rpcError(
+					id,
+					-32000,
+					'Unknown or expired Mcp-Session-Id; call initialize first',
+					200,
+					{ code: 'mcp_session_required' }
+				);
+			}
+			boundAgentId = incomingSessionId;
+		} else {
+			if (requiresIssuedSession) {
+				return rpcError(
+					id,
+					-32000,
+					'Initialized Mcp-Session-Id required for mutating or approval-bound tool calls; call initialize first',
+					200,
+					{ code: 'mcp_session_required' }
+				);
+			}
+			boundAgentId = `ocs_mcp_ephem_${randomUUID().slice(0, 12)}`;
+		}
+
 		const result = await executeStudioAction(toolName, cleanedArgs, {
 			approvalPromptId,
+			approvalScopeId,
 			approvalSource: 'mcp',
-			agentId: sessionId
+			agentId: boundAgentId
 		});
 		return rpcResult(
 			id,
@@ -534,8 +587,15 @@ export const DELETE: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/mcp', isMcp: true });
 	if (blocked) return blocked;
 	const rawSessionHeader = request.headers.get('mcp-session-id');
-	if (rawSessionHeader !== null && !MCP_SESSION_ID_RE.test(rawSessionHeader)) {
+	if (
+		rawSessionHeader !== null &&
+		(!MCP_SESSION_ID_RE.test(rawSessionHeader) ||
+			RESERVED_MCP_SESSION_IDS.has(rawSessionHeader.toLowerCase()))
+	) {
 		return rpcError(null, -32600, 'Invalid Mcp-Session-Id header', 400);
+	}
+	if (rawSessionHeader) {
+		issuedMcpSessions.delete(rawSessionHeader);
 	}
 	return new Response(null, {
 		status: 204,

@@ -23,6 +23,8 @@ export interface StudioActionAnnotations {
 export interface ActionRunContext {
 	hub: AgentOsSessionHub;
 	consent: AgentOsConsentStore;
+	agentId?: string;
+	approvalSource?: 'ui' | 'mcp';
 	signal?: AbortSignal;
 }
 

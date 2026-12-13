@@ -618,14 +618,20 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 		expect(capturedPublishPayload).toMatchObject({
 			derivations: [
 				expect.objectContaining({
-					parentContentDid: item.contentDid,
-					licenseRuleId: 'lic-rule-nova-01'
+					sourceContentDid: item.contentDid,
+					derivationType: 'dj_set_mix',
+					licenseRuleId: 'lic-rule-nova-01',
+					totalAudibleMs: 32000
 				})
 			],
 			attributionSegments: [
 				expect.objectContaining({
-					contentDid: item.contentDid,
-					mediaType: 'audio'
+					sourceContentDid: item.contentDid,
+					derivationType: 'dj_set_mix',
+					derivedStartMs: 0,
+					derivedEndMs: 32000,
+					channelLayer: 'A1',
+					detectionMethod: 'daw_edl'
 				})
 			]
 		});

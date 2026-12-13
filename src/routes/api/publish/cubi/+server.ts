@@ -8,6 +8,7 @@ import {
 	clearCubiSession,
 	fetchCubiCloudSnapshot,
 	normalizeCubiOrigin,
+	normalizeOcmeDerivationsAndSegmentsForPublish,
 	type OcmeAttributionSegmentInput,
 	type OcmeDerivationInput,
 	type OcmeRemixLicenseInput,
@@ -637,6 +638,31 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 		const allocations = validated.allocations;
+		let validatedDerivations: OcmeDerivationInput[] | undefined;
+		let validatedAttributionSegments: OcmeAttributionSegmentInput[] | undefined;
+		if (body.derivations !== undefined && !Array.isArray(body.derivations)) {
+			return json({ ok: false, error: 'derivations must be an array' }, { status: 400 });
+		}
+		if (body.attributionSegments !== undefined && !Array.isArray(body.attributionSegments)) {
+			return json({ ok: false, error: 'attributionSegments must be an array' }, { status: 400 });
+		}
+		if (Array.isArray(body.derivations) || Array.isArray(body.attributionSegments)) {
+			try {
+				const normalizedProvenance = normalizeOcmeDerivationsAndSegmentsForPublish(
+					Array.isArray(body.derivations) ? (body.derivations as OcmeDerivationInput[]) : undefined,
+					Array.isArray(body.attributionSegments)
+						? (body.attributionSegments as OcmeAttributionSegmentInput[])
+						: undefined
+				);
+				validatedDerivations = normalizedProvenance.derivations;
+				validatedAttributionSegments = normalizedProvenance.attributionSegments;
+			} catch (err) {
+				return json(
+					{ ok: false, error: err instanceof Error ? err.message : 'Invalid provenance payload' },
+					{ status: 400 }
+				);
+			}
+		}
 		const remixLicense =
 			body.remixLicense && typeof body.remixLicense === 'object'
 				? (body.remixLicense as Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean })
@@ -653,12 +679,8 @@ export const POST: RequestHandler = async (event) => {
 				genre: typeof body.genre === 'string' ? body.genre : 'music_video',
 				keywords: Array.isArray(body.keywords) ? (body.keywords as string[]) : [],
 				allocations,
-				derivations: Array.isArray(body.derivations)
-					? (body.derivations as OcmeDerivationInput[])
-					: undefined,
-				attributionSegments: Array.isArray(body.attributionSegments)
-					? (body.attributionSegments as OcmeAttributionSegmentInput[])
-					: undefined,
+				derivations: validatedDerivations,
+				attributionSegments: validatedAttributionSegments,
 				collectionSlug: typeof body.collectionSlug === 'string' ? body.collectionSlug : undefined,
 				collectionTitle: typeof body.collectionTitle === 'string' ? body.collectionTitle : undefined,
 				remixLicense,

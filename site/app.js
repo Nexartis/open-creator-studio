@@ -97,6 +97,7 @@
 	function closeLightbox() {
 		if (!lightbox) return;
 		lightbox.hidden = true;
+		if (lightboxImg) lightboxImg.removeAttribute('src');
 		if (lastFocus instanceof HTMLElement) lastFocus.focus();
 	}
 

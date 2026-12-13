@@ -581,7 +581,7 @@ class OpenCreatorStore {
 		sceneId?: string,
 		options?: ListPaginationOptions
 	): LocalAssetRecord[] {
-		const limit = Math.max(1, Math.min(2000, options?.limit ?? 100));
+		const limit = Math.max(1, Math.min(2000, options?.limit ?? 500));
 		const offset = Math.max(0, options?.offset ?? 0);
 		const rows =
 			projectId && sceneId
@@ -623,6 +623,29 @@ class OpenCreatorStore {
 			.where(eq(schema.localAssets.projectId, projectId))
 			.all();
 		return new Set(rows.map((r) => r.outputPath));
+	}
+
+	/**
+	 * Removes DB records for assets indexed from linked folders that are no longer linked.
+	 * Never deletes actual files on disk or native project assets.
+	 */
+	pruneUnlinkedFolderAssets(activeLinkedPaths: string[]): number {
+		const normActive = activeLinkedPaths.map((p) => p.replace(/\\/g, '/').replace(/\/+$/, ''));
+		const rows = this.drizzleDb
+			.select({ id: schema.localAssets.id, outputPath: schema.localAssets.outputPath })
+			.from(schema.localAssets)
+			.where(eq(schema.localAssets.engine, 'linked-folder'))
+			.all();
+		let removed = 0;
+		for (const row of rows) {
+			const normPath = row.outputPath.replace(/\\/g, '/');
+			const stillLinked = normActive.some((dir) => normPath === dir || normPath.startsWith(`${dir}/`));
+			if (!stillLinked) {
+				this.drizzleDb.delete(schema.localAssets).where(eq(schema.localAssets.id, row.id)).run();
+				removed += 1;
+			}
+		}
+		return removed;
 	}
 
 	/**

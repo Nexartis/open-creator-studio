@@ -153,6 +153,8 @@
 			}).then((r) => r.json());
 			if (res?.ok) {
 				linkedFolders = Array.isArray(res.folders) ? (res.folders as LinkedFolderItem[]) : linkedFolders;
+				await onScanAssets();
+				linkedMessage = 'Folder unlinked and assets refreshed.';
 			}
 		} finally {
 			linkedBusy = false;

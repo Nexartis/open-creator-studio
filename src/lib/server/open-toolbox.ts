@@ -1507,9 +1507,10 @@ export async function scanProjectMediaAssets(options: {
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
+	const linkedFolders = listLinkedFolders().filter((f) => f.online);
+	store.pruneUnlinkedFolderAssets(linkedFolders.map((f) => f.path));
 	const existing = store.listAllProjectAssetPaths(project.id);
 	const baseDir = join(resolveMediaRoot(), 'projects', project.slug);
-	const linkedFolders = listLinkedFolders().filter((f) => f.online);
 
 	const MAX_SCAN_FILES = 500;
 	const discovered: Array<{ filePath: string; linkedFolder?: { path: string; label: string } }> = [];

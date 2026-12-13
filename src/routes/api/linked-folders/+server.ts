@@ -12,6 +12,7 @@ import {
 	removeLinkedFolder
 } from '$lib/server/linked-folders';
 import { scanProjectMediaAssets } from '$lib/server/open-toolbox';
+import { getStudioStore } from '$lib/server/studio-store';
 
 const execFileAsync = promisify(execFile);
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -137,8 +138,10 @@ export const POST: RequestHandler = async (event) => {
 	if (action === 'remove') {
 		const idOrPath = String(body.id ?? body.path ?? '').trim();
 		const res = removeLinkedFolder(idOrPath);
+		const remaining = listLinkedFolders();
+		const pruned = getStudioStore().pruneUnlinkedFolderAssets(remaining.map((f) => f.path));
 		return json(
-			{ ok: res.ok, removed: res.removed, folders: listLinkedFolders() },
+			{ ok: res.ok, removed: res.removed, pruned, folders: remaining },
 			{ headers: NO_STORE }
 		);
 	}

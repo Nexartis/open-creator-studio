@@ -26,6 +26,12 @@ import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
+import {
+	type CanonicalOriginAttribution,
+	loadValidatedOriginSidecar,
+	type OriginAttribution,
+	validateOriginAttribution
+} from '$lib/server/origin-attribution';
 import { streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
@@ -1933,6 +1939,14 @@ export interface BulkPortScannedFile {
 	durationSeconds: number;
 	width: number;
 	height: number;
+	originSidecar?: {
+		found: true;
+		ok: boolean;
+		sidecarPath: string;
+		originSource?: string;
+		licenseCode?: string;
+		error?: string;
+	};
 }
 
 export async function setOcmeRemixLicense(
@@ -2360,9 +2374,15 @@ export async function recordCubiMediaProvenance(
 		durationSeconds?: number;
 		hasGpmfTelemetry?: boolean;
 		manifestSha256?: string;
+		rawMetadata?: Record<string, unknown>;
+		originAttribution?: OriginAttribution | null;
 	},
 	options?: { token?: string; fetchImpl?: typeof fetch }
 ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
+	const mergedRawMetadata =
+		payload.originAttribution !== undefined && payload.originAttribution !== null
+			? { ...(payload.rawMetadata ?? {}), originAttribution: payload.originAttribution }
+			: payload.rawMetadata;
 	return callCubiMcpTool(
 		cubiSiteUrl,
 		'cubi_record_media_provenance',
@@ -2384,7 +2404,8 @@ export async function recordCubiMediaProvenance(
 			...(typeof payload.durationSeconds === 'number' && payload.durationSeconds >= 0
 				? { durationSeconds: payload.durationSeconds }
 				: {}),
-			...(payload.manifestSha256 ? { manifestSha256: payload.manifestSha256.toLowerCase() } : {})
+			...(payload.manifestSha256 ? { manifestSha256: payload.manifestSha256.toLowerCase() } : {}),
+			...(mergedRawMetadata ? { rawMetadata: mergedRawMetadata } : {})
 		},
 		options
 	);
@@ -2581,6 +2602,8 @@ export function scanLocalFolderForBulkPort(
 	folderPath: string;
 	files: BulkPortScannedFile[];
 	skippedCount: number;
+	quarantinedCount: number;
+	sidecarAttributedCount: number;
 	totalSizeBytes: number;
 	error?: string;
 } {
@@ -2591,6 +2614,8 @@ export function scanLocalFolderForBulkPort(
 			folderPath: raw,
 			files: [],
 			skippedCount: 0,
+			quarantinedCount: 0,
+			sidecarAttributedCount: 0,
 			totalSizeBytes: 0,
 			error: 'folder_path_required'
 		};
@@ -2601,6 +2626,8 @@ export function scanLocalFolderForBulkPort(
 			folderPath: raw,
 			files: [],
 			skippedCount: 0,
+			quarantinedCount: 0,
+			sidecarAttributedCount: 0,
 			totalSizeBytes: 0,
 			error: 'folder_not_found'
 		};
@@ -2612,6 +2639,8 @@ export function scanLocalFolderForBulkPort(
 			folderPath: resolvedDir,
 			files: [],
 			skippedCount: 0,
+			quarantinedCount: 0,
+			sidecarAttributedCount: 0,
 			totalSizeBytes: 0,
 			error: 'bulk_port_path_outside_allowed_roots'
 		};
@@ -2623,6 +2652,8 @@ export function scanLocalFolderForBulkPort(
 			folderPath: resolvedDir,
 			files: [],
 			skippedCount: 0,
+			quarantinedCount: 0,
+			sidecarAttributedCount: 0,
 			totalSizeBytes: 0,
 			error: 'not_a_directory'
 		};
@@ -2632,6 +2663,8 @@ export function scanLocalFolderForBulkPort(
 	const maxDepth = Math.max(0, Math.min(6, options?.maxDepth ?? 3));
 	const files: BulkPortScannedFile[] = [];
 	let skippedCount = 0;
+	let quarantinedCount = 0;
+	let sidecarAttributedCount = 0;
 
 	const walk = (dir: string, depth: number) => {
 		if (files.length >= maxFiles) return;
@@ -2639,6 +2672,7 @@ export function scanLocalFolderForBulkPort(
 		for (const entry of entries) {
 			if (files.length >= maxFiles) break;
 			if (entry.name.startsWith('.')) continue;
+			if (entry.isFile() && entry.name.endsWith('.origin.json')) continue;
 			const full = join(dir, entry.name);
 			let realFull: string;
 			try {
@@ -2670,6 +2704,28 @@ export function scanLocalFolderForBulkPort(
 			const mimeType = detectOcmeMimeType(realFull);
 			const mediaType = detectOcmeMediaType(mimeType);
 			const meta = probeMediaMetadata(realFull);
+			const sidecar = loadValidatedOriginSidecar(realFull, resolvedDir);
+			let originSidecar: BulkPortScannedFile['originSidecar'];
+			if (sidecar.found) {
+				if (sidecar.ok) {
+					sidecarAttributedCount += 1;
+					originSidecar = {
+						found: true,
+						ok: true,
+						sidecarPath: sidecar.sidecarPath,
+						originSource: sidecar.originAttribution.originSource,
+						licenseCode: sidecar.originAttribution.licenseCode
+					};
+				} else {
+					quarantinedCount += 1;
+					originSidecar = {
+						found: true,
+						ok: false,
+						sidecarPath: sidecar.sidecarPath,
+						error: sidecar.error
+					};
+				}
+			}
 			files.push({
 				localPath: realFull,
 				relativePath: relative(resolvedDir, realFull),
@@ -2680,7 +2736,8 @@ export function scanLocalFolderForBulkPort(
 				fileSizeBytes: fileStat.size,
 				durationSeconds: meta.durationSeconds,
 				width: meta.width,
-				height: meta.height
+				height: meta.height,
+				...(originSidecar ? { originSidecar } : {})
 			});
 		}
 	};
@@ -2692,6 +2749,8 @@ export function scanLocalFolderForBulkPort(
 		folderPath: resolvedDir,
 		files,
 		skippedCount,
+		quarantinedCount,
+		sidecarAttributedCount,
 		totalSizeBytes
 	};
 }
@@ -2716,6 +2775,7 @@ export async function bulkPortLocalFilesToOcme(options: {
 	remixLicense?: OcmeRemixLicenseInput extends infer R
 		? Omit<R, 'contentDid'> & { enabled?: boolean }
 		: never;
+	originAttribution?: OriginAttribution | null;
 	genre?: string;
 	keywords?: string[];
 	projectId?: string;
@@ -2729,12 +2789,19 @@ export async function bulkPortLocalFilesToOcme(options: {
 	totalFiles: number;
 	succeededCount: number;
 	failedCount: number;
+	quarantinedCount: number;
+	sidecarAttributedCount: number;
+	quarantinedFiles?: Array<{ localPath: string; sidecarPath?: string; error: string }>;
 	collectionSlug?: string;
 	manifestSynced?: boolean;
 	results: Array<{
 		localPath: string;
 		title: string;
 		ok: boolean;
+		quarantined?: boolean;
+		sidecarPath?: string;
+		originSource?: string;
+		licenseCode?: string;
 		contentDid?: string;
 		splitSheetDid?: string;
 		isDuplicate?: boolean;
@@ -2742,6 +2809,24 @@ export async function bulkPortLocalFilesToOcme(options: {
 	}>;
 	error?: string;
 }> {
+	let validatedBatchOriginAttribution: CanonicalOriginAttribution | undefined;
+	if (options.originAttribution !== undefined && options.originAttribution !== null) {
+		const originCheck = validateOriginAttribution(options.originAttribution);
+		if (!originCheck.ok) {
+			return {
+				ok: false,
+				totalFiles: 0,
+				succeededCount: 0,
+				failedCount: 0,
+				quarantinedCount: 0,
+				sidecarAttributedCount: 0,
+				results: [],
+				error: `invalid_origin_attribution:${originCheck.error}`
+			};
+		}
+		validatedBatchOriginAttribution = originCheck.originAttribution;
+	}
+
 	let targetFiles: Array<{ localPath: string; title: string; genre?: string }> = [];
 	if (Array.isArray(options.files) && options.files.length > 0) {
 		for (const f of options.files) {
@@ -2751,6 +2836,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 					totalFiles: 0,
 					succeededCount: 0,
 					failedCount: 0,
+					quarantinedCount: 0,
+					sidecarAttributedCount: 0,
 					results: [],
 					error: `bulk_port_file_not_found:${f.localPath}`
 				};
@@ -2763,6 +2850,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 					totalFiles: 0,
 					succeededCount: 0,
 					failedCount: 0,
+					quarantinedCount: 0,
+					sidecarAttributedCount: 0,
 					results: [],
 					error: `bulk_port_path_outside_allowed_roots:${f.localPath}`
 				};
@@ -2776,6 +2865,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 					totalFiles: 0,
 					succeededCount: 0,
 					failedCount: 0,
+					quarantinedCount: 0,
+					sidecarAttributedCount: 0,
 					results: [],
 					error: `bulk_port_not_regular_file:${f.localPath}`
 				};
@@ -2788,6 +2879,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 					totalFiles: 0,
 					succeededCount: 0,
 					failedCount: 0,
+					quarantinedCount: 0,
+					sidecarAttributedCount: 0,
 					results: [],
 					error: `bulk_port_unsupported_media_ext:${f.localPath}`
 				};
@@ -2808,6 +2901,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 				totalFiles: 0,
 				succeededCount: 0,
 				failedCount: 0,
+				quarantinedCount: 0,
+				sidecarAttributedCount: 0,
 				results: [],
 				error: scanned.error
 			};
@@ -2824,6 +2919,8 @@ export async function bulkPortLocalFilesToOcme(options: {
 			totalFiles: 0,
 			succeededCount: 0,
 			failedCount: 0,
+			quarantinedCount: 0,
+			sidecarAttributedCount: 0,
 			results: [],
 			error: 'no_media_files_found'
 		};
@@ -2834,17 +2931,54 @@ export async function bulkPortLocalFilesToOcme(options: {
 		localPath: string;
 		title: string;
 		ok: boolean;
+		quarantined?: boolean;
+		sidecarPath?: string;
+		originSource?: string;
+		licenseCode?: string;
 		contentDid?: string;
 		splitSheetDid?: string;
 		isDuplicate?: boolean;
 		error?: string;
 	}> = [];
 	const mintedDids: string[] = [];
+	const quarantinedFiles: Array<{ localPath: string; sidecarPath?: string; error: string }> = [];
+	let sidecarAttributedCount = 0;
+
+	const mediaRootReal = existsSync(resolveMediaRoot()) ? realpathSync(resolveMediaRoot()) : null;
 
 	for (const item of targetFiles) {
 		const allowedBaseRoot = options.folderPath
 			? realpathSync(resolve(options.folderPath))
-			: realpathSync(resolve(item.localPath, '..'));
+			: mediaRootReal &&
+					(item.localPath === mediaRootReal || item.localPath.startsWith(`${mediaRootReal}${sep}`))
+				? mediaRootReal
+				: realpathSync(resolve(item.localPath, '..'));
+
+		const sidecar = loadValidatedOriginSidecar(item.localPath, allowedBaseRoot);
+		if (sidecar.found && !sidecar.ok) {
+			const quarantinedError = `quarantined_origin_sidecar:${sidecar.error}`;
+			quarantinedFiles.push({
+				localPath: item.localPath,
+				sidecarPath: sidecar.sidecarPath,
+				error: quarantinedError
+			});
+			results.push({
+				localPath: item.localPath,
+				title: item.title,
+				ok: false,
+				quarantined: true,
+				sidecarPath: sidecar.sidecarPath,
+				error: quarantinedError
+			});
+			continue;
+		}
+		if (sidecar.found && sidecar.ok) {
+			sidecarAttributedCount += 1;
+		}
+
+		const itemOriginAttribution =
+			sidecar.found && sidecar.ok ? sidecar.originAttribution : validatedBatchOriginAttribution;
+
 		const up = await uploadAndPublishToOcme({
 			siteUrl: origin,
 			gatewayUrl: options.gatewayUrl,
@@ -2859,6 +2993,7 @@ export async function bulkPortLocalFilesToOcme(options: {
 				options.remixLicense && (options.remixLicense.enabled || options.remixLicense.remixEnabled)
 					? { ...options.remixLicense, remixEnabled: true }
 					: undefined,
+			originAttribution: itemOriginAttribution,
 			syncManifest: false,
 			allowedBaseRoot,
 			allowedRoots: options.allowedRoots,
@@ -2874,6 +3009,13 @@ export async function bulkPortLocalFilesToOcme(options: {
 			localPath: item.localPath,
 			title: item.title,
 			ok: up.ok,
+			...(sidecar.found ? { sidecarPath: sidecar.sidecarPath } : {}),
+			...(itemOriginAttribution
+				? {
+						originSource: itemOriginAttribution.originSource,
+						licenseCode: itemOriginAttribution.licenseCode
+					}
+				: {}),
 			...(up.contentDid ? { contentDid: up.contentDid } : {}),
 			...(up.splitSheetDid ? { splitSheetDid: up.splitSheetDid } : {}),
 			...(up.isDuplicate ? { isDuplicate: true } : {}),
@@ -2904,11 +3046,15 @@ export async function bulkPortLocalFilesToOcme(options: {
 
 	const succeededCount = results.filter((r) => r.ok).length;
 	const failedCount = results.length - succeededCount;
+	const quarantinedCount = quarantinedFiles.length;
 	return {
 		ok: succeededCount > 0,
 		totalFiles: results.length,
 		succeededCount,
 		failedCount,
+		quarantinedCount,
+		sidecarAttributedCount,
+		...(quarantinedFiles.length > 0 ? { quarantinedFiles } : {}),
 		...(collectionSlug ? { collectionSlug } : {}),
 		manifestSynced,
 		results
@@ -3033,7 +3179,8 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 		if (!sourceContentDid) {
 			throw new Error(`Invalid derivations[${i}].sourceContentDid: DID is required.`);
 		}
-		const derivationType = parseStrictDerivationType(d.derivationType, `derivations[${i}].derivationType`) ?? 'dj_set_mix';
+		const derivationType =
+			parseStrictDerivationType(d.derivationType, `derivations[${i}].derivationType`) ?? 'dj_set_mix';
 		const pairKey = `${sourceContentDid}\0${derivationType}`;
 
 		const sourceMediaDid = assertValidOptionalDid(d.sourceMediaDid, `derivations[${i}].sourceMediaDid`);
@@ -3078,14 +3225,20 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 		if (!seg || typeof seg !== 'object') {
 			throw new Error(`Invalid attributionSegments[${i}]: expected object.`);
 		}
-		const explicitSource = assertValidOptionalDid(seg.sourceContentDid, `attributionSegments[${i}].sourceContentDid`);
+		const explicitSource = assertValidOptionalDid(
+			seg.sourceContentDid,
+			`attributionSegments[${i}].sourceContentDid`
+		);
 		const explicitLegacy = assertValidOptionalDid(seg.contentDid, `attributionSegments[${i}].contentDid`);
 		const sourceContentDid = explicitSource ?? explicitLegacy;
 		if (!sourceContentDid) {
 			throw new Error(`Invalid attributionSegments[${i}].sourceContentDid: DID is required.`);
 		}
 
-		const explicitType = parseStrictDerivationType(seg.derivationType, `attributionSegments[${i}].derivationType`);
+		const explicitType = parseStrictDerivationType(
+			seg.derivationType,
+			`attributionSegments[${i}].derivationType`
+		);
 		const inferredFromMedia: OcmeDerivationType | undefined =
 			explicitType ??
 			(seg.mediaType === 'video' ? 'music_video_sync' : seg.mediaType === 'audio' ? 'dj_set_mix' : undefined);
@@ -3093,7 +3246,11 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 		let derivedStartMs = parseStrictNonNegInt(seg.derivedStartMs, `attributionSegments[${i}].derivedStartMs`);
 		if (derivedStartMs === undefined) {
 			if (seg.startSeconds !== undefined && seg.startSeconds !== null) {
-				if (typeof seg.startSeconds !== 'number' || !Number.isFinite(seg.startSeconds) || seg.startSeconds < 0) {
+				if (
+					typeof seg.startSeconds !== 'number' ||
+					!Number.isFinite(seg.startSeconds) ||
+					seg.startSeconds < 0
+				) {
 					throw new Error(`Invalid attributionSegments[${i}].startSeconds: expected non-negative number.`);
 				}
 				derivedStartMs = Math.round(seg.startSeconds * 1000);
@@ -3147,7 +3304,10 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 			}
 		}
 
-		const sourceMediaDid = assertValidOptionalDid(seg.sourceMediaDid, `attributionSegments[${i}].sourceMediaDid`);
+		const sourceMediaDid = assertValidOptionalDid(
+			seg.sourceMediaDid,
+			`attributionSegments[${i}].sourceMediaDid`
+		);
 		const sourceStartMs = parseStrictNonNegInt(seg.sourceStartMs, `attributionSegments[${i}].sourceStartMs`);
 		const sourceEndMs = parseStrictNonNegInt(seg.sourceEndMs, `attributionSegments[${i}].sourceEndMs`);
 		if (sourceEndMs !== undefined && sourceEndMs <= (sourceStartMs ?? 0)) {
@@ -3164,7 +3324,11 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 			(seg.mediaType === 'video' ? 'V1' : seg.mediaType === 'audio' ? 'A1' : undefined);
 
 		let detectionMethod: OcmeAttributionDetectionMethod | undefined;
-		if (seg.detectionMethod !== undefined && seg.detectionMethod !== null && String(seg.detectionMethod).trim() !== '') {
+		if (
+			seg.detectionMethod !== undefined &&
+			seg.detectionMethod !== null &&
+			String(seg.detectionMethod).trim() !== ''
+		) {
 			const trimmedMethod = typeof seg.detectionMethod === 'string' ? seg.detectionMethod.trim() : '';
 			if (!(OCME_ATTRIBUTION_DETECTION_METHODS as readonly string[]).includes(trimmedMethod)) {
 				throw new Error(`Invalid attributionSegments[${i}].detectionMethod.`);
@@ -3176,8 +3340,15 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 
 		let confidence: number | undefined;
 		if (seg.confidence !== undefined && seg.confidence !== null) {
-			if (typeof seg.confidence !== 'number' || !Number.isFinite(seg.confidence) || seg.confidence < 0 || seg.confidence > 1) {
-				throw new Error(`Invalid attributionSegments[${i}].confidence: expected finite number between 0 and 1.`);
+			if (
+				typeof seg.confidence !== 'number' ||
+				!Number.isFinite(seg.confidence) ||
+				seg.confidence < 0 ||
+				seg.confidence > 1
+			) {
+				throw new Error(
+					`Invalid attributionSegments[${i}].confidence: expected finite number between 0 and 1.`
+				);
 			}
 			confidence = seg.confidence;
 		}
@@ -3201,7 +3372,9 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 	// and enforce Gateway max item bounds (500 derivations, 500 attributionSegments).
 	const derivations = Array.from(derivationsByPair.values());
 	if (derivations.length > MAX_CREATE_UPLOAD_DERIVATIONS) {
-		throw new Error(`Too many derivations (${derivations.length}): maximum is ${MAX_CREATE_UPLOAD_DERIVATIONS}.`);
+		throw new Error(
+			`Too many derivations (${derivations.length}): maximum is ${MAX_CREATE_UPLOAD_DERIVATIONS}.`
+		);
 	}
 	if (attributionSegments.length > MAX_CREATE_UPLOAD_ATTRIBUTION_SEGMENTS) {
 		throw new Error(
@@ -3230,7 +3403,10 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 function resolveProjectAttributionLineage(
 	projectId: string,
 	store: StudioStore
-): { derivations: CanonicalOcmeDerivationWire[]; attributionSegments: CanonicalOcmeAttributionSegmentWire[] } {
+): {
+	derivations: CanonicalOcmeDerivationWire[];
+	attributionSegments: CanonicalOcmeAttributionSegmentWire[];
+} {
 	const joined = store.listProjectAttributionWithAssets(projectId);
 	if (joined.length === 0) return { derivations: [], attributionSegments: [] };
 
@@ -3240,7 +3416,11 @@ function resolveProjectAttributionLineage(
 	const derivationsByPair = new Map<string, CanonicalOcmeDerivationWire>();
 	const attributionSegments: CanonicalOcmeAttributionSegmentWire[] = [];
 
-	const addDerivation = (grant: (typeof grants)[number], derivationType: OcmeDerivationType, totalMs?: number) => {
+	const addDerivation = (
+		grant: (typeof grants)[number],
+		derivationType: OcmeDerivationType,
+		totalMs?: number
+	) => {
 		const pairKey = `${grant.contentDid}\0${derivationType}`;
 		const prev = derivationsByPair.get(pairKey);
 		if (prev) {
@@ -3343,6 +3523,7 @@ export async function uploadAndPublishToOcme(options: {
 	collectionSlug?: string;
 	collectionTitle?: string;
 	remixLicense?: Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean };
+	originAttribution?: OriginAttribution | null;
 	syncManifest?: boolean;
 	projectId?: string;
 	renderReceiptId?: string;
@@ -3372,8 +3553,19 @@ export async function uploadAndPublishToOcme(options: {
 	collectionBound?: boolean;
 	remixLicenseApplied?: boolean;
 	manifestSynced?: boolean;
+	originAttribution?: CanonicalOriginAttribution;
+	originAttributionRecorded?: boolean;
 	error?: string;
 }> {
+	let validatedOriginAttribution: CanonicalOriginAttribution | undefined;
+	if (options.originAttribution !== undefined && options.originAttribution !== null) {
+		const originCheck = validateOriginAttribution(options.originAttribution);
+		if (!originCheck.ok) {
+			return { ok: false, error: `invalid_origin_attribution:${originCheck.error}` };
+		}
+		validatedOriginAttribution = originCheck.originAttribution;
+	}
+
 	const origin = normalizeCubiOrigin(options.siteUrl);
 	const gateway = resolveOcmeGatewayUrl(origin, options.gatewayUrl);
 	let token = options.token?.trim() || resolveCubiBearerToken(origin).token;
@@ -3394,6 +3586,7 @@ export async function uploadAndPublishToOcme(options: {
 		allowedMediaRoot && (filePath === allowedMediaRoot || filePath.startsWith(`${allowedMediaRoot}${sep}`))
 	);
 	let insideExplicitBulkRoot = false;
+	let resolvedBulkRoot: string | null = null;
 	if (!insideMediaRoot && options.allowedBaseRoot && existsSync(resolve(options.allowedBaseRoot))) {
 		const bulkRoot = realpathSync(resolve(options.allowedBaseRoot));
 		if (
@@ -3401,10 +3594,22 @@ export async function uploadAndPublishToOcme(options: {
 			(filePath === bulkRoot || filePath.startsWith(`${bulkRoot}${sep}`))
 		) {
 			insideExplicitBulkRoot = true;
+			resolvedBulkRoot = bulkRoot;
 		}
 	}
 	if (!insideMediaRoot && !insideExplicitBulkRoot) {
 		return { ok: false, error: 'media_root_escape_refused' };
+	}
+
+	if (!validatedOriginAttribution) {
+		const sidecarRoot = insideMediaRoot ? allowedMediaRoot! : resolvedBulkRoot!;
+		const sidecar = loadValidatedOriginSidecar(filePath, sidecarRoot);
+		if (sidecar.found) {
+			if (!sidecar.ok) {
+				return { ok: false, error: `invalid_origin_sidecar:${sidecar.error}` };
+			}
+			validatedOriginAttribution = sidecar.originAttribution;
+		}
 	}
 
 	const store = options.store ?? (options.projectId ? getStudioStore() : null);
@@ -3654,7 +3859,8 @@ export async function uploadAndPublishToOcme(options: {
 					...(options.keywords?.length ? { keywords: options.keywords } : {}),
 					durationSeconds: meta.durationSeconds,
 					...(meta.width > 0 ? { width: meta.width } : {}),
-					...(meta.height > 0 ? { height: meta.height } : {})
+					...(meta.height > 0 ? { height: meta.height } : {}),
+					...(validatedOriginAttribution ? { originAttribution: validatedOriginAttribution } : {})
 				}
 			})
 		});
@@ -3795,7 +4001,8 @@ export async function uploadAndPublishToOcme(options: {
 					allocations: normalizedAllocations
 				},
 				...(mergedDerivations.length > 0 ? { derivations: mergedDerivations } : {}),
-				...(mergedAttributionSegments.length > 0 ? { attributionSegments: mergedAttributionSegments } : {})
+				...(mergedAttributionSegments.length > 0 ? { attributionSegments: mergedAttributionSegments } : {}),
+				...(validatedOriginAttribution ? { originAttribution: validatedOriginAttribution } : {})
 			})
 		});
 		const pubBody = (await pubRes.json().catch(() => ({}))) as {
@@ -4048,6 +4255,26 @@ export async function uploadAndPublishToOcme(options: {
 		manifestSynced = syncRes.ok;
 	}
 
+	let originAttributionRecorded: boolean | undefined;
+	if (validatedOriginAttribution && contentDid && /^[a-f0-9]{64}$/i.test(fileHash)) {
+		const provRes = await recordCubiMediaProvenance(
+			origin,
+			{
+				contentDid,
+				fileHash,
+				containerFormat: extname(filePath).replace(/^\./, '').toLowerCase() || undefined,
+				...(meta.width > 0 ? { width: meta.width } : {}),
+				...(meta.height > 0 ? { height: meta.height } : {}),
+				...(meta.durationSeconds > 0 ? { durationSeconds: meta.durationSeconds } : {}),
+				rawMetadata: {
+					originAttribution: validatedOriginAttribution
+				}
+			},
+			{ token, fetchImpl }
+		);
+		originAttributionRecorded = provRes.ok;
+	}
+
 	if (store && options.projectId) {
 		const existingRelease = store
 			.listPublishedReleases(options.projectId, { limit: 2000 })
@@ -4088,6 +4315,8 @@ export async function uploadAndPublishToOcme(options: {
 			: {}),
 		...(cleanCollectionSlug ? { collectionBound } : {}),
 		...(wantRemix ? { remixLicenseApplied } : {}),
-		...(shouldSyncManifest ? { manifestSynced } : {})
+		...(shouldSyncManifest ? { manifestSynced } : {}),
+		...(validatedOriginAttribution ? { originAttribution: validatedOriginAttribution } : {}),
+		...(originAttributionRecorded !== undefined ? { originAttributionRecorded } : {})
 	};
 }

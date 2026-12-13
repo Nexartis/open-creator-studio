@@ -54,7 +54,7 @@
 		"audit:oss": "node scripts/audit-open-source.mjs",
 		"qa:native": "node scripts/qa-native-desktop.mjs",
 		"qa:all": "pnpm run validate && pnpm run desktop:runtime && pnpm run test:e2e",
-		"mcp": "tsx mcp/server.ts",
+		"mcp": "node scripts/run-mcp.mjs",
 		"desktop:runtime": "node scripts/desktop-runtime.mjs --verify",
 		"desktop:install": "node scripts/desktop-installer.mjs install",
 		"desktop:status": "node scripts/desktop-installer.mjs status",

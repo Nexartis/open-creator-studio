@@ -79,7 +79,7 @@
 		const did = (rel.contentDid ?? rel.did ?? '').trim();
 		const origin = (cubiSiteUrl ?? '').trim().replace(/\/+$/, '');
 		if (!did || !origin) return null;
-		return `${origin}/media/public/${encodeURIComponent(did)}/poster.webp`;
+		return `/api/publish/cubi/thumbnail?siteUrl=${encodeURIComponent(origin)}&did=${encodeURIComponent(did)}`;
 	}
 
 	function markCloudThumbFailed(key: string) {

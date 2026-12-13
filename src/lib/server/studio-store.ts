@@ -1090,16 +1090,44 @@ class OpenCreatorStore {
 		return rows.map((r) => this.mapPublishedReleaseRow(r));
 	}
 
+	/**
+	 * Collect all recorded Showrunner site DIDs for a Content DID across any matching release rows.
+	 */
+	getPublishedShowrunnerSites(contentDid: string): string[] {
+		const cleanedDid = contentDid.trim();
+		if (!cleanedDid) return [];
+		const rows = this.drizzleDb
+			.select({ publishedShowrunnerSitesJson: schema.publishedReleases.publishedShowrunnerSitesJson })
+			.from(schema.publishedReleases)
+			.where(eq(schema.publishedReleases.contentDid, cleanedDid))
+			.orderBy(desc(schema.publishedReleases.updatedAt))
+			.all();
+		const sites = new Set<string>();
+		for (const row of rows) {
+			const parsed = safeJsonParse<unknown>(row.publishedShowrunnerSitesJson, []);
+			if (Array.isArray(parsed)) {
+				for (const entry of parsed) {
+					if (typeof entry === 'string' && entry.trim()) {
+						sites.add(entry.trim());
+					}
+				}
+			}
+		}
+		return Array.from(sites);
+	}
+
 	updatePublishedReleaseShowrunners(
 		contentDid: string,
 		publishedShowrunnerSites: string[],
 		options?: { remixEnabled?: boolean; collectionSlug?: string | null }
 	): PublishedReleaseRecord | null {
+		const cleanedDid = contentDid.trim();
+		if (!cleanedDid) return null;
 		return this.runTransaction(() => {
 			const existing = this.drizzleDb
 				.select()
 				.from(schema.publishedReleases)
-				.where(eq(schema.publishedReleases.contentDid, contentDid))
+				.where(eq(schema.publishedReleases.contentDid, cleanedDid))
 				.orderBy(desc(schema.publishedReleases.updatedAt))
 				.limit(1)
 				.get();
@@ -1124,7 +1152,7 @@ class OpenCreatorStore {
 					collectionSlug: nextCollection,
 					updatedAt: now
 				})
-				.where(eq(schema.publishedReleases.id, existing.id))
+				.where(eq(schema.publishedReleases.contentDid, cleanedDid))
 				.run();
 			const updated = this.drizzleDb
 				.select()

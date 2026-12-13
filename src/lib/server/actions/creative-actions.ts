@@ -29,11 +29,13 @@ import {
 	publishContentToOcmeShowrunnerTarget,
 	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
+	resolveTrustedCubiSiteOrigin,
 	scanLocalFolderForBulkPort,
 	searchOcmeCreators,
 	setOcmeRemixLicense,
 	syncCubiManifest,
-	uploadAndPublishToOcme
+	uploadAndPublishToOcme,
+	validateOcmeDid
 } from '$lib/server/creator-cubi-client';
 import {
 	cubiCodePreviewStatus,
@@ -80,6 +82,15 @@ import {
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
 import { SYNC_STUDIO_ACTIONS } from './sync-actions';
+
+function ocmeDidSchema(fieldName: string) {
+	return z.string().min(1).superRefine((val, ctx) => {
+		const check = validateOcmeDid(val, fieldName);
+		if (!check.ok) {
+			ctx.addIssue({ code: 'custom', message: check.error });
+		}
+	});
+}
 
 function resolveRenderRenditions(
 	projectId: string,
@@ -1031,7 +1042,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_publish_release_pipeline',
 		description:
-			'1-intent end-to-end release pipeline: validate 10,000-bps splits, upload & mint OCME Content DID, attach proxy/peaks, sync Cubi manifest, safely append to collection, optionally enable remix licensing, and optionally stage a 2-phase Showrunner proposal — returning a linked OAEI ho-resumable/v1 receipt chain.',
+			'1-intent end-to-end release pipeline: validate 10,000-bps splits, upload & mint OCME Content DID, attach proxy/peaks, sync Cubi manifest, safely append to collection, optionally enable remix licensing, and optionally stage one or more 2-phase Showrunner proposals — returning a linked OAEI ho-resumable/v1 receipt chain.',
 		category: 'publish',
 		mutates: true,
 		authorityTier: 'operator_confirm',
@@ -1066,13 +1077,26 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				.optional(),
 			showrunnerTarget: z
 				.object({
-					siteDid: z.string().min(1),
+					siteDid: ocmeDidSchema('Showrunner siteDid'),
 					showrunnerLabel: z.string().optional()
 				})
+				.optional(),
+			showrunnerTargets: z
+				.array(
+					z.object({
+						siteDid: ocmeDidSchema('Showrunner siteDid'),
+						showrunnerLabel: z.string().optional()
+					})
+				)
 				.optional()
 		}),
 		run: async (args) => {
-			const siteUrl = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
+			const store = getStudioStore();
+			const originCheck = resolveTrustedCubiSiteOrigin(args.siteUrl, store);
+			if (!originCheck.ok) {
+				throw new Error(originCheck.error);
+			}
+			const siteUrl = originCheck.origin;
 			const validatedSplits = validateExplicitOcmeAllocations(
 				args.allocations as unknown as ReadonlyArray<RawExplicitOcmeAllocation>
 			);
@@ -1106,7 +1130,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 					: undefined,
 				syncManifest: true,
 				attachRenditions: true,
-				allocations: validatedSplits.allocations
+				allocations: validatedSplits.allocations,
+				store
 			});
 
 			const tasks: Array<{
@@ -1154,7 +1179,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				}
 			];
 
-			let showrunnerProposal: unknown = null;
+			const showrunnerProposals: Array<{
+				siteDid: string;
+				showrunnerLabel?: string;
+				ok: boolean;
+				status: number;
+				proposalId?: string;
+				approvalUrl?: string;
+				approvalPath?: string;
+				pollTool?: string;
+				data?: unknown;
+				error?: string;
+			}> = [];
 			const nextActions: Array<{
 				label: string;
 				url?: string;
@@ -1170,28 +1206,68 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				});
 			}
 
-			if (publishRes.ok && publishRes.contentDid && args.showrunnerTarget) {
-				const prop = await proposeShowrunnerPublish(siteUrl, {
-					contentDid: publishRes.contentDid,
-					siteDid: args.showrunnerTarget.siteDid,
-					showrunnerLabel: args.showrunnerTarget.showrunnerLabel
-				});
-				showrunnerProposal = prop;
-				tasks.push({
-					step: 'showrunner_proposal',
-					state: prop.ok ? 'awaiting-approval' : 'failed',
-					detail: prop.approvalUrl || prop.error
-				});
-				if (prop.ok && prop.approvalUrl) {
-					nextActions.push({
-						label: 'Approve Showrunner distribution in browser (poll status via paired Creator Cubi MCP)',
-						url: prop.approvalUrl,
-						tool: 'cubi_get_proposal_status',
-						target: 'remote_cubi',
-						note: 'Runs on the paired Creator Cubi MCP server rather than local Open Creator Studio.'
+			const targetMap = new Map<string, { siteDid: string; showrunnerLabel?: string }>();
+			for (const candidate of [
+				...(args.showrunnerTarget ? [args.showrunnerTarget] : []),
+				...(args.showrunnerTargets ?? [])
+			]) {
+				const didCheck = validateOcmeDid(candidate.siteDid, 'Showrunner siteDid');
+				if (!didCheck.ok) {
+					throw new Error(didCheck.error);
+				}
+				const siteDid = didCheck.did;
+				const showrunnerLabel = candidate.showrunnerLabel?.trim();
+				const existing = targetMap.get(siteDid);
+				if (!existing) {
+					targetMap.set(siteDid, {
+						siteDid,
+						...(showrunnerLabel ? { showrunnerLabel } : {})
 					});
+				} else if (!existing.showrunnerLabel && showrunnerLabel) {
+					existing.showrunnerLabel = showrunnerLabel;
 				}
 			}
+			const resolvedTargets = Array.from(targetMap.values());
+
+			if (publishRes.ok && publishRes.contentDid && resolvedTargets.length > 0) {
+				const contentDidCheck = validateOcmeDid(publishRes.contentDid, 'contentDid');
+				if (!contentDidCheck.ok) {
+					throw new Error(contentDidCheck.error);
+				}
+				const safeContentDid = contentDidCheck.did;
+				for (const target of resolvedTargets) {
+					const prop = await proposeShowrunnerPublish(siteUrl, {
+						contentDid: safeContentDid,
+						siteDid: target.siteDid,
+						showrunnerLabel: target.showrunnerLabel
+					});
+					showrunnerProposals.push({
+						siteDid: target.siteDid,
+						...(target.showrunnerLabel ? { showrunnerLabel: target.showrunnerLabel } : {}),
+						...prop
+					});
+					tasks.push({
+						step: 'showrunner_proposal',
+						state: prop.ok ? 'awaiting-approval' : 'failed',
+						detail: prop.approvalUrl || prop.error
+					});
+					if (prop.ok && prop.approvalUrl) {
+						const targetLabel = target.showrunnerLabel || target.siteDid;
+						nextActions.push({
+							label:
+								resolvedTargets.length > 1
+									? `Approve Showrunner distribution (${targetLabel}) in browser (poll status via paired Creator Cubi MCP)`
+									: 'Approve Showrunner distribution in browser (poll status via paired Creator Cubi MCP)',
+							url: prop.approvalUrl,
+							tool: 'cubi_get_proposal_status',
+							target: 'remote_cubi',
+							note: 'Runs on the paired Creator Cubi MCP server rather than local Open Creator Studio.'
+						});
+					}
+				}
+			}
+
+			const showrunnerProposal = showrunnerProposals[0] ?? null;
 
 			return {
 				ok: publishRes.ok,
@@ -1200,6 +1276,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				contentDid: publishRes.contentDid,
 				publish: publishRes,
 				showrunnerProposal,
+				showrunnerProposals,
 				tasks,
 				next: nextActions
 			};
@@ -1215,26 +1292,44 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		alwaysConfirm: true,
 		schema: z.object({
 			siteUrl: z.string().optional(),
-			contentDid: z.string().min(1),
-			siteDid: z.string().min(1),
+			contentDid: ocmeDidSchema('contentDid'),
+			siteDid: ocmeDidSchema('Showrunner siteDid'),
 			action: z.enum(['publish', 'unpublish']).default('publish'),
 			showrunnerLabel: z.string().optional(),
 			mode: z.enum(['propose', 'publish']).default('publish')
 		}),
 		run: async (args) => {
-			const origin = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
-			return args.mode === 'propose'
-				? proposeShowrunnerPublish(origin, {
-						contentDid: args.contentDid,
-						siteDid: args.siteDid,
-						showrunnerLabel: args.showrunnerLabel
-					})
-				: publishContentToOcmeShowrunnerTarget({
-						siteUrl: origin,
-						contentDid: args.contentDid,
-						siteDid: args.siteDid,
-						action: args.action
-					});
+			const store = getStudioStore();
+			const originCheck = resolveTrustedCubiSiteOrigin(args.siteUrl, store);
+			if (!originCheck.ok) {
+				throw new Error(originCheck.error);
+			}
+			const contentDidCheck = validateOcmeDid(args.contentDid, 'contentDid');
+			if (!contentDidCheck.ok) {
+				throw new Error(contentDidCheck.error);
+			}
+			const siteDidCheck = validateOcmeDid(args.siteDid, 'Showrunner siteDid');
+			if (!siteDidCheck.ok) {
+				throw new Error(siteDidCheck.error);
+			}
+			const origin = originCheck.origin;
+			const contentDid = contentDidCheck.did;
+			const siteDid = siteDidCheck.did;
+			if (args.mode === 'propose') {
+				return proposeShowrunnerPublish(origin, {
+					contentDid,
+					siteDid,
+					showrunnerLabel: args.showrunnerLabel
+				});
+			}
+			return publishContentToOcmeShowrunnerTarget({
+				siteUrl: origin,
+				contentDid,
+				siteDid,
+				action: args.action,
+				publishedSites: store.getPublishedShowrunnerSites(contentDid),
+				store
+			});
 		}
 	}),
 	defineAction({
@@ -1248,13 +1343,35 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		alwaysConfirm: true,
 		schema: z.object({
 			siteUrl: z.string().optional(),
-			contentDids: z.array(z.string().min(1)).min(1),
-			siteDids: z.array(z.string().min(1)).min(1),
+			contentDids: z.array(ocmeDidSchema('contentDid')).min(1),
+			siteDids: z.array(ocmeDidSchema('Showrunner siteDid')).min(1),
 			mode: z.enum(['propose', 'publish']).default('publish')
 		}),
 		run: async (args) => {
-			const origin = args.siteUrl || getStudioStore().getLatestProjectCubiUrl();
 			const store = getStudioStore();
+			const originCheck = resolveTrustedCubiSiteOrigin(args.siteUrl, store);
+			if (!originCheck.ok) {
+				throw new Error(originCheck.error);
+			}
+			const contentDids = Array.from(
+				new Set(
+					args.contentDids.map((raw) => {
+						const check = validateOcmeDid(raw, 'contentDid');
+						if (!check.ok) throw new Error(check.error);
+						return check.did;
+					})
+				)
+			);
+			const siteDids = Array.from(
+				new Set(
+					args.siteDids.map((raw) => {
+						const check = validateOcmeDid(raw, 'Showrunner siteDid');
+						if (!check.ok) throw new Error(check.error);
+						return check.did;
+					})
+				)
+			);
+			const origin = originCheck.origin;
 			const results: Array<{
 				contentDid: string;
 				siteDid: string;
@@ -1264,39 +1381,44 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				error?: string;
 			}> = [];
 			let succeededCount = 0;
-			for (const contentDid of args.contentDids) {
+			for (const contentDid of contentDids) {
 				// Seed with existing placements so we never drop Showrunners already published to.
-				let publishedSites: string[] = [
-					...(store
-						.listPublishedReleases(undefined, { limit: 2000 })
-						.find((r) => r.contentDid === contentDid)?.publishedShowrunnerSites ?? [])
-				];
-				for (const siteDid of args.siteDids) {
-					const res =
-						args.mode === 'propose'
-							? await proposeShowrunnerPublish(origin, { contentDid, siteDid })
-							: await publishContentToOcmeShowrunnerTarget({
-									siteUrl: origin,
-									contentDid,
-									siteDid,
-									action: 'publish',
-									publishedSites
-								});
-					if (res.ok) {
-						succeededCount += 1;
-						if (args.mode === 'publish' && 'publishedSites' in res && Array.isArray(res.publishedSites)) {
-							publishedSites = res.publishedSites;
-							store.updatePublishedReleaseShowrunners(contentDid, publishedSites);
+				let publishedSites: string[] = store.getPublishedShowrunnerSites(contentDid);
+				for (const siteDid of siteDids) {
+					try {
+						const res =
+							args.mode === 'propose'
+								? await proposeShowrunnerPublish(origin, { contentDid, siteDid })
+								: await publishContentToOcmeShowrunnerTarget({
+										siteUrl: origin,
+										contentDid,
+										siteDid,
+										action: 'publish',
+										publishedSites,
+										store
+									});
+						if (res.ok) {
+							succeededCount += 1;
+							if (args.mode === 'publish' && 'publishedSites' in res && Array.isArray(res.publishedSites)) {
+								publishedSites = res.publishedSites;
+							}
 						}
+						results.push({
+							contentDid,
+							siteDid,
+							ok: res.ok,
+							...('reviewPending' in res && res.reviewPending ? { reviewPending: true } : {}),
+							...('approvalUrl' in res && res.approvalUrl ? { approvalUrl: res.approvalUrl } : {}),
+							...(res.error ? { error: res.error } : {})
+						});
+					} catch (err) {
+						results.push({
+							contentDid,
+							siteDid,
+							ok: false,
+							error: err instanceof Error ? err.message : String(err)
+						});
 					}
-					results.push({
-						contentDid,
-						siteDid,
-						ok: res.ok,
-						...('reviewPending' in res && res.reviewPending ? { reviewPending: true } : {}),
-						...('approvalUrl' in res && res.approvalUrl ? { approvalUrl: res.approvalUrl } : {}),
-						...(res.error ? { error: res.error } : {})
-					});
 				}
 			}
 			return {

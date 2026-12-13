@@ -7,6 +7,11 @@
 		InteractiveChoicePrompt
 	} from '@open-creator-studio/agent-os/types';
 	import type { LocalAssetRecord } from '$lib/studio/types';
+	import {
+		type BatchShowrunnersDispatchOutcome,
+		dispatchBatchPublishShowrunners,
+		summarizeDirectMediaSyncOutcome
+	} from '$lib/studio/showrunner-sync';
 
 	export interface WorkflowPreset {
 		id: string;
@@ -785,60 +790,55 @@
 			liveUrl: siteUrl
 		};
 
-		try {
-			const res = await fetch('/api/publish/cubi', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'batch_publish_showrunners',
-					siteUrl,
-					contentDids: selectedCloudReleaseDids,
-					siteDids: selectedShowrunnerDids,
-					mode: 'publish',
-					showrunnerLabels: labels
-				})
-			}).then((r) => r.json());
+		const dispatch = await dispatchBatchPublishShowrunners({
+			siteUrl,
+			contentDids: selectedCloudReleaseDids,
+			siteDids: selectedShowrunnerDids,
+			mode: 'publish',
+			showrunnerLabels: labels
+		});
 
-			const results = Array.isArray(res?.results)
-				? (res.results as Array<{ contentDid: string; siteDid: string; ok: boolean; error?: string }>)
-				: [];
-			let okItems = 0;
-			const updatedItems: DirectMediaSyncItem[] = selectedCloudReleaseDids.map((did) => {
-				const matching = results.filter((r) => r.contentDid === did);
-				const anyOk = matching.some((r) => r.ok);
-				const firstErr = matching.find((r) => !r.ok)?.error;
-				if (anyOk) okItems++;
-				return {
-					assetId: did,
-					title: titleByDid.get(did) || did,
-					status: anyOk ? 'synced' : 'failed',
-					contentDid: did,
-					...(firstErr && !anyOk ? { error: firstErr } : {})
-				};
-			});
+		const results = dispatch.results;
+		let okItems = 0;
+		const updatedItems: DirectMediaSyncItem[] = selectedCloudReleaseDids.map((did) => {
+			const matching = results.filter((r) => r.contentDid === did);
+			const anyOk = matching.some((r) => r.ok);
+			const firstErr = matching.find((r) => !r.ok)?.error;
+			if (anyOk) okItems++;
+			return {
+				assetId: did,
+				title: titleByDid.get(did) || did,
+				status: anyOk ? 'synced' : 'failed',
+				contentDid: did,
+				...(firstErr && !anyOk ? { error: firstErr } : {})
+			};
+		});
 
-			if (res?.ok && okItems > 0) {
-				directSyncJob = {
-					...directSyncJob,
-					status: 'completed',
-					items: updatedItems,
-					detail: `Sent ${okItems}/${selectedCloudReleaseDids.length} release(s) to ${selectedShowrunnerDids.length} Showrunner channel(s) with zero re-uploads.`
-				};
-			} else {
-				directSyncJob = {
-					...directSyncJob,
-					status: 'failed',
-					items: updatedItems,
-					detail: 'Showrunner distribution did not complete.',
-					error: String(res?.error || updatedItems.find((i) => i.error)?.error || 'Could not publish to selected Showrunners.')
-				};
-			}
-		} catch (err) {
+		if (dispatch.ok && okItems > 0) {
+			directSyncJob = {
+				...directSyncJob,
+				status: 'completed',
+				items: updatedItems,
+				detail: dispatch.partialFailure
+					? `Sent ${okItems}/${selectedCloudReleaseDids.length} release(s) to Showrunners (${dispatch.succeededCount}/${dispatch.totalDispatches} dispatches succeeded, ${dispatch.failedCount} failed).`
+					: `Sent ${okItems}/${selectedCloudReleaseDids.length} release(s) to ${selectedShowrunnerDids.length} Showrunner channel(s) with zero re-uploads.`,
+				...(dispatch.partialFailure
+					? {
+							error: `Partial Showrunner failure (${dispatch.failedCount}/${dispatch.totalDispatches} failed)${dispatch.error ? `: ${dispatch.error}` : ''}`
+						}
+					: {})
+			};
+		} else {
 			directSyncJob = {
 				...directSyncJob,
 				status: 'failed',
-				detail: 'Showrunner distribution failed.',
-				error: err instanceof Error ? err.message : 'Network error sending to Showrunners.'
+				items: updatedItems,
+				detail: 'Showrunner distribution did not complete.',
+				error: String(
+					dispatch.error ||
+						updatedItems.find((i) => i.error)?.error ||
+						'Could not publish to selected Showrunners.'
+				)
 			};
 		}
 	}
@@ -1094,45 +1094,34 @@
 		}
 
 		// Optional Showrunner fan-out (zero media byte re-uploads)
+		let showrunnerDispatch: BatchShowrunnersDispatchOutcome | null = null;
 		if (syncedDids.length > 0 && selectedShowrunnerDids.length > 0) {
 			directSyncJob = {
 				...directSyncJob,
 				detail: `Publishing to ${selectedShowrunnerDids.length} Showrunner channel(s)…`
 			};
-			try {
-				await fetch('/api/publish/cubi', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						action: 'batch_publish_showrunners',
-						siteUrl,
-						contentDids: syncedDids,
-						siteDids: selectedShowrunnerDids,
-						mode: 'publish'
-					})
-				});
-			} catch {
-				// non-fatal; files are already synced to creator's Cubi
-			}
+			showrunnerDispatch = await dispatchBatchPublishShowrunners({
+				siteUrl,
+				contentDids: syncedDids,
+				siteDids: selectedShowrunnerDids,
+				mode: 'publish'
+			});
 		}
 
-		if (failures === chosen.length) {
-			directSyncJob = {
-				...directSyncJob,
-				status: 'failed',
-				detail: 'Media sync did not complete.',
-				error: directSyncJob.items[0]?.error || 'Could not upload to your CubiCube. Check your Sentinel sign-in.'
-			};
-		} else {
-			directSyncJob = {
-				...directSyncJob,
-				status: 'completed',
-				detail:
-					failures > 0
-						? `Synced ${chosen.length - failures}/${chosen.length} files to ${cubiDomain} (${failures} failed).`
-						: `Synced ${chosen.length} ${chosen.length === 1 ? 'file' : 'files'} to ${cubiDomain}${selectedShowrunnerDids.length > 0 ? ` + ${selectedShowrunnerDids.length} Showrunner(s)` : ''}.`
-			};
-		}
+		const outcome = summarizeDirectMediaSyncOutcome({
+			totalChosen: chosen.length,
+			uploadFailures: failures,
+			cubiDomain,
+			selectedShowrunnerCount: selectedShowrunnerDids.length,
+			firstUploadError: directSyncJob.items.find((it) => it.error)?.error,
+			showrunnerDispatch
+		});
+		directSyncJob = {
+			...directSyncJob,
+			status: outcome.status,
+			detail: outcome.detail,
+			...(outcome.error ? { error: outcome.error } : {})
+		};
 	}
 
 	function mediaUrlForPath(outputPath: string): string {

@@ -326,7 +326,7 @@ function isPrivateOrMetadataHostname(hostname: string): boolean {
 	if (host.includes(':')) {
 		if (
 			host === '::' ||
-			/^fe[89ab][0-9a-f]?:/i.test(host) ||
+			/^fe[89ab][0-9a-f]{0,2}:/i.test(host) ||
 			/^f[cd][0-9a-f]{0,2}:/i.test(host) ||
 			host.startsWith('::ffff:')
 		) {
@@ -1460,11 +1460,144 @@ function extractShowrunnerFromSiteDid(siteDid: string): {
 }
 
 /**
+ * Validate an explicit Creator Cubi origin and verify it is trusted to receive Sentinel tokens.
+ */
+export function validateCubiTargetOrigin(
+	rawSiteUrl: string | undefined
+): { ok: true; origin: string } | { ok: false; status: number; error: string } {
+	const cleaned = typeof rawSiteUrl === 'string' ? rawSiteUrl.trim() : '';
+	if (!cleaned) {
+		return { ok: false, status: 400, error: 'missing_cubi_origin' };
+	}
+	let origin: string;
+	try {
+		origin = normalizeCubiOrigin(cleaned);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 400,
+			error: err instanceof Error ? err.message : 'invalid_cubi_origin'
+		};
+	}
+	if (!isTrustedCubiTokenOrigin(origin)) {
+		return { ok: false, status: 403, error: 'untrusted_cubi_token_origin' };
+	}
+	return { ok: true, origin };
+}
+
+/**
+ * Validate an OCME Content DID or Showrunner Site DID before interpolating into URL paths or RPC payloads.
+ * Rejects missing values, non-`did:` identifiers, dot-segments (`.` / `..`), path/query/fragment delimiters,
+ * percent-encoded traversal sequences, and whitespace/control characters.
+ */
+export function validateOcmeDid(
+	value: unknown,
+	fieldName = 'did'
+): { ok: true; did: string } | { ok: false; status: number; error: string } {
+	const did = typeof value === 'string' ? value.trim() : '';
+	if (!did) {
+		return { ok: false, status: 400, error: `${fieldName} is required.` };
+	}
+	if (!did.startsWith('did:')) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Concrete ${fieldName} (starting with "did:") is required.`
+		};
+	}
+	if (/[\s\u0000-\u001f\u007f]/.test(did)) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Invalid ${fieldName}: whitespace and control characters are not allowed.`
+		};
+	}
+	if (/[/?#\\]/.test(did) || /%(?:2e|2f|5c)/i.test(did)) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Invalid ${fieldName}: path and URL delimiter characters are not allowed.`
+		};
+	}
+	const segments = did.split(':');
+	if (
+		did.includes('..') ||
+		segments.length < 3 ||
+		segments.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.') || seg.endsWith('.'))
+	) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Invalid ${fieldName}: malformed DID or dot-segment is not allowed.`
+		};
+	}
+	return { ok: true, did };
+}
+
+/**
+ * Resolve and validate a Creator Cubi origin from an explicit request field or configured studio origin.
+ */
+export function resolveTrustedCubiSiteOrigin(
+	rawSiteUrl: unknown,
+	store?: StudioStore
+): { ok: true; origin: string } | { ok: false; status: number; error: string } {
+	if (rawSiteUrl !== undefined) {
+		if (typeof rawSiteUrl !== 'string') {
+			return { ok: false, status: 400, error: 'missing_cubi_origin' };
+		}
+		return validateCubiTargetOrigin(rawSiteUrl);
+	}
+	const configured = (store ? store.getLatestProjectCubiUrl() : resolveDefaultCubiSiteUrl())?.trim();
+	return validateCubiTargetOrigin(configured);
+}
+
+function parsePublishedSitesField(raw: unknown): string[] | undefined {
+	let candidate = raw;
+	if (typeof candidate === 'string') {
+		const trimmed = candidate.trim();
+		if (!trimmed.startsWith('[')) return undefined;
+		try {
+			candidate = JSON.parse(trimmed);
+		} catch {
+			return undefined;
+		}
+	}
+	if (!Array.isArray(candidate)) return undefined;
+	return Array.from(
+		new Set(candidate.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter(Boolean))
+	);
+}
+
+function extractAuthoritativePublishedSites(
+	body: Record<string, unknown>,
+	data: Record<string, unknown>
+): string[] | undefined {
+	const contentObj =
+		data.content && typeof data.content === 'object' && !Array.isArray(data.content)
+			? (data.content as Record<string, unknown>)
+			: undefined;
+	const candidates = [
+		data.publishedSites,
+		data.published_sites,
+		body.publishedSites,
+		body.published_sites,
+		contentObj?.publishedSites,
+		contentObj?.published_sites
+	];
+	for (const candidate of candidates) {
+		const parsed = parsePublishedSitesField(candidate);
+		if (parsed !== undefined) return parsed;
+	}
+	return undefined;
+}
+
+/**
  * Publish or unpublish an OCME Content DID to/from a concrete Showrunner site DID
- * via RIC Gateway v4.2 `POST /api/content/{encodedDid}/publish-target`.
+ * strictly via the creator's Cubi site (`POST/DELETE ${cubiOrigin}/api/content/{encodedDid}/publish-target`).
  */
 export async function publishContentToOcmeShowrunnerTarget(options: {
 	siteUrl: string;
+	/** @deprecated Ignored; Showrunner target mutations always route through Creator Cubi. */
 	gatewayUrl?: string;
 	contentDid: string;
 	siteDid: string;
@@ -1474,6 +1607,7 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 	publishedSites?: string[];
 	reason?: string;
 	requesterEmail?: string;
+	store?: StudioStore;
 	token?: string;
 	fetchImpl?: typeof fetch;
 }): Promise<{
@@ -1484,22 +1618,49 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 	data?: Record<string, unknown>;
 	error?: string;
 }> {
-	const siteDid = options.siteDid.trim();
-	if (!siteDid.startsWith('did:')) {
+	const argSites = Array.isArray(options.publishedSites)
+		? options.publishedSites.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)
+		: [];
+
+	const contentDidCheck = validateOcmeDid(options.contentDid, 'contentDid');
+	if (!contentDidCheck.ok) {
 		return {
 			ok: false,
-			status: 400,
-			publishedSites: [],
-			error: 'Concrete Showrunner siteDid (starting with "did:") is required.'
+			status: contentDidCheck.status,
+			publishedSites: Array.from(new Set(argSites)),
+			error: contentDidCheck.error
 		};
 	}
+	const contentDid = contentDidCheck.did;
+	const storeSites = options.store ? options.store.getPublishedShowrunnerSites(contentDid) : [];
+	const currentSites = Array.from(new Set([...storeSites, ...argSites]));
 
-	const origin = normalizeCubiOrigin(options.siteUrl);
-	const gateway = resolveOcmeGatewayUrl(origin, options.gatewayUrl);
+	const siteDidCheck = validateOcmeDid(options.siteDid, 'Showrunner siteDid');
+	if (!siteDidCheck.ok) {
+		return {
+			ok: false,
+			status: siteDidCheck.status,
+			publishedSites: currentSites,
+			error: siteDidCheck.error
+		};
+	}
+	const siteDid = siteDidCheck.did;
+
+	const originCheck = validateCubiTargetOrigin(options.siteUrl);
+	if (!originCheck.ok) {
+		return {
+			ok: false,
+			status: originCheck.status,
+			publishedSites: currentSites,
+			error: originCheck.error
+		};
+	}
+	const origin = originCheck.origin;
+
 	const resolvedAuth = resolveCubiBearerToken(origin);
-	const token = options.token?.trim() || resolvedAuth.token;
+	let token = options.token?.trim() || resolvedAuth.token;
 	if (!token) {
-		return { ok: false, status: 401, publishedSites: [], error: 'missing_cubi_bearer_token' };
+		return { ok: false, status: 401, publishedSites: currentSites, error: 'missing_cubi_bearer_token' };
 	}
 
 	const derived = extractShowrunnerFromSiteDid(siteDid);
@@ -1511,9 +1672,6 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		siteDid.split(':').filter(Boolean).pop() ||
 		siteDid;
 
-	const currentSites = Array.isArray(options.publishedSites)
-		? options.publishedSites.filter((s) => typeof s === 'string' && s.trim().length > 0)
-		: [];
 	const nextSites =
 		options.action === 'publish'
 			? currentSites.includes(siteDid)
@@ -1525,27 +1683,55 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		siteDid,
 		showrunnerDid,
 		showrunnerSlug,
-		action: options.action,
-		publishedSites: nextSites
+		action: options.action
 	};
 	if (options.reason?.trim()) payload.reason = options.reason.trim();
 	const requesterEmail = options.requesterEmail?.trim() || resolvedAuth.status.email;
 	if (requesterEmail) payload.requesterEmail = requesterEmail;
 
 	const fetchImpl = options.fetchImpl ?? fetch;
-	const res = await fetchImpl(
-		`${gateway}/api/content/${encodeURIComponent(options.contentDid.trim())}/publish-target`,
-		{
-			method: 'POST',
+	const method = options.action === 'unpublish' ? 'DELETE' : 'POST';
+	const targetUrl = `${origin}/api/content/${encodeURIComponent(contentDid)}/publish-target`;
+
+	const sendOnce = async (bearer: string) => {
+		const res = await fetchImpl(targetUrl, {
+			method,
 			redirect: 'error',
 			headers: {
 				'content-type': 'application/json',
-				authorization: `Bearer ${token}`
+				authorization: `Bearer ${bearer}`
 			},
-			body: JSON.stringify(payload)
+			body: JSON.stringify(payload),
+			signal: AbortSignal.timeout(15_000)
+		});
+		const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+		return { res, body };
+	};
+
+	let res: Response;
+	let body: Record<string, unknown>;
+	try {
+		({ res, body } = await sendOnce(token));
+		if (
+			(res.status === 401 || res.status === 403) &&
+			!options.token?.trim() &&
+			resolveCubiRefreshToken(origin)
+		) {
+			const refreshed = await refreshSentinelToken(origin, { currentAccessToken: token, fetchImpl });
+			if (refreshed.ok && refreshed.token) {
+				token = refreshed.token;
+				({ res, body } = await sendOnce(token));
+			}
 		}
-	);
-	const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	} catch (err) {
+		return {
+			ok: false,
+			status: 502,
+			publishedSites: currentSites,
+			error: err instanceof Error ? err.message : String(err)
+		};
+	}
+
 	if (!res.ok || body.success === false) {
 		return {
 			ok: false,
@@ -1556,20 +1742,30 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 	}
 
 	const data = unwrapGatewayData(body);
+	const serverSites = extractAuthoritativePublishedSites(body, data);
 	if (res.status === 202) {
+		const pendingSites = serverSites ?? currentSites;
+		if (options.store && pendingSites.length > 0) {
+			options.store.updatePublishedReleaseShowrunners(contentDid, pendingSites);
+		}
 		return {
 			ok: true,
 			status: 202,
-			publishedSites: currentSites,
+			publishedSites: pendingSites,
 			reviewPending: true,
 			data
 		};
 	}
 
+	const finalSites = serverSites !== undefined ? serverSites : nextSites;
+	if (options.store) {
+		options.store.updatePublishedReleaseShowrunners(contentDid, finalSites);
+	}
+
 	return {
 		ok: true,
 		status: res.status,
-		publishedSites: nextSites,
+		publishedSites: finalSites,
 		data
 	};
 }
@@ -1680,9 +1876,10 @@ export async function setOcmeRemixLicense(
 			.listPublishedReleases()
 			.find((r) => r.contentDid === payload.contentDid.trim());
 		if (existing) {
+			const preservedSites = options.store.getPublishedShowrunnerSites(existing.contentDid);
 			options.store.updatePublishedReleaseShowrunners(
 				existing.contentDid,
-				existing.publishedShowrunnerSites,
+				preservedSites,
 				{ remixEnabled: Boolean(payload.remixEnabled) }
 			);
 		}
@@ -1956,20 +2153,22 @@ export async function proposeShowrunnerPublish(
 	data?: unknown;
 	error?: string;
 }> {
-	const siteDid = payload.siteDid.trim();
-	const contentDid = payload.contentDid.trim();
-	if (!contentDid) {
-		return { ok: false, status: 400, error: 'contentDid_required' };
+	const originCheck = validateCubiTargetOrigin(cubiSiteUrl);
+	if (!originCheck.ok) {
+		return { ok: false, status: originCheck.status, error: originCheck.error };
 	}
-	if (!siteDid.startsWith('did:')) {
-		return {
-			ok: false,
-			status: 400,
-			error: 'Concrete Showrunner siteDid (starting with "did:") is required.'
-		};
+	const contentDidCheck = validateOcmeDid(payload.contentDid, 'contentDid');
+	if (!contentDidCheck.ok) {
+		return { ok: false, status: contentDidCheck.status, error: contentDidCheck.error };
 	}
+	const siteDidCheck = validateOcmeDid(payload.siteDid, 'Showrunner siteDid');
+	if (!siteDidCheck.ok) {
+		return { ok: false, status: siteDidCheck.status, error: siteDidCheck.error };
+	}
+	const contentDid = contentDidCheck.did;
+	const siteDid = siteDidCheck.did;
 	const res = await callCubiMcpTool(
-		cubiSiteUrl,
+		originCheck.origin,
 		'cubi_propose_publish_to_showrunner',
 		{
 			contentDid,
@@ -1986,7 +2185,7 @@ export async function proposeShowrunnerPublish(
 		dataObj.proposal && typeof dataObj.proposal === 'object'
 			? (dataObj.proposal as Record<string, unknown>)
 			: undefined;
-	const origin = normalizeCubiOrigin(cubiSiteUrl);
+	const origin = originCheck.origin;
 	const rawApprovalPath =
 		(typeof dataObj.approvalPath === 'string' && dataObj.approvalPath.trim()) ||
 		(typeof proposalObj?.approvalPath === 'string' && proposalObj.approvalPath.trim()) ||
@@ -2834,6 +3033,21 @@ export async function uploadAndPublishToOcme(options: {
 	const fileHash = await streamSha256File(filePath);
 	const meta = probeMediaMetadata(filePath);
 
+	let refreshAttempted = false;
+	const refreshOnUnauthorized = async (): Promise<boolean> => {
+		if (refreshAttempted || options.token?.trim() || !resolveCubiRefreshToken(origin)) return false;
+		refreshAttempted = true;
+		const refreshed = await refreshSentinelToken(origin, {
+			currentAccessToken: token ?? undefined,
+			fetchImpl
+		});
+		if (!refreshed.ok) return false;
+		const freshToken = refreshed.token?.trim() || resolveCubiBearerToken(origin).token;
+		if (!freshToken) return false;
+		token = freshToken;
+		return true;
+	};
+
 	// 1. Check duplicate on RIC Gateway v4.2
 	let reuseStorageKey = '';
 	let draftDid = '';
@@ -2848,26 +3062,16 @@ export async function uploadAndPublishToOcme(options: {
 			},
 			body: JSON.stringify({ fileHash, fileName: filename, fileSize })
 		});
-		if (dupRes.status === 401 && !options.token?.trim()) {
-			const refreshOrigin = gateway.includes('gateway-dev.')
-				? 'https://dev.cubicube.com'
-				: 'https://cubicube.com';
-			const refreshed = await refreshSentinelToken(refreshOrigin, { fetchImpl });
-			if (refreshed.ok) {
-				const freshToken = resolveCubiBearerToken(origin).token;
-				if (freshToken) {
-					token = freshToken;
-					dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
-						method: 'POST',
-						redirect: 'error',
-						headers: {
-							'content-type': 'application/json',
-							authorization: `Bearer ${token}`
-						},
-						body: JSON.stringify({ fileHash, fileName: filename, fileSize })
-					});
-				}
-			}
+		if (dupRes.status === 401 && (await refreshOnUnauthorized())) {
+			dupRes = await fetchImpl(`${gateway}/api/upload/check-duplicate`, {
+				method: 'POST',
+				redirect: 'error',
+				headers: {
+					'content-type': 'application/json',
+					authorization: `Bearer ${token}`
+				},
+				body: JSON.stringify({ fileHash, fileName: filename, fileSize })
+			});
 		}
 		const dupBody = (await dupRes.json().catch(() => ({}))) as Record<string, unknown>;
 		if (dupRes.ok && dupBody.success !== false) {
@@ -2899,21 +3103,26 @@ export async function uploadAndPublishToOcme(options: {
 		const uploadedParts: Array<{ partNumber: number; etag: string }> = [];
 
 		if (!reuseStorageKey) {
-			const initRes = await fetchImpl(`${gateway}/api/upload/init`, {
-				method: 'POST',
-				redirect: 'error',
-				headers: {
-					'content-type': 'application/json',
-					authorization: `Bearer ${token}`
-				},
-				body: JSON.stringify({
-					filename,
-					mimeType,
-					fileSize,
-					fileHash,
-					clientProfile: 'desktop'
-				})
-			});
+			const sendUploadInit = () =>
+				fetchImpl(`${gateway}/api/upload/init`, {
+					method: 'POST',
+					redirect: 'error',
+					headers: {
+						'content-type': 'application/json',
+						authorization: `Bearer ${token}`
+					},
+					body: JSON.stringify({
+						filename,
+						mimeType,
+						fileSize,
+						fileHash,
+						clientProfile: 'desktop'
+					})
+				});
+			let initRes = await sendUploadInit();
+			if (initRes.status === 401 && (await refreshOnUnauthorized())) {
+				initRes = await sendUploadInit();
+			}
 			const initBody = (await initRes.json().catch(() => ({}))) as Record<string, unknown>;
 			const initData = unwrapGatewayData(initBody);
 			if (!initRes.ok || initBody.success === false || !initData.uploadId) {
@@ -3306,18 +3515,22 @@ export async function uploadAndPublishToOcme(options: {
 	}
 
 	if (store && options.projectId) {
+		const existingRelease = store
+			.listPublishedReleases(options.projectId, { limit: 2000 })
+			.find((r) => r.contentDid === contentDid);
+		const preservedShowrunners = store.getPublishedShowrunnerSites(contentDid);
 		store.savePublishedRelease({
-			id: `rel-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+			id: existingRelease?.id ?? `rel-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
 			projectId: options.projectId,
-			renderReceiptId: options.renderReceiptId ?? null,
+			renderReceiptId: options.renderReceiptId ?? existingRelease?.renderReceiptId ?? null,
 			contentDid,
-			splitSheetDid: splitSheetDid ?? null,
+			splitSheetDid: splitSheetDid ?? existingRelease?.splitSheetDid ?? null,
 			cubiSiteUrl: origin,
-			collectionSlug: cleanCollectionSlug ?? null,
+			collectionSlug: cleanCollectionSlug ?? existingRelease?.collectionSlug ?? null,
 			title: options.title.trim(),
 			mediaType,
-			remixEnabled: remixLicenseApplied,
-			publishedShowrunnerSites: [],
+			remixEnabled: remixLicenseApplied || Boolean(existingRelease?.remixEnabled),
+			publishedShowrunnerSites: preservedShowrunners,
 			provenanceManifestSha256: fileHash
 		});
 	}

@@ -435,7 +435,7 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 		expect(res.ok).toBe(true);
 		expect(res.contentDid).toBe('did:webvh:ocmeregistry.com:content:refreshed-1');
 		expect(refreshUrls).toEqual([`${customOrigin}/api/auth/refresh`]);
-		expect(refreshUrls.some((u) => u.includes('cubicube.com'))).toBe(false);
+		expect(refreshUrls.some((u) => new URL(u).hostname === 'cubicube.com')).toBe(false);
 	});
 
 	it('stages multiple Showrunner proposals via studio_publish_release_pipeline showrunnerTargets while preserving showrunnerTarget compatibility', async () => {

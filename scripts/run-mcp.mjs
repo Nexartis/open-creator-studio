@@ -10,9 +10,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const binSuffix = process.platform === 'win32' ? '.cmd' : '';
-const svelteKitBin = join(repoRoot, 'node_modules', '.bin', `svelte-kit${binSuffix}`);
-const tsxBin = join(repoRoot, 'node_modules', '.bin', `tsx${binSuffix}`);
+const svelteKitEntry = join(repoRoot, 'node_modules', '@sveltejs', 'kit', 'svelte-kit.js');
+const tsxEntry = join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 const hasAppDir = existsSync(join(repoRoot, 'node_modules', '$app'));
 const hasAppTsconfig = existsSync(join(repoRoot, 'node_modules', '$app', 'tsconfig.json'));
@@ -21,14 +20,13 @@ const hasKitArtifacts =
 	existsSync(join(repoRoot, '.svelte-kit', 'types'));
 
 if (!hasAppDir || !hasAppTsconfig || !hasKitArtifacts) {
-	if (!existsSync(svelteKitBin)) {
-		console.error(`[run-mcp] Missing svelte-kit binary at ${svelteKitBin}. Run pnpm install first.`);
+	if (!existsSync(svelteKitEntry)) {
+		console.error(`[run-mcp] Missing svelte-kit entrypoint at ${svelteKitEntry}. Run pnpm install first.`);
 		process.exit(1);
 	}
-	const syncRes = spawnSync(svelteKitBin, ['sync'], {
+	const syncRes = spawnSync(process.execPath, [svelteKitEntry, 'sync'], {
 		cwd: repoRoot,
-		stdio: ['ignore', 2, 2],
-		shell: process.platform === 'win32'
+		stdio: ['ignore', 2, 2]
 	});
 	if (syncRes.error) {
 		console.error(`[run-mcp] Failed to run svelte-kit sync: ${syncRes.error.message}`);
@@ -40,16 +38,19 @@ if (!hasAppDir || !hasAppTsconfig || !hasKitArtifacts) {
 	}
 }
 
-if (!existsSync(tsxBin)) {
-	console.error(`[run-mcp] Missing tsx binary at ${tsxBin}. Run pnpm install first.`);
+if (!existsSync(tsxEntry)) {
+	console.error(`[run-mcp] Missing tsx entrypoint at ${tsxEntry}. Run pnpm install first.`);
 	process.exit(1);
 }
 
-const child = spawn(tsxBin, [join(repoRoot, 'mcp', 'server.ts'), ...process.argv.slice(2)], {
-	cwd: repoRoot,
-	stdio: 'inherit',
-	shell: process.platform === 'win32'
-});
+const child = spawn(
+	process.execPath,
+	[tsxEntry, join(repoRoot, 'mcp', 'server.ts'), ...process.argv.slice(2)],
+	{
+		cwd: repoRoot,
+		stdio: 'inherit'
+	}
+);
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
 	process.on(sig, () => {

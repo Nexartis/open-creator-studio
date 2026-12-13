@@ -57,6 +57,114 @@
 		onOpenConnectSite: () => void;
 	} = $props();
 
+	interface LinkedFolderItem {
+		id: string;
+		path: string;
+		label: string;
+		online: boolean;
+		addedAt: string;
+	}
+
+	let linkedFolders = $state<LinkedFolderItem[]>([]);
+	let linkedSupportsNativePicker = $state(false);
+	let linkedBusy = $state(false);
+	let linkedShowPathInput = $state(false);
+	let linkedPathDraft = $state('');
+	let linkedMessage = $state<string | null>(null);
+	let linkedLoadedOnce = $state(false);
+
+	async function loadLinkedFolders() {
+		try {
+			const res = await fetch('/api/linked-folders').then((r) => r.json());
+			if (res?.ok) {
+				linkedFolders = Array.isArray(res.folders) ? (res.folders as LinkedFolderItem[]) : [];
+				linkedSupportsNativePicker = Boolean(res.supportsNativePicker);
+			}
+		} catch {
+			// non-fatal
+		} finally {
+			linkedLoadedOnce = true;
+		}
+	}
+
+	async function pickAndLinkFolder() {
+		if (linkedBusy) return;
+		linkedBusy = true;
+		linkedMessage = null;
+		try {
+			const res = await fetch('/api/linked-folders', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'pick' })
+			}).then((r) => r.json());
+			if (res?.ok) {
+				linkedFolders = Array.isArray(res.folders) ? (res.folders as LinkedFolderItem[]) : linkedFolders;
+				linkedMessage = `Linked “${res.folder?.label || 'folder'}” — scanning media…`;
+				await onScanAssets();
+				linkedMessage = `Linked “${res.folder?.label || 'folder'}” (always available to you & agents)`;
+			} else if (!res?.cancelled) {
+				linkedMessage = String(res?.error || 'Could not link folder.');
+				linkedShowPathInput = true;
+			}
+		} catch (err) {
+			linkedMessage = err instanceof Error ? err.message : 'Failed to link folder.';
+			linkedShowPathInput = true;
+		} finally {
+			linkedBusy = false;
+		}
+	}
+
+	async function addLinkedFolderByPath() {
+		const raw = linkedPathDraft.trim();
+		if (!raw || linkedBusy) return;
+		linkedBusy = true;
+		linkedMessage = null;
+		try {
+			const res = await fetch('/api/linked-folders', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'add', path: raw })
+			}).then((r) => r.json());
+			if (res?.ok) {
+				linkedPathDraft = '';
+				linkedShowPathInput = false;
+				linkedFolders = Array.isArray(res.folders) ? (res.folders as LinkedFolderItem[]) : linkedFolders;
+				await onScanAssets();
+				linkedMessage = `Linked “${res.folder?.label || raw}”`;
+			} else {
+				linkedMessage = String(res?.error || 'Could not link folder.');
+			}
+		} catch (err) {
+			linkedMessage = err instanceof Error ? err.message : 'Failed to link folder.';
+		} finally {
+			linkedBusy = false;
+		}
+	}
+
+	async function unlinkFolder(id: string) {
+		if (linkedBusy) return;
+		linkedBusy = true;
+		linkedMessage = null;
+		try {
+			const res = await fetch('/api/linked-folders', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'remove', id })
+			}).then((r) => r.json());
+			if (res?.ok) {
+				linkedFolders = Array.isArray(res.folders) ? (res.folders as LinkedFolderItem[]) : linkedFolders;
+			}
+		} finally {
+			linkedBusy = false;
+		}
+	}
+
+	$effect(() => {
+		if (open && !linkedLoadedOnce) {
+			void loadLinkedFolders();
+		}
+	});
+
 	let activeTab = $state<'local' | 'cloud'>('local');
 	let kindFilter = $state<'all' | LocalAssetKind>('all');
 	let heartedOnly = $state(false);
@@ -398,6 +506,91 @@
 						{importProgress}
 					</div>
 				{/if}
+
+				<!-- Always-On Linked Folders (shared with UI + MCP Agents) -->
+				<div class="space-y-2 border border-[#1a1a1a] bg-[#060606] p-2.5" data-testid="linked-folders-panel">
+					<div class="flex items-center justify-between gap-2">
+						<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
+							Linked Folders ({linkedFolders.length})
+						</span>
+						<div class="flex items-center gap-1.5">
+							{#if linkedSupportsNativePicker}
+								<button
+									type="button"
+									disabled={linkedBusy}
+									data-testid="link-folder-native-btn"
+									onclick={() => void pickAndLinkFolder()}
+									class="font-mono text-[9px] uppercase tracking-[0.08em] text-white hover:underline disabled:opacity-40"
+								>
+									{linkedBusy ? 'Linking…' : '+ Link Folder'}
+								</button>
+							{/if}
+							<button
+								type="button"
+								onclick={() => (linkedShowPathInput = !linkedShowPathInput)}
+								class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373] hover:text-white"
+							>
+								{linkedSupportsNativePicker ? (linkedShowPathInput ? 'Hide' : 'Path') : '+ Link Path'}
+							</button>
+						</div>
+					</div>
+					{#if linkedFolders.length > 0}
+						<div class="flex flex-wrap gap-1.5">
+							{#each linkedFolders as lf (lf.id)}
+								<span
+									title={lf.path}
+									class="inline-flex max-w-full items-center gap-1.5 border border-[#262626] bg-[#0e0e0e] px-2 py-0.5 font-mono text-[10px] text-[#d4d4d4]"
+								>
+									<span
+										class="h-1.5 w-1.5 shrink-0 rounded-full {lf.online ? 'bg-[#22c55e]' : 'bg-amber-400'}"
+										aria-hidden="true"
+									></span>
+									<span class="truncate">{lf.label}</span>
+									<button
+										type="button"
+										title={`Unlink ${lf.path}`}
+										aria-label={`Unlink ${lf.label}`}
+										onclick={() => void unlinkFolder(lf.id)}
+										class="ml-0.5 text-[#737373] hover:text-white"
+									>
+										×
+									</button>
+								</span>
+							{/each}
+						</div>
+					{:else if !linkedShowPathInput}
+						<p class="text-[11px] leading-snug text-[#666666]">
+							Keep a folder on your computer always connected so you &amp; agents can pull clips/images without copying.
+						</p>
+					{/if}
+					{#if linkedShowPathInput}
+						<form
+							onsubmit={(e) => {
+								e.preventDefault();
+								void addLinkedFolderByPath();
+							}}
+							class="flex items-center gap-1.5"
+						>
+							<input
+								type="text"
+								bind:value={linkedPathDraft}
+								placeholder="e.g. ~/Movies/RawClips"
+								aria-label="Folder path to link"
+								class="bc-no-ring min-w-0 flex-1 border border-[#262626] bg-[#0e0e0e] px-2 py-1 font-mono text-[10px] text-white placeholder-[#525252] focus:border-white"
+							/>
+							<button
+								type="submit"
+								disabled={linkedBusy || !linkedPathDraft.trim()}
+								class="border border-white bg-white px-2 py-1 font-mono text-[9px] uppercase text-[#060606] disabled:opacity-40"
+							>
+								Link
+							</button>
+						</form>
+					{/if}
+					{#if linkedMessage}
+						<p class="font-mono text-[9px] text-[#4ade80]">{linkedMessage}</p>
+					{/if}
+				</div>
 
 				<div class="flex flex-wrap items-center gap-1.5">
 					{#each [

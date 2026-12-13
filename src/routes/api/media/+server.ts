@@ -5,10 +5,9 @@ import { extname } from 'node:path';
 import type { RequestHandler } from './$types';
 import {
 	assertPathWithinMediaRoots,
-	MediaRootError,
-	resolveMediaRoots
+	MediaRootError
 } from '@open-creator-studio/desktop-shell';
-import { resolveMediaRoot } from '$lib/server/studio-store';
+import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 
 const MIME: Record<string, string> = {
 	'.mp4': 'video/mp4',
@@ -31,7 +30,7 @@ export const GET: RequestHandler = async ({ url, request }) => {
 
 	let realTarget: string;
 	try {
-		const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+		const roots = resolveAllAuthorizedMediaRoots();
 		realTarget = assertPathWithinMediaRoots(rawPath, roots).realPath;
 	} catch (err) {
 		if (err instanceof MediaRootError) {

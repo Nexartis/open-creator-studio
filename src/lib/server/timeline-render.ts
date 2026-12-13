@@ -13,6 +13,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
+import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import {
 	CANONICAL_MASTERING_PROFILES,
 	resolveCanonicalMasteringProfile
@@ -250,12 +251,14 @@ function runFfmpeg(
 	});
 }
 
-export function assertSafeMediaPath(rawPath: string, mediaRoot = resolveMediaRoot()): string {
+export function assertSafeMediaPath(rawPath: string, mediaRoot?: string): string {
 	if (!rawPath?.trim()) {
 		throw new Error(`media_path_not_allowed:${rawPath}`);
 	}
 	try {
-		const roots = resolveMediaRoots(process.env, mediaRoot);
+		const roots = mediaRoot
+			? resolveMediaRoots(process.env, mediaRoot)
+			: resolveAllAuthorizedMediaRoots();
 		return assertPathWithinMediaRoots(rawPath, roots).realPath;
 	} catch {
 		throw new Error(`media_path_not_allowed:${rawPath}`);

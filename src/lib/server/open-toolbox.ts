@@ -21,9 +21,9 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import {
 	assertPathWithinMediaRoots,
-	assertSafePathSegment,
-	resolveMediaRoots
+	assertSafePathSegment
 } from '@open-creator-studio/desktop-shell';
+import { listLinkedFolders, resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import {
 	findInModels,
 	findInToolbox,
@@ -605,7 +605,7 @@ export async function generateOpenVideo(options: {
 
 	let resolvedInitImage: string | null = null;
 	if (useWan22 && options.initImagePath?.trim()) {
-		const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+		const roots = resolveAllAuthorizedMediaRoots();
 		const checked = assertPathWithinMediaRoots(options.initImagePath.trim(), roots);
 		if (existsSync(checked.realPath)) resolvedInitImage = checked.realPath;
 	}
@@ -755,7 +755,7 @@ export async function animateStillToMotion(options: {
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
-	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+	const roots = resolveAllAuthorizedMediaRoots();
 	const resolvedImg = assertPathWithinMediaRoots(options.imagePath, roots).realPath;
 
 	const duration = Math.max(2, Math.min(12, options.durationSeconds ?? 4));
@@ -1314,7 +1314,7 @@ export async function enhanceVideoVulkan(options: {
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
-	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
+	const roots = resolveAllAuthorizedMediaRoots();
 	const checked = assertPathWithinMediaRoots(options.inputVideoPath, roots);
 	if (!existsSync(checked.realPath)) {
 		throw new Error(`input_video_not_found:${options.inputVideoPath}`);
@@ -1509,30 +1509,52 @@ export async function scanProjectMediaAssets(options: {
 
 	const existing = store.listAllProjectAssetPaths(project.id);
 	const baseDir = join(resolveMediaRoot(), 'projects', project.slug);
-	if (!existsSync(baseDir)) {
-		return { scanned: 0, registered: 0, assets: [] };
-	}
+	const linkedFolders = listLinkedFolders().filter((f) => f.online);
 
-	const discovered: string[] = [];
-	const walk = (dir: string, depth = 0) => {
-		if (depth > 4) return;
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+	const MAX_SCAN_FILES = 500;
+	const discovered: Array<{ filePath: string; linkedFolder?: { path: string; label: string } }> = [];
+	const walk = (dir: string, linkedFolder?: { path: string; label: string }, depth = 0) => {
+		if (depth > 4 || discovered.length >= MAX_SCAN_FILES) return;
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (discovered.length >= MAX_SCAN_FILES) break;
 			const full = join(dir, entry.name);
 			if (entry.isDirectory()) {
-				if (entry.name === 'auditions' || entry.name.startsWith('.')) continue;
-				walk(full, depth + 1);
+				if (entry.name === 'auditions' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+				walk(full, linkedFolder, depth + 1);
 			} else if (entry.isFile()) {
 				const ext = extname(entry.name).toLowerCase();
-				if (SCAN_EXTENSIONS[ext]) discovered.push(full);
+				if (SCAN_EXTENSIONS[ext]) discovered.push({ filePath: full, linkedFolder });
 			}
 		}
 	};
-	walk(baseDir);
+
+	if (existsSync(baseDir)) {
+		walk(baseDir);
+	}
+	for (const lf of linkedFolders) {
+		walk(lf.path, { path: lf.path, label: lf.label });
+	}
+
+	if (discovered.length === 0) {
+		return { scanned: 0, registered: 0, assets: [] };
+	}
 
 	const created: LocalAssetRecord[] = [];
-	for (const filePath of discovered) {
+	for (const item of discovered) {
+		const { filePath, linkedFolder } = item;
 		if (existing.has(filePath)) continue;
-		const info = statSync(filePath);
+		let info;
+		try {
+			info = statSync(filePath);
+		} catch {
+			continue;
+		}
 		if (info.size <= 0) continue;
 		const ext = extname(filePath).toLowerCase();
 		let kind = SCAN_EXTENSIONS[ext];
@@ -1543,7 +1565,7 @@ export async function scanProjectMediaAssets(options: {
 			id: randomUUID(),
 			projectId: project.id,
 			sceneId: options.sceneId ?? project.scenes[0]?.id ?? null,
-			engine: 'folder-scan',
+			engine: linkedFolder ? 'linked-folder' : 'folder-scan',
 			kind,
 			prompt: normalizedPath.split('/').pop() ?? filePath,
 			outputPath: filePath,
@@ -1551,7 +1573,13 @@ export async function scanProjectMediaAssets(options: {
 			durationSeconds: dur,
 			elapsedSeconds: 0,
 			hearted: false,
-			meta: { importedByScan: true, byteLength: info.size },
+			meta: {
+				importedByScan: true,
+				byteLength: info.size,
+				...(linkedFolder
+					? { linkedFolder: linkedFolder.path, linkedFolderLabel: linkedFolder.label }
+					: {})
+			},
 			createdAt: new Date().toISOString()
 		};
 		store.saveLocalAsset(asset);

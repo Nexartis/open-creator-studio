@@ -1510,14 +1510,21 @@ export function validateOcmeDid(
 			error: `Concrete ${fieldName} (starting with "did:") is required.`
 		};
 	}
-	if (/[\s\u0000-\u001f\u007f]/.test(did)) {
+	if (did.length > 512) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Invalid ${fieldName}: exceeds maximum DID length.`
+		};
+	}
+	if (/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200d\ufeff]/.test(did)) {
 		return {
 			ok: false,
 			status: 400,
 			error: `Invalid ${fieldName}: whitespace and control characters are not allowed.`
 		};
 	}
-	if (/[/?#\\]/.test(did) || /%(?:2e|2f|5c)/i.test(did)) {
+	if (/[/?#\\]/.test(did) || /%(?:00|23|25|2e|2f|3f|5c)/i.test(did)) {
 		return {
 			ok: false,
 			status: 400,
@@ -1820,10 +1827,40 @@ export interface OcmeRemixLicenseInput {
 	attributionTemplate?: string;
 }
 
+export const OCME_DERIVATION_TYPES = [
+	'dj_set_mix',
+	'music_video_sync',
+	'remix',
+	'sample',
+	'stem_mix',
+	'branded_variant',
+	'showreel'
+] as const;
+
+export const OCME_ATTRIBUTION_DETECTION_METHODS = [
+	'declared',
+	'daw_edl',
+	'c2pa_ingredient',
+	'soft_binding_mert'
+] as const;
+
+export type OcmeDerivationType = (typeof OCME_DERIVATION_TYPES)[number];
+export type OcmeAttributionDetectionMethod = (typeof OCME_ATTRIBUTION_DETECTION_METHODS)[number];
+
 export interface OcmeDerivationInput {
-	parentContentDid: string;
+	/** Canonical RIC v4 field (`sourceContentDid`). `parentContentDid` accepted for backwards compatibility. */
+	sourceContentDid?: string;
+	parentContentDid?: string;
+	derivationType?: OcmeDerivationType | string | null;
+	sourceMediaDid?: string | null;
+	licenseRuleId?: string | null;
+	trustedAccessAuditId?: string | null;
+	attributionWeightBps?: number | null;
+	totalAudibleMs?: number | null;
+	partnerDid?: string | null;
+	metadata?: Record<string, unknown> | null;
+	/** Legacy UI/local metadata fields (stripped before wire publish). */
 	sourceSiteOrigin?: string;
-	licenseRuleId?: string;
 	policyVersion?: string;
 	consentReceiptSha256?: string;
 	revShareMode?: string;
@@ -1836,14 +1873,53 @@ export interface OcmeDerivationInput {
 }
 
 export interface OcmeAttributionSegmentInput {
-	contentDid: string;
-	startSeconds: number;
-	durationSeconds: number;
-	mediaType: 'audio' | 'video';
+	/** Canonical RIC v4 fields (`sourceContentDid`, `derivedStartMs`, `derivedEndMs`). Legacy fields kept optional. */
+	sourceContentDid?: string;
+	contentDid?: string;
+	derivationType?: OcmeDerivationType | string | null;
+	sourceMediaDid?: string | null;
+	derivedStartMs?: number;
+	derivedEndMs?: number;
+	sourceStartMs?: number;
+	sourceEndMs?: number | null;
+	audibleWeightBps?: number | null;
+	channelLayer?: string | null;
+	detectionMethod?: OcmeAttributionDetectionMethod | string | null;
+	confidence?: number | null;
+	/** Legacy seconds/mediaType fields (normalized to canonical ms/channelLayer). */
+	startSeconds?: number;
+	durationSeconds?: number;
+	mediaType?: 'audio' | 'video';
 	creatorName?: string;
 	creatorEmail?: string;
 	creatorDid?: string | null;
+	licenseRuleId?: string | null;
+}
+
+export interface CanonicalOcmeDerivationWire {
+	sourceContentDid: string;
+	derivationType: OcmeDerivationType;
+	sourceMediaDid?: string;
 	licenseRuleId?: string;
+	trustedAccessAuditId?: string;
+	attributionWeightBps?: number;
+	totalAudibleMs?: number;
+	partnerDid?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface CanonicalOcmeAttributionSegmentWire {
+	sourceContentDid: string;
+	derivationType?: OcmeDerivationType;
+	sourceMediaDid?: string;
+	derivedStartMs: number;
+	derivedEndMs: number;
+	sourceStartMs?: number;
+	sourceEndMs?: number;
+	audibleWeightBps?: number;
+	channelLayer?: string;
+	detectionMethod?: OcmeAttributionDetectionMethod;
+	confidence?: number;
 }
 
 export interface BulkPortScannedFile {
@@ -2839,34 +2915,345 @@ export async function bulkPortLocalFilesToOcme(options: {
 	};
 }
 
+const MAX_CREATE_UPLOAD_DERIVATIONS = 500;
+const MAX_CREATE_UPLOAD_ATTRIBUTION_SEGMENTS = 500;
+const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeOptionalString(raw: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim();
+	return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function assertValidOptionalDid(raw: unknown, fieldName: string): string | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== 'string') {
+		throw new Error(`Invalid ${fieldName}: expected DID string.`);
+	}
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const check = validateOcmeDid(trimmed, fieldName);
+	if (!check.ok) throw new Error(check.error);
+	return check.did;
+}
+
+function isPlainJsonObject(val: unknown): val is Record<string, unknown> {
+	if (typeof val !== 'object' || val === null || Array.isArray(val)) return false;
+	const proto = Object.getPrototypeOf(val);
+	return proto === Object.prototype || proto === null;
+}
+
+function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+	if (depth > 8) {
+		throw new Error('Invalid derivation metadata: exceeds maximum nesting depth.');
+	}
+	if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+	if (typeof value === 'number') {
+		if (!Number.isFinite(value)) throw new Error('Invalid derivation metadata: non-finite number.');
+		return value;
+	}
+	if (Array.isArray(value)) {
+		return value.map((item) => sanitizeJsonValue(item, depth + 1));
+	}
+	if (isPlainJsonObject(value)) {
+		const out: Record<string, unknown> = Object.create(null);
+		for (const key of Object.keys(value)) {
+			if (FORBIDDEN_JSON_KEYS.has(key)) continue;
+			const v = value[key];
+			if (v !== undefined) {
+				out[key] = sanitizeJsonValue(v, depth + 1);
+			}
+		}
+		return out;
+	}
+	throw new Error('Invalid derivation metadata: expected plain JSON value.');
+}
+
+function parseStrictDerivationType(raw: unknown, fieldName: string): OcmeDerivationType | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== 'string') {
+		throw new Error(`Invalid ${fieldName}: expected derivationType string.`);
+	}
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (!(OCME_DERIVATION_TYPES as readonly string[]).includes(trimmed)) {
+		throw new Error(`Invalid ${fieldName}: "${trimmed}" is not a supported derivationType.`);
+	}
+	return trimmed as OcmeDerivationType;
+}
+
+function parseStrictIntRange(raw: unknown, min: number, max: number, fieldName: string): number | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+		throw new Error(`Invalid ${fieldName}: expected finite number.`);
+	}
+	const rounded = Math.round(raw);
+	if (rounded < min || rounded > max) {
+		throw new Error(`Invalid ${fieldName}: must be between ${min} and ${max}.`);
+	}
+	return rounded;
+}
+
+function parseStrictNonNegInt(raw: unknown, fieldName: string): number | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+		throw new Error(`Invalid ${fieldName}: expected non-negative number.`);
+	}
+	return Math.round(raw);
+}
+
+export function normalizeOcmeDerivationsAndSegmentsForPublish(
+	rawDerivations: ReadonlyArray<OcmeDerivationInput> | undefined,
+	rawSegments: ReadonlyArray<OcmeAttributionSegmentInput> | undefined
+): {
+	derivations: CanonicalOcmeDerivationWire[];
+	attributionSegments: CanonicalOcmeAttributionSegmentWire[];
+} {
+	const derivationsByPair = new Map<string, CanonicalOcmeDerivationWire>();
+	const typesBySource = new Map<string, Set<OcmeDerivationType>>();
+
+	const recordTypeForSource = (sourceContentDid: string, derivationType: OcmeDerivationType) => {
+		let set = typesBySource.get(sourceContentDid);
+		if (!set) {
+			set = new Set<OcmeDerivationType>();
+			typesBySource.set(sourceContentDid, set);
+		}
+		set.add(derivationType);
+	};
+
+	for (let i = 0; i < (rawDerivations ?? []).length; i++) {
+		const d = rawDerivations![i];
+		if (!d || typeof d !== 'object') {
+			throw new Error(`Invalid derivations[${i}]: expected object.`);
+		}
+		// Validate both sourceContentDid and legacy parentContentDid if supplied
+		const explicitSource = assertValidOptionalDid(d.sourceContentDid, `derivations[${i}].sourceContentDid`);
+		const explicitParent = assertValidOptionalDid(d.parentContentDid, `derivations[${i}].parentContentDid`);
+		const sourceContentDid = explicitSource ?? explicitParent;
+		if (!sourceContentDid) {
+			throw new Error(`Invalid derivations[${i}].sourceContentDid: DID is required.`);
+		}
+		const derivationType = parseStrictDerivationType(d.derivationType, `derivations[${i}].derivationType`) ?? 'dj_set_mix';
+		const pairKey = `${sourceContentDid}\0${derivationType}`;
+
+		const sourceMediaDid = assertValidOptionalDid(d.sourceMediaDid, `derivations[${i}].sourceMediaDid`);
+		const partnerDid = assertValidOptionalDid(d.partnerDid, `derivations[${i}].partnerDid`);
+		const licenseRuleId = normalizeOptionalString(d.licenseRuleId);
+		const trustedAccessAuditId = normalizeOptionalString(d.trustedAccessAuditId);
+		const attributionWeightBps = parseStrictIntRange(
+			d.attributionWeightBps,
+			0,
+			10_000,
+			`derivations[${i}].attributionWeightBps`
+		);
+		const totalAudibleMs = parseStrictNonNegInt(d.totalAudibleMs, `derivations[${i}].totalAudibleMs`);
+		let metadata: Record<string, unknown> | undefined;
+		if (d.metadata !== undefined && d.metadata !== null) {
+			if (!isPlainJsonObject(d.metadata)) {
+				throw new Error(`Invalid derivations[${i}].metadata: expected plain JSON object.`);
+			}
+			metadata = sanitizeJsonValue(d.metadata) as Record<string, unknown>;
+		}
+
+		const prev = derivationsByPair.get(pairKey);
+		const next: CanonicalOcmeDerivationWire = {
+			...(prev ?? {}),
+			sourceContentDid,
+			derivationType,
+			...(sourceMediaDid ? { sourceMediaDid } : {}),
+			...(licenseRuleId ? { licenseRuleId } : {}),
+			...(trustedAccessAuditId ? { trustedAccessAuditId } : {}),
+			...(attributionWeightBps !== undefined ? { attributionWeightBps } : {}),
+			...(totalAudibleMs !== undefined ? { totalAudibleMs } : {}),
+			...(partnerDid ? { partnerDid } : {}),
+			...(metadata ? { metadata: prev?.metadata ? { ...prev.metadata, ...metadata } : metadata } : {})
+		};
+		derivationsByPair.set(pairKey, next);
+		recordTypeForSource(sourceContentDid, derivationType);
+	}
+
+	const attributionSegments: CanonicalOcmeAttributionSegmentWire[] = [];
+	for (let i = 0; i < (rawSegments ?? []).length; i++) {
+		const seg = rawSegments![i];
+		if (!seg || typeof seg !== 'object') {
+			throw new Error(`Invalid attributionSegments[${i}]: expected object.`);
+		}
+		const explicitSource = assertValidOptionalDid(seg.sourceContentDid, `attributionSegments[${i}].sourceContentDid`);
+		const explicitLegacy = assertValidOptionalDid(seg.contentDid, `attributionSegments[${i}].contentDid`);
+		const sourceContentDid = explicitSource ?? explicitLegacy;
+		if (!sourceContentDid) {
+			throw new Error(`Invalid attributionSegments[${i}].sourceContentDid: DID is required.`);
+		}
+
+		const explicitType = parseStrictDerivationType(seg.derivationType, `attributionSegments[${i}].derivationType`);
+		const inferredFromMedia: OcmeDerivationType | undefined =
+			explicitType ??
+			(seg.mediaType === 'video' ? 'music_video_sync' : seg.mediaType === 'audio' ? 'dj_set_mix' : undefined);
+
+		let derivedStartMs = parseStrictNonNegInt(seg.derivedStartMs, `attributionSegments[${i}].derivedStartMs`);
+		if (derivedStartMs === undefined) {
+			if (seg.startSeconds !== undefined && seg.startSeconds !== null) {
+				if (typeof seg.startSeconds !== 'number' || !Number.isFinite(seg.startSeconds) || seg.startSeconds < 0) {
+					throw new Error(`Invalid attributionSegments[${i}].startSeconds: expected non-negative number.`);
+				}
+				derivedStartMs = Math.round(seg.startSeconds * 1000);
+			}
+		}
+
+		let derivedEndMs = parseStrictNonNegInt(seg.derivedEndMs, `attributionSegments[${i}].derivedEndMs`);
+		if (derivedEndMs === undefined && derivedStartMs !== undefined) {
+			if (seg.durationSeconds !== undefined && seg.durationSeconds !== null) {
+				if (
+					typeof seg.durationSeconds !== 'number' ||
+					!Number.isFinite(seg.durationSeconds) ||
+					seg.durationSeconds <= 0
+				) {
+					throw new Error(`Invalid attributionSegments[${i}].durationSeconds: expected positive number.`);
+				}
+				derivedEndMs = derivedStartMs + Math.max(1, Math.round(seg.durationSeconds * 1000));
+			}
+		}
+
+		if (derivedStartMs === undefined || derivedEndMs === undefined || derivedEndMs <= derivedStartMs) {
+			throw new Error(`Invalid attributionSegments[${i}]: derivedEndMs must be greater than derivedStartMs.`);
+		}
+
+		// Ensure matching derivation exists for this segment cleanly before Pass 2 disambiguation
+		const declaredBefore = typesBySource.get(sourceContentDid);
+		let resolvedSegmentType = inferredFromMedia;
+		if (!resolvedSegmentType) {
+			if (!declaredBefore || declaredBefore.size === 0) {
+				resolvedSegmentType = 'dj_set_mix';
+			} else if (declaredBefore.size === 1) {
+				resolvedSegmentType = Array.from(declaredBefore)[0];
+			} else {
+				throw new Error(
+					`Ambiguous attributionSegments[${i}]: derivationType is required when multiple derivations share sourceContentDid.`
+				);
+			}
+		}
+
+		const declaredNow = typesBySource.get(sourceContentDid);
+		if (!declaredNow || !declaredNow.has(resolvedSegmentType)) {
+			const autoKey = `${sourceContentDid}\0${resolvedSegmentType}`;
+			if (!derivationsByPair.has(autoKey)) {
+				const segLicenseRuleId = normalizeOptionalString(seg.licenseRuleId);
+				derivationsByPair.set(autoKey, {
+					sourceContentDid,
+					derivationType: resolvedSegmentType,
+					...(segLicenseRuleId ? { licenseRuleId: segLicenseRuleId } : {})
+				});
+				recordTypeForSource(sourceContentDid, resolvedSegmentType);
+			}
+		}
+
+		const sourceMediaDid = assertValidOptionalDid(seg.sourceMediaDid, `attributionSegments[${i}].sourceMediaDid`);
+		const sourceStartMs = parseStrictNonNegInt(seg.sourceStartMs, `attributionSegments[${i}].sourceStartMs`);
+		const sourceEndMs = parseStrictNonNegInt(seg.sourceEndMs, `attributionSegments[${i}].sourceEndMs`);
+		if (sourceEndMs !== undefined && sourceEndMs <= (sourceStartMs ?? 0)) {
+			throw new Error(`Invalid attributionSegments[${i}].sourceEndMs: must be greater than sourceStartMs.`);
+		}
+		const audibleWeightBps = parseStrictIntRange(
+			seg.audibleWeightBps,
+			0,
+			10_000,
+			`attributionSegments[${i}].audibleWeightBps`
+		);
+		const channelLayer =
+			normalizeOptionalString(seg.channelLayer)?.slice(0, 64) ??
+			(seg.mediaType === 'video' ? 'V1' : seg.mediaType === 'audio' ? 'A1' : undefined);
+
+		let detectionMethod: OcmeAttributionDetectionMethod | undefined;
+		if (seg.detectionMethod !== undefined && seg.detectionMethod !== null && String(seg.detectionMethod).trim() !== '') {
+			const trimmedMethod = typeof seg.detectionMethod === 'string' ? seg.detectionMethod.trim() : '';
+			if (!(OCME_ATTRIBUTION_DETECTION_METHODS as readonly string[]).includes(trimmedMethod)) {
+				throw new Error(`Invalid attributionSegments[${i}].detectionMethod.`);
+			}
+			detectionMethod = trimmedMethod as OcmeAttributionDetectionMethod;
+		} else if (seg.startSeconds !== undefined) {
+			detectionMethod = 'daw_edl';
+		}
+
+		let confidence: number | undefined;
+		if (seg.confidence !== undefined && seg.confidence !== null) {
+			if (typeof seg.confidence !== 'number' || !Number.isFinite(seg.confidence) || seg.confidence < 0 || seg.confidence > 1) {
+				throw new Error(`Invalid attributionSegments[${i}].confidence: expected finite number between 0 and 1.`);
+			}
+			confidence = seg.confidence;
+		}
+
+		attributionSegments.push({
+			sourceContentDid,
+			derivationType: resolvedSegmentType,
+			...(sourceMediaDid ? { sourceMediaDid } : {}),
+			derivedStartMs,
+			derivedEndMs,
+			...(sourceStartMs !== undefined ? { sourceStartMs } : {}),
+			...(sourceEndMs !== undefined ? { sourceEndMs } : {}),
+			...(audibleWeightBps !== undefined ? { audibleWeightBps } : {}),
+			...(channelLayer ? { channelLayer } : {}),
+			...(detectionMethod ? { detectionMethod } : {}),
+			...(confidence !== undefined ? { confidence } : {})
+		});
+	}
+
+	// Pass 2 invariant: ensure no segment lacks derivationType when multiple derivations share sourceContentDid,
+	// and enforce Gateway max item bounds (500 derivations, 500 attributionSegments).
+	const derivations = Array.from(derivationsByPair.values());
+	if (derivations.length > MAX_CREATE_UPLOAD_DERIVATIONS) {
+		throw new Error(`Too many derivations (${derivations.length}): maximum is ${MAX_CREATE_UPLOAD_DERIVATIONS}.`);
+	}
+	if (attributionSegments.length > MAX_CREATE_UPLOAD_ATTRIBUTION_SEGMENTS) {
+		throw new Error(
+			`Too many attributionSegments (${attributionSegments.length}): maximum is ${MAX_CREATE_UPLOAD_ATTRIBUTION_SEGMENTS}.`
+		);
+	}
+	for (let i = 0; i < attributionSegments.length; i++) {
+		const seg = attributionSegments[i];
+		const types = typesBySource.get(seg.sourceContentDid);
+		if (!types || types.size === 0) {
+			throw new Error(`Invalid attributionSegments[${i}]: missing matching entry in derivations.`);
+		}
+		if (types.size > 1 && !seg.derivationType) {
+			throw new Error(
+				`Ambiguous attributionSegments[${i}]: derivationType is required when multiple derivations share sourceContentDid.`
+			);
+		}
+	}
+
+	return {
+		derivations,
+		attributionSegments
+	};
+}
+
 function resolveProjectAttributionLineage(
 	projectId: string,
 	store: StudioStore
-): { derivations: OcmeDerivationInput[]; attributionSegments: OcmeAttributionSegmentInput[] } {
+): { derivations: CanonicalOcmeDerivationWire[]; attributionSegments: CanonicalOcmeAttributionSegmentWire[] } {
 	const joined = store.listProjectAttributionWithAssets(projectId);
 	if (joined.length === 0) return { derivations: [], attributionSegments: [] };
 
 	const grants = joined.map((j) => j.grant);
 	const timeline = store.getTimeline(projectId);
 
-	const derivationsByDid = new Map<string, OcmeDerivationInput>();
-	const attributionSegments: OcmeAttributionSegmentInput[] = [];
+	const derivationsByPair = new Map<string, CanonicalOcmeDerivationWire>();
+	const attributionSegments: CanonicalOcmeAttributionSegmentWire[] = [];
 
-	const addDerivation = (grant: (typeof grants)[number]) => {
-		if (derivationsByDid.has(grant.contentDid)) return;
-		derivationsByDid.set(grant.contentDid, {
-			parentContentDid: grant.contentDid,
-			sourceSiteOrigin: grant.sourceSiteOrigin,
-			licenseRuleId: grant.licenseRuleId,
-			policyVersion: grant.policyVersion,
-			consentReceiptSha256: grant.consentReceiptSha256,
-			revShareMode: grant.revShareMode,
-			minAudioPoolBps: grant.minAudioPoolBps,
-			minVisualPoolBps: grant.minVisualPoolBps,
-			creatorName: grant.creatorName,
-			creatorEmail: grant.creatorEmail,
-			creatorDid: grant.creatorDid,
-			attributionText: grant.attributionText
+	const addDerivation = (grant: (typeof grants)[number], derivationType: OcmeDerivationType, totalMs?: number) => {
+		const pairKey = `${grant.contentDid}\0${derivationType}`;
+		const prev = derivationsByPair.get(pairKey);
+		if (prev) {
+			if (totalMs && totalMs > 0) {
+				prev.totalAudibleMs = (prev.totalAudibleMs ?? 0) + Math.round(totalMs);
+			}
+			return;
+		}
+		derivationsByPair.set(pairKey, {
+			sourceContentDid: grant.contentDid,
+			derivationType,
+			...(grant.licenseRuleId ? { licenseRuleId: grant.licenseRuleId } : {}),
+			...(totalMs && totalMs > 0 ? { totalAudibleMs: Math.round(totalMs) } : {})
 		});
 	};
 
@@ -2880,16 +3267,16 @@ function resolveProjectAttributionLineage(
 	for (const clip of timeline.videoClips) {
 		const g = grantsByPath.get(clip.sourcePath);
 		if (!g) continue;
-		addDerivation(g);
+		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
+		const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
+		addDerivation(g, 'music_video_sync', durationMs);
 		attributionSegments.push({
-			contentDid: g.contentDid,
-			startSeconds: clip.startSeconds,
-			durationSeconds: clip.durationSeconds,
-			mediaType: 'video',
-			creatorName: g.creatorName,
-			creatorEmail: g.creatorEmail,
-			creatorDid: g.creatorDid,
-			licenseRuleId: g.licenseRuleId
+			sourceContentDid: g.contentDid,
+			derivationType: 'music_video_sync',
+			derivedStartMs: startMs,
+			derivedEndMs: startMs + durationMs,
+			channelLayer: 'V1',
+			detectionMethod: 'daw_edl'
 		});
 	}
 
@@ -2897,26 +3284,26 @@ function resolveProjectAttributionLineage(
 		if (clip.muted) continue;
 		const g = grantsByPath.get(clip.sourcePath);
 		if (!g) continue;
-		addDerivation(g);
+		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
+		const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
+		addDerivation(g, 'dj_set_mix', durationMs);
 		attributionSegments.push({
-			contentDid: g.contentDid,
-			startSeconds: clip.startSeconds,
-			durationSeconds: clip.durationSeconds,
-			mediaType: 'audio',
-			creatorName: g.creatorName,
-			creatorEmail: g.creatorEmail,
-			creatorDid: g.creatorDid,
-			licenseRuleId: g.licenseRuleId
+			sourceContentDid: g.contentDid,
+			derivationType: 'dj_set_mix',
+			derivedStartMs: startMs,
+			derivedEndMs: startMs + durationMs,
+			channelLayer: 'A1',
+			detectionMethod: 'daw_edl'
 		});
 	}
 
 	// If no timeline clips matched directly, still preserve project-level imported grants as derivations
-	if (derivationsByDid.size === 0) {
-		for (const g of grants) addDerivation(g);
+	if (derivationsByPair.size === 0) {
+		for (const g of grants) addDerivation(g, 'dj_set_mix');
 	}
 
 	return {
-		derivations: Array.from(derivationsByDid.values()),
+		derivations: Array.from(derivationsByPair.values()),
 		attributionSegments
 	};
 }
@@ -3026,15 +3413,11 @@ export async function uploadAndPublishToOcme(options: {
 			? resolveProjectAttributionLineage(options.projectId, store)
 			: { derivations: [], attributionSegments: [] };
 
-	const mergedDerivationsMap = new Map<string, OcmeDerivationInput>();
-	for (const d of autoLineage.derivations) mergedDerivationsMap.set(d.parentContentDid, d);
-	for (const d of options.derivations ?? []) mergedDerivationsMap.set(d.parentContentDid, d);
-	const mergedDerivations = Array.from(mergedDerivationsMap.values());
-
-	const mergedAttributionSegments = [
-		...autoLineage.attributionSegments,
-		...(options.attributionSegments ?? [])
-	];
+	const { derivations: mergedDerivations, attributionSegments: mergedAttributionSegments } =
+		normalizeOcmeDerivationsAndSegmentsForPublish(
+			[...autoLineage.derivations, ...(options.derivations ?? [])],
+			[...autoLineage.attributionSegments, ...(options.attributionSegments ?? [])]
+		);
 
 	const fileSize = statSync(filePath).size;
 	const filename = basename(filePath);

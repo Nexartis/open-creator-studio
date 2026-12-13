@@ -24,6 +24,8 @@ import {
 	bulkPortLocalFilesToOcme,
 	callCubiMcpTool,
 	fetchCubiCloudSnapshot,
+	OCME_ATTRIBUTION_DETECTION_METHODS,
+	OCME_DERIVATION_TYPES,
 	probeCreatorCubiSite,
 	proposeShowrunnerPublish,
 	publishContentToOcmeShowrunnerTarget,
@@ -91,6 +93,75 @@ function ocmeDidSchema(fieldName: string) {
 		}
 	});
 }
+
+const ocmeDerivationInputSchema = z
+	.object({
+		sourceContentDid: ocmeDidSchema('sourceContentDid').optional(),
+		parentContentDid: ocmeDidSchema('parentContentDid').optional(),
+		derivationType: z.enum(OCME_DERIVATION_TYPES).nullish(),
+		sourceMediaDid: ocmeDidSchema('sourceMediaDid').nullish(),
+		licenseRuleId: z.string().min(1).max(160).nullish(),
+		trustedAccessAuditId: z.string().min(1).max(160).nullish(),
+		attributionWeightBps: z.number().int().min(0).max(10000).nullish(),
+		totalAudibleMs: z.number().int().min(0).nullish(),
+		partnerDid: ocmeDidSchema('partnerDid').nullish(),
+		metadata: z.record(z.string(), z.unknown()).nullish()
+	})
+	.superRefine((val, ctx) => {
+		const did = (val.sourceContentDid ?? val.parentContentDid ?? '').trim();
+		if (!did) {
+			ctx.addIssue({ code: 'custom', message: 'sourceContentDid is required' });
+		}
+	});
+
+const ocmeAttributionSegmentInputSchema = z
+	.object({
+		sourceContentDid: ocmeDidSchema('sourceContentDid').optional(),
+		contentDid: ocmeDidSchema('contentDid').optional(),
+		derivationType: z.enum(OCME_DERIVATION_TYPES).nullish(),
+		sourceMediaDid: ocmeDidSchema('sourceMediaDid').nullish(),
+		derivedStartMs: z.number().int().min(0).optional(),
+		derivedEndMs: z.number().int().min(1).optional(),
+		sourceStartMs: z.number().int().min(0).optional(),
+		sourceEndMs: z.number().int().min(1).nullish(),
+		audibleWeightBps: z.number().int().min(0).max(10000).nullish(),
+		channelLayer: z.string().min(1).max(64).nullish(),
+		detectionMethod: z.enum(OCME_ATTRIBUTION_DETECTION_METHODS).nullish(),
+		confidence: z.number().min(0).max(1).nullish(),
+		startSeconds: z.number().min(0).optional(),
+		durationSeconds: z.number().positive().optional(),
+		mediaType: z.enum(['audio', 'video']).optional()
+	})
+	.superRefine((val, ctx) => {
+		const did = (val.sourceContentDid ?? val.contentDid ?? '').trim();
+		if (!did) {
+			ctx.addIssue({ code: 'custom', message: 'sourceContentDid is required' });
+		}
+		const resolvedStartMs =
+			val.derivedStartMs !== undefined
+				? val.derivedStartMs
+				: val.startSeconds !== undefined
+					? Math.round(val.startSeconds * 1000)
+					: undefined;
+		const resolvedEndMs =
+			val.derivedEndMs !== undefined
+				? val.derivedEndMs
+				: resolvedStartMs !== undefined && val.durationSeconds !== undefined
+					? resolvedStartMs + Math.max(1, Math.round(val.durationSeconds * 1000))
+					: undefined;
+		if (resolvedStartMs === undefined) {
+			ctx.addIssue({ code: 'custom', message: 'derivedStartMs (or startSeconds) is required' });
+		}
+		if (resolvedEndMs === undefined) {
+			ctx.addIssue({ code: 'custom', message: 'derivedEndMs (or durationSeconds) is required' });
+		}
+		if (resolvedStartMs !== undefined && resolvedEndMs !== undefined && resolvedEndMs <= resolvedStartMs) {
+			ctx.addIssue({ code: 'custom', message: 'derivedEndMs must be greater than derivedStartMs' });
+		}
+		if (val.sourceEndMs !== undefined && val.sourceEndMs !== null && val.sourceEndMs <= (val.sourceStartMs ?? 0)) {
+			ctx.addIssue({ code: 'custom', message: 'sourceEndMs must be greater than sourceStartMs' });
+		}
+	});
 
 function resolveRenderRenditions(
 	projectId: string,
@@ -1009,7 +1080,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			description: z.string().optional(),
 			genre: z.string().optional(),
 			collectionSlug: z.string().optional(),
-			allocations: z.array(z.record(z.string(), z.unknown())).min(1)
+			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
+			derivations: z.array(ocmeDerivationInputSchema).max(500).optional(),
+			attributionSegments: z.array(ocmeAttributionSegmentInputSchema).max(500).optional()
 		}),
 		run: async (args) => {
 			const validatedSplits = validateExplicitOcmeAllocations(
@@ -1035,7 +1108,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				description: args.description,
 				genre: args.genre,
 				collectionSlug: args.collectionSlug,
-				allocations: validatedSplits.allocations
+				allocations: validatedSplits.allocations,
+				derivations: args.derivations,
+				attributionSegments: args.attributionSegments
 			});
 		}
 	}),
@@ -1062,6 +1137,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			collectionSlug: z.string().optional(),
 			collectionTitle: z.string().optional(),
 			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
+			derivations: z.array(ocmeDerivationInputSchema).max(500).optional(),
+			attributionSegments: z.array(ocmeAttributionSegmentInputSchema).max(500).optional(),
 			remixLicense: z
 				.object({
 					enabled: z.boolean().default(true),
@@ -1131,6 +1208,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				syncManifest: true,
 				attachRenditions: true,
 				allocations: validatedSplits.allocations,
+				derivations: args.derivations,
+				attributionSegments: args.attributionSegments,
 				store
 			});
 

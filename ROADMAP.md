@@ -3,7 +3,7 @@
 
 **Open Creator Studio** is a free, MIT-licensed cross-platform desktop music & video studio built for local-first AI creation, multitrack NLE mastering, Agent-OS MCP co-driving, C2PA 2.4 provenance, and Open Commercial Media Ecosystem (OCME) publishing.
 
-> **Status Snapshot:** Latest release is [`v0.3.0`](https://github.com/Nexartis/open-creator-studio/releases/tag/v0.3.0). See [`CHANGELOG.md`](./CHANGELOG.md) for committed changes and the [live showcase](https://nexartis.github.io/open-creator-studio/) for platform downloads.
+> **Status Snapshot:** Latest release is [`v0.4.0`](https://github.com/Nexartis/open-creator-studio/releases/tag/v0.4.0). See [`CHANGELOG.md`](./CHANGELOG.md) for committed changes and the [live showcase](https://nexartis.github.io/open-creator-studio/) for platform downloads.
 
 ---
 
@@ -18,7 +18,16 @@
 
 ---
 
-## 2. Released in `v0.3.0`
+## 2. Released in `v0.4.0`
+
+- **Live Active Tasks Sidebar (`#40`):** Real-time Active Tasks tracker in the Studio sidebar with click-to-jump navigation across pending approvals, agent turns, builds, and background jobs.
+- **25 fal.ai Video Models & OCME Cloud Previews (`#42`, `#47`):** Expanded optional BYOK cloud video catalog to 25 models with inline Generate Media picker, OCME Cloud thumbnails + hover previews, server-enforced spend ceilings across preset/custom payloads, and canonicalized linked-folder containment guards.
+- **Creator Cubi Publish & Cubicube Domain Hardening (`#44`, `#45`):** Routed Showrunner publish flows through Creator Cubi with strict DID validation, added custom domain subdomain & `www` MCP tools, alias forwarding, flat domain search, and cross-platform `pnpm run mcp` auto-sync launcher.
+- **Public Showcase & Canonical Metadata (`#43`, `#46`):** Fixed hidden lightbox image empty `src` attribute and added showcase `<link rel="canonical">`.
+
+---
+
+## 3. Released in `v0.3.0`
 
 - **Blank Canvas Workflow Shell & Assets Tray (`#25`, `#36`):** Minimalist workflow-first studio with collapsible Tools sidebar, Common Workflows drawer, top-right Assets Tray (`Local` | `OCME Cloud` infinite scroll + 200-release fetch), direct `Send to Showrunners` and `Edit / Auto-Cut First` workflows, 1-step BYOK model auto-discovery, `Connect Cubi` modal, multi-Showrunner batch dispatch, and spend-capped optional BYOK fal cloud video.
 - **ACE-Music V1 Flash & 15-Model Registry (`#26`):** Integrated ACE-Music V1 Flash local music generation engine and timeline MCP actions across 15 curated open-weight models.
@@ -28,7 +37,7 @@
 
 ---
 
-## 3. Near-Term (`v0.3.x` – Platform & Toolchain Upgrades)
+## 4. Near-Term (`v0.4.x` – Platform & Toolchain Upgrades)
 
 - **TypeScript 7.1+ Readiness:** Upgrade `typescript` from `6.0.x` once `@sveltejs/kit` and `svelte-check` ship full TS 7.1+ support.
 - **Further Dead-Code & Schema Audits:** Trim unused internal exports identified by Knip and tighten automated contract checks across `packages/*` and `mcp/`.

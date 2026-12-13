@@ -49,7 +49,7 @@ const FLEET_META_KEY = 'addon_cubicube_manager_fleet_v1';
 export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 	id: 'cubicube-manager',
 	name: 'CubiCube Full-Stack Manager',
-	version: '0.3.0',
+	version: '0.4.0',
 	apiVersion: '1.0',
 	license: 'MIT',
 	description:

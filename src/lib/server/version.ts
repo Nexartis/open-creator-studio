@@ -24,7 +24,7 @@ function loadStudioVersion(): string {
 			// try next candidate
 		}
 	}
-	return '0.3.0';
+	return '0.4.0';
 }
 
 export const STUDIO_VERSION: string = loadStudioVersion();

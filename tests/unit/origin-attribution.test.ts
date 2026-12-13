@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getStudioAction } from '../../src/lib/server/agent-os/studio-actions';
 import {
 	bulkPortLocalFilesToOcme,
+	recordCubiMediaProvenance,
 	resolveOcmeGatewayUrl,
 	scanLocalFolderForBulkPort,
 	uploadAndPublishToOcme
@@ -96,6 +97,7 @@ describe('Origin Attribution Canonical Contract & License Firewall', () => {
 			'javascript:alert(1)',
 			'data:text/html,hi',
 			'https://user:pass@images.nasa.gov/item/1',
+			'https://@images.nasa.gov/item',
 			'https://localhost/item/1',
 			'https://sub.localhost/item/1',
 			'https://archive.local/item/1',
@@ -109,11 +111,18 @@ describe('Origin Attribution Canonical Contract & License Firewall', () => {
 			'https://100.64.0.1/item',
 			'https://0.0.0.0/item',
 			'https://[::1]/item',
+			'https://[::7f00:1]/item',
+			'https://[::127.0.0.1]/item',
 			'https://[fc00::1]/item',
 			'https://[fd12:3456::1]/item',
 			'https://[fe80::1]/item',
 			'https://[::ffff:127.0.0.1]/item',
-			'https://[::ffff:169.254.169.254]/item'
+			'https://[::ffff:0:127.0.0.1]/item',
+			'https://[::ffff:169.254.169.254]/item',
+			'https://[64:ff9b::127.0.0.1]/item',
+			'https://[64:ff9b:1::127.0.0.1]/item',
+			'https://[2002:7f00:1::]/item',
+			'https://[2002:a9fe:a9fe::]/item'
 		];
 
 		for (const badUrl of unsafeUrls) {
@@ -137,7 +146,7 @@ describe('Origin Attribution Canonical Contract & License Firewall', () => {
 		expect(validateOriginAttribution(makeValidOrigin({ originYear: 1999.5 })).ok).toBe(false);
 
 		const protoPolluted = JSON.parse(
-			JSON.stringify(makeValidOrigin()).replace('{', '{"__proto__":{"polluted":true},')
+			`{"__proto__":{"polluted":true},${JSON.stringify(makeValidOrigin()).slice(1)}`
 		);
 		expect(validateOriginAttribution(protoPolluted).ok).toBe(false);
 		expect(validateOriginAttribution({ ...makeValidOrigin(), unexpectedField: 'nope' }).ok).toBe(false);
@@ -588,6 +597,59 @@ describe('OCME Publish & Bulk Port Origin Attribution Integration', () => {
 			licenseCode: 'PDM-1.0',
 			archiveIdentifier: 'AUTO-PDM-1'
 		});
+	});
+
+	it('fails closed when bulkPortLocalFilesToOcme receives both files and unsafe/nonexistent folderPath, and validates originAttribution in recordCubiMediaProvenance', async () => {
+		const root = makeTempDir('ocs-bulk-both-');
+		const outsideDir = makeTempDir('ocs-bulk-both-out-');
+		process.env.OPEN_CREATOR_MEDIA_ROOT = root;
+
+		const track = join(root, 'track.mp3');
+		writeFileSync(track, Buffer.from('mock-mp3'));
+		const outsideSidecar = join(outsideDir, 'escape.origin.json');
+		writeFileSync(outsideSidecar, JSON.stringify(makeValidOrigin()));
+		symlinkSync(outsideSidecar, join(root, 'track.mp3.origin.json'));
+
+		const uncalledFetch = vi.fn();
+		const rootBypassAttempt = await bulkPortLocalFilesToOcme({
+			siteUrl: DEFAULT_CUBI_SITE_URL,
+			files: [{ localPath: track }],
+			folderPath: '/',
+			allocations: [{ creatorEmail: 'custodian@example.com', percentage: 100, role: 'primary' }],
+			token: 'test-jwt',
+			fetchImpl: uncalledFetch as unknown as typeof fetch,
+			pollDelayMs: 0
+		});
+		expect(rootBypassAttempt.ok).toBe(false);
+		expect(rootBypassAttempt.error).toBe('bulk_port_path_outside_allowed_roots');
+		expect(uncalledFetch).not.toHaveBeenCalled();
+
+		const missingFolderAttempt = await bulkPortLocalFilesToOcme({
+			siteUrl: DEFAULT_CUBI_SITE_URL,
+			files: [{ localPath: track }],
+			folderPath: join(root, 'does-not-exist'),
+			allocations: [{ creatorEmail: 'custodian@example.com', percentage: 100, role: 'primary' }],
+			token: 'test-jwt',
+			fetchImpl: uncalledFetch as unknown as typeof fetch,
+			pollDelayMs: 0
+		});
+		expect(missingFolderAttempt.ok).toBe(false);
+		expect(missingFolderAttempt.error).toBe('folder_not_found');
+		expect(uncalledFetch).not.toHaveBeenCalled();
+
+		const invalidProv = await recordCubiMediaProvenance(
+			DEFAULT_CUBI_SITE_URL,
+			{
+				contentDid: 'did:webvh:ocmeregistry.com:content:1',
+				fileHash: 'a'.repeat(64),
+				originAttribution: { ...makeValidOrigin(), licenseCode: 'CC-BY-NC-4.0' as 'CC-BY-4.0' }
+			},
+			{ token: 'test-jwt', fetchImpl: uncalledFetch as unknown as typeof fetch }
+		);
+		expect(invalidProv.ok).toBe(false);
+		expect(invalidProv.status).toBe(400);
+		expect(invalidProv.error).toContain('invalid_origin_attribution:');
+		expect(uncalledFetch).not.toHaveBeenCalled();
 	});
 });
 

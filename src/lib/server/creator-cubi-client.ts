@@ -2379,10 +2379,21 @@ export async function recordCubiMediaProvenance(
 	},
 	options?: { token?: string; fetchImpl?: typeof fetch }
 ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
-	const mergedRawMetadata =
-		payload.originAttribution !== undefined && payload.originAttribution !== null
-			? { ...(payload.rawMetadata ?? {}), originAttribution: payload.originAttribution }
-			: payload.rawMetadata;
+	let mergedRawMetadata = payload.rawMetadata;
+	if (payload.originAttribution !== undefined && payload.originAttribution !== null) {
+		const originCheck = validateOriginAttribution(payload.originAttribution);
+		if (!originCheck.ok) {
+			return {
+				ok: false,
+				status: 400,
+				error: `invalid_origin_attribution:${originCheck.error}`
+			};
+		}
+		mergedRawMetadata = {
+			...(payload.rawMetadata ?? {}),
+			originAttribution: originCheck.originAttribution
+		};
+	}
 	return callCubiMcpTool(
 		cubiSiteUrl,
 		'cubi_record_media_provenance',
@@ -2827,6 +2838,49 @@ export async function bulkPortLocalFilesToOcme(options: {
 		validatedBatchOriginAttribution = originCheck.originAttribution;
 	}
 
+	let validatedFolderRoot: string | null = null;
+	if (typeof options.folderPath === 'string' && options.folderPath.trim()) {
+		const rawFolder = options.folderPath.trim();
+		if (!existsSync(rawFolder)) {
+			return {
+				ok: false,
+				totalFiles: 0,
+				succeededCount: 0,
+				failedCount: 0,
+				quarantinedCount: 0,
+				sidecarAttributedCount: 0,
+				results: [],
+				error: 'folder_not_found'
+			};
+		}
+		const resolvedFolder = realpathSync(resolve(rawFolder));
+		if (!isPathConfinedToAllowedBulkRoots(resolvedFolder, options.allowedRoots)) {
+			return {
+				ok: false,
+				totalFiles: 0,
+				succeededCount: 0,
+				failedCount: 0,
+				quarantinedCount: 0,
+				sidecarAttributedCount: 0,
+				results: [],
+				error: 'bulk_port_path_outside_allowed_roots'
+			};
+		}
+		if (!statSync(resolvedFolder).isDirectory()) {
+			return {
+				ok: false,
+				totalFiles: 0,
+				succeededCount: 0,
+				failedCount: 0,
+				quarantinedCount: 0,
+				sidecarAttributedCount: 0,
+				results: [],
+				error: 'not_a_directory'
+			};
+		}
+		validatedFolderRoot = resolvedFolder;
+	}
+
 	let targetFiles: Array<{ localPath: string; title: string; genre?: string }> = [];
 	if (Array.isArray(options.files) && options.files.length > 0) {
 		for (const f of options.files) {
@@ -2854,6 +2908,22 @@ export async function bulkPortLocalFilesToOcme(options: {
 					sidecarAttributedCount: 0,
 					results: [],
 					error: `bulk_port_path_outside_allowed_roots:${f.localPath}`
+				};
+			}
+			if (
+				validatedFolderRoot &&
+				resolvedPath !== validatedFolderRoot &&
+				!resolvedPath.startsWith(`${validatedFolderRoot}${sep}`)
+			) {
+				return {
+					ok: false,
+					totalFiles: 0,
+					succeededCount: 0,
+					failedCount: 0,
+					quarantinedCount: 0,
+					sidecarAttributedCount: 0,
+					results: [],
+					error: `bulk_port_file_outside_folder:${f.localPath}`
 				};
 			}
 			// (b) Confirm regular file (not directory, socket, FIFO, device)
@@ -2947,12 +3017,12 @@ export async function bulkPortLocalFilesToOcme(options: {
 	const mediaRootReal = existsSync(resolveMediaRoot()) ? realpathSync(resolveMediaRoot()) : null;
 
 	for (const item of targetFiles) {
-		const allowedBaseRoot = options.folderPath
-			? realpathSync(resolve(options.folderPath))
-			: mediaRootReal &&
-					(item.localPath === mediaRootReal || item.localPath.startsWith(`${mediaRootReal}${sep}`))
+		const allowedBaseRoot =
+			validatedFolderRoot ??
+			(mediaRootReal &&
+			(item.localPath === mediaRootReal || item.localPath.startsWith(`${mediaRootReal}${sep}`))
 				? mediaRootReal
-				: realpathSync(resolve(item.localPath, '..'));
+				: realpathSync(resolve(item.localPath, '..')));
 
 		const sidecar = loadValidatedOriginSidecar(item.localPath, allowedBaseRoot);
 		if (sidecar.found && !sidecar.ok) {

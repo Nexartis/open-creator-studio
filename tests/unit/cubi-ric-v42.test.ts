@@ -229,7 +229,7 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
-	it('enforces concrete did: siteDid and aligns Showrunner publish-target payload with RIC Gateway v4.2', async () => {
+	it('enforces concrete did: siteDid and routes Showrunner publish-target through Creator Cubi without sending publishedSites', async () => {
 		const rejected = await publishContentToOcmeShowrunnerTarget({
 			siteUrl: 'https://creatorcubi.link',
 			contentDid: 'did:webvh:ocmeregistry.com:content:1',
@@ -240,14 +240,20 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 		expect(rejected.ok).toBe(false);
 		expect(rejected.status).toBe(400);
 
-		let sentPayload: Record<string, unknown> | null = null;
-		const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-			sentPayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+		const requests: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+		const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+			requests.push({
+				url,
+				method: init?.method ?? 'GET',
+				body: JSON.parse(String(init?.body)) as Record<string, unknown>
+			});
 			return new Response(JSON.stringify({ success: true, data: { status: 'published' } }), { status: 200 });
 		});
 
 		const published = await publishContentToOcmeShowrunnerTarget({
 			siteUrl: 'https://creatorcubi.link',
+			gatewayUrl: 'https://gateway.theric.link',
 			contentDid: 'did:webvh:ocmeregistry.com:content:1',
 			siteDid: 'did:webvh:ocmeregistry.com:showrunner:aimvc:site:main',
 			action: 'publish',
@@ -258,13 +264,18 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 
 		expect(published.ok).toBe(true);
 		expect(published.publishedSites).toEqual(['did:webvh:ocmeregistry.com:showrunner:aimvc:site:main']);
-		expect(sentPayload).toMatchObject({
+		expect(requests).toHaveLength(1);
+		expect(requests[0].method).toBe('POST');
+		expect(requests[0].url).toBe(
+			`https://creatorcubi.link/api/content/${encodeURIComponent('did:webvh:ocmeregistry.com:content:1')}/publish-target`
+		);
+		expect(requests[0].body).toMatchObject({
 			siteDid: 'did:webvh:ocmeregistry.com:showrunner:aimvc:site:main',
 			showrunnerDid: 'did:webvh:ocmeregistry.com:showrunner:aimvc',
 			showrunnerSlug: 'aimvc',
-			action: 'publish',
-			publishedSites: ['did:webvh:ocmeregistry.com:showrunner:aimvc:site:main']
+			action: 'publish'
 		});
+		expect(requests[0].body).not.toHaveProperty('publishedSites');
 	});
 
 	it('propagates Creator Cubi v2 MCP result.isError as ok: false instead of silent success', async () => {

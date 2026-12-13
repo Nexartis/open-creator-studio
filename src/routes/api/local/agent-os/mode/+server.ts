@@ -3,18 +3,25 @@
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { getAgentOsHub } from '$lib/server/agent-os/hub';
+import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
+import { buildRelatedScopeSuggestion } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
-import type { AutonomyMode, ReceiptDepth } from '@open-creator-studio/agent-os/types';
+import { redactSnapshotForClient } from '@open-creator-studio/agent-os/session-hub';
+import type { ApprovalScopeGrant, AutonomyMode, ReceiptDepth } from '@open-creator-studio/agent-os/types';
 
 const VALID_MODES = new Set<AutonomyMode>(['observe', 'codrive', 'autopilot']);
 const VALID_DEPTHS = new Set<ReceiptDepth>(['L1', 'L2', 'L3']);
+
+function parseDurationMs(raw: unknown, fallbackMinutes: number): number {
+	if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallbackMinutes * 60_000;
+	return Math.max(5, Math.min(120, Math.round(raw))) * 60_000;
+}
 
 export const GET: RequestHandler = async ({ request }) => {
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/mode' });
 	if (blocked) return blocked;
 	const hub = getAgentOsHub();
-	return json({ ok: true, snapshot: hub.getSnapshot() });
+	return json({ ok: true, snapshot: redactSnapshotForClient(hub.getSnapshot()) });
 };
 
 export const POST: RequestHandler = async (event) => {
@@ -52,12 +59,99 @@ export const POST: RequestHandler = async (event) => {
 		typeof body.promptId === 'string' &&
 		(body.decision === 'approved' || body.decision === 'rejected')
 	) {
-		const prompt = hub.decideApproval(body.promptId, body.decision);
+		const executionTtlMs =
+			typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
+				? Math.max(1, Math.min(120, Math.round(body.durationMinutes))) * 60_000
+				: undefined;
+		const prompt = hub.decideApproval(
+			body.promptId,
+			body.decision,
+			executionTtlMs ? { executionTtlMs } : undefined
+		);
 		if (!prompt) {
 			return json({ ok: false, error: 'approval_prompt_not_found' }, { status: 404 });
 		}
-		return json({ ok: true, prompt, snapshot: hub.getSnapshot() });
+		let grantedScope: ApprovalScopeGrant | null = null;
+		if (
+			body.decision === 'approved' &&
+			prompt.status === 'approved' &&
+			body.grantScope &&
+			typeof body.grantScope === 'object'
+		) {
+			const grantReq = body.grantScope as Record<string, unknown>;
+			const suggestion = buildRelatedScopeSuggestion(prompt.actionName, prompt.argsPreview ?? {});
+			if (suggestion) {
+				const allowedActions =
+					grantReq.includeRelated === false ? [prompt.actionName] : suggestion.allowedActions;
+				grantedScope = hub.grantScopeDirect({
+					label: suggestion.label,
+					summary: suggestion.summary,
+					allowedActions,
+					target: suggestion.target,
+					maxRiskLevel: suggestion.maxRiskLevel,
+					includesHighRisk: suggestion.includesHighRisk,
+					ttlMs: parseDurationMs(grantReq.durationMinutes, 45),
+					maxCalls:
+						typeof grantReq.maxCalls === 'number' && Number.isFinite(grantReq.maxCalls)
+							? grantReq.maxCalls
+							: 25,
+					source: prompt.source ?? 'ui',
+					agentId: prompt.agentId
+				});
+			}
+		}
+		return json({
+			ok: true,
+			prompt: redactSnapshotForClient({ ...hub.getSnapshot(), pendingApprovals: [prompt] }).pendingApprovals[0],
+			...(grantedScope
+				? {
+						grantedScope: redactSnapshotForClient({
+							...hub.getSnapshot(),
+							approvalScopes: [grantedScope]
+						}).approvalScopes![0]
+					}
+				: {}),
+			snapshot: redactSnapshotForClient(hub.getSnapshot())
+		});
+	} else if (
+		body.action === 'decide_scope' &&
+		typeof body.scopeId === 'string' &&
+		(body.decision === 'approved' || body.decision === 'rejected')
+	) {
+		const ttlMs =
+			typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
+				? parseDurationMs(body.durationMinutes, 45)
+				: undefined;
+		const maxCalls =
+			typeof body.maxCalls === 'number' && Number.isFinite(body.maxCalls)
+				? body.maxCalls
+				: undefined;
+		const scope = hub.decideApprovalScope(body.scopeId, body.decision, {
+			...(ttlMs ? { ttlMs } : {}),
+			...(maxCalls ? { maxCalls } : {})
+		});
+		if (!scope) {
+			return json({ ok: false, error: 'approval_scope_not_found' }, { status: 404 });
+		}
+		if (body.decision === 'approved' && scope.status === 'active' && body.grantSafeLocalWrites === true) {
+			getAgentOsConsentStore().setConsent('safe_local_writes', true, 'operator');
+		}
+		const redactedScope = redactSnapshotForClient({
+			...hub.getSnapshot(),
+			approvalScopes: [scope]
+		}).approvalScopes![0];
+		return json({ ok: true, scope: redactedScope, snapshot: redactSnapshotForClient(hub.getSnapshot()) });
+	} else if (body.action === 'revoke_scope' && typeof body.scopeId === 'string') {
+		const scope = hub.revokeApprovalScope(body.scopeId);
+		if (!scope) {
+			return json({ ok: false, error: 'approval_scope_not_found' }, { status: 404 });
+		}
+		const redactedScope = redactSnapshotForClient({
+			...hub.getSnapshot(),
+			approvalScopes: [scope]
+		}).approvalScopes![0];
+		return json({ ok: true, scope: redactedScope, snapshot: redactSnapshotForClient(hub.getSnapshot()) });
 	}
 
-	return json({ ok: true, snapshot: hub.getSnapshot() });
+	return json({ ok: true, snapshot: redactSnapshotForClient(hub.getSnapshot()) });
 };

@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: MIT
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
+import {
+	assertNoForbiddenMcpTools,
+	buildRelatedScopeSuggestion,
+	executeStudioAction,
+	isIndividualConfirmationForced,
+	listMcpToolDefinitions
+} from '../../src/lib/server/agent-os/studio-actions';
+import { canOfferApprovalBundle } from '../../src/lib/studio/format';
+import { resetAgentOsSingletons } from '../../src/lib/server/agent-os/hub';
+import { GET as modeGet, POST as modePost } from '../../src/routes/api/local/agent-os/mode/+server';
+import { POST as mcpPost } from '../../src/routes/api/mcp/+server';
+import { ensurePluginsBootstrapped } from '../../src/lib/server/plugins/manager';
+
+function makeLoopbackRequest(path: string, body: Record<string, unknown>, headers?: Record<string, string>): Request {
+	return new Request(`http://127.0.0.1:5185${path}`, {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			origin: 'http://127.0.0.1:5185',
+			...(headers ?? {})
+		},
+		body: JSON.stringify(body)
+	});
+}
+
+describe('Agent OS 2.1 Approval Windows & Scoped Approval Grants', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('decouples post-approval execution TTL from createdAt so late operator clicks get a full 30m window', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-12-13T08:00:00Z'));
+
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const prompt = hub.requestApproval({
+			actionName: 'cubi_code_pull',
+			summary: 'Pull eacctv-com workspace',
+			args: { domainId: 'dom_10' },
+			source: 'mcp',
+			agentId: 'ocs_mcp_test_1'
+		});
+
+		// Pending window defaults to 30m
+		expect(Date.parse(prompt.expiresAt) - Date.parse(prompt.createdAt)).toBe(30 * 60_000);
+		expect(prompt.executionExpiresAt).toBeNull();
+
+		// Operator clicks Approve at T+25m (would have expired after 5m in the old model)
+		vi.advanceTimersByTime(25 * 60_000);
+		const decided = hub.decideApproval(prompt.id, 'approved');
+		expect(decided?.status).toBe('approved');
+		expect(decided?.executionExpiresAt).toBeTruthy();
+
+		// At T+45m (20m after operator clicked Approve, 45m after creation), consume still succeeds
+		vi.advanceTimersByTime(20 * 60_000);
+		const consumed = hub.consumeApprovedPrompt(
+			prompt.id,
+			'cubi_code_pull',
+			{ domainId: 'dom_10' },
+			'ocs_mcp_test_1'
+		);
+		expect(consumed.ok).toBe(true);
+
+		// A second prompt approved at T+45m expires 31m after decidedAt
+		const prompt2 = hub.requestApproval({
+			actionName: 'cubi_code_push_preview',
+			summary: 'Push preview',
+			args: { domainId: 'dom_10', workspaceDir: '/tmp/ws' },
+			source: 'mcp',
+			agentId: 'ocs_mcp_test_1'
+		});
+		hub.decideApproval(prompt2.id, 'approved');
+		vi.advanceTimersByTime(31 * 60_000);
+		expect(
+			hub.consumeApprovedPrompt(
+				prompt2.id,
+				'cubi_code_push_preview',
+				{ domainId: 'dom_10', workspaceDir: '/tmp/ws' },
+				'ocs_mcp_test_1'
+			)
+		).toMatchObject({ ok: false, reason: 'expired' });
+	});
+
+	it('enforces scoped grant lifecycle, target containment, agentId binding, call budgets, and persistence', async () => {
+		let persistedBlob: ReturnType<typeof Object> | null = null;
+		const hub = new AgentOsSessionHub({
+			initialMode: 'codrive',
+			persistence: {
+				load: () => persistedBlob as never,
+				save: (state) => {
+					persistedBlob = state;
+				}
+			}
+		});
+
+		const scope = hub.requestApprovalScope({
+			label: 'Channel 10 Workspace Edit & Preview',
+			summary: 'Pull and push previews for eacctv.com',
+			allowedActions: ['cubi_code_pull', 'cubi_code_push_preview'],
+			target: { domainId: 'domain-eacctv-10' },
+			maxRiskLevel: 'low',
+			includesHighRisk: false,
+			maxCalls: 2,
+			ttlMs: 45 * 60_000,
+			source: 'mcp',
+			agentId: 'ocs_mcp_owner'
+		});
+		expect(scope.status).toBe('pending');
+
+		// Pending scope does NOT authorize yet
+		expect(
+			hub.consumeApprovalScope('cubi_code_pull', { domainId: 'domain-eacctv-10' }, {
+				agentId: 'ocs_mcp_owner'
+			})
+		).toMatchObject({ ok: false });
+
+		const active = hub.decideApprovalScope(scope.id, 'approved', { ttlMs: 30 * 60_000 });
+		expect(active?.status).toBe('active');
+		expect(active?.expiresAt).toBeTruthy();
+
+		// Target mismatch fails closed
+		expect(
+			hub.consumeApprovalScope(
+				'cubi_code_pull',
+				{ domainId: 'domain-other-site' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_owner' }
+			)
+		).toMatchObject({ ok: false, reason: 'target_mismatch' });
+
+		// Disallowed action fails closed
+		expect(
+			hub.consumeApprovalScope(
+				'cubi_code_promote_preview',
+				{ domainId: 'domain-eacctv-10' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_owner' }
+			)
+		).toMatchObject({ ok: false, reason: 'action_not_allowed' });
+
+		// Cross-session / wrong agentId hijack fails closed
+		expect(
+			hub.consumeApprovalScope(
+				'cubi_code_pull',
+				{ domainId: 'domain-eacctv-10' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_intruder' }
+			)
+		).toMatchObject({ ok: false, reason: 'agent_mismatch' });
+
+		// UI caller without agentId cannot hijack an MCP-bound scope
+		expect(
+			hub.consumeApprovalScope('cubi_code_pull', { domainId: 'domain-eacctv-10' }, { scopeId: scope.id })
+		).toMatchObject({ ok: false, reason: 'agent_mismatch' });
+
+		// Consume 1 of 2 allowed calls automatically (no _approvalScopeId required)
+		const c1 = hub.consumeApprovalScope(
+			'cubi_code_pull',
+			{ domainId: 'domain-eacctv-10' },
+			{ agentId: 'ocs_mcp_owner' }
+		);
+		expect(c1.ok).toBe(true);
+		expect(c1.scope?.usedCalls).toBe(1);
+
+		// Reload from persistence — active scope and usedCalls survive restart
+		const reloaded = new AgentOsSessionHub({
+			initialMode: 'codrive',
+			persistence: {
+				load: () => persistedBlob as never,
+				save: (state) => {
+					persistedBlob = state;
+				}
+			}
+		});
+		expect(reloaded.listVisibleApprovalScopes()).toHaveLength(1);
+		expect(reloaded.getApprovalScope(scope.id)?.usedCalls).toBe(1);
+
+		// Consume 2 of 2
+		const c2 = reloaded.consumeApprovalScope(
+			'cubi_code_push_preview',
+			{ domainId: 'domain-eacctv-10', workspaceDir: '/tmp/ws' },
+			{ agentId: 'ocs_mcp_owner' }
+		);
+		expect(c2.ok).toBe(true);
+		expect(c2.scope?.usedCalls).toBe(2);
+
+		// Budget exhausted on 3rd call
+		expect(
+			reloaded.consumeApprovalScope(
+				'cubi_code_pull',
+				{ domainId: 'domain-eacctv-10' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_owner' }
+			)
+		).toMatchObject({ ok: false, reason: 'budget_exhausted' });
+
+		// Revoke stops further use even with unlimited budget
+		const grant2 = reloaded.grantScopeDirect({
+			label: 'Revokable Scope',
+			summary: 'Test revoke',
+			allowedActions: ['cubi_code_pull'],
+			target: { domainId: 'domain-eacctv-10' },
+			maxRiskLevel: 'low',
+			includesHighRisk: false,
+			maxCalls: 25,
+			source: 'mcp',
+			agentId: 'ocs_mcp_owner'
+		});
+		expect(grant2.status).toBe('active');
+		const revoked = reloaded.revokeApprovalScope(grant2.id);
+		expect(revoked?.status).toBe('revoked');
+		expect(
+			reloaded.consumeApprovalScope(
+				'cubi_code_pull',
+				{ domainId: 'domain-eacctv-10' },
+				{ scopeId: grant2.id, agentId: 'ocs_mcp_owner' }
+			)
+		).toMatchObject({ ok: false, reason: 'not_active' });
+	});
+
+	it('normalizes workspaceDir and siteUrl origins in target matching to block traversal or origin spoofing', () => {
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const scope = hub.grantScopeDirect({
+			label: 'Normalized Target Scope',
+			summary: 'Normalized checks',
+			allowedActions: ['cubi_code_push_preview', 'cubicube_set_archetype'],
+			target: {
+				workspaceDir: '/var/tmp/cubicubes/eacctv-com',
+				siteUrl: 'https://EACCTV.COM/some/path'
+			},
+			maxRiskLevel: 'medium',
+			includesHighRisk: true,
+			source: 'mcp',
+			agentId: 'ocs_mcp_norm'
+		});
+
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_set_archetype',
+				{
+					workspaceDir: '/var/tmp/cubicubes/other/../eacctv-com/',
+					siteUrl: 'https://eacctv.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_norm' }
+			).ok
+		).toBe(true);
+
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_set_archetype',
+				{
+					workspaceDir: '/var/tmp/cubicubes/eacctv-com/../other-site',
+					siteUrl: 'https://eacctv.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_norm' }
+			)
+		).toMatchObject({ ok: false, reason: 'target_mismatch' });
+
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_set_archetype',
+				{
+					workspaceDir: '/var/tmp/cubicubes/eacctv-com',
+					siteUrl: 'https://evil-eacctv.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_norm' }
+			)
+		).toMatchObject({ ok: false, reason: 'target_mismatch' });
+	});
+
+	it('enforces NON_BUNDLEABLE_ACTIONS, replaceConfirmed forced individual confirmation, high-risk target requirement, and Wheel/Observe overrides', async () => {
+		await ensurePluginsBootstrapped();
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const consent = new AgentOsConsentStore(null);
+		consent.setConsent('safe_local_writes', true);
+
+		// Forbidden MCP self-approval tool names
+		expect(() => assertNoForbiddenMcpTools([{ name: 'studio_decide_scope' }])).toThrow(
+			/forbidden_mcp_tool_exposed/
+		);
+		expect(() => assertNoForbiddenMcpTools([{ name: 'studio_approve_scope' }])).toThrow(
+			/forbidden_mcp_tool_exposed/
+		);
+
+		// Non-bundleable action rejected by studio_codrive_request_scope
+		const blockedBundle = await executeStudioAction(
+			'studio_codrive_request_scope',
+			{
+				label: 'Domain Purchase Bundle',
+				summary: 'Should fail fail-closed',
+				actions: ['cubicube_purchase_domain'],
+				target: { domainName: 'eacctv.com' }
+			},
+			{ hub, consent, approvalSource: 'mcp', agentId: 'ocs_mcp_sec' }
+		);
+		expect(blockedBundle.ok).toBe(false);
+		expect(blockedBundle.error).toContain('action_not_bundleable:cubicube_purchase_domain');
+
+		// High-risk scope without target rejected
+		const missingTarget = await executeStudioAction(
+			'studio_codrive_request_scope',
+			{
+				label: 'Wildcard Promote Scope',
+				summary: 'Should reject missing target',
+				actions: ['cubi_code_promote_preview']
+			},
+			{ hub, consent, approvalSource: 'mcp', agentId: 'ocs_mcp_sec' }
+		);
+		expect(missingTarget.ok).toBe(false);
+		expect(missingTarget.error).toContain('high_risk_scope_requires_target');
+
+		// Helper checks
+		expect(isIndividualConfirmationForced('cubicube_purchase_domain', {})).toBe(true);
+		expect(
+			isIndividualConfirmationForced('cubicube_deploy_stack', {
+				domainId: 'd1',
+				replaceConfirmed: true
+			})
+		).toBe(true);
+		expect(isIndividualConfirmationForced('cubicube_deploy_stack', { domainId: 'd1' })).toBe(false);
+		expect(
+			buildRelatedScopeSuggestion('cubicube_deploy_stack', { domainId: 'd1', replaceConfirmed: true })
+		).toBeNull();
+		expect(
+			buildRelatedScopeSuggestion('cubi_code_promote_preview', {})
+		).toBeNull();
+
+		// Even with an active scope allowing cubicube_deploy_stack, replaceConfirmed: true MUST force individual confirmation
+		const deployScope = hub.grantScopeDirect({
+			label: 'Deploy Scope',
+			summary: 'Deploy without replaceConfirmed',
+			allowedActions: ['cubicube_deploy_stack'],
+			target: { domainId: 'd1' },
+			maxRiskLevel: 'high',
+			includesHighRisk: true,
+			source: 'mcp',
+			agentId: 'ocs_mcp_sec'
+		});
+		const forcedSingle = await executeStudioAction(
+			'cubicube_deploy_stack',
+			{ domainId: 'd1', templateSlug: 'core-cubi-broadcaster-v2', replaceConfirmed: true },
+			{ hub, consent, approvalScopeId: deployScope.id, approvalSource: 'mcp', agentId: 'ocs_mcp_sec' }
+		);
+		expect(forcedSingle.ok).toBe(false);
+		expect(forcedSingle.blockedBy).toBe('approval_invalid');
+
+		// Observe mode & Human Priority Law override active scopes on mutating actions
+		const sceneScope = hub.grantScopeDirect({
+			label: 'Scene Edit Scope',
+			summary: 'Update scene in codrive',
+			allowedActions: ['studio_update_scene'],
+			target: { projectId: 'p1' },
+			maxRiskLevel: 'medium',
+			includesHighRisk: false,
+			source: 'mcp',
+			agentId: 'ocs_mcp_sec'
+		});
+
+		hub.setMode('observe');
+		const observeBlocked = await executeStudioAction(
+			'studio_update_scene',
+			{ projectId: 'p1', sceneId: 's1', expectedRevision: 1, patch: { bpm: 128 } },
+			{ hub, consent, approvalScopeId: sceneScope.id, approvalSource: 'mcp', agentId: 'ocs_mcp_sec' }
+		);
+		expect(observeBlocked.ok).toBe(false);
+		expect(observeBlocked.blockedBy).toBe('observe_mode');
+
+		hub.setMode('codrive');
+		hub.takeTheWheel('operator_drag');
+		const wheelBlocked = await executeStudioAction(
+			'studio_update_scene',
+			{ projectId: 'p1', sceneId: 's1', expectedRevision: 1, patch: { bpm: 128 } },
+			{ hub, consent, approvalScopeId: sceneScope.id, approvalSource: 'mcp', agentId: 'ocs_mcp_sec' }
+		);
+		expect(wheelBlocked.ok).toBe(false);
+		expect(wheelBlocked.blockedBy).toBe('human_wheel');
+	});
+
+	it('wires studio_codrive_request_scope, /api/local/agent-os/mode decide_scope + revoke_scope + Approve+Allow, and MCP auto-scope execution', async () => {
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		consent.setConsent('safe_local_writes', false, 'test');
+
+		// 1. Verify MCP tools/list advertises studio_codrive_request_scope and _approvalScopeId
+		const toolDefs = listMcpToolDefinitions();
+		expect(toolDefs.some((t) => t.name === 'studio_codrive_request_scope')).toBe(true);
+		const pullDef = toolDefs.find((t) => t.name === 'cubi_code_pull');
+		expect((pullDef?.inputSchema?.properties as Record<string, unknown>)?._approvalScopeId).toBeDefined();
+
+		// 2. External MCP agent initializes sticky session
+		const initRes = await mcpPost({
+			request: makeLoopbackRequest('/api/mcp', {
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'initialize',
+				params: { protocolVersion: '2025-06-18', clientInfo: { name: 'vitest', version: '1.0' } }
+			})
+		} as never);
+		expect(initRes.status).toBe(200);
+		const mcpSessionId = initRes.headers.get('mcp-session-id')!;
+		expect(mcpSessionId).toMatch(/^ocs_mcp_/);
+
+		// 3. Agent requests a workflow scope over /api/mcp
+		const reqScopeRes = await mcpPost({
+			request: makeLoopbackRequest(
+				'/api/mcp',
+				{
+					jsonrpc: '2.0',
+					id: 2,
+					method: 'tools/call',
+					params: {
+						name: 'studio_codrive_request_scope',
+						arguments: {
+							label: 'Channel 10 Workspace',
+							summary: 'Validate & push preview',
+							actions: ['cubi_code_pull', 'cubi_code_push_preview'],
+							target: { domainId: 'domain-ch10' },
+							durationMinutes: 60,
+							maxCalls: 10
+						}
+					}
+				},
+				{ 'mcp-session-id': mcpSessionId }
+			)
+		} as never);
+		const reqScopeBody = (await reqScopeRes.json()) as {
+			result?: { isError?: boolean; structuredContent?: { ok?: boolean; data?: { scope?: { id: string } } } };
+		};
+		expect(reqScopeBody.result?.isError).toBe(false);
+		const scopeId = reqScopeBody.result?.structuredContent?.data?.scope?.id;
+		expect(scopeId).toMatch(/^scp_/);
+
+		// 4. Operator approves scope via /api/local/agent-os/mode with grantSafeLocalWrites
+		const approveRes = await modePost({
+			request: makeLoopbackRequest('/api/local/agent-os/mode', {
+				action: 'decide_scope',
+				scopeId,
+				decision: 'approved',
+				durationMinutes: 45,
+				grantSafeLocalWrites: true
+			})
+		} as never);
+		expect(approveRes.status).toBe(200);
+		const approveJson = (await approveRes.json()) as {
+			ok?: boolean;
+			scope?: { status?: string; maxCalls?: number };
+			snapshot?: { approvalScopes?: Array<{ id: string; status: string }> };
+		};
+		expect(approveJson.ok).toBe(true);
+		expect(approveJson.scope?.status).toBe('active');
+		expect(consent.isGranted('safe_local_writes')).toBe(true);
+		expect(approveJson.snapshot?.approvalScopes?.some((s) => s.id === scopeId && s.status === 'active')).toBe(
+			true
+		);
+
+		// 5. Upgrade flow on single decide_approval with grantScope creates a related scope for studio_update_scene
+		const pSingle = hub.requestApproval({
+			actionName: 'studio_update_scene',
+			summary: 'Update BPM',
+			args: { projectId: 'proj-alpha', sceneId: 'scene-1', expectedRevision: 1, patch: { bpm: 130 } },
+			source: 'mcp',
+			agentId: mcpSessionId
+		});
+		const upgradeRes = await modePost({
+			request: makeLoopbackRequest('/api/local/agent-os/mode', {
+				action: 'decide_approval',
+				promptId: pSingle.id,
+				decision: 'approved',
+				grantScope: { durationMinutes: 45, includeRelated: true }
+			})
+		} as never);
+		const upgradeJson = (await upgradeRes.json()) as {
+			ok?: boolean;
+			grantedScope?: { id: string; allowedActions: string[]; target?: { projectId?: string } };
+		};
+		expect(upgradeJson.ok).toBe(true);
+		expect(upgradeJson.grantedScope?.allowedActions).toEqual([
+			'studio_update_scene',
+			'studio_render_timeline',
+			'studio_render_director_cut'
+		]);
+		expect(upgradeJson.grantedScope?.target).toEqual({ projectId: 'proj-alpha' });
+
+		// 6. Operator revokes scope via /api/local/agent-os/mode
+		const revokeRes = await modePost({
+			request: makeLoopbackRequest('/api/local/agent-os/mode', {
+				action: 'revoke_scope',
+				scopeId
+			})
+		} as never);
+		expect(revokeRes.status).toBe(200);
+		expect(((await revokeRes.json()) as { scope?: { status?: string } }).scope?.status).toBe('revoked');
+	});
+
+	it('blocks P0-1 session spoofing & agentId leaks, P0-2 invalid siteUrl wildcard scopes, P0-3 deploy/target pivots, and P1 hydration/symlink attacks', async () => {
+		await ensurePluginsBootstrapped();
+		const { hub } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+
+		// P0-1a: Reserved Mcp-Session-Id ('studio-codrive') is rejected with 400
+		const reservedRes = await mcpPost({
+			request: makeLoopbackRequest(
+				'/api/mcp',
+				{
+					jsonrpc: '2.0',
+					id: 1,
+					method: 'tools/call',
+					params: { name: 'studio_codrive_get_state', arguments: {} }
+				},
+				{ 'mcp-session-id': 'studio-codrive' }
+			)
+		} as never);
+		expect(reservedRes.status).toBe(400);
+
+		// P0-1b: Spoofed unissued Mcp-Session-Id is rejected on tools/call
+		const forgedRes = await mcpPost({
+			request: makeLoopbackRequest(
+				'/api/mcp',
+				{
+					jsonrpc: '2.0',
+					id: 2,
+					method: 'tools/call',
+					params: { name: 'studio_codrive_get_state', arguments: {} }
+				},
+				{ 'mcp-session-id': 'ocs_mcp_forged_victim_id' }
+			)
+		} as never);
+		const forgedJson = (await forgedRes.json()) as { error?: { data?: { code?: string } } };
+		expect(forgedJson.error?.data?.code).toBe('mcp_session_required');
+
+		// P0-1c: Initialize real session, request a scope, verify wait_signal & GET /mode redact agentId & argsPreview
+		const initRes = await mcpPost({
+			request: makeLoopbackRequest('/api/mcp', {
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'initialize',
+				params: { protocolVersion: '2025-06-18' }
+			})
+		} as never);
+		const validSid = initRes.headers.get('mcp-session-id')!;
+		expect(validSid).toMatch(/^ocs_mcp_/);
+
+		const waitPromise = executeStudioAction(
+			'studio_codrive_wait_signal',
+			{ timeoutMs: 1000, sinceSeq: 0 },
+			{ hub, agentId: 'other_mcp_agent' }
+		);
+		hub.requestApproval({
+			actionName: 'studio_update_scene',
+			summary: 'Secret arg test',
+			args: { projectId: 'p1', secretField: 'top-secret' },
+			source: 'mcp',
+			agentId: validSid
+		});
+		const waitOut = (await waitPromise) as { ok: boolean; data?: { events?: Array<Record<string, unknown>> } };
+		const serializedWait = JSON.stringify(waitOut.data ?? {});
+		expect(serializedWait).not.toContain(validSid);
+		expect(serializedWait).not.toContain('top-secret');
+
+		const modeGetRes = await modeGet({
+			request: new Request('http://127.0.0.1:5185/api/local/agent-os/mode', {
+				method: 'GET',
+				headers: { host: '127.0.0.1:5185' }
+			})
+		} as never);
+		const modeGetText = await modeGetRes.text();
+		expect(modeGetText).not.toContain(validSid);
+
+		// P0-2: Invalid siteUrl cannot degrade high-risk scope to wildcard (target: undefined)
+		expect(
+			buildRelatedScopeSuggestion('studio_publish_showrunner', {
+				siteUrl: 'not-a-url',
+				contentDid: 'did:ocme:x:1',
+				siteDid: 'did:ocme:x:2'
+			})
+		).toBeNull();
+		expect(
+			buildRelatedScopeSuggestion('studio_publish_showrunner', {
+				siteUrl: 'file:///etc/passwd',
+				contentDid: 'did:ocme:x:1',
+				siteDid: 'did:ocme:x:2'
+			})
+		).toBeNull();
+		expect(
+			canOfferApprovalBundle({
+				id: 'apr_fake',
+				actionName: 'studio_publish_showrunner',
+				summary: 's',
+				argsDigest: 'd',
+				argsPreview: { siteUrl: 'not-a-url' },
+				riskLevel: 'high',
+				source: 'mcp',
+				status: 'pending',
+				createdAt: new Date().toISOString(),
+				expiresAt: new Date().toISOString(),
+				decidedAt: null
+			})
+		).toBe(false);
+		expect(() =>
+			hub.grantScopeDirect({
+				label: 'Wildcard',
+				summary: 'Should throw',
+				allowedActions: ['studio_publish_showrunner'],
+				target: { siteUrl: 'javascript:alert(1)' },
+				maxRiskLevel: 'high',
+				includesHighRisk: true,
+				source: 'mcp',
+				agentId: validSid
+			})
+		).toThrow(/high_risk_scope_requires_target/);
+
+		// controlPlaneUrl alone is NOT a concrete resource target for high-risk scopes
+		expect(() =>
+			hub.requestApprovalScope({
+				label: 'ControlPlane Wildcard',
+				summary: 'Should reject controlPlaneUrl without concrete domain/site/project/workspace',
+				allowedActions: ['cubi_code_promote_preview'],
+				target: { controlPlaneUrl: 'https://cubicube.com' },
+				maxRiskLevel: 'high',
+				includesHighRisk: true,
+				source: 'mcp',
+				agentId: validSid
+			})
+		).toThrow(/high_risk_scope_requires_target/);
+		expect(
+			buildRelatedScopeSuggestion('cubicube_start_flow_session', {
+				controlPlaneUrl: 'https://cubicube.com'
+			})
+		).toBeNull();
+
+		// P0-3a: cubicube_deploy_stack domainName-only scope blocks subdomainName/parentDomain/domainId/controlPlaneUrl pivots
+		const domNameScope = hub.grantScopeDirect({
+			label: 'Dev Domain Only',
+			summary: 'Deploy dev.example.com only',
+			allowedActions: ['cubicube_deploy_stack'],
+			target: { domainName: 'dev.example.com', controlPlaneUrl: 'https://dev.cubicube.com' },
+			maxRiskLevel: 'high',
+			includesHighRisk: true,
+			source: 'mcp',
+			agentId: validSid
+		});
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_deploy_stack',
+				{
+					domainName: 'dev.example.com',
+					controlPlaneUrl: 'https://dev.cubicube.com',
+					subdomainName: 'app',
+					parentDomainName: 'prod.example.com'
+				},
+				{ scopeId: domNameScope.id, agentId: validSid }
+			)
+		).toMatchObject({ ok: false, reason: 'target_mismatch' });
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_deploy_stack',
+				{
+					domainName: 'dev.example.com',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				{ scopeId: domNameScope.id, agentId: validSid }
+			)
+		).toMatchObject({ ok: false, reason: 'target_mismatch' });
+
+		// P0-3b: buildRelatedScopeSuggestion preserves fields & isolates workspace-only cubi_code_push_preview
+		const previewOnly = buildRelatedScopeSuggestion('cubi_code_push_preview', {
+			workspaceDir: '/var/tmp/cubicubes/eacctv-com'
+		});
+		expect(previewOnly?.allowedActions).toEqual(['cubi_code_push_preview']);
+		const ocmeSug = buildRelatedScopeSuggestion('studio_ocme_upload_publish', {
+			projectId: 'p1',
+			siteUrl: 'https://creatorcubi.link'
+		});
+		expect(ocmeSug?.allowedActions).toEqual(['studio_ocme_upload_publish']);
+		expect(ocmeSug?.target).toEqual({ projectId: 'p1', siteUrl: 'https://creatorcubi.link' });
+
+		// P1-1: Crafted persistence state fails closed on hydration
+		const poisonedHub = new AgentOsSessionHub({
+			initialMode: 'codrive',
+			persistence: {
+				load: () =>
+					({
+						mode: 'codrive',
+						receiptDepth: 'L2',
+						messages: [],
+						receipts: [],
+						consumedPromptIds: {},
+						approvals: [
+							{
+								id: 'apr_bad_ts',
+								actionName: 'cubi_code_pull',
+								summary: 'bad',
+								argsDigest: '0'.repeat(64),
+								argsPreview: {},
+								riskLevel: 'low',
+								status: 'approved',
+								createdAt: 'not-a-date',
+								expiresAt: 'not-a-date',
+								decidedAt: null
+							}
+						],
+						approvalScopes: [
+							{
+								id: 'scp_poisoned',
+								label: 'Poisoned',
+								summary: 'missing source and NaN budget',
+								allowedActions: ['cubi_code_pull'],
+								maxRiskLevel: 'low',
+								includesHighRisk: false,
+								maxCalls: 99,
+								usedCalls: Number.NaN,
+								ttlMs: 60_000,
+								status: 'active',
+								createdAt: new Date().toISOString(),
+								pendingExpiresAt: new Date().toISOString(),
+								decidedAt: new Date().toISOString(),
+								expiresAt: new Date(Date.now() + 60_000).toISOString()
+							}
+						]
+					}) as never,
+				save: () => {}
+			}
+		});
+		expect(poisonedHub.getApproval('apr_bad_ts')).toBeNull();
+		expect(poisonedHub.getApprovalScope('scp_poisoned')).toBeNull();
+
+		// P1-2: Real symlink pointing to a sibling directory is caught by realpath canonicalization
+		const tmpRoot = mkdtempSync(join(tmpdir(), 'ocs-symlink-scope-'));
+		try {
+			const realSiteA = join(tmpRoot, 'site-a');
+			const realSiteB = join(tmpRoot, 'site-b');
+			const linkToB = join(tmpRoot, 'alias-a');
+			mkdirSync(realSiteA, { recursive: true });
+			mkdirSync(realSiteB, { recursive: true });
+			symlinkSync(realSiteB, linkToB);
+
+			const symScope = hub.grantScopeDirect({
+				label: 'Site A Workspace',
+				summary: 'Canonical path lock',
+				allowedActions: ['cubi_code_push_preview'],
+				target: { workspaceDir: realSiteA },
+				maxRiskLevel: 'low',
+				includesHighRisk: false,
+				source: 'mcp',
+				agentId: validSid
+			});
+			expect(
+				hub.consumeApprovalScope(
+					'cubi_code_push_preview',
+					{ workspaceDir: linkToB },
+					{ scopeId: symScope.id, agentId: validSid }
+				)
+			).toMatchObject({ ok: false, reason: 'target_mismatch' });
+		} finally {
+			rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
+});

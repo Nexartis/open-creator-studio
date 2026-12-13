@@ -6,6 +6,11 @@
 		CoDriveMessage,
 		InteractiveChoicePrompt
 	} from '@open-creator-studio/agent-os/types';
+	import {
+		canOfferApprovalBundle,
+		formatRemainingMinutes,
+		formatScopeTarget
+	} from '$lib/studio/format';
 	import type { LocalAssetRecord } from '$lib/studio/types';
 	import {
 		type BatchShowrunnersDispatchOutcome,
@@ -137,6 +142,8 @@
 		onSend,
 		onAbort,
 		onDecideApproval,
+		onDecideScope,
+		onRevokeScope,
 		onAnswerChoice,
 		onToggleSidebar,
 		onTakeControl,
@@ -180,8 +187,15 @@
 			actionName: string,
 			args: Record<string, unknown>,
 			decision: 'approved' | 'rejected',
-			executeImmediately?: boolean
+			executeImmediately?: boolean,
+			grantScope?: { durationMinutes: number; includeRelated?: boolean }
 		) => Promise<void> | void;
+		onDecideScope?: (
+			scopeId: string,
+			decision: 'approved' | 'rejected',
+			durationMinutes?: number
+		) => Promise<void> | void;
+		onRevokeScope?: (scopeId: string) => Promise<void> | void;
 		onAnswerChoice: (choiceId: string, optionId: string) => Promise<void> | void;
 		onToggleSidebar: () => void;
 		onTakeControl?: () => void;
@@ -203,6 +217,7 @@
 	let customPromptOpen = $state(false);
 	let activePresetId = $state<string | null>(null);
 	let busyChoiceId = $state<string | null>(null);
+	let selectedScopeDurations = $state<Record<string, number>>({});
 	let dragActive = $state(false);
 	let scrollContainer = $state<HTMLElement | null>(null);
 	let multiFileInputEl = $state<HTMLInputElement | null>(null);
@@ -214,6 +229,12 @@
 	let activeTurn = $derived<ActiveTurnState | null>(snapshot?.activeTurn ?? null);
 	let pendingApprovals = $derived(
 		(snapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending')
+	);
+	let pendingScopes = $derived(
+		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'pending')
+	);
+	let activeScopes = $derived(
+		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'active')
 	);
 	let pendingChoices = $derived<InteractiveChoicePrompt[]>(
 		(snapshot?.pendingChoices ?? []).filter((c) => c.status === 'pending')
@@ -450,6 +471,8 @@
 			!directBuild &&
 			!directSyncJob &&
 			pendingApprovals.length === 0 &&
+			pendingScopes.length === 0 &&
+			activeScopes.length === 0 &&
 			pendingChoices.length === 0
 	);
 	let activePreset = $derived<WorkflowPreset | null>(
@@ -3015,12 +3038,89 @@
 						{/each}
 					{/if}
 
+					{#if activeScopes.length > 0}
+						<div class="flex flex-wrap items-center gap-2">
+							{#each activeScopes as scope (scope.id)}
+								<div
+									data-testid="workflow-active-scope-pill"
+									class="inline-flex items-center gap-3 border border-[#22c55e]/40 bg-[#22c55e]/10 px-3 py-1.5 font-mono text-[11px] text-[#bbf7d0]"
+								>
+									<span>✓ {scope.label} · {scope.usedCalls}/{scope.maxCalls} · {formatRemainingMinutes(scope.expiresAt)}</span>
+									{#if onRevokeScope}
+										<button
+											type="button"
+											onclick={() => void onRevokeScope(scope.id)}
+											class="text-[10px] uppercase tracking-[0.08em] text-[#86efac] underline-offset-2 hover:text-white hover:underline"
+										>
+											Revoke
+										</button>
+									{/if}
+								</div>
+							{/each}
+						</div>
+					{/if}
+
+					{#if pendingScopes.length > 0 && onDecideScope}
+						{#each pendingScopes as scope (scope.id)}
+							{@const mins = selectedScopeDurations[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000)))}
+							<div
+								data-testid="workflow-scope-card"
+								class="space-y-4 border border-[#333333] bg-[#0e0e0e] p-6"
+							>
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="bc-caption text-white">Allow Workflow Scope · {scope.label}</span>
+									{#if scope.includesHighRisk}
+										<span class="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#fbbf24]">
+											High Risk Included
+										</span>
+									{/if}
+								</div>
+								<p class="bc-body text-[#d4d4d4]">{scope.summary}</p>
+								<div class="font-mono text-[11px] text-[#737373]">
+									Target: {formatScopeTarget(scope.target)} · Up to {scope.maxCalls} calls · Enables local workspace writes · Actions: {scope.allowedActions.join(', ')}
+								</div>
+								<div class="flex flex-wrap items-center gap-2">
+									{#each [15, 30, 45, 60] as opt (opt)}
+										<button
+											type="button"
+											onclick={() => (selectedScopeDurations = { ...selectedScopeDurations, [scope.id]: opt })}
+											class="border px-2.5 py-1 font-mono text-[11px] {mins === opt
+												? 'border-white bg-white text-black'
+												: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:text-white'}"
+										>
+											{opt}m
+										</button>
+									{/each}
+								</div>
+								<div class="flex flex-wrap items-center gap-3 pt-1">
+									<button
+										type="button"
+										onclick={() => void onDecideScope(scope.id, 'approved', mins)}
+										class="bc-pill-cta py-2 text-[12px]"
+									>
+										Approve Scope ({mins}m)
+									</button>
+									<button
+										type="button"
+										onclick={() => void onDecideScope(scope.id, 'rejected', mins)}
+										class="bc-pill-ghost py-2 text-[12px]"
+									>
+										Decline
+									</button>
+								</div>
+							</div>
+						{/each}
+					{/if}
+
 					{#if pendingApprovals.length > 0}
 						{#each pendingApprovals as approval (approval.id)}
 							{@const copy = humanizeApproval(approval.actionName, approval.summary)}
 							<div class="space-y-4 border border-[#222222] bg-[#0e0e0e] p-6">
 								<span class="bc-caption text-white">Confirm Action · {copy.title}</span>
 								<p class="bc-body text-[#d4d4d4]">{copy.body}</p>
+								<p class="font-mono text-[11px] text-[#737373]">
+									Expires in {formatRemainingMinutes(approval.expiresAt)} · {approval.id}
+								</p>
 								<div class="flex flex-wrap items-center gap-3 pt-1">
 									<button
 										type="button"
@@ -3036,6 +3136,23 @@
 									>
 										{approval.source === 'mcp' ? 'Approve for Agent' : 'Approve & Run'}
 									</button>
+									{#if approval.source === 'mcp' && canOfferApprovalBundle(approval)}
+										<button
+											type="button"
+											onclick={() =>
+												void onDecideApproval(
+													approval.id,
+													approval.actionName,
+													approval.argsPreview ?? {},
+													'approved',
+													false,
+													{ durationMinutes: 45, includeRelated: true }
+												)}
+											class="bc-pill-ghost py-2 text-[12px]"
+										>
+											Approve + Allow 45m
+										</button>
+									{/if}
 									<button
 										type="button"
 										onclick={() =>

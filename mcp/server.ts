@@ -29,10 +29,10 @@ const MCP_PROTOCOL_VERSION = '2025-06-18';
 
 const MCP_INSTRUCTIONS = [
 	'Open Creator Studio (OAEI 2.0) local-first media production & CubiCube full-stack MCP server.',
-	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, and approvals.',
+	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, pending approvals, and active scope grants.',
 	'Use `studio_search_tools` to discover core and add-on tools (including CubiCube full-stack manager tools when activated).',
 	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
-	'When a mutating tool returns `blockedBy: "approval_required"`, wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
+	'For multi-step workflows, prefer `studio_codrive_request_scope` with an explicit domain/project target instead of prompting step-by-step. For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
 ].join(' ');
 
 const server = new McpServer(
@@ -46,6 +46,53 @@ const server = new McpServer(
 );
 
 const STDIO_SESSION_ID = `ocs_stdio_${randomUUID().slice(0, 12)}`;
+const daemonSessionByOrigin = new Map<string, string>();
+const inflightInitByOrigin = new Map<string, Promise<string | null>>();
+
+async function ensureDaemonMcpSessionId(
+	baseUrl: string,
+	fetchFn: typeof fetch,
+	timeoutMs: number
+): Promise<string | null> {
+	const cached = daemonSessionByOrigin.get(baseUrl);
+	if (cached) return cached;
+	const existing = inflightInitByOrigin.get(baseUrl);
+	if (existing) return existing;
+
+	const initPromise = (async (): Promise<string | null> => {
+		try {
+			const res = await fetchFn(`${baseUrl}/api/mcp`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					origin: baseUrl,
+					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION
+				},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: `stdio_init_${Date.now()}`,
+					method: 'initialize',
+					params: {
+						protocolVersion: MCP_PROTOCOL_VERSION,
+						clientInfo: { name: 'ocs-stdio-bridge', version: STUDIO_VERSION }
+					}
+				}),
+				signal: AbortSignal.timeout(Math.min(10_000, timeoutMs))
+			});
+			if (!res.ok) return null;
+			const issued = res.headers.get('mcp-session-id')?.trim();
+			if (issued) {
+				daemonSessionByOrigin.set(baseUrl, issued);
+				return issued;
+			}
+			return null;
+		} finally {
+			inflightInitByOrigin.delete(baseUrl);
+		}
+	})();
+	inflightInitByOrigin.set(baseUrl, initPromise);
+	return initPromise;
+}
 
 // Fallback embedded hub when the Studio desktop daemon is not running locally.
 const stdioHub = new AgentOsSessionHub({ initialMode: 'autopilot' });
@@ -94,22 +141,51 @@ export async function forwardStdioCallToDaemon(
 	const timeoutMs = options?.timeoutMs ?? 180_000;
 
 	try {
-		const res = await fetchFn(`${baseUrl}/api/mcp`, {
-			method: 'POST',
-			headers: {
-				'content-type': 'application/json',
-				origin: baseUrl,
-				'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
-				'mcp-session-id': STDIO_SESSION_ID
-			},
-			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: `stdio_${Date.now()}`,
-				method: 'tools/call',
-				params: { name: toolName, arguments: args }
-			}),
-			signal: AbortSignal.timeout(timeoutMs)
-		});
+		const isCustomFetch = Boolean(options?.fetchImpl);
+		let sessionIdHeader = daemonSessionByOrigin.get(baseUrl) ?? (isCustomFetch ? STDIO_SESSION_ID : undefined);
+		if (!isCustomFetch && !sessionIdHeader) {
+			sessionIdHeader = (await ensureDaemonMcpSessionId(baseUrl, fetchFn, timeoutMs)) ?? undefined;
+		}
+		const sendCall = (sid?: string) =>
+			fetchFn(`${baseUrl}/api/mcp`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					origin: baseUrl,
+					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
+					...(sid ? { 'mcp-session-id': sid } : {})
+				},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: `stdio_${Date.now()}`,
+					method: 'tools/call',
+					params: { name: toolName, arguments: args }
+				}),
+				signal: AbortSignal.timeout(timeoutMs)
+			});
+
+		let res = await sendCall(sessionIdHeader);
+		let json = res.ok
+			? ((await res.json()) as {
+					error?: { code?: number; message?: string; data?: { code?: string } };
+					result?: {
+						isError?: boolean;
+						content?: Array<{ type: string; text?: string }>;
+						structuredContent?: unknown;
+					};
+				})
+			: null;
+
+		// Re-initialize transparently once if the Studio HTTP daemon restarted cleanly
+		if (!isCustomFetch && json?.error?.data?.code === 'mcp_session_required') {
+			daemonSessionByOrigin.delete(baseUrl);
+			const refreshed = await ensureDaemonMcpSessionId(baseUrl, fetchFn, timeoutMs);
+			if (refreshed) {
+				res = await sendCall(refreshed);
+				json = res.ok ? await res.json() : null;
+			}
+		}
+
 		if (!res.ok) {
 			const detail = await res.text().catch(() => '');
 			return {
@@ -126,14 +202,7 @@ export async function forwardStdioCallToDaemon(
 				)
 			};
 		}
-		const json = (await res.json()) as {
-			error?: { code?: number; message?: string };
-			result?: {
-				isError?: boolean;
-				content?: Array<{ type: string; text?: string }>;
-				structuredContent?: unknown;
-			};
-		};
+		if (!json) return { forwarded: false };
 		if (json.error) {
 			return {
 				forwarded: true,
@@ -289,6 +358,12 @@ export function buildStdioToolInputShape(action: {
 			.describe(
 				'Single-use operator approval prompt ID returned after approval in Studio Co-Drive.'
 			);
+		shape._approvalScopeId = z
+			.string()
+			.optional()
+			.describe(
+				'Active operator-approved scope grant ID (`scp_*`) authorizing bounded calls in Studio Co-Drive.'
+			);
 	}
 	return shape;
 }
@@ -369,14 +444,19 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 
 			const approvalPromptId =
 				typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
+			const approvalScopeId =
+				typeof rawArgs._approvalScopeId === 'string' ? rawArgs._approvalScopeId : undefined;
 			const cleanedArgs = { ...rawArgs };
 			delete cleanedArgs._approvalPromptId;
+			delete cleanedArgs._approvalScopeId;
 
 			const res = await executeStudioAction(action.name, cleanedArgs, {
 				hub: stdioHub,
 				consent: stdioConsent,
 				approvalPromptId,
-				approvalSource: 'mcp'
+				approvalScopeId,
+				approvalSource: 'mcp',
+				agentId: STDIO_SESSION_ID
 			});
 
 			const enriched =

@@ -3,7 +3,11 @@
 // Hardened with Last-Event-ID replay, subscriber cap, abort cleanup, and zero-leak timer teardown.
 
 import type { RequestHandler } from './$types';
-import { formatSseEvent } from '@open-creator-studio/agent-os/session-hub';
+import {
+	formatSseEvent,
+	redactEventForClient,
+	redactSnapshotForClient
+} from '@open-creator-studio/agent-os/session-hub';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 
@@ -59,19 +63,19 @@ export const GET: RequestHandler = async ({ request }) => {
 				sessionId: hub.sessionId,
 				seq: hub.getLatestSeq(),
 				timestamp: new Date().toISOString(),
-				payload: { snapshot: hub.getSnapshot() }
+				payload: { snapshot: redactSnapshotForClient(hub.getSnapshot()) }
 			};
 			sendRaw(formatSseEvent(initialEvent));
 
 			// Replay any missed events when client reconnects with Last-Event-ID
 			if (lastSeq > 0) {
 				for (const missed of hub.getEventsSince(lastSeq)) {
-					sendRaw(formatSseEvent(missed));
+					sendRaw(formatSseEvent(redactEventForClient(missed)));
 				}
 			}
 
 			unsubscribe = hub.subscribe((event) => {
-				sendRaw(formatSseEvent(event));
+				sendRaw(formatSseEvent(redactEventForClient(event)));
 			});
 
 			heartbeat = setInterval(() => {

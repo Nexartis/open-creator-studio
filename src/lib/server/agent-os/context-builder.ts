@@ -327,7 +327,19 @@ export function collectStudioLiveContext(hub: AgentOsSessionHub): Record<string,
 			id: a.id,
 			actionName: a.actionName,
 			riskLevel: a.riskLevel,
-			status: a.status
+			status: a.status,
+			expiresAt: a.executionExpiresAt ?? a.expiresAt
+		})),
+		approvalScopes: (snap.approvalScopes ?? []).map((s) => ({
+			id: s.id,
+			label: s.label,
+			status: s.status,
+			allowedActions: s.allowedActions,
+			...(s.target ? { target: s.target } : {}),
+			includesHighRisk: s.includesHighRisk,
+			usedCalls: s.usedCalls,
+			maxCalls: s.maxCalls,
+			expiresAt: s.expiresAt ?? s.pendingExpiresAt
 		})),
 		pendingChoices: snap.pendingChoices.map((c) => ({
 			id: c.id,

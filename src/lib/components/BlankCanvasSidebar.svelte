@@ -197,15 +197,27 @@
 				</div>
 			{/if}
 
-			{#if activeTasks.length > 0}
-				<section aria-label="Active tasks" data-testid="sidebar-active-tasks" class="mb-6 flex flex-col gap-3">
-					<div class="flex items-center justify-between">
-						<span class="bc-caption text-white">Active Tasks</span>
-						<span class="rounded-full border border-[#2a2a2a] bg-[#060606] px-2 py-0.5 font-mono text-[10px] text-white">
-							{activeTasks.length}
-						</span>
-					</div>
+			<!-- Category 1: Active Tasks -->
+			<section aria-label="Active tasks" data-testid="sidebar-active-tasks" class="flex flex-col gap-3">
+				<div class="flex items-center justify-between">
+					<span class="bc-caption text-white">Active Tasks</span>
+					<span class="font-mono text-[10px] text-[#525252]">{activeTasks.length}</span>
+				</div>
 
+				<button
+					type="button"
+					data-testid="sidebar-new-workflow-btn"
+					onclick={onNewWorkflow}
+					class="bc-pill-cta w-full py-2 text-[12px]"
+				>
+					<span>+ New Task</span>
+				</button>
+
+				{#if activeTasks.length === 0}
+					<p class="py-1 font-mono text-[11px] leading-relaxed text-[#525252]">
+						No active tasks right now.
+					</p>
+				{:else}
 					<ul class="flex flex-col gap-2">
 						{#each activeTasks as task (task.id)}
 							<li>
@@ -281,32 +293,18 @@
 							</li>
 						{/each}
 					</ul>
-				</section>
+				{/if}
+			</section>
 
-				<hr class="bc-hairline mb-6" />
-			{/if}
+			{#if workflows.length > 0}
+				<hr class="bc-hairline my-6" />
 
-			<!-- Category 1: Workflows -->
-			<section aria-label="Workflows" class="flex flex-col gap-4">
-				<div class="flex items-center justify-between">
-					<span class="bc-caption">Workflows</span>
-					<span class="font-mono text-[10px] text-[#525252]">{workflows.length}</span>
-				</div>
-
-				<button
-					type="button"
-					data-testid="sidebar-new-workflow-btn"
-					onclick={onNewWorkflow}
-					class="bc-pill-cta w-full py-2 text-[12px]"
-				>
-					<span>+ New Workflow</span>
-				</button>
-
-				{#if workflows.length === 0}
-					<p class="py-1 font-mono text-[11px] leading-relaxed text-[#525252]">
-						No saved workflows yet. Start one on the canvas.
-					</p>
-				{:else}
+				<!-- Past Agent Chats (only shown when agent chat history exists) -->
+				<section aria-label="Recent agent chats" class="flex flex-col gap-3">
+					<div class="flex items-center justify-between">
+						<span class="bc-caption">Recent Chats</span>
+						<span class="font-mono text-[10px] text-[#525252]">{workflows.length}</span>
+					</div>
 					<ul class="flex flex-col divide-y divide-[#181818] border-t border-b border-[#181818]">
 						{#each workflows as wf (wf.id)}
 							{@const isActive = viewMode === 'workflow' && activeWorkflowId === wf.id}
@@ -327,8 +325,8 @@
 								</button>
 								<button
 									type="button"
-									aria-label="Remove workflow {wf.title}"
-									title="Remove workflow"
+									aria-label="Remove chat {wf.title}"
+									title="Remove chat"
 									onclick={(e) => {
 										e.stopPropagation();
 										onDeleteWorkflow(wf.id);
@@ -340,8 +338,8 @@
 							</li>
 						{/each}
 					</ul>
-				{/if}
-			</section>
+				</section>
+			{/if}
 
 			<hr class="bc-hairline my-7" />
 

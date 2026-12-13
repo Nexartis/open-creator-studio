@@ -53,6 +53,7 @@
 	let jobs = $state<CloudJob[]>([]);
 
 	let modelId = $state('');
+	let customFalEndpoint = $state('');
 	let startAssetId = $state('');
 	let prompt = $state('');
 	let duration = $state(0);
@@ -152,6 +153,7 @@
 
 	async function generate() {
 		if (!activeProject || !model || !startAssetId || !prompt.trim()) return;
+		if (modelId === 'fal-custom' && !customFalEndpoint.trim()) return;
 		submitting = true;
 		try {
 			const res = await post({
@@ -159,6 +161,7 @@
 				projectId: activeProject.id,
 				sceneId: activeScene?.id ?? null,
 				modelId: model.id,
+				...(modelId === 'fal-custom' ? { customFalEndpoint: customFalEndpoint.trim() } : {}),
 				prompt,
 				startAssetId,
 				durationSeconds: duration,
@@ -262,6 +265,15 @@
 								<option value={m.id}>{m.label}{m.audioOut ? ' · audio' : ''}</option>
 							{/each}
 						</select>
+						{#if modelId === 'fal-custom'}
+							<input
+								type="text"
+								bind:value={customFalEndpoint}
+								placeholder="fal-ai/kling-video/v2.1/pro/image-to-video"
+								aria-label="Custom fal.ai model endpoint"
+								class="studio-input mt-2 font-mono text-[11px]"
+							/>
+						{/if}
 						{#if model?.notes}
 							<span class="mt-1 block text-[10px] text-[var(--ink-label)]">{model.notes}</span>
 						{/if}

@@ -58,6 +58,7 @@ export const POST: RequestHandler = async (event) => {
 			projectId: String(body.projectId ?? ''),
 			sceneId: typeof body.sceneId === 'string' ? body.sceneId : null,
 			modelId: String(body.modelId ?? ''),
+			customFalEndpoint: typeof body.customFalEndpoint === 'string' ? body.customFalEndpoint : undefined,
 			prompt: String(body.prompt ?? ''),
 			startAssetId: String(body.startAssetId ?? ''),
 			durationSeconds: typeof body.durationSeconds === 'number' ? body.durationSeconds : undefined,

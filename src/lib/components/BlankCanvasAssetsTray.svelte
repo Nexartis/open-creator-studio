@@ -8,6 +8,10 @@
 		id?: string;
 		title?: string;
 		mediaType?: string;
+		durationSeconds?: number | null;
+		thumbnailUrl?: string | null;
+		posterUrl?: string | null;
+		coverUrl?: string | null;
 		genre?: string;
 		visibility?: string;
 		createdAt?: string;
@@ -66,6 +70,23 @@
 	let cloudError = $state<string | null>(null);
 	let cloudReleases = $state<CloudReleaseItem[]>([]);
 	let cloudCollectionsCount = $state(0);
+	let cloudMediaFilter = $state<'all' | 'video' | 'audio'>('all');
+	let failedCloudThumbs = $state<Record<string, boolean>>({});
+
+	function cloudPosterUrl(rel: CloudReleaseItem): string | null {
+		const explicit = rel.thumbnailUrl || rel.posterUrl || rel.coverUrl;
+		if (explicit && /^https?:\/\//i.test(explicit)) return explicit;
+		const did = (rel.contentDid ?? rel.did ?? '').trim();
+		const origin = (cubiSiteUrl ?? '').trim().replace(/\/+$/, '');
+		if (!did || !origin) return null;
+		return `${origin}/media/public/${encodeURIComponent(did)}/poster.webp`;
+	}
+
+	function markCloudThumbFailed(key: string) {
+		if (!failedCloudThumbs[key]) {
+			failedCloudThumbs = { ...failedCloudThumbs, [key]: true };
+		}
+	}
 
 	let counts = $derived({
 		all: assets.length,
@@ -93,11 +114,25 @@
 
 	let filteredCloudReleases = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
-		if (!q) return cloudReleases;
 		return cloudReleases.filter((r) => {
+			if (cloudMediaFilter !== 'all') {
+				const mt = (r.mediaType ?? '').toLowerCase();
+				if (cloudMediaFilter === 'video' && !mt.includes('video')) return false;
+				if (cloudMediaFilter === 'audio' && !mt.includes('audio') && !mt.includes('music')) return false;
+			}
+			if (!q) return true;
 			const hay = `${r.title ?? ''} ${r.contentDid ?? r.did ?? ''} ${r.mediaType ?? ''} ${r.genre ?? ''}`.toLowerCase();
 			return hay.includes(q);
 		});
+	});
+
+	let cloudCounts = $derived({
+		all: cloudReleases.length,
+		video: cloudReleases.filter((r) => (r.mediaType ?? '').toLowerCase().includes('video')).length,
+		audio: cloudReleases.filter((r) => {
+			const mt = (r.mediaType ?? '').toLowerCase();
+			return mt.includes('audio') || mt.includes('music');
+		}).length
 	});
 
 	let visibleCloudReleases = $derived(filteredCloudReleases.slice(0, cloudVisibleCount));
@@ -504,6 +539,27 @@
 					aria-label="Filter OCME releases"
 					class="bc-no-ring w-full border border-[#222222] bg-[#060606] px-3 py-1.5 text-[12px] text-white placeholder-[#525252] focus:border-white"
 				/>
+				<div class="flex flex-wrap items-center gap-1.5">
+					{#each [
+						{ id: 'all', label: `All (${cloudCounts.all})` },
+						{ id: 'video', label: `Video (${cloudCounts.video})` },
+						{ id: 'audio', label: `Audio (${cloudCounts.audio})` }
+					] as f (f.id)}
+						<button
+							type="button"
+							onclick={() => {
+								cloudMediaFilter = f.id as 'all' | 'video' | 'audio';
+								cloudVisibleCount = CLOUD_PAGE_SIZE;
+							}}
+							class="border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] transition-colors {cloudMediaFilter ===
+							f.id
+								? 'border-white bg-white text-[#060606]'
+								: 'border-[#222222] bg-[#060606] text-[#8c8c8c] hover:border-white hover:text-white'}"
+						>
+							{f.label}
+						</button>
+					{/each}
+				</div>
 			</div>
 
 			<div bind:this={cloudScrollEl} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -556,17 +612,45 @@
 								: `${filteredCloudReleases.length}`} Releases · {cloudCollectionsCount} Collections
 						</p>
 						{#each visibleCloudReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
-							<article class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3.5">
-								<div class="flex items-center justify-between gap-2">
-									<span class="border border-white px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-white">
-										OCME Cloud
-									</span>
-									{#if rel.mediaType}
-										<span class="font-mono text-[10px] uppercase text-[#737373]">
-											{rel.mediaType}
+							{@const relKey = String(rel.contentDid ?? rel.did ?? rel.id ?? idx)}
+							{@const thumbUrl = cloudPosterUrl(rel)}
+							{@const showThumb = Boolean(thumbUrl && !failedCloudThumbs[relKey])}
+							<article class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3">
+								{#if showThumb && thumbUrl}
+									<div class="relative aspect-video w-full overflow-hidden border border-[#1a1a1a] bg-[#0a0a0a]">
+										<img
+											src={thumbUrl}
+											alt={rel.title || 'OCME release thumbnail'}
+											loading="lazy"
+											onerror={() => markCloudThumbFailed(relKey)}
+											class="h-full w-full object-cover"
+										/>
+										{#if rel.mediaType}
+											<span class="absolute left-1.5 top-1.5 bg-black/80 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-white">
+												{rel.mediaType}
+											</span>
+										{/if}
+										{#if typeof rel.durationSeconds === 'number' && rel.durationSeconds > 0}
+											<span class="absolute bottom-1.5 right-1.5 bg-black/80 px-1.5 py-0.5 font-mono text-[9px] text-white">
+												{formatDuration(rel.durationSeconds)}
+											</span>
+										{/if}
+									</div>
+								{:else}
+									<div class="flex items-center justify-between gap-2">
+										<span class="border border-white px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-white">
+											OCME Cloud
 										</span>
-									{/if}
-								</div>
+										<div class="flex items-center gap-2 font-mono text-[10px] uppercase text-[#737373]">
+											{#if typeof rel.durationSeconds === 'number' && rel.durationSeconds > 0}
+												<span>{formatDuration(rel.durationSeconds)}</span>
+											{/if}
+											{#if rel.mediaType}
+												<span>{rel.mediaType}</span>
+											{/if}
+										</div>
+									</div>
+								{/if}
 								<p class="truncate text-[13px] font-medium text-white">
 									{rel.title || 'Untitled Release'}
 								</p>

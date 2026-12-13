@@ -14,7 +14,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, type Dirent, type Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1516,7 +1516,7 @@ export async function scanProjectMediaAssets(options: {
 	const discovered: Array<{ filePath: string; linkedFolder?: { path: string; label: string } }> = [];
 	const walk = (dir: string, linkedFolder?: { path: string; label: string }, depth = 0) => {
 		if (depth > 4 || discovered.length >= MAX_SCAN_FILES) return;
-		let entries;
+		let entries: Dirent[];
 		try {
 			entries = readdirSync(dir, { withFileTypes: true });
 		} catch {
@@ -1550,7 +1550,7 @@ export async function scanProjectMediaAssets(options: {
 	for (const item of discovered) {
 		const { filePath, linkedFolder } = item;
 		if (existing.has(filePath)) continue;
-		let info;
+		let info: Stats;
 		try {
 			info = statSync(filePath);
 		} catch {

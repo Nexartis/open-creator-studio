@@ -46,7 +46,7 @@ async function handleStream(request: Request, url: URL, method: 'GET' | 'HEAD'):
 
 	const rawSiteUrl = url.searchParams.get('siteUrl')?.trim() ?? '';
 	const did = url.searchParams.get('did')?.trim() ?? '';
-	if (!rawSiteUrl || !did || !did.startsWith('did:') || did.includes('/') || did.includes('\\')) {
+	if (!rawSiteUrl || !did?.startsWith('did:') || did.includes('/') || did.includes('\\')) {
 		return new Response('missing_or_invalid_params', { status: 400 });
 	}
 

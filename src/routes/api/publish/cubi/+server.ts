@@ -38,6 +38,7 @@ import {
 	searchOcmeRemixCatalog,
 	validateRemixMediaUrl
 } from '$lib/server/ocme-remix-catalog';
+import { type CanonicalOriginAttribution, validateOriginAttribution } from '$lib/server/origin-attribution';
 import {
 	completeCubiPairingHandoff,
 	consumeAutoConnectBootstrapFile
@@ -667,6 +668,14 @@ export const POST: RequestHandler = async (event) => {
 			body.remixLicense && typeof body.remixLicense === 'object'
 				? (body.remixLicense as Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean })
 				: undefined;
+		let validatedOriginAttribution: CanonicalOriginAttribution | undefined;
+		if (body.originAttribution !== undefined && body.originAttribution !== null) {
+			const originCheck = validateOriginAttribution(body.originAttribution);
+			if (!originCheck.ok) {
+				return json({ ok: false, error: originCheck.error }, { status: 400 });
+			}
+			validatedOriginAttribution = originCheck.originAttribution;
+		}
 		try {
 			const res = await uploadAndPublishToOcme({
 				siteUrl,
@@ -681,6 +690,7 @@ export const POST: RequestHandler = async (event) => {
 				allocations,
 				derivations: validatedDerivations,
 				attributionSegments: validatedAttributionSegments,
+				originAttribution: validatedOriginAttribution,
 				collectionSlug: typeof body.collectionSlug === 'string' ? body.collectionSlug : undefined,
 				collectionTitle: typeof body.collectionTitle === 'string' ? body.collectionTitle : undefined,
 				remixLicense,
@@ -852,10 +862,7 @@ export const POST: RequestHandler = async (event) => {
 		if (!originCheck.ok) {
 			return json({ ok: false, error: originCheck.error }, { status: originCheck.status });
 		}
-		const showrunnerSiteDidsCheck = parseValidatedOcmeDidArray(
-			body.showrunnerSiteDids,
-			'Showrunner siteDid'
-		);
+		const showrunnerSiteDidsCheck = parseValidatedOcmeDidArray(body.showrunnerSiteDids, 'Showrunner siteDid');
 		if (!showrunnerSiteDidsCheck.ok) {
 			return json({ ok: false, error: showrunnerSiteDidsCheck.error }, { status: 400 });
 		}
@@ -878,6 +885,14 @@ export const POST: RequestHandler = async (event) => {
 			body.remixLicense && typeof body.remixLicense === 'object'
 				? (body.remixLicense as Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean })
 				: undefined;
+		let validatedOriginAttribution: CanonicalOriginAttribution | undefined;
+		if (body.originAttribution !== undefined && body.originAttribution !== null) {
+			const originCheck = validateOriginAttribution(body.originAttribution);
+			if (!originCheck.ok) {
+				return json({ ok: false, error: originCheck.error }, { status: 400 });
+			}
+			validatedOriginAttribution = originCheck.originAttribution;
+		}
 		try {
 			const res = await bulkPortLocalFilesToOcme({
 				siteUrl,
@@ -894,6 +909,7 @@ export const POST: RequestHandler = async (event) => {
 						? (body.collectionKind as 'album' | 'ep' | 'single' | 'mix' | 'video_series' | 'playlist')
 						: 'album',
 				remixLicense,
+				originAttribution: validatedOriginAttribution,
 				genre: typeof body.genre === 'string' ? body.genre : 'audio_release',
 				keywords: Array.isArray(body.keywords) ? (body.keywords as string[]) : [],
 				projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
@@ -901,8 +917,7 @@ export const POST: RequestHandler = async (event) => {
 			});
 
 			const showrunnerSiteDids = showrunnerSiteDidsCheck.dids;
-			const showrunnerMode: 'propose' | 'publish' =
-				body.showrunnerMode === 'propose' ? 'propose' : 'publish';
+			const showrunnerMode: 'propose' | 'publish' = body.showrunnerMode === 'propose' ? 'propose' : 'publish';
 			const showrunnerLabels =
 				body.showrunnerLabels && typeof body.showrunnerLabels === 'object'
 					? (body.showrunnerLabels as Record<string, string>)
@@ -911,9 +926,7 @@ export const POST: RequestHandler = async (event) => {
 			let showrunnerDispatches: Awaited<ReturnType<typeof dispatchShowrunnersBatch>> | undefined;
 
 			if (res.ok && showrunnerSiteDids.length > 0) {
-				const mintedDids = res.results
-					.filter((r) => r.ok && r.contentDid)
-					.map((r) => r.contentDid!);
+				const mintedDids = res.results.filter((r) => r.ok && r.contentDid).map((r) => r.contentDid!);
 				if (mintedDids.length > 0) {
 					showrunnerDispatches = await dispatchShowrunnersBatch({
 						origin: siteUrl,
@@ -926,10 +939,9 @@ export const POST: RequestHandler = async (event) => {
 				}
 			}
 
-			return json(
-				showrunnerDispatches ? { ...res, showrunnerDispatches } : res,
-				{ status: res.ok ? 200 : 400 }
-			);
+			return json(showrunnerDispatches ? { ...res, showrunnerDispatches } : res, {
+				status: res.ok ? 200 : 400
+			});
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
 		}

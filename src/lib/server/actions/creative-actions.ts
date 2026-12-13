@@ -18,6 +18,7 @@ import {
 	separateAudioStems,
 	upscaleAudioFlashSr
 } from '$lib/server/audio-ai-suite';
+import { submitCloudClip } from '$lib/server/cloud-clip-service';
 import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
 import {
 	bindReleaseToCubiCollection,
@@ -70,7 +71,7 @@ import {
 	probeOpenToolbox,
 	scanProjectMediaAssets
 } from '$lib/server/open-toolbox';
-import { submitCloudClip } from '$lib/server/cloud-clip-service';
+import { originAttributionSchema } from '$lib/server/origin-attribution';
 import { runDeclarativeEnginePlugin } from '$lib/server/provider-runner';
 import { listAvailableShaders } from '$lib/server/shaders';
 import { checkMediaRootStatus, getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
@@ -86,12 +87,15 @@ import { defineAction, type StudioActionDefinition } from './define-action';
 import { SYNC_STUDIO_ACTIONS } from './sync-actions';
 
 function ocmeDidSchema(fieldName: string) {
-	return z.string().min(1).superRefine((val, ctx) => {
-		const check = validateOcmeDid(val, fieldName);
-		if (!check.ok) {
-			ctx.addIssue({ code: 'custom', message: check.error });
-		}
-	});
+	return z
+		.string()
+		.min(1)
+		.superRefine((val, ctx) => {
+			const check = validateOcmeDid(val, fieldName);
+			if (!check.ok) {
+				ctx.addIssue({ code: 'custom', message: check.error });
+			}
+		});
 }
 
 const ocmeDerivationInputSchema = z
@@ -158,7 +162,11 @@ const ocmeAttributionSegmentInputSchema = z
 		if (resolvedStartMs !== undefined && resolvedEndMs !== undefined && resolvedEndMs <= resolvedStartMs) {
 			ctx.addIssue({ code: 'custom', message: 'derivedEndMs must be greater than derivedStartMs' });
 		}
-		if (val.sourceEndMs !== undefined && val.sourceEndMs !== null && val.sourceEndMs <= (val.sourceStartMs ?? 0)) {
+		if (
+			val.sourceEndMs !== undefined &&
+			val.sourceEndMs !== null &&
+			val.sourceEndMs <= (val.sourceStartMs ?? 0)
+		) {
 			ctx.addIssue({ code: 'custom', message: 'sourceEndMs must be greater than sourceStartMs' });
 		}
 	});
@@ -1082,7 +1090,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			collectionSlug: z.string().optional(),
 			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
 			derivations: z.array(ocmeDerivationInputSchema).max(500).optional(),
-			attributionSegments: z.array(ocmeAttributionSegmentInputSchema).max(500).optional()
+			attributionSegments: z.array(ocmeAttributionSegmentInputSchema).max(500).optional(),
+			originAttribution: originAttributionSchema.optional()
 		}),
 		run: async (args) => {
 			const validatedSplits = validateExplicitOcmeAllocations(
@@ -1110,7 +1119,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				collectionSlug: args.collectionSlug,
 				allocations: validatedSplits.allocations,
 				derivations: args.derivations,
-				attributionSegments: args.attributionSegments
+				attributionSegments: args.attributionSegments,
+				originAttribution: args.originAttribution
 			});
 		}
 	}),
@@ -1139,6 +1149,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
 			derivations: z.array(ocmeDerivationInputSchema).max(500).optional(),
 			attributionSegments: z.array(ocmeAttributionSegmentInputSchema).max(500).optional(),
+			originAttribution: originAttributionSchema.optional(),
 			remixLicense: z
 				.object({
 					enabled: z.boolean().default(true),
@@ -1210,6 +1221,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				allocations: validatedSplits.allocations,
 				derivations: args.derivations,
 				attributionSegments: args.attributionSegments,
+				originAttribution: args.originAttribution,
 				store
 			});
 
@@ -1255,7 +1267,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 					step: 'collection_bind',
 					state: args.collectionSlug ? (publishRes.collectionBound ? 'verified' : 'failed') : 'skipped',
 					detail: args.collectionSlug
-				}
+				},
+				...(args.originAttribution || publishRes.originAttribution
+					? [
+							{
+								step: 'origin_attribution_provenance',
+								state: (publishRes.originAttributionRecorded ? 'verified' : 'failed') as
+									| 'verified'
+									| 'failed',
+								detail: publishRes.originAttribution?.originSource ?? args.originAttribution?.originSource
+							}
+						]
+					: [])
 			];
 
 			const showrunnerProposals: Array<{
@@ -1574,7 +1597,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			folderPath: z.string().min(1),
 			execute: z.boolean().default(false),
 			collectionSlug: z.string().optional(),
-			allocations: z.array(z.record(z.string(), z.unknown())).optional()
+			allocations: z.array(z.record(z.string(), z.unknown())).optional(),
+			originAttribution: originAttributionSchema.optional()
 		}),
 		run: async (args) => {
 			if (!args.execute) {
@@ -1590,7 +1614,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				folderPath: args.folderPath,
 				collectionSlug: args.collectionSlug,
-				allocations: validatedSplits.allocations
+				allocations: validatedSplits.allocations,
+				originAttribution: args.originAttribution
 			});
 		}
 	}),
@@ -1770,7 +1795,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_generate_cloud_clip',
 		description:
-			'Animate a project keyframe image into a cloud AI video clip via fal (Kling 3 Pro, Veo 3.1 Fast, Wan 3, LTX 2.3 Pro) using the creator\'s own fal key from the OS keychain. Costs real money (estimate returned), enforces the daily spend cap, and the finished clip lands in the project Assets automatically.',
+			"Animate a project keyframe image into a cloud AI video clip via fal (Kling 3 Pro, Veo 3.1 Fast, Wan 3, LTX 2.3 Pro) using the creator's own fal key from the OS keychain. Costs real money (estimate returned), enforces the daily spend cap, and the finished clip lands in the project Assets automatically.",
 		category: 'media',
 		mutates: true,
 		authorityTier: 'operator_confirm',

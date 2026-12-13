@@ -37,13 +37,7 @@ function encodeMajorAndLength(majorType: number, value: number | bigint): Uint8A
 	}
 	if (v <= 0xffffffffn) {
 		const n = Number(v);
-		return Uint8Array.of(
-			prefix | 26,
-			(n >>> 24) & 0xff,
-			(n >>> 16) & 0xff,
-			(n >>> 8) & 0xff,
-			n & 0xff
-		);
+		return Uint8Array.of(prefix | 26, (n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
 	}
 	if (v <= 0xffffffffffffffffn) {
 		const buf = new Uint8Array(9);
@@ -169,6 +163,40 @@ export interface C2paSoftBindingAssertion {
 	};
 }
 
+export interface C2paOriginAttribution {
+	originSource: string;
+	originAgencyOrAuthor: string;
+	originTitle: string;
+	originUrl: string;
+	originYear?: number | null;
+	licenseCode: string;
+	licenseUrl: string;
+	archiveIdentifier: string;
+	custodianRole?: 'archivist_custodian' | 'curated_remix_custodian';
+}
+
+export interface C2paIngredientAssertion {
+	label: 'c2pa.ingredient';
+	data: {
+		'dc:title': string;
+		'dc:format': string;
+		relationship: 'parentOf' | 'inputTo';
+		'dc:identifier': string;
+		'dc:source': string;
+		'dc:creator': string;
+		'dc:rights': string;
+		metadata: {
+			originSource: string;
+			originUrl: string;
+			licenseCode: string;
+			licenseUrl: string;
+			archiveIdentifier: string;
+			custodianRole: 'archivist_custodian' | 'curated_remix_custodian';
+			originYear?: number;
+		};
+	};
+}
+
 export interface C2paDualBindingInput {
 	title: string;
 	format: string;
@@ -182,6 +210,7 @@ export interface C2paDualBindingInput {
 	creatorDid?: string;
 	ocmeContentId?: string;
 	createdAt?: string;
+	originAttribution?: C2paOriginAttribution | null;
 }
 
 export interface C2paDualBindingManifest {
@@ -197,7 +226,7 @@ export interface C2paDualBindingManifest {
 	title: string;
 	format: string;
 	createdAt: string;
-	assertions: [C2paBmffV2HashAssertion, C2paSoftBindingAssertion];
+	assertions: [C2paBmffV2HashAssertion, C2paSoftBindingAssertion, ...C2paIngredientAssertion[]];
 	claim: Record<string, unknown>;
 	claimCbor: Uint8Array;
 	claimCborHex: string;
@@ -292,6 +321,46 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 	});
 	const softCbor = encodeCanonicalCbor(softAssertion.data);
 
+	const originAttr = input.originAttribution
+		? {
+				originSource: input.originAttribution.originSource,
+				originAgencyOrAuthor: input.originAttribution.originAgencyOrAuthor,
+				originTitle: input.originAttribution.originTitle,
+				originUrl: input.originAttribution.originUrl,
+				...(typeof input.originAttribution.originYear === 'number'
+					? { originYear: input.originAttribution.originYear }
+					: {}),
+				licenseCode: input.originAttribution.licenseCode,
+				licenseUrl: input.originAttribution.licenseUrl,
+				archiveIdentifier: input.originAttribution.archiveIdentifier,
+				custodianRole: input.originAttribution.custodianRole ?? ('archivist_custodian' as const)
+			}
+		: null;
+
+	const ingredientAssertion: C2paIngredientAssertion | null = originAttr
+		? {
+				label: 'c2pa.ingredient',
+				data: {
+					'dc:title': originAttr.originTitle,
+					'dc:format': input.format,
+					relationship: 'parentOf',
+					'dc:identifier': originAttr.archiveIdentifier,
+					'dc:source': originAttr.originUrl,
+					'dc:creator': originAttr.originAgencyOrAuthor,
+					'dc:rights': `${originAttr.licenseCode} (${originAttr.licenseUrl})`,
+					metadata: {
+						originSource: originAttr.originSource,
+						originUrl: originAttr.originUrl,
+						licenseCode: originAttr.licenseCode,
+						licenseUrl: originAttr.licenseUrl,
+						archiveIdentifier: originAttr.archiveIdentifier,
+						custodianRole: originAttr.custodianRole,
+						...(originAttr.originYear !== undefined ? { originYear: originAttr.originYear } : {})
+					}
+				}
+			}
+		: null;
+
 	const claim: Record<string, unknown> = {
 		'dc:title': input.title,
 		'dc:format': input.format,
@@ -309,6 +378,14 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 		verification_status: 'self_asserted',
 		...(input.creatorDid ? { creator_did: input.creatorDid } : {}),
 		...(input.ocmeContentId ? { ocme_content_id: input.ocmeContentId } : {}),
+		...(originAttr
+			? {
+					'dc:source': originAttr.originUrl,
+					'dc:rights': `${originAttr.licenseCode} (${originAttr.licenseUrl})`,
+					'dc:creator': originAttr.originAgencyOrAuthor,
+					'ocme:originAttribution': originAttr
+				}
+			: {}),
 		assertions: [
 			{
 				url: 'self#jumbf=c2pa.assertions/c2pa.hash.bmff.v2',
@@ -317,7 +394,15 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 			{
 				url: 'self#jumbf=c2pa.assertions/c2pa.soft-binding',
 				hash: createHash('sha256').update(softCbor).digest()
-			}
+			},
+			...(ingredientAssertion
+				? [
+						{
+							url: 'self#jumbf=c2pa.assertions/c2pa.ingredient',
+							hash: createHash('sha256').update(encodeCanonicalCbor(ingredientAssertion.data)).digest()
+						}
+					]
+				: [])
 		]
 	};
 
@@ -333,7 +418,9 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 		title: input.title,
 		format: input.format,
 		createdAt,
-		assertions: [bmffAssertion, softAssertion],
+		assertions: ingredientAssertion
+			? [bmffAssertion, softAssertion, ingredientAssertion]
+			: [bmffAssertion, softAssertion],
 		claim,
 		claimCbor,
 		claimCborHex: Buffer.from(claimCbor).toString('hex'),

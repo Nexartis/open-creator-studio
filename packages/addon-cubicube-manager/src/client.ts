@@ -877,7 +877,10 @@ export async function fetchControlPlaneFleet(
 				// fall back to domain mapping
 			}
 		}
-		const clean = rawDomain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+		const clean = rawDomain
+			.trim()
+			.replace(/^https?:\/\//i, '')
+			.replace(/\/+$/, '');
 		if (
 			isDevControlPlane &&
 			clean &&
@@ -1035,6 +1038,28 @@ function extractControlPlaneError(
 	const code = typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : undefined;
 	const error = String(data?.message || data?.error || fallback);
 	return { error, ...(code ? { code } : {}) };
+}
+
+const SINGLE_LABEL_DNS_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function normalizeSubdomainLabel(raw: string): string | null {
+	let clean = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9-]+/g, '-');
+	while (clean.startsWith('-')) clean = clean.slice(1);
+	while (clean.endsWith('-')) clean = clean.slice(0, -1);
+	if (!clean || clean.length > 63) return null;
+	if (!SINGLE_LABEL_DNS_RE.test(clean)) return null;
+	return clean;
+}
+
+export function normalizeUrlForwardHost(raw: string): string | null {
+	const cleaned = raw.trim().toLowerCase();
+	if (cleaned === '@' || cleaned === 'www' || cleaned === '*') return cleaned;
+	if (!cleaned || cleaned.length > 63) return null;
+	if (!SINGLE_LABEL_DNS_RE.test(cleaned)) return null;
+	return cleaned;
 }
 
 function normalizeDomainInput(raw: string): string | null {
@@ -1203,9 +1228,7 @@ export async function advanceControlPlaneFlowSession(
 			body: JSON.stringify({
 				sessionId,
 				nextStageId,
-				...(payload.completingStageId?.trim()
-					? { completingStageId: payload.completingStageId.trim() }
-					: {})
+				...(payload.completingStageId?.trim() ? { completingStageId: payload.completingStageId.trim() } : {})
 			})
 		},
 		auth,
@@ -1235,12 +1258,291 @@ export async function advanceControlPlaneFlowSession(
 	};
 }
 
+export async function prepareCustomDomainSubdomain(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		parentDomainId: string;
+		subdomainName: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	subdomainId?: string;
+	domainName?: string;
+	parentDomainId?: string;
+	parentDomainName?: string;
+	alreadyExists?: boolean;
+	status?: string;
+	dnsEnsured?: boolean;
+	message?: string;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	if (isPreviewOrigin(origin)) {
+		return { ok: false, error: 'preview_origin_credential_blocked' };
+	}
+	const parentDomainId = payload.parentDomainId.trim();
+	if (!parentDomainId) {
+		return { ok: false, error: 'parent_domain_id_required' };
+	}
+	const cleanSub = normalizeSubdomainLabel(payload.subdomainName);
+	if (!cleanSub) {
+		return { ok: false, error: 'invalid_subdomain_name' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/subdomains/prepare`,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				parentDomainId,
+				subdomainName: cleanSub
+			})
+		},
+		auth,
+		fetchImpl,
+		12_000
+	);
+	if (
+		!res.ok ||
+		!res.data ||
+		res.data.success === false ||
+		(!res.data.success && typeof res.data.subdomainId !== 'string')
+	) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `prepare_subdomain_http_${res.status || 'network'}`)
+		};
+	}
+	const subdomainId =
+		typeof res.data.subdomainId === 'string' && res.data.subdomainId.trim()
+			? res.data.subdomainId.trim()
+			: typeof res.data.domainId === 'string' && res.data.domainId.trim()
+				? res.data.domainId.trim()
+				: undefined;
+	return {
+		ok: true,
+		...(subdomainId ? { subdomainId } : {}),
+		...(typeof res.data.domainName === 'string' ? { domainName: res.data.domainName } : {}),
+		...(typeof res.data.parentDomainId === 'string' ? { parentDomainId: res.data.parentDomainId } : {}),
+		...(typeof res.data.parentDomainName === 'string' ? { parentDomainName: res.data.parentDomainName } : {}),
+		...(typeof res.data.alreadyExists === 'boolean' ? { alreadyExists: res.data.alreadyExists } : {}),
+		...(typeof res.data.status === 'string' ? { status: res.data.status } : {}),
+		...(typeof res.data.dnsEnsured === 'boolean' ? { dnsEnsured: res.data.dnsEnsured } : {}),
+		...(typeof res.data.message === 'string' ? { message: res.data.message } : {})
+	};
+}
+
+export async function listDomainSubdomains(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	domainId?: string;
+	domainName?: string;
+	subdomains?: Array<Record<string, unknown>>;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	if (isPreviewOrigin(origin)) {
+		return { ok: false, error: 'preview_origin_credential_blocked' };
+	}
+	const domainId = payload.domainId.trim();
+	if (!domainId) {
+		return { ok: false, error: 'domain_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/${encodeURIComponent(domainId)}/subdomains`,
+		{ method: 'GET' },
+		auth,
+		fetchImpl
+	);
+	if (!res.ok || !res.data || res.data.success === false) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `domain_subdomains_http_${res.status || 'network'}`)
+		};
+	}
+	const rawList = Array.isArray(res.data.subdomains)
+		? res.data.subdomains
+		: Array.isArray(res.data.items)
+			? res.data.items
+			: [];
+	return {
+		ok: true,
+		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : domainId,
+		...(typeof res.data.domainName === 'string' ? { domainName: res.data.domainName } : {}),
+		subdomains: rawList.filter((item): item is Record<string, unknown> =>
+			Boolean(item && typeof item === 'object')
+		)
+	};
+}
+
+export async function enableDomainWww(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+	},
+	options?: { fetchImpl?: typeof fetch }
+): Promise<{
+	ok: boolean;
+	domainId?: string;
+	domainName?: string;
+	wwwDomain?: string;
+	dnsEnsured?: boolean;
+	hostnameEnsured?: boolean;
+	alreadyEnabled?: boolean;
+	forward?: Record<string, unknown>;
+	message?: string;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	if (isPreviewOrigin(origin)) {
+		return { ok: false, error: 'preview_origin_credential_blocked' };
+	}
+	const domainId = payload.domainId.trim();
+	if (!domainId) {
+		return { ok: false, error: 'domain_id_required' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/${encodeURIComponent(domainId)}/enable-www`,
+		{ method: 'POST' },
+		auth,
+		fetchImpl,
+		12_000
+	);
+	if (!res.ok || !res.data || res.data.success === false) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `enable_www_http_${res.status || 'network'}`)
+		};
+	}
+	return {
+		ok: true,
+		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : domainId,
+		...(typeof res.data.domainName === 'string' ? { domainName: res.data.domainName } : {}),
+		...(typeof res.data.wwwDomain === 'string' ? { wwwDomain: res.data.wwwDomain } : {}),
+		...(typeof res.data.dnsEnsured === 'boolean' ? { dnsEnsured: res.data.dnsEnsured } : {}),
+		...(typeof res.data.hostnameEnsured === 'boolean' ? { hostnameEnsured: res.data.hostnameEnsured } : {}),
+		...(typeof res.data.alreadyEnabled === 'boolean' ? { alreadyEnabled: res.data.alreadyEnabled } : {}),
+		...(res.data.forward && typeof res.data.forward === 'object'
+			? { forward: res.data.forward as Record<string, unknown> }
+			: {}),
+		...(typeof res.data.message === 'string' ? { message: res.data.message } : {})
+	};
+}
+
+async function resolveOwnedParentDomainId(
+	origin: string,
+	auth: PluginCubiAuthContext,
+	parentDomainName: string,
+	fetchImpl: typeof fetch
+): Promise<{ ok: true; domainId: string } | { ok: false; error: string; code?: string }> {
+	const targetName = parentDomainName.toLowerCase();
+	const ownedRes = await fetchControlPlaneJson(
+		`${origin}/api/flow/owned-domains`,
+		{ method: 'GET' },
+		auth,
+		fetchImpl
+	);
+	if (ownedRes.ok && ownedRes.data && ownedRes.data.success !== false) {
+		const dataObj =
+			ownedRes.data.data && typeof ownedRes.data.data === 'object' && !Array.isArray(ownedRes.data.data)
+				? (ownedRes.data.data as Record<string, unknown>)
+				: null;
+		const list = Array.isArray(ownedRes.data.domains)
+			? ownedRes.data.domains
+			: Array.isArray(dataObj?.domains)
+				? dataObj.domains
+				: Array.isArray(ownedRes.data.items)
+					? ownedRes.data.items
+					: [];
+		const matchedIds = new Set<string>();
+		for (const item of list) {
+			if (!item || typeof item !== 'object') continue;
+			const rec = item as Record<string, unknown>;
+			const name = String(rec.domainName ?? rec.domain ?? rec.name ?? '')
+				.trim()
+				.toLowerCase();
+			const id = String(rec.domainId ?? rec.id ?? '').trim();
+			if (name === targetName && id) {
+				matchedIds.add(id);
+			}
+		}
+		if (matchedIds.size > 1) {
+			return {
+				ok: false,
+				code: 'AMBIGUOUS_PARENT_DOMAIN',
+				error: `Multiple owned domain records matched parentDomainName "${parentDomainName}". Supply parentDomainId explicitly.`
+			};
+		}
+		if (matchedIds.size === 1) {
+			return { ok: true, domainId: Array.from(matchedIds)[0] };
+		}
+	}
+
+	const fleet = await fetchControlPlaneFleet(origin, auth, { fetchImpl });
+	const fleetIds = new Set<string>();
+	for (const cubi of fleet.cubicubes) {
+		const id = typeof cubi.domainId === 'string' ? cubi.domainId.trim() : '';
+		if (!id) continue;
+		const cubiDomain = cubi.domainName.trim().toLowerCase();
+		let originHost = '';
+		try {
+			originHost = new URL(cubi.origin).hostname.toLowerCase();
+		} catch {
+			// ignore
+		}
+		if (cubiDomain === targetName || originHost === targetName) {
+			fleetIds.add(id);
+		}
+	}
+	if (fleetIds.size > 1) {
+		return {
+			ok: false,
+			code: 'AMBIGUOUS_PARENT_DOMAIN',
+			error: `Multiple fleet records matched parentDomainName "${parentDomainName}". Supply parentDomainId explicitly.`
+		};
+	}
+	if (fleetIds.size === 1) {
+		return { ok: true, domainId: Array.from(fleetIds)[0] };
+	}
+	return {
+		ok: false,
+		code: 'PARENT_DOMAIN_NOT_FOUND',
+		error: `Owned parent domain "${parentDomainName}" was not found or has no domainId.`
+	};
+}
+
 export async function deployFullStackCubiCube(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
 	payload: {
 		subdomainName?: string;
 		platformDomain?: 'cubicube.com' | 'cubicubes.ai';
+		parentDomainId?: string;
+		parentDomainName?: string;
 		domainId?: string;
 		domainName?: string;
 		coreCubiId?: string;
@@ -1274,6 +1576,17 @@ export async function deployFullStackCubiCube(
 	let domainId = payload.domainId?.trim() || undefined;
 	let domainName = payload.domainName?.trim() || undefined;
 	let buildFlowSessionId = payload.buildFlowSessionId?.trim() || undefined;
+
+	let parentDomainId = payload.parentDomainId?.trim() || undefined;
+	const rawParentDomainName = payload.parentDomainName?.trim() || undefined;
+	let parentDomainName: string | undefined;
+	if (rawParentDomainName) {
+		const norm = normalizeDomainInput(rawParentDomainName);
+		if (!norm) {
+			return { ok: false, error: 'invalid_parent_domain_name' };
+		}
+		parentDomainName = norm;
+	}
 
 	let preparedPlatformSubdomain = false;
 	let preflightFlowRes: Awaited<ReturnType<typeof startControlPlaneFlowSession>> | null = null;
@@ -1311,41 +1624,70 @@ export async function deployFullStackCubiCube(
 	}
 
 	if (payload.subdomainName?.trim() && !domainId) {
-		let cleanSub = payload.subdomainName
-			.trim()
-			.toLowerCase()
-			.replace(/[^a-z0-9-]+/g, '-');
-		while (cleanSub.startsWith('-')) cleanSub = cleanSub.slice(1);
-		while (cleanSub.endsWith('-')) cleanSub = cleanSub.slice(0, -1);
+		const cleanSub = normalizeSubdomainLabel(payload.subdomainName);
 		if (!cleanSub) {
 			return { ok: false, error: 'invalid_subdomain_name' };
 		}
-		const prepRes = await fetchControlPlaneJson(
-			`${origin}/api/subdomains/prepare-platform`,
-			{
-				method: 'POST',
-				headers: jsonHeaders,
-				body: JSON.stringify({
-					subdomainName: cleanSub,
-					platformDomain: payload.platformDomain ?? 'cubicube.com'
-				})
-			},
-			auth,
-			fetchImpl,
-			12_000
-		);
-		if (!prepRes.ok || !prepRes.data?.success) {
-			return {
-				ok: false,
-				...extractControlPlaneError(prepRes.data, `prepare_subdomain_http_${prepRes.status || 'network'}`)
-			};
+		if (parentDomainId || parentDomainName) {
+			if (!parentDomainId && parentDomainName) {
+				const resolvedParent = await resolveOwnedParentDomainId(origin, auth, parentDomainName, fetchImpl);
+				if (!resolvedParent.ok) {
+					return {
+						ok: false,
+						error: resolvedParent.error,
+						...(resolvedParent.code ? { code: resolvedParent.code } : {})
+					};
+				}
+				parentDomainId = resolvedParent.domainId;
+			}
+			const prepResult = await prepareCustomDomainSubdomain(
+				origin,
+				auth,
+				{
+					parentDomainId: parentDomainId!,
+					subdomainName: cleanSub
+				},
+				{ fetchImpl }
+			);
+			if (!prepResult.ok) {
+				return {
+					ok: false,
+					error: prepResult.error || 'prepare_subdomain_failed',
+					...(prepResult.code ? { code: prepResult.code } : {})
+				};
+			}
+			domainId = prepResult.subdomainId;
+			const fallbackParent = parentDomainName || prepResult.parentDomainName;
+			domainName = prepResult.domainName || (fallbackParent ? `${cleanSub}.${fallbackParent}` : domainName);
+			preparedPlatformSubdomain = true;
+		} else {
+			const prepRes = await fetchControlPlaneJson(
+				`${origin}/api/subdomains/prepare-platform`,
+				{
+					method: 'POST',
+					headers: jsonHeaders,
+					body: JSON.stringify({
+						subdomainName: cleanSub,
+						platformDomain: payload.platformDomain ?? 'cubicube.com'
+					})
+				},
+				auth,
+				fetchImpl,
+				12_000
+			);
+			if (!prepRes.ok || !prepRes.data?.success) {
+				return {
+					ok: false,
+					...extractControlPlaneError(prepRes.data, `prepare_subdomain_http_${prepRes.status || 'network'}`)
+				};
+			}
+			domainId = typeof prepRes.data.subdomainId === 'string' ? prepRes.data.subdomainId : undefined;
+			domainName =
+				typeof prepRes.data.domainName === 'string'
+					? prepRes.data.domainName
+					: `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
+			preparedPlatformSubdomain = true;
 		}
-		domainId = typeof prepRes.data.subdomainId === 'string' ? prepRes.data.subdomainId : undefined;
-		domainName =
-			typeof prepRes.data.domainName === 'string'
-				? prepRes.data.domainName
-				: `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
-		preparedPlatformSubdomain = true;
 	}
 
 	if (!buildFlowSessionId && payload.flowSlug?.trim()) {
@@ -1501,7 +1843,8 @@ export async function deployFullStackCubiCube(
 			return {
 				ok: false,
 				code: 'AI_PROMPT_NOT_SUPPORTED_IN_FLOW',
-				error: 'aiPrompt cannot be applied automatically because this Build Flow did not traverse an AI prompt stage.',
+				error:
+					'aiPrompt cannot be applied automatically because this Build Flow did not traverse an AI prompt stage.',
 				buildFlowSessionId
 			};
 		}
@@ -1585,6 +1928,36 @@ export async function deployFullStackCubiCube(
 	};
 }
 
+function flattenDomainCheckItem(
+	raw: Record<string, unknown>,
+	requestedDomain: string
+): Record<string, unknown> {
+	const domainName =
+		(typeof raw.domainName === 'string' && raw.domainName.trim()) ||
+		(typeof raw.domain === 'string' && raw.domain.trim()) ||
+		requestedDomain;
+	const domain =
+		(typeof raw.domain === 'string' && raw.domain.trim()) ||
+		(typeof raw.domainName === 'string' && raw.domainName.trim()) ||
+		requestedDomain;
+	const available = Boolean(raw.purchasable ?? raw.available);
+	const purchasable = typeof raw.purchasable === 'boolean' ? raw.purchasable : available;
+	return {
+		...raw,
+		domain,
+		domainName,
+		available,
+		purchasable,
+		...(raw.purchasePrice !== undefined ? { purchasePrice: raw.purchasePrice } : {}),
+		...(raw.isPremium !== undefined ? { isPremium: Boolean(raw.isPremium) } : {}),
+		...(raw.promoEligible !== undefined ? { promoEligible: Boolean(raw.promoEligible) } : {}),
+		...(raw.purchaseType !== undefined ? { purchaseType: raw.purchaseType } : {}),
+		...(raw.reason !== undefined ? { reason: raw.reason } : {}),
+		...(raw.message !== undefined ? { message: raw.message } : {}),
+		...(raw.minRegistrationYears !== undefined ? { minRegistrationYears: raw.minRegistrationYears } : {})
+	};
+}
+
 export async function searchControlPlaneDomains(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
@@ -1643,7 +2016,15 @@ export async function searchControlPlaneDomains(
 				...extractControlPlaneError(res.data, `domain_check_http_${res.status || 'network'}`)
 			};
 		}
-		results.push(res.data);
+		if (Array.isArray(res.data.results)) {
+			for (const entry of res.data.results) {
+				if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+					results.push(flattenDomainCheckItem(entry as Record<string, unknown>, domain));
+				}
+			}
+		} else {
+			results.push(flattenDomainCheckItem(res.data, domain));
+		}
 	}
 
 	let suggestions: Array<Record<string, unknown>> | undefined;
@@ -1781,9 +2162,7 @@ export async function purchaseControlPlaneDomain(
 				...(typeof checkoutRes.data.creditApplied === 'number'
 					? { creditApplied: checkoutRes.data.creditApplied }
 					: {}),
-				...(typeof checkoutRes.data.message === 'string'
-					? { message: checkoutRes.data.message }
-					: {})
+				...(typeof checkoutRes.data.message === 'string' ? { message: checkoutRes.data.message } : {})
 			};
 		}
 		const regRes = await fetchControlPlaneJson(
@@ -1819,9 +2198,7 @@ export async function purchaseControlPlaneDomain(
 				typeof regRes.data.registrarOrderId === 'string' ? regRes.data.registrarOrderId : null,
 			setupStatus: typeof regRes.data.setupStatus === 'string' ? regRes.data.setupStatus : undefined,
 			message:
-				typeof regRes.data.message === 'string'
-					? regRes.data.message
-					: 'Domain registered successfully.'
+				typeof regRes.data.message === 'string' ? regRes.data.message : 'Domain registered successfully.'
 		};
 	}
 
@@ -1947,7 +2324,7 @@ export async function manageDomainUrlForward(
 	payload: {
 		domainId: string;
 		operation: 'list' | 'upsert' | 'delete';
-		host?: '@' | 'www' | '*';
+		host?: string;
 		forwardsTo?: string;
 		redirectType?: '301' | '302';
 		preservePath?: boolean;
@@ -1970,6 +2347,14 @@ export async function manageDomainUrlForward(
 	if (!domainId) {
 		return { ok: false, error: 'domain_id_required' };
 	}
+	let normalizedHost: string | undefined;
+	if (payload.host !== undefined) {
+		const candidate = normalizeUrlForwardHost(payload.host);
+		if (!candidate) {
+			return { ok: false, error: 'invalid_url_forward_host' };
+		}
+		normalizedHost = candidate;
+	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const endpoint = `${origin}/api/domains/${encodeURIComponent(domainId)}/url-forwards`;
 
@@ -1989,13 +2374,12 @@ export async function manageDomainUrlForward(
 
 	if (payload.operation === 'delete') {
 		const forwardId = payload.forwardId?.trim();
-		const host = payload.host;
-		if (!forwardId && !host) {
+		if (!forwardId && !normalizedHost) {
 			return { ok: false, error: 'forward_id_or_host_required' };
 		}
 		const target = new URL(endpoint);
 		if (forwardId) target.searchParams.set('id', forwardId);
-		if (host) target.searchParams.set('host', host);
+		if (normalizedHost) target.searchParams.set('host', normalizedHost);
 		const res = await fetchControlPlaneJson(target.toString(), { method: 'DELETE' }, auth, fetchImpl);
 		if (!res.ok || !res.data?.success) {
 			return {
@@ -2019,7 +2403,7 @@ export async function manageDomainUrlForward(
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
-				host: payload.host ?? '*',
+				host: normalizedHost ?? '*',
 				forwardsTo,
 				redirectType: payload.redirectType ?? '301',
 				preservePath: payload.preservePath ?? true

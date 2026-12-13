@@ -4,10 +4,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import { CUBICUBE_MANAGER_MANIFEST } from '@open-creator-studio/addon-cubicube-manager';
-import {
-	executeStudioAction,
-	listMcpToolDefinitions
-} from '$lib/server/agent-os/studio-actions';
+import { executeStudioAction, listMcpToolDefinitions } from '$lib/server/agent-os/studio-actions';
 import { isTrustedCubiTokenOrigin } from '$lib/server/creator-cubi-client';
 import {
 	syncCreateInvite,
@@ -61,12 +58,25 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 		expect(isTrustedCubiTokenOrigin('https://kraken-dev.helixpods.ai')).toBe(false);
 	});
 
-	it('registers all 4 studio_sync_* MCP tools in the unified tool surface', () => {
+	it('registers all 4 studio_sync_* MCP tools and keeps addon-cubicube-manager mcpTools parity', () => {
 		const names = listMcpToolDefinitions().map((t) => t.name);
 		expect(names).toContain('studio_sync_list_contacts');
 		expect(names).toContain('studio_sync_create_room');
 		expect(names).toContain('studio_sync_create_invite');
 		expect(names).toContain('studio_sync_get_ice_status');
+
+		const pluginJson = JSON.parse(
+			readFileSync(resolve(process.cwd(), 'packages/addon-cubicube-manager/plugin.json'), 'utf8')
+		) as { contributes: { mcpTools: string[] } };
+		expect(pluginJson.contributes.mcpTools).toEqual(CUBICUBE_MANAGER_MANIFEST.contributes?.mcpTools);
+		for (const toolName of [
+			'cubicube_list_subdomains',
+			'cubicube_prepare_subdomain',
+			'cubicube_enable_www',
+			'cubicube_preview_domain_purchase'
+		]) {
+			expect(pluginJson.contributes.mcpTools).toContain(toolName);
+		}
 	});
 
 	it('fails closed cleanly when Creator Cubi credentials or safe base URL are absent', async () => {
@@ -129,7 +139,13 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-test-token-999999');
 		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://creatorcubi.link');
 
-		const calls: Array<{ url: string; method: string; auth: string | null; redirect?: RequestRedirect; body?: unknown }> = [];
+		const calls: Array<{
+			url: string;
+			method: string;
+			auth: string | null;
+			redirect?: RequestRedirect;
+			body?: unknown;
+		}> = [];
 
 		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
@@ -264,7 +280,10 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 			contactId: 'c_1',
 			ttlHours: 24
 		};
-		const inviteBlocked = await executeStudioAction('studio_sync_create_invite', inviteArgs, { hub, consent });
+		const inviteBlocked = await executeStudioAction('studio_sync_create_invite', inviteArgs, {
+			hub,
+			consent
+		});
 		expect(inviteBlocked.ok).toBe(false);
 		expect(inviteBlocked.blockedBy).toBe('approval_required');
 		hub.decideApproval(inviteBlocked.approvalPrompt!.id, 'approved');
@@ -396,10 +415,7 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 		// Invalid constraints fail closed before any network call
 		const countBeforeInvalid = mockFetch.mock.calls.length;
 		await expect(
-			syncCreateRoom(
-				{ title: 'x'.repeat(121) },
-				{ fetchImpl: mockFetch as unknown as typeof fetch }
-			)
+			syncCreateRoom({ title: 'x'.repeat(121) }, { fetchImpl: mockFetch as unknown as typeof fetch })
 		).rejects.toThrow(/invalid_room_title/);
 		await expect(
 			syncCreateRoom(
@@ -512,10 +528,10 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url === 'https://cubisync.link/api/auth/refresh') {
-				return new Response(
-					JSON.stringify({ access_token: 'fresh-rotated-jwt-123456' }),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
+				return new Response(JSON.stringify({ access_token: 'fresh-rotated-jwt-123456' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
 			}
 			if (url === 'https://cubisync.link/api/workspace/sync/rooms') {
 				attempts += 1;

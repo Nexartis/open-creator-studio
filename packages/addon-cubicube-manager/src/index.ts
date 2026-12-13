@@ -2,7 +2,7 @@
 // Default-Installed External Add-On Package: CubiCube Full-Stack Manager
 // Exercises Open Creator Studio's external plugin SDK:
 // - Registers UI Station (`cubicubes`)
-// - Registers 7 agentic MCP actions (`cubicube_*`)
+// - Registers 18 agentic MCP actions (`cubicube_*`)
 // - Registers Copilot skill (`cubicube-fullstack-builder`)
 // - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
 
@@ -17,14 +17,18 @@ import { z } from 'zod';
 import {
 	DEFAULT_CONTROL_PLANE_URL,
 	deployFullStackCubiCube,
+	enableDomainWww,
 	fetchControlPlaneFleet,
 	fetchControlPlaneTemplates,
 	getControlPlaneDomainOrderStatus,
 	hydrateSingleCubiCube,
 	listControlPlaneFlowSessions,
+	listDomainSubdomains,
 	manageDomainUrlForward,
 	normalizeSafeCubiOrigin,
+	normalizeUrlForwardHost,
 	pollCubiCubeDeployment,
+	prepareCustomDomainSubdomain,
 	purchaseControlPlaneDomain,
 	searchControlPlaneDomains,
 	setCreatorCubiArchetype,
@@ -82,10 +86,14 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 			'cubicube_set_archetype',
 			'cubicube_deploy_stack',
 			'cubicube_manage_url_forward',
+			'cubicube_list_subdomains',
+			'cubicube_prepare_subdomain',
+			'cubicube_enable_www',
 			'cubicube_list_flow_sessions',
 			'cubicube_start_flow_session',
 			'cubicube_get_deployment_status',
 			'cubicube_search_domains',
+			'cubicube_preview_domain_purchase',
 			'cubicube_purchase_domain',
 			'cubicube_get_domain_order_status'
 		],
@@ -309,7 +317,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				]
 			});
 
-			// 3. Register 7 Agentic MCP Tools
+			// 3. Register 18 Agentic MCP Tools
 			host.registerAction({
 				name: 'cubicube_list_fleet',
 				description:
@@ -455,7 +463,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			host.registerAction({
 				name: 'cubicube_deploy_stack',
 				description:
-					'Provision a platform subdomain (optional) and queue a full-stack CubiCube build/deploy on cubicube.com via Pegasus.',
+					'Provision a platform subdomain or custom-domain subdomain (via parentDomainId/parentDomainName + subdomainName) and queue a full-stack CubiCube build/deploy on cubicube.com via Pegasus.',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
@@ -467,6 +475,8 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 						controlPlaneUrl: z.string().optional(),
 						subdomainName: z.string().optional(),
 						platformDomain: z.enum(['cubicube.com', 'cubicubes.ai']).optional(),
+						parentDomainId: z.string().min(1).optional(),
+						parentDomainName: z.string().min(3).max(253).optional(),
 						domainId: z.string().optional(),
 						domainName: z.string().optional(),
 						coreCubiId: z.string().min(1).optional(),
@@ -581,6 +591,28 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			});
 
 			host.registerAction({
+				name: 'cubicube_preview_domain_purchase',
+				description:
+					'Read-only retail/promo/credit pricing preview for registering a domain on cubicube.com without initiating checkout.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					domain: z.string().min(3).max(253),
+					promoCode: z.string().min(1).max(64).optional(),
+					useCredits: z.boolean().optional()
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return purchaseControlPlaneDomain(cpUrl, auth, { ...args, mode: 'preview' }, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
 				name: 'cubicube_purchase_domain',
 				description:
 					'Preview pricing, initiate Stripe Checkout, or complete credit/promo-covered domain registration on cubicube.com.',
@@ -610,7 +642,8 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 
 			host.registerAction({
 				name: 'cubicube_get_domain_order_status',
-				description: 'Inspect domain checkout/registration status and resulting domainId for a CubiCube order.',
+				description:
+					'Inspect domain checkout/registration status and resulting domainId for a CubiCube order.',
 				category: 'cubicubes',
 				mutates: false,
 				authorityTier: 'observe',
@@ -630,7 +663,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			host.registerAction({
 				name: 'cubicube_manage_url_forward',
 				description:
-					'List, upsert, or delete HTTPS edge URL redirect rules (@, www, *) on a CubiCube-owned domain (e.g. eacctv.com -> 301 https://eacc.tv).',
+					'List, upsert, or delete HTTPS edge URL redirect rules (@, www, *, or single-label alias hosts like channel, watch, tv) on a CubiCube-owned domain (e.g. eacctv.com -> 301 https://eacc.tv).',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
@@ -642,7 +675,15 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 						controlPlaneUrl: z.string().optional(),
 						domainId: z.string().min(1),
 						operation: z.enum(['list', 'upsert', 'delete']),
-						host: z.enum(['@', 'www', '*']).optional(),
+						host: z
+							.string()
+							.trim()
+							.min(1)
+							.max(63)
+							.refine((v) => normalizeUrlForwardHost(v) !== null, {
+								message: 'host must be @, www, *, or a valid single-label DNS host'
+							})
+							.optional(),
 						forwardsTo: z.string().url().optional(),
 						redirectType: z.enum(['301', '302']).optional(),
 						preservePath: z.boolean().optional(),
@@ -660,6 +701,75 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
 					const auth = host.getCubiAuth(cpUrl);
 					return manageDomainUrlForward(cpUrl, auth, args, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_list_subdomains',
+				description: 'List prepared and deployed subdomains under a CubiCube-owned parent domain.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					domainId: z.string().min(1)
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return listDomainSubdomains(cpUrl, auth, { domainId: args.domainId }, { fetchImpl });
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_prepare_subdomain',
+				description:
+					'Prepare DNS and control-plane subdomain record under an owned custom domain prior to deploying a CubiCube onto it.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					parentDomainId: z.string().min(1),
+					subdomainName: z.string().min(1).max(63)
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return prepareCustomDomainSubdomain(
+						cpUrl,
+						auth,
+						{ parentDomainId: args.parentDomainId, subdomainName: args.subdomainName },
+						{ fetchImpl }
+					);
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_enable_www',
+				description:
+					'Enable www DNS/hostname provisioning and apex-sync routing on a CubiCube-owned custom domain.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					domainId: z.string().min(1)
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const auth = host.getCubiAuth(cpUrl);
+					return enableDomainWww(cpUrl, auth, { domainId: args.domainId }, { fetchImpl });
 				}
 			});
 
@@ -755,6 +865,17 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 								body: { ok: false, error: 'domainId and valid operation (list|upsert|delete) are required' }
 							};
 						}
+						let normalizedHost: string | undefined;
+						if (body.host !== undefined) {
+							const candidate = typeof body.host === 'string' ? normalizeUrlForwardHost(body.host) : null;
+							if (!candidate) {
+								return {
+									status: 400,
+									body: { ok: false, error: 'host must be @, www, *, or a valid single-label DNS host' }
+								};
+							}
+							normalizedHost = candidate;
+						}
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await manageDomainUrlForward(
 							cpUrl,
@@ -762,7 +883,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 							{
 								domainId,
 								operation,
-								host: body.host === '@' || body.host === 'www' || body.host === '*' ? body.host : undefined,
+								host: normalizedHost,
 								forwardsTo: typeof body.forwardsTo === 'string' ? body.forwardsTo : undefined,
 								redirectType:
 									body.redirectType === '301' || body.redirectType === '302' ? body.redirectType : undefined,
@@ -771,6 +892,57 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 							},
 							{ fetchImpl }
 						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'GET' && routePath === 'subdomains') {
+						const state = readFleetState(host);
+						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const domainId = String(req.query.domainId ?? '').trim();
+						if (!domainId) {
+							return { status: 400, body: { ok: false, error: 'domainId is required' } };
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await listDomainSubdomains(cpUrl, auth, { domainId }, { fetchImpl });
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'subdomains/prepare') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const parentDomainId = typeof body.parentDomainId === 'string' ? body.parentDomainId.trim() : '';
+						const subdomainName = typeof body.subdomainName === 'string' ? body.subdomainName.trim() : '';
+						if (!parentDomainId || !subdomainName) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'parentDomainId and subdomainName are required' }
+							};
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await prepareCustomDomainSubdomain(
+							cpUrl,
+							auth,
+							{ parentDomainId, subdomainName },
+							{ fetchImpl }
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'domains/enable-www') {
+						const state = readFleetState(host);
+						const cpUrl =
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
+						if (!domainId) {
+							return { status: 400, body: { ok: false, error: 'domainId is required' } };
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await enableDomainWww(cpUrl, auth, { domainId }, { fetchImpl });
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
@@ -843,6 +1015,9 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 							{
 								subdomainName: typeof body.subdomainName === 'string' ? body.subdomainName : undefined,
 								platformDomain: body.platformDomain === 'cubicubes.ai' ? 'cubicubes.ai' : 'cubicube.com',
+								parentDomainId: typeof body.parentDomainId === 'string' ? body.parentDomainId : undefined,
+								parentDomainName:
+									typeof body.parentDomainName === 'string' ? body.parentDomainName : undefined,
 								domainId: typeof body.domainId === 'string' ? body.domainId : undefined,
 								domainName: typeof body.domainName === 'string' ? body.domainName : undefined,
 								...(coreCubiId ? { coreCubiId } : {}),
@@ -924,11 +1099,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 						if (!domain.trim()) {
 							return { status: 400, body: { ok: false, error: 'domain is required' } };
 						}
-						if (
-							body.mode !== undefined &&
-							body.mode !== 'preview' &&
-							body.mode !== 'checkout'
-						) {
+						if (body.mode !== undefined && body.mode !== 'preview' && body.mode !== 'checkout') {
 							return {
 								status: 400,
 								body: { ok: false, error: 'mode must be preview or checkout' }

@@ -19,7 +19,7 @@ import { stagePortableNode } from './stage-portable-node.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
-const version = pkg.version || '0.3.0';
+const version = pkg.version || '0.4.0';
 const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
 const bundleName = `open-creator-studio-${version}-win32-${arch}`;
 const outDir = join(REPO, 'dist', 'windows');

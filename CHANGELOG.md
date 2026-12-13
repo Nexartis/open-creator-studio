@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
+### Added
+- **Active Tasks Sidebar Tracker (`#40`):** Live Active Tasks sidebar panel with click-to-jump focus across pending approvals, agent turns, builds, and rendering jobs.
+- **25 fal.ai Video Models & OCME Cloud Previews (`#42`):** Expanded optional BYOK cloud video generation catalog to 25 models with inline Generate Media picker, OCME Cloud thumbnails, and hover video previews.
+- **Cubicube Custom Domain Subdomains & MCP Sync Launcher (`#45`):** Added `prepareCustomDomainSubdomain`, `listDomainSubdomains`, and `enableDomainWww` in `@open-creator-studio/addon-cubicube-manager`, alias forwarding, flat domain search, and `scripts/run-mcp.mjs` (`svelte-kit sync` preflight).
+
+### Fixed & Security
+- **fal.ai Spend Guard & Linked-Folder Canonicalization (`#47`):** Enforced spend ceilings cleanly on extended/custom fal.ai presets and canonicalized symlinked paths in linked-folder containment checks.
+- **Creator Cubi Showrunner Publishing (`#44`):** Routed Showrunner publish targets through Creator Cubi and enforced strict DID validation.
+- **Showcase Polish (`#43`, `#46`):** Omitted empty `src` on the hidden lightbox image and added canonical metadata in `site/index.html`.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

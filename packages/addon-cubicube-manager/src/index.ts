@@ -773,7 +773,11 @@ export function createCubiCubeManagerPlugin(options?: {
 				schema: z
 					.object({
 						controlPlaneUrl: z.string().optional(),
-						domainId: z.string().min(1),
+						domainId: z
+							.string()
+							.trim()
+							.min(1)
+							.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' }),
 						operation: z.enum(['list', 'upsert', 'delete']),
 						host: z
 							.string()
@@ -962,7 +966,11 @@ export function createCubiCubeManagerPlugin(options?: {
 				riskLevel: 'low',
 				schema: z.object({
 					controlPlaneUrl: z.string().optional(),
-					domainId: z.string().min(1)
+					domainId: z
+						.string()
+						.trim()
+						.min(1)
+						.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' })
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
@@ -1023,7 +1031,11 @@ export function createCubiCubeManagerPlugin(options?: {
 				spotlightTarget: 'station-cubicubes',
 				schema: z.object({
 					controlPlaneUrl: z.string().optional(),
-					domainId: z.string().min(1)
+					domainId: z
+						.string()
+						.trim()
+						.min(1)
+						.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' })
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
@@ -1122,7 +1134,7 @@ export function createCubiCubeManagerPlugin(options?: {
 								? body.controlPlaneUrl.trim()
 								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 						);
-						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
+						const domainId = parseSafeDomainId(typeof body.domainId === 'string' ? body.domainId : '');
 						const operation =
 							body.operation === 'list' || body.operation === 'upsert' || body.operation === 'delete'
 								? body.operation
@@ -1130,7 +1142,7 @@ export function createCubiCubeManagerPlugin(options?: {
 						if (!domainId || !operation) {
 							return {
 								status: 400,
-								body: { ok: false, error: 'domainId and valid operation (list|upsert|delete) are required' }
+								body: { ok: false, error: 'Valid domainId and operation (list|upsert|delete) are required' }
 							};
 						}
 						let normalizedHost: string | undefined;
@@ -1277,9 +1289,9 @@ export function createCubiCubeManagerPlugin(options?: {
 							host,
 							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 						);
-						const domainId = String(req.query.domainId ?? '').trim();
+						const domainId = parseSafeDomainId(String(req.query.domainId ?? ''));
 						if (!domainId) {
-							return { status: 400, body: { ok: false, error: 'domainId is required' } };
+							return { status: 400, body: { ok: false, error: 'invalid_domain_id' } };
 						}
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await listDomainSubdomains(
@@ -1325,9 +1337,9 @@ export function createCubiCubeManagerPlugin(options?: {
 								? body.controlPlaneUrl.trim()
 								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 						);
-						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
+						const domainId = parseSafeDomainId(typeof body.domainId === 'string' ? body.domainId : '');
 						if (!domainId) {
-							return { status: 400, body: { ok: false, error: 'domainId is required' } };
+							return { status: 400, body: { ok: false, error: 'invalid_domain_id' } };
 						}
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await enableDomainWww(cpUrl, auth, { domainId }, resolvePluginClientOptions(host));

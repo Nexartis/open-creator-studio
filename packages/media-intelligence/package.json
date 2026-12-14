@@ -1,0 +1,14 @@
+{
+	"name": "@open-creator-studio/media-intelligence",
+	"version": "0.1.0",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"description": "Local-first multimodal media intelligence: FFmpeg DSP/visual analysis, cross-platform Whisper transcription, ONNX embeddings, Director's Dossier synthesis, and hybrid RRF search.",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"optionalDependencies": {
+		"@huggingface/transformers": "^4.3.2"
+	}
+}

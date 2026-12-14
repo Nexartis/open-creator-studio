@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Drizzle ORM SQLite schema for Open Creator Studio (local-first persistence).
 
-import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { blob, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const projects = sqliteTable(
 	'projects',
@@ -247,3 +247,172 @@ export const runtimeLocks = sqliteTable('runtime_locks', {
 	expiresAt: integer('expires_at').notNull(),
 	updatedAt: text('updated_at').notNull()
 });
+
+export const archiveSources = sqliteTable(
+	'archive_sources',
+	{
+		id: text('id').primaryKey(),
+		filePath: text('file_path').notNull().unique(),
+		fileSha256: text('file_sha256'),
+		title: text('title').notNull(),
+		language: text('language').notNull().default('en'),
+		durationMs: integer('duration_ms'),
+		originLicenseCode: text('origin_license_code'),
+		originAttributionJson: text('origin_attribution_json'),
+		licenseStatus: text('license_status').notNull().default('unverified'),
+		provenanceTier: text('provenance_tier'),
+		dossierJson: text('dossier_json'),
+		intelligenceJson: text('intelligence_json'),
+		contactSheetPath: text('contact_sheet_path'),
+		status: text('status').notNull().default('pending'),
+		errorMessage: text('error_message'),
+		analyzedAt: text('analyzed_at'),
+		createdAt: text('created_at').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(t) => [
+		index('idx_archive_sources_sha256').on(t.fileSha256),
+		index('idx_archive_sources_license_status').on(t.licenseStatus, t.status)
+	]
+);
+
+export const archiveSegments = sqliteTable(
+	'archive_segments',
+	{
+		id: text('id').primaryKey(),
+		sourceId: text('source_id')
+			.notNull()
+			.references(() => archiveSources.id, { onDelete: 'cascade' }),
+		segmentIndex: integer('segment_index').notNull(),
+		startMs: integer('start_ms').notNull(),
+		endMs: integer('end_ms').notNull(),
+		text: text('text').notNull().default(''),
+		language: text('language').notNull().default('en'),
+		visualSummary: text('visual_summary').notNull().default(''),
+		speechRatio: real('speech_ratio'),
+		energyRms: real('energy_rms'),
+		topicTagsJson: text('topic_tags_json').notNull().default('[]'),
+		createdAt: text('created_at').notNull()
+	},
+	(t) => [index('idx_archive_segments_source_idx').on(t.sourceId, t.segmentIndex)]
+);
+
+export const assetEmbeddings = sqliteTable(
+	'asset_embeddings',
+	{
+		id: text('id').primaryKey(),
+		sourceId: text('source_id')
+			.notNull()
+			.references(() => archiveSources.id, { onDelete: 'cascade' }),
+		segmentId: text('segment_id').references(() => archiveSegments.id, { onDelete: 'cascade' }),
+		modelId: text('model_id').notNull(),
+		dimensions: integer('dimensions').notNull(),
+		vectorBlob: blob('vector_blob', { mode: 'buffer' }).notNull(),
+		createdAt: text('created_at').notNull()
+	},
+	(t) => [
+		index('idx_asset_embeddings_source_model').on(t.sourceId, t.modelId),
+		index('idx_asset_embeddings_segment').on(t.segmentId)
+	]
+);
+
+export const assetSimilarityEdges = sqliteTable(
+	'asset_similarity_edges',
+	{
+		sourceId: text('source_id')
+			.notNull()
+			.references(() => archiveSources.id, { onDelete: 'cascade' }),
+		targetId: text('target_id')
+			.notNull()
+			.references(() => archiveSources.id, { onDelete: 'cascade' }),
+		score: real('score').notNull(),
+		modality: text('modality').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(t) => [
+		primaryKey({ columns: [t.sourceId, t.targetId, t.modality] }),
+		index('idx_asset_sim_edges_source').on(t.sourceId, t.modality, t.score)
+	]
+);
+
+export const series = sqliteTable('series', {
+	id: text('id').primaryKey(),
+	slug: text('slug').notNull().unique(),
+	title: text('title').notNull(),
+	description: text('description').notNull().default(''),
+	language: text('language').notNull().default('en'),
+	targetDurationSec: integer('target_duration_sec').notNull().default(900),
+	topicTagsJson: text('topic_tags_json').notNull().default('[]'),
+	difficultyLevel: text('difficulty_level').notNull().default('introductory'),
+	cubiCollectionId: text('cubi_collection_id'),
+	metadataJson: text('metadata_json').notNull().default('{}'),
+	createdAt: text('created_at').notNull(),
+	updatedAt: text('updated_at').notNull()
+});
+
+export const episodes = sqliteTable(
+	'episodes',
+	{
+		id: text('id').primaryKey(),
+		seriesId: text('series_id')
+			.notNull()
+			.references(() => series.id, { onDelete: 'cascade' }),
+		episodeNumber: integer('episode_number').notNull(),
+		seasonNumber: integer('season_number').notNull().default(1),
+		title: text('title').notNull(),
+		synopsis: text('synopsis').notNull().default(''),
+		language: text('language').notNull().default('en'),
+		targetDurationSec: integer('target_duration_sec').notNull().default(900),
+		prerequisiteEpisodeId: text('prerequisite_episode_id'),
+		projectId: text('project_id'),
+		status: text('status').notNull().default('draft'),
+		chaptersJson: text('chapters_json').notNull().default('[]'),
+		publishedContentDid: text('published_content_did'),
+		createdAt: text('created_at').notNull(),
+		updatedAt: text('updated_at').notNull()
+	},
+	(t) => [index('idx_episodes_series_order').on(t.seriesId, t.seasonNumber, t.episodeNumber)]
+);
+
+export const episodeModules = sqliteTable(
+	'episode_modules',
+	{
+		id: text('id').primaryKey(),
+		episodeId: text('episode_id')
+			.notNull()
+			.references(() => episodes.id, { onDelete: 'cascade' }),
+		position: integer('position').notNull(),
+		moduleType: text('module_type').notNull(),
+		title: text('title').notNull(),
+		startMs: integer('start_ms').notNull().default(0),
+		endMs: integer('end_ms').notNull().default(0),
+		scriptText: text('script_text').notNull().default(''),
+		voiceId: text('voice_id'),
+		createdAt: text('created_at').notNull()
+	},
+	(t) => [index('idx_episode_modules_order').on(t.episodeId, t.position)]
+);
+
+export const episodeClipUsages = sqliteTable(
+	'episode_clip_usages',
+	{
+		id: text('id').primaryKey(),
+		episodeId: text('episode_id')
+			.notNull()
+			.references(() => episodes.id, { onDelete: 'cascade' }),
+		archiveSourceId: text('archive_source_id')
+			.notNull()
+			.references(() => archiveSources.id, { onDelete: 'restrict' }),
+		archiveSegmentId: text('archive_segment_id'),
+		sourceStartMs: integer('source_start_ms').notNull(),
+		sourceEndMs: integer('source_end_ms').notNull(),
+		timelineStartMs: integer('timeline_start_ms').notNull(),
+		timelineEndMs: integer('timeline_end_ms').notNull(),
+		originAttributionJson: text('origin_attribution_json'),
+		createdAt: text('created_at').notNull()
+	},
+	(t) => [
+		index('idx_episode_clip_usages_episode').on(t.episodeId, t.timelineStartMs),
+		index('idx_episode_clip_usages_source').on(t.archiveSourceId)
+	]
+);

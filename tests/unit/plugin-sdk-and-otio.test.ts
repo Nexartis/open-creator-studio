@@ -93,7 +93,7 @@ describe('Phase 5: Plugin SDK, Registries & Canonical Mastering Profiles', () =>
 			expect(summary.registries.engines.length).toBeGreaterThanOrEqual(5);
 			expect(summary.registries.shaders.length).toBeGreaterThanOrEqual(6);
 			expect(summary.registries.videoFx.length).toBeGreaterThanOrEqual(5);
-			expect(summary.registries.masteringProfiles.length).toBe(4);
+			expect(summary.registries.masteringProfiles.length).toBe(5);
 			expect(summary.registries.exportTargets.length).toBeGreaterThanOrEqual(4);
 			expect(summary.registries.skins.some((s) => s.id === 'cyber-slate')).toBe(true);
 			expect(summary.registries.stations.length).toBe(5);

@@ -4,7 +4,12 @@
 
 export type ColorRange = 'tv' | 'pc';
 
-export type MasteringProfileId = 'club-dj' | 'social-punch' | 'web-release' | 'broadcast-tv';
+export type MasteringProfileId =
+	| 'club-dj'
+	| 'social-punch'
+	| 'web-release'
+	| 'broadcast-tv'
+	| 'spoken-edu';
 
 export interface LoudnessProfile {
 	id: MasteringProfileId;
@@ -91,11 +96,29 @@ export const BROADCAST_TV_PROFILE: LoudnessProfile = Object.freeze({
 	colorRange: 'tv'
 });
 
+export const SPOKEN_EDU_PROFILE: LoudnessProfile = Object.freeze({
+	id: 'spoken-edu',
+	label: 'Spoken / Educational (-16.0 LUFS)',
+	shortLabel: 'Spoken Edu -16 LUFS',
+	targetLufs: -16.0,
+	toleranceLu: 1.0,
+	maxTruePeakDbtp: -1.5,
+	targetLraLu: 7.0,
+	hint: 'Long-form spoken-word lectures, podcasts & educational episodes',
+	aliases: ['spoken', 'educational', 'podcast', 'edu'],
+	videoCodec: 'h264',
+	colorPrimaries: 'bt709',
+	colorTransfer: 'bt709',
+	colorSpace: 'bt709',
+	colorRange: 'tv'
+});
+
 export const CANONICAL_MASTERING_PROFILES: readonly LoudnessProfile[] = Object.freeze([
 	CLUB_DJ_PROFILE,
 	SOCIAL_PUNCH_PROFILE,
 	WEB_RELEASE_PROFILE,
-	BROADCAST_TV_PROFILE
+	BROADCAST_TV_PROFILE,
+	SPOKEN_EDU_PROFILE
 ]);
 
 export function resolveCanonicalMasteringProfile(
@@ -111,6 +134,7 @@ export function resolveCanonicalMasteringProfile(
 	}
 	if (typeof fallbackLufs === 'number' && Number.isFinite(fallbackLufs)) {
 		if (fallbackLufs <= -20) return BROADCAST_TV_PROFILE;
+		if (fallbackLufs <= -15.5) return SPOKEN_EDU_PROFILE;
 		if (fallbackLufs >= -10) return CLUB_DJ_PROFILE;
 		if (fallbackLufs >= -12.5) return SOCIAL_PUNCH_PROFILE;
 		return {

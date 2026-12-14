@@ -120,8 +120,9 @@ import {
 	type LoudnessProfile,
 	type MasteringProfileId
 } from '@open-creator-studio/media-engine/loudness';
+import type { TimelineCaptionCue, TimelineChapter } from '@open-creator-studio/media-timeline';
 
-export type { MasteringProfileId };
+export type { MasteringProfileId, TimelineCaptionCue, TimelineChapter };
 export type MasteringProfilePreset = LoudnessProfile;
 export const MASTERING_PROFILES: readonly MasteringProfilePreset[] = CANONICAL_MASTERING_PROFILES;
 
@@ -247,6 +248,8 @@ export interface StudioTimeline {
 	shaderPreset?: string | null;
 	videoClips: TimelineVideoClip[];
 	audioClips: TimelineAudioClip[];
+	chapters?: TimelineChapter[];
+	captionCues?: TimelineCaptionCue[];
 	lastMasterPath: string | null;
 	updatedAt: string;
 }
@@ -265,6 +268,12 @@ export interface RenderReceipt {
 	encoder: string;
 	colorMeta: string;
 	elapsedSeconds: number;
+	vttPath?: string | null;
+	srtPath?: string | null;
+	chaptersPath?: string | null;
+	c2paClaimSha256?: string | null;
+	c2paClaimPath?: string | null;
+	assemblyPlanSha256?: string | null;
 	createdAt: string;
 }
 

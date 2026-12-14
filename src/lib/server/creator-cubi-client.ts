@@ -24,8 +24,14 @@ import {
 import { homedir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
+import {
+	buildC2paDualBindingClaim,
+	type C2paOriginAttribution,
+	deduplicateC2paIngredients
+} from '@open-creator-studio/platform-ports';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
+import { omarchyMediaSidecarPathFor } from '$lib/server/omarchy-media-sidecar';
 import {
 	type CanonicalOriginAttribution,
 	loadValidatedOriginSidecar,
@@ -1888,6 +1894,7 @@ export interface OcmeAttributionSegmentInput {
 	derivedEndMs?: number;
 	sourceStartMs?: number;
 	sourceEndMs?: number | null;
+	sourceDurationMs?: number | null;
 	audibleWeightBps?: number | null;
 	channelLayer?: string | null;
 	detectionMethod?: OcmeAttributionDetectionMethod | string | null;
@@ -3220,7 +3227,8 @@ function parseStrictNonNegInt(raw: unknown, fieldName: string): number | undefin
 
 export function normalizeOcmeDerivationsAndSegmentsForPublish(
 	rawDerivations: ReadonlyArray<OcmeDerivationInput> | undefined,
-	rawSegments: ReadonlyArray<OcmeAttributionSegmentInput> | undefined
+	rawSegments: ReadonlyArray<OcmeAttributionSegmentInput> | undefined,
+	options?: { sourceDurationMsByDid?: ReadonlyMap<string, number> }
 ): {
 	derivations: CanonicalOcmeDerivationWire[];
 	attributionSegments: CanonicalOcmeAttributionSegmentWire[];
@@ -3383,6 +3391,21 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 		if (sourceEndMs !== undefined && sourceEndMs <= (sourceStartMs ?? 0)) {
 			throw new Error(`Invalid attributionSegments[${i}].sourceEndMs: must be greater than sourceStartMs.`);
 		}
+		const explicitSourceDurationMs = parseStrictNonNegInt(
+			seg.sourceDurationMs,
+			`attributionSegments[${i}].sourceDurationMs`
+		);
+		const boundDurationMs = explicitSourceDurationMs ?? options?.sourceDurationMsByDid?.get(sourceContentDid);
+		if (
+			sourceEndMs !== undefined &&
+			boundDurationMs !== undefined &&
+			boundDurationMs > 0 &&
+			sourceEndMs > boundDurationMs
+		) {
+			throw new Error(
+				`Invalid attributionSegments[${i}].sourceEndMs: exceeds source durationMs (${boundDurationMs}).`
+			);
+		}
 		const audibleWeightBps = parseStrictIntRange(
 			seg.audibleWeightBps,
 			0,
@@ -3470,7 +3493,63 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 	};
 }
 
-function resolveProjectAttributionLineage(
+type ClipSourceWindowInput = {
+	trimStartSeconds?: number;
+	durationSeconds: number;
+	speed?: number;
+	sourceStartMs?: number;
+	sourceEndMs?: number;
+};
+
+function resolveClipSourceWindowMs(
+	clip: ClipSourceWindowInput,
+	durationMs: number,
+	sourceDurationMsMax?: number | null
+): { sourceStartMs: number; sourceEndMs: number } {
+	const hasExplicitStart =
+		typeof clip.sourceStartMs === 'number' &&
+		Number.isFinite(clip.sourceStartMs) &&
+		clip.sourceStartMs >= 0;
+	const sourceStartMs = hasExplicitStart
+		? Math.round(clip.sourceStartMs!)
+		: Math.max(0, Math.round((clip.trimStartSeconds ?? 0) * 1000));
+
+	if (
+		typeof clip.sourceEndMs === 'number' &&
+		Number.isFinite(clip.sourceEndMs) &&
+		clip.sourceEndMs <= sourceStartMs
+	) {
+		throw new Error(
+			`Invalid clip source window: sourceEndMs (${clip.sourceEndMs}) must be greater than sourceStartMs (${sourceStartMs}).`
+		);
+	}
+	const hasExplicitEnd =
+		typeof clip.sourceEndMs === 'number' &&
+		Number.isFinite(clip.sourceEndMs) &&
+		clip.sourceEndMs > sourceStartMs;
+	const speed =
+		typeof clip.speed === 'number' && Number.isFinite(clip.speed) && clip.speed > 0
+			? clip.speed
+			: 1;
+	const sourceDurationMs = Math.max(1, Math.round(durationMs * speed));
+	const sourceEndMs = hasExplicitEnd
+		? Math.round(clip.sourceEndMs!)
+		: sourceStartMs + sourceDurationMs;
+
+	if (
+		typeof sourceDurationMsMax === 'number' &&
+		Number.isFinite(sourceDurationMsMax) &&
+		sourceDurationMsMax > 0 &&
+		sourceEndMs > sourceDurationMsMax
+	) {
+		throw new Error(
+			`Invalid clip source window: sourceEndMs (${sourceEndMs}) exceeds source durationMs (${sourceDurationMsMax}).`
+		);
+	}
+	return { sourceStartMs, sourceEndMs };
+}
+
+export function resolveProjectAttributionLineage(
 	projectId: string,
 	store: StudioStore
 ): {
@@ -3489,7 +3568,8 @@ function resolveProjectAttributionLineage(
 	const addDerivation = (
 		grant: (typeof grants)[number],
 		derivationType: OcmeDerivationType,
-		totalMs?: number
+		totalMs?: number,
+		sourceWindow?: { sourceStartMs: number; sourceEndMs: number }
 	) => {
 		const pairKey = `${grant.contentDid}\0${derivationType}`;
 		const prev = derivationsByPair.get(pairKey);
@@ -3497,34 +3577,75 @@ function resolveProjectAttributionLineage(
 			if (totalMs && totalMs > 0) {
 				prev.totalAudibleMs = (prev.totalAudibleMs ?? 0) + Math.round(totalMs);
 			}
+			if (sourceWindow) {
+				const prevMeta = (prev.metadata ?? {}) as Record<string, unknown>;
+				const prevRanges = Array.isArray(prevMeta.sourceRanges)
+					? (prevMeta.sourceRanges as Array<{ sourceStartMs: number; sourceEndMs: number }>)
+					: [];
+				const prevStart =
+					typeof prevMeta.sourceStartMs === 'number' ? prevMeta.sourceStartMs : sourceWindow.sourceStartMs;
+				const prevEnd =
+					typeof prevMeta.sourceEndMs === 'number' ? prevMeta.sourceEndMs : sourceWindow.sourceEndMs;
+				prev.metadata = {
+					...prevMeta,
+					sourceStartMs: Math.min(prevStart, sourceWindow.sourceStartMs),
+					sourceEndMs: Math.max(prevEnd, sourceWindow.sourceEndMs),
+					sourceRanges: [...prevRanges, sourceWindow]
+				};
+			}
 			return;
 		}
 		derivationsByPair.set(pairKey, {
 			sourceContentDid: grant.contentDid,
 			derivationType,
 			...(grant.licenseRuleId ? { licenseRuleId: grant.licenseRuleId } : {}),
-			...(totalMs && totalMs > 0 ? { totalAudibleMs: Math.round(totalMs) } : {})
+			...(totalMs && totalMs > 0 ? { totalAudibleMs: Math.round(totalMs) } : {}),
+			...(sourceWindow
+				? {
+						metadata: {
+							sourceStartMs: sourceWindow.sourceStartMs,
+							sourceEndMs: sourceWindow.sourceEndMs,
+							sourceRanges: [sourceWindow]
+						}
+					}
+				: {})
 		});
 	};
 
-	const grantsByPath = new Map<string, (typeof grants)[number]>();
-	for (const { grant, assetOutputPath } of joined) {
+	const grantsByPath = new Map<string, { grant: (typeof grants)[number]; sourceDurationMs: number | null }>();
+	for (const { grant, assetOutputPath, assetDurationSeconds } of joined) {
 		if (assetOutputPath) {
-			grantsByPath.set(assetOutputPath, grant);
+			grantsByPath.set(assetOutputPath, {
+				grant,
+				sourceDurationMs:
+					typeof assetDurationSeconds === 'number' &&
+					Number.isFinite(assetDurationSeconds) &&
+					assetDurationSeconds > 0
+						? Math.round(assetDurationSeconds * 1000)
+						: null
+			});
 		}
 	}
 
 	for (const clip of timeline.videoClips) {
-		const g = grantsByPath.get(clip.sourcePath);
-		if (!g) continue;
+		const entry = grantsByPath.get(clip.sourcePath);
+		if (!entry) continue;
+		const { grant: g, sourceDurationMs } = entry;
 		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
 		const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
-		addDerivation(g, 'music_video_sync', durationMs);
+		const { sourceStartMs, sourceEndMs } = resolveClipSourceWindowMs(
+			clip as ClipSourceWindowInput,
+			durationMs,
+			sourceDurationMs
+		);
+		addDerivation(g, 'music_video_sync', durationMs, { sourceStartMs, sourceEndMs });
 		attributionSegments.push({
 			sourceContentDid: g.contentDid,
 			derivationType: 'music_video_sync',
 			derivedStartMs: startMs,
 			derivedEndMs: startMs + durationMs,
+			sourceStartMs,
+			sourceEndMs,
 			channelLayer: 'V1',
 			detectionMethod: 'daw_edl'
 		});
@@ -3532,16 +3653,24 @@ function resolveProjectAttributionLineage(
 
 	for (const clip of timeline.audioClips) {
 		if (clip.muted) continue;
-		const g = grantsByPath.get(clip.sourcePath);
-		if (!g) continue;
+		const entry = grantsByPath.get(clip.sourcePath);
+		if (!entry) continue;
+		const { grant: g, sourceDurationMs } = entry;
 		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
 		const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
-		addDerivation(g, 'dj_set_mix', durationMs);
+		const { sourceStartMs, sourceEndMs } = resolveClipSourceWindowMs(
+			clip as ClipSourceWindowInput,
+			durationMs,
+			sourceDurationMs
+		);
+		addDerivation(g, 'dj_set_mix', durationMs, { sourceStartMs, sourceEndMs });
 		attributionSegments.push({
 			sourceContentDid: g.contentDid,
 			derivationType: 'dj_set_mix',
 			derivedStartMs: startMs,
 			derivedEndMs: startMs + durationMs,
+			sourceStartMs,
+			sourceEndMs,
 			channelLayer: 'A1',
 			detectionMethod: 'daw_edl'
 		});
@@ -3555,6 +3684,79 @@ function resolveProjectAttributionLineage(
 	return {
 		derivations: Array.from(derivationsByPair.values()),
 		attributionSegments
+	};
+}
+
+export interface ProxyVbvPlan {
+	durationSec: number;
+	maxBytes: number;
+	targetBudgetBytes: number;
+	videoBitrateKbps: number;
+	maxrateKbps: number;
+	bufsizeKbps: number;
+	audioBitrateKbps: number;
+	maxWidth: number;
+	estimatedBytes: number;
+	timeoutMs: number;
+}
+
+export function computeProxyVbvPlan(
+	durationSec: number,
+	maxBytes = 24 * 1024 * 1024
+): ProxyVbvPlan {
+	const safeDuration =
+		typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
+			? durationSec
+			: 60;
+	const safeMaxBytes =
+		typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 1024 * 1024
+			? Math.floor(maxBytes)
+			: 24 * 1024 * 1024;
+	const targetBudgetBytes = Math.floor(safeMaxBytes * (22 / 24));
+	const totalKbpsBudget = (targetBudgetBytes * 8) / (safeDuration * 1000 * 1.02);
+	const maxAllowedTotalKbps = Math.max(
+		16,
+		Math.floor((safeMaxBytes * 8) / (safeDuration * 1000 * 1.04))
+	);
+
+	let audioBitrateKbps =
+		safeDuration > 1200 ? 32 : safeDuration > 600 ? 64 : safeDuration > 300 ? 80 : 96;
+	if (maxAllowedTotalKbps < audioBitrateKbps + 48) {
+		audioBitrateKbps = Math.max(
+			16,
+			Math.min(audioBitrateKbps, Math.floor(maxAllowedTotalKbps * 0.35))
+		);
+	}
+
+	const rawVideoKbps = Math.floor(totalKbpsBudget - audioBitrateKbps);
+	const maxAllowedVideoKbps = Math.max(8, maxAllowedTotalKbps - audioBitrateKbps);
+	const minVideoFloor = Math.min(48, maxAllowedVideoKbps);
+	const videoBitrateKbps = Math.max(
+		minVideoFloor,
+		Math.min(2500, Math.min(rawVideoKbps, maxAllowedVideoKbps))
+	);
+	const maxrateKbps = Math.min(
+		Math.round(videoBitrateKbps * 1.15),
+		Math.max(videoBitrateKbps, maxAllowedTotalKbps - audioBitrateKbps)
+	);
+	const bufsizeKbps = Math.max(videoBitrateKbps * 2, Math.round(videoBitrateKbps * 2));
+	const estimatedBytes = Math.ceil(
+		((videoBitrateKbps + audioBitrateKbps) * 1000 * safeDuration * 1.02) / 8
+	);
+	const maxWidth = safeDuration > 480 ? 960 : 1280;
+	const timeoutMs = Math.max(120_000, Math.round(safeDuration * 1000));
+
+	return {
+		durationSec: safeDuration,
+		maxBytes: safeMaxBytes,
+		targetBudgetBytes,
+		videoBitrateKbps,
+		maxrateKbps,
+		bufsizeKbps,
+		audioBitrateKbps,
+		maxWidth,
+		estimatedBytes,
+		timeoutMs
 	};
 }
 
@@ -3594,6 +3796,8 @@ export async function uploadAndPublishToOcme(options: {
 	collectionTitle?: string;
 	remixLicense?: Omit<OcmeRemixLicenseInput, 'contentDid'> & { enabled?: boolean };
 	originAttribution?: OriginAttribution | null;
+	ingredients?: C2paOriginAttribution[] | null;
+	c2paManifestSha256?: string | null;
 	syncManifest?: boolean;
 	projectId?: string;
 	renderReceiptId?: string;
@@ -3625,6 +3829,7 @@ export async function uploadAndPublishToOcme(options: {
 	manifestSynced?: boolean;
 	originAttribution?: CanonicalOriginAttribution;
 	originAttributionRecorded?: boolean;
+	provenanceManifestSha256?: string;
 	error?: string;
 }> {
 	let validatedOriginAttribution: CanonicalOriginAttribution | undefined;
@@ -3634,6 +3839,71 @@ export async function uploadAndPublishToOcme(options: {
 			return { ok: false, error: `invalid_origin_attribution:${originCheck.error}` };
 		}
 		validatedOriginAttribution = originCheck.originAttribution;
+	}
+
+	let validatedIngredients: C2paOriginAttribution[] | undefined;
+	if (options.ingredients !== undefined && options.ingredients !== null) {
+		if (!Array.isArray(options.ingredients)) {
+			throw new Error('invalid_ingredients: expected array');
+		}
+		const checked: C2paOriginAttribution[] = [];
+		for (let i = 0; i < options.ingredients.length; i++) {
+			const raw = options.ingredients[i] as unknown;
+			if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+				throw new Error(`invalid_ingredient_${i}:origin_attribution_must_be_object`);
+			}
+			const proto = Object.getPrototypeOf(raw);
+			if (proto !== Object.prototype && proto !== null) {
+				throw new Error(`invalid_ingredient_${i}:origin_attribution_invalid_prototype`);
+			}
+			for (const ownKey of Object.getOwnPropertyNames(raw)) {
+				if (FORBIDDEN_JSON_KEYS.has(ownKey)) {
+					throw new Error(`invalid_ingredient_${i}:origin_attribution_forbidden_key:${ownKey}`);
+				}
+			}
+			const rec = raw as Record<string, unknown>;
+			const {
+				sourceStartMs,
+				sourceEndMs,
+				provenanceTier,
+				ingredientFormat,
+				relationship,
+				...originPart
+			} = rec;
+			const ingCheck = validateOriginAttribution(originPart);
+			if (!ingCheck.ok) {
+				throw new Error(`invalid_ingredient_${i}:${ingCheck.error}`);
+			}
+			if (
+				sourceStartMs !== undefined &&
+				(typeof sourceStartMs !== 'number' || !Number.isFinite(sourceStartMs) || sourceStartMs < 0)
+			) {
+				throw new Error(`invalid_ingredient_${i}:invalid_source_start_ms`);
+			}
+			if (
+				sourceEndMs !== undefined &&
+				(typeof sourceEndMs !== 'number' ||
+					!Number.isFinite(sourceEndMs) ||
+					sourceEndMs <= (typeof sourceStartMs === 'number' ? sourceStartMs : 0))
+			) {
+				throw new Error(`invalid_ingredient_${i}:invalid_source_end_ms`);
+			}
+			checked.push({
+				...ingCheck.originAttribution,
+				...(typeof provenanceTier === 'string' && provenanceTier.trim()
+					? { provenanceTier: provenanceTier.trim() }
+					: {}),
+				...(typeof ingredientFormat === 'string' && ingredientFormat.trim()
+					? { ingredientFormat: ingredientFormat.trim() }
+					: {}),
+				...(relationship === 'parentOf' || relationship === 'inputTo' || relationship === 'componentOf'
+					? { relationship }
+					: {}),
+				...(typeof sourceStartMs === 'number' ? { sourceStartMs: Math.round(sourceStartMs) } : {}),
+				...(typeof sourceEndMs === 'number' ? { sourceEndMs: Math.round(sourceEndMs) } : {})
+			});
+		}
+		validatedIngredients = deduplicateC2paIngredients(checked);
 	}
 
 	const origin = normalizeCubiOrigin(options.siteUrl);
@@ -4160,6 +4430,10 @@ export async function uploadAndPublishToOcme(options: {
 							cacheDir,
 							`${fileHash.slice(0, 16)}-${randomUUID().slice(0, 8)}-stream.mp4`
 						);
+						const vbvPlan = computeProxyVbvPlan(
+							meta.durationSeconds > 0 ? meta.durationSeconds : 180,
+							MAX_SINGLE_PUT_BYTES
+						);
 						const transcode = spawnSync(
 							'ffmpeg',
 							[
@@ -4167,24 +4441,30 @@ export async function uploadAndPublishToOcme(options: {
 								'-i',
 								filePath,
 								'-vf',
-								"scale='min(1280,iw)':-2",
+								`scale='min(${vbvPlan.maxWidth},iw)':-2`,
 								'-c:v',
 								'libx264',
 								'-preset',
 								'veryfast',
-								'-crf',
-								'26',
+								'-b:v',
+								`${vbvPlan.videoBitrateKbps}k`,
+								'-maxrate',
+								`${vbvPlan.maxrateKbps}k`,
+								'-bufsize',
+								`${vbvPlan.bufsizeKbps}k`,
 								'-pix_fmt',
 								'yuv420p',
 								'-c:a',
 								'aac',
 								'-b:a',
-								'128k',
+								`${vbvPlan.audioBitrateKbps}k`,
+								'-fs',
+								String(Math.floor(MAX_SINGLE_PUT_BYTES * 0.99)),
 								'-movflags',
 								'+faststart',
 								tempProxy
 							],
-							{ stdio: 'ignore', timeout: 120_000 }
+							{ stdio: 'ignore', timeout: vbvPlan.timeoutMs }
 						);
 						if (transcode.status === 0 && existsSync(tempProxy)) {
 							tempFiles.push(tempProxy);
@@ -4345,6 +4625,97 @@ export async function uploadAndPublishToOcme(options: {
 		originAttributionRecorded = provRes.ok;
 	}
 
+	let resolvedManifestSha256: string | undefined;
+	if (options.c2paManifestSha256 && /^[a-f0-9]{64}$/i.test(options.c2paManifestSha256)) {
+		resolvedManifestSha256 = options.c2paManifestSha256.trim().toLowerCase();
+	}
+	if (!resolvedManifestSha256 && store && options.projectId) {
+		try {
+			const receipts = store.listRenderReceipts(options.projectId);
+			const matchedReceipt =
+				(options.renderReceiptId
+					? receipts.find((r) => r.id === options.renderReceiptId)
+					: undefined) ?? receipts.find((r) => r.outputPath === filePath);
+			if (matchedReceipt?.c2paClaimPath && existsSync(matchedReceipt.c2paClaimPath)) {
+				const parsedC2pa = JSON.parse(readFileSync(matchedReceipt.c2paClaimPath, 'utf8')) as {
+					claimSha256?: unknown;
+				};
+				if (
+					typeof parsedC2pa.claimSha256 === 'string' &&
+					/^[a-f0-9]{64}$/i.test(parsedC2pa.claimSha256)
+				) {
+					resolvedManifestSha256 = parsedC2pa.claimSha256.toLowerCase();
+				}
+			}
+			if (
+				!resolvedManifestSha256 &&
+				matchedReceipt?.c2paClaimSha256 &&
+				/^[a-f0-9]{64}$/i.test(matchedReceipt.c2paClaimSha256)
+			) {
+				resolvedManifestSha256 = matchedReceipt.c2paClaimSha256.trim().toLowerCase();
+			}
+		} catch {
+			// fall through to sibling .c2pa.json / sidecar lookup
+		}
+	}
+	if (!resolvedManifestSha256) {
+		try {
+			const siblingC2paPath = filePath.replace(/\.[^.]+$/u, '.c2pa.json');
+			if (siblingC2paPath !== filePath && existsSync(siblingC2paPath)) {
+				const parsedC2pa = JSON.parse(readFileSync(siblingC2paPath, 'utf8')) as {
+					claimSha256?: unknown;
+				};
+				if (
+					typeof parsedC2pa.claimSha256 === 'string' &&
+					/^[a-f0-9]{64}$/i.test(parsedC2pa.claimSha256)
+				) {
+					resolvedManifestSha256 = parsedC2pa.claimSha256.toLowerCase();
+				}
+			}
+		} catch {
+			// ignore unreadable .c2pa.json; try media sidecar below
+		}
+	}
+	if (!resolvedManifestSha256) {
+		try {
+			const mediaSidecarPath = omarchyMediaSidecarPathFor(filePath);
+			if (existsSync(mediaSidecarPath)) {
+				const parsedSidecar = JSON.parse(readFileSync(mediaSidecarPath, 'utf8')) as {
+					provenance?: { c2pa_present?: boolean; c2pa_manifest_sha256?: string | null };
+				};
+				const sidecarSha = parsedSidecar?.provenance?.c2pa_manifest_sha256;
+				if (
+					parsedSidecar?.provenance?.c2pa_present &&
+					typeof sidecarSha === 'string' &&
+					/^[a-f0-9]{64}$/i.test(sidecarSha)
+				) {
+					resolvedManifestSha256 = sidecarSha.toLowerCase();
+				}
+			}
+		} catch {
+			// ignore unreadable media sidecar; compute C2PA claim digest below
+		}
+	}
+	if (!resolvedManifestSha256 && /^[a-f0-9]{64}$/i.test(fileHash)) {
+		const fallbackClaimIngredients = validatedIngredients?.length
+			? deduplicateC2paIngredients([
+					...(validatedOriginAttribution ? [validatedOriginAttribution] : []),
+					...validatedIngredients
+				])
+			: undefined;
+		resolvedManifestSha256 = buildC2paDualBindingClaim({
+			title: options.title.trim(),
+			format: mimeType,
+			assetSha256Hex: fileHash,
+			durationSeconds: meta.durationSeconds > 0 ? meta.durationSeconds : undefined,
+			ocmeContentId: contentDid,
+			...(validatedOriginAttribution && !fallbackClaimIngredients
+				? { originAttribution: validatedOriginAttribution }
+				: {}),
+			...(fallbackClaimIngredients?.length ? { ingredients: fallbackClaimIngredients } : {})
+		}).claimSha256;
+	}
+
 	if (store && options.projectId) {
 		const existingRelease = store
 			.listPublishedReleases(options.projectId, { limit: 2000 })
@@ -4362,7 +4733,7 @@ export async function uploadAndPublishToOcme(options: {
 			mediaType,
 			remixEnabled: remixLicenseApplied || Boolean(existingRelease?.remixEnabled),
 			publishedShowrunnerSites: preservedShowrunners,
-			provenanceManifestSha256: fileHash
+			provenanceManifestSha256: resolvedManifestSha256 ?? fileHash
 		});
 	}
 
@@ -4387,6 +4758,7 @@ export async function uploadAndPublishToOcme(options: {
 		...(wantRemix ? { remixLicenseApplied } : {}),
 		...(shouldSyncManifest ? { manifestSynced } : {}),
 		...(validatedOriginAttribution ? { originAttribution: validatedOriginAttribution } : {}),
-		...(originAttributionRecorded !== undefined ? { originAttributionRecorded } : {})
+		...(originAttributionRecorded !== undefined ? { originAttributionRecorded } : {}),
+		...(resolvedManifestSha256 ? { provenanceManifestSha256: resolvedManifestSha256 } : {})
 	};
 }

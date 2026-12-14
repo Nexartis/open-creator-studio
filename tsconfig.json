@@ -21,6 +21,8 @@
 			"@open-creator-studio/media-engine": ["./packages/media-engine/src/index.ts"],
 			"@open-creator-studio/media-engine/*": ["./packages/media-engine/src/*"],
 			"@open-creator-studio/media-generation": ["./packages/media-generation/src/index.ts"],
+			"@open-creator-studio/media-intelligence": ["./packages/media-intelligence/src/index.ts"],
+			"@open-creator-studio/media-intelligence/*": ["./packages/media-intelligence/src/*"],
 			"@open-creator-studio/media-timeline": ["./packages/media-timeline/src/index.ts"],
 			"@open-creator-studio/media-timeline/*": ["./packages/media-timeline/src/*"],
 			"@open-creator-studio/platform-ports": ["./packages/platform-ports/src/index.ts"],

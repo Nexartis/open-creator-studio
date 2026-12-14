@@ -7,7 +7,7 @@
 // explicit BT.709 color metadata, and optional Master QC verification.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,9 +15,28 @@ import { join, resolve, sep } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import {
+	buildProvenanceReceipt,
+	type EncodedAssemblyPart,
+	type EncodedAssemblyPlan,
+	validateEncodedAssemblyPlan
+} from '@open-creator-studio/media-engine';
+import {
 	CANONICAL_MASTERING_PROFILES,
 	resolveCanonicalMasteringProfile
 } from '@open-creator-studio/media-engine/loudness';
+import {
+	exportCaptionsToSrt,
+	exportCaptionsToVtt,
+	extractCaptionCuesFromTimeline,
+	normalizeTimelineChapters,
+	type TimelineCaptionCue,
+	type TimelineChapter
+} from '@open-creator-studio/media-timeline';
+import {
+	buildC2paDualBindingClaim,
+	deduplicateC2paIngredients,
+	type C2paOriginAttribution
+} from '@open-creator-studio/platform-ports';
 import { studioRegistries } from '$lib/server/plugins/registry';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveShaderPresetPath } from '$lib/server/shaders';
@@ -41,6 +60,7 @@ export type MasteringPresetId =
 	| 'social-x-punch'
 	| 'club-dj'
 	| 'broadcast-tv'
+	| 'spoken-edu'
 	| 'web-release'
 	| 'social-punch';
 
@@ -54,7 +74,7 @@ export interface MasteringPreset {
 
 function toLegacyPreset(
 	id: MasteringPresetId,
-	canonicalId: 'web-release' | 'social-punch' | 'club-dj' | 'broadcast-tv'
+	canonicalId: 'web-release' | 'social-punch' | 'club-dj' | 'broadcast-tv' | 'spoken-edu'
 ): MasteringPreset {
 	const p = CANONICAL_MASTERING_PROFILES.find((c) => c.id === canonicalId)!;
 	return {
@@ -72,7 +92,8 @@ export const MASTERING_PRESETS: Record<MasteringPresetId, MasteringPreset> = {
 	'social-x-punch': toLegacyPreset('social-x-punch', 'social-punch'),
 	'social-punch': toLegacyPreset('social-punch', 'social-punch'),
 	'club-dj': toLegacyPreset('club-dj', 'club-dj'),
-	'broadcast-tv': toLegacyPreset('broadcast-tv', 'broadcast-tv')
+	'broadcast-tv': toLegacyPreset('broadcast-tv', 'broadcast-tv'),
+	'spoken-edu': toLegacyPreset('spoken-edu', 'spoken-edu')
 };
 
 export function resolveMasteringPreset(
@@ -394,11 +415,236 @@ export function buildXfadeJoinGraph(
 	};
 }
 
+export const MAX_MODULAR_CLIP_DURATION_SEC = 1800;
+export const MAX_MODULAR_TIMELINE_DURATION_SEC = 1800;
+export const MODULAR_GOP_SECONDS = 3;
+export const MAX_RENDER_TIMEOUT_MS = 3_600_000;
+
+export function validateTimelineClipDurationSeconds(
+	rawDurationSeconds: number,
+	label = 'clip'
+): number {
+	if (
+		typeof rawDurationSeconds !== 'number' ||
+		!Number.isFinite(rawDurationSeconds) ||
+		rawDurationSeconds <= 0 ||
+		rawDurationSeconds > MAX_MODULAR_CLIP_DURATION_SEC
+	) {
+		throw new Error(
+			`timeline_clip_duration_out_of_bounds:${label}:${String(rawDurationSeconds)}`
+		);
+	}
+	return Math.max(0.5, rawDurationSeconds);
+}
+
+export function computeScaledRenderTimeoutMs(durationSec: number): number {
+	if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) {
+		return 240_000;
+	}
+	return Math.min(MAX_RENDER_TIMEOUT_MS, Math.max(240_000, Math.round(durationSec * 1500)));
+}
+
+export interface ModularAssemblySegmentPlan {
+	id: string;
+	index: number;
+	title: string;
+	moduleType?: string;
+	language?: string;
+	startSeconds: number;
+	endSeconds: number;
+	durationSeconds: number;
+	startFrame: number;
+	endFrame: number;
+	gopSizeFrames: number;
+	clipIndices: number[];
+}
+
+export interface ModularAssemblyPlanSummary {
+	useModularAssembly: boolean;
+	reason: 'chapters' | 'long_duration' | 'standard';
+	fps: number;
+	gopSeconds: number;
+	gopSizeFrames: number;
+	totalFrames: number;
+	totalDurationSeconds: number;
+	segments: ModularAssemblySegmentPlan[];
+}
+
+export function planModularAssemblySegments(
+	timeline: Pick<StudioTimeline, 'fps' | 'videoClips' | 'chapters'>,
+	options?: {
+		gopSeconds?: number;
+		maxSegmentSec?: number;
+		chapters?: TimelineChapter[];
+	}
+): ModularAssemblyPlanSummary {
+	if (!Array.isArray(timeline.videoClips) || timeline.videoClips.length === 0) {
+		throw new Error('timeline_has_no_video_clips');
+	}
+
+	const rawFps = Number(timeline.fps);
+	const assemblyFps = Number.isFinite(rawFps) ? Math.max(1, Math.min(60, Math.round(rawFps))) : 30;
+	const gopSeconds =
+		typeof options?.gopSeconds === 'number' && Number.isFinite(options.gopSeconds) && options.gopSeconds > 0
+			? options.gopSeconds
+			: MODULAR_GOP_SECONDS;
+	const gopSizeFrames = Math.max(1, Math.round(assemblyFps * gopSeconds));
+
+	const clipWindows: Array<{ index: number; startSec: number; endSec: number; durSec: number }> = [];
+	let sequentialCursor = 0;
+	for (let i = 0; i < timeline.videoClips.length; i++) {
+		const clip = timeline.videoClips[i];
+		const durSec = validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `clip_${i}`);
+		const startSec =
+			typeof clip.startSeconds === 'number' && Number.isFinite(clip.startSeconds) && clip.startSeconds >= 0
+				? clip.startSeconds
+				: sequentialCursor;
+		const endSec = startSec + durSec;
+		clipWindows.push({ index: i, startSec, endSec, durSec });
+		sequentialCursor = Math.max(sequentialCursor + durSec, endSec);
+	}
+
+	const totalClipDuration = clipWindows.reduce((acc, c) => acc + c.durSec, 0);
+	if (!Number.isFinite(totalClipDuration) || totalClipDuration <= 0 || totalClipDuration > MAX_MODULAR_TIMELINE_DURATION_SEC) {
+		throw new Error(`timeline_total_duration_out_of_bounds:${String(totalClipDuration)}`);
+	}
+	const totalDurationSeconds = Number(Math.max(2, totalClipDuration).toFixed(3));
+	const totalFrames = Math.max(2, Math.round(totalDurationSeconds * assemblyFps));
+
+	const chapters = normalizeTimelineChapters(options?.chapters ?? timeline.chapters);
+	const useModularAssembly = chapters.length >= 2 || totalDurationSeconds > 180;
+	const reason: ModularAssemblyPlanSummary['reason'] =
+		chapters.length >= 2 ? 'chapters' : totalDurationSeconds > 180 ? 'long_duration' : 'standard';
+
+	const findOverlappingClipIndices = (startSec: number, endSec: number): number[] => {
+		const indices = clipWindows
+			.filter((cw) => cw.endSec > startSec + 0.001 && cw.startSec < endSec - 0.001)
+			.map((cw) => cw.index);
+		if (indices.length > 0) return indices;
+		// Fallback to nearest clip by start time if chapters extend beyond clip boundaries
+		const nearest = clipWindows.reduce((best, cur) =>
+			Math.abs(cur.startSec - startSec) < Math.abs(best.startSec - startSec) ? cur : best
+		);
+		return [nearest.index];
+	};
+
+	const segments: ModularAssemblySegmentPlan[] = [];
+	if (!useModularAssembly) {
+		segments.push({
+			id: 'part-000',
+			index: 0,
+			title: chapters[0]?.title ?? 'Full Timeline',
+			...(chapters[0]?.moduleType ? { moduleType: chapters[0].moduleType } : {}),
+			...(chapters[0]?.language ? { language: chapters[0].language } : {}),
+			startSeconds: 0,
+			endSeconds: totalDurationSeconds,
+			durationSeconds: totalDurationSeconds,
+			startFrame: 0,
+			endFrame: totalFrames,
+			gopSizeFrames,
+			clipIndices: clipWindows.map((cw) => cw.index)
+		});
+		return {
+			useModularAssembly,
+			reason,
+			fps: assemblyFps,
+			gopSeconds,
+			gopSizeFrames,
+			totalFrames,
+			totalDurationSeconds,
+			segments
+		};
+	}
+
+	if (chapters.length >= 2) {
+		const effectiveChapters = chapters.slice(0, 1000);
+		let cursorFrame = 0;
+		for (let i = 0; i < effectiveChapters.length; i++) {
+			const ch = effectiveChapters[i];
+			const remaining = effectiveChapters.length - 1 - i;
+			const isLast = i === effectiveChapters.length - 1;
+			const targetEndFrame = isLast
+				? totalFrames
+				: Math.min(
+						totalFrames - remaining,
+						Math.max(cursorFrame + 1, Math.round((ch.endMs / 1000) * assemblyFps))
+					);
+			const startSeconds = Number((cursorFrame / assemblyFps).toFixed(3));
+			const endSeconds = Number((targetEndFrame / assemblyFps).toFixed(3));
+			segments.push({
+				id: `part-${String(i).padStart(3, '0')}`,
+				index: i,
+				title: ch.title,
+				...(ch.moduleType ? { moduleType: ch.moduleType } : {}),
+				...(ch.language ? { language: ch.language } : {}),
+				startSeconds,
+				endSeconds,
+				durationSeconds: Number((endSeconds - startSeconds).toFixed(3)),
+				startFrame: cursorFrame,
+				endFrame: targetEndFrame,
+				gopSizeFrames,
+				clipIndices: findOverlappingClipIndices(startSeconds, endSeconds)
+			});
+			cursorFrame = targetEndFrame;
+		}
+	} else {
+		// Long duration (> 180s) without explicit chapters: partition into >= 2 GOP-aligned parts
+		const maxSegSec = Math.max(
+			gopSeconds * 2,
+			Math.min(180, options?.maxSegmentSec ?? 180)
+		);
+		const maxSegFrames = Math.max(gopSizeFrames * 2, Math.floor(maxSegSec * assemblyFps));
+		const partCount = Math.max(2, Math.ceil(totalFrames / maxSegFrames));
+		const baseFrames = Math.floor(totalFrames / partCount);
+		const alignedStep = Math.max(gopSizeFrames, Math.floor(baseFrames / gopSizeFrames) * gopSizeFrames);
+
+		let cursorFrame = 0;
+		for (let i = 0; i < partCount; i++) {
+			const isLast = i === partCount - 1;
+			const remaining = partCount - 1 - i;
+			const endFrame = isLast
+				? totalFrames
+				: Math.min(totalFrames - remaining, cursorFrame + alignedStep);
+			const startSeconds = Number((cursorFrame / assemblyFps).toFixed(3));
+			const endSeconds = Number((endFrame / assemblyFps).toFixed(3));
+			segments.push({
+				id: `part-${String(i).padStart(3, '0')}`,
+				index: i,
+				title: `Segment ${i + 1}`,
+				startSeconds,
+				endSeconds,
+				durationSeconds: Number((endSeconds - startSeconds).toFixed(3)),
+				startFrame: cursorFrame,
+				endFrame,
+				gopSizeFrames,
+				clipIndices: findOverlappingClipIndices(startSeconds, endSeconds)
+			});
+			cursorFrame = endFrame;
+		}
+	}
+
+	return {
+		useModularAssembly,
+		reason,
+		fps: assemblyFps,
+		gopSeconds,
+		gopSizeFrames,
+		totalFrames,
+		totalDurationSeconds,
+		segments
+	};
+}
+
 export interface TimelineRenderOptions {
 	masteringPreset?: MasteringPresetId;
 	visualizerOverlay?: boolean;
 	customShaderPath?: string | null;
 	runMasterQc?: boolean;
+	chapters?: TimelineChapter[];
+	captionCues?: TimelineCaptionCue[];
+	captionLanguage?: string;
+	originAttribution?: C2paOriginAttribution | null;
+	ingredients?: C2paOriginAttribution[] | null;
 }
 
 export async function renderProjectTimeline(
@@ -427,21 +673,27 @@ export async function renderProjectTimeline(
 	const fps = Number.isFinite(rawFps) ? Math.max(12, Math.min(120, Math.round(rawFps))) : 30;
 	const bpm = Number.isFinite(rawBpm) ? Math.max(40, Math.min(260, Math.round(rawBpm))) : 120;
 	const preset = resolveMasteringPreset(options?.masteringPreset, timeline.targetLufs);
+	const resolvedChapters = normalizeTimelineChapters(options?.chapters ?? timeline.chapters);
+	const modularPlan = planModularAssemblySegments(timeline, { chapters: resolvedChapters });
 
 	const plannedSegSpecs: SegmentJoinSpec[] = timeline.videoClips.map((c, idx) => ({
 		path: `seg-${String(idx).padStart(3, '0')}.mp4`,
-		durationSeconds: Math.max(0.5, Math.min(180, c.durationSeconds)),
+		durationSeconds: validateTimelineClipDurationSeconds(c.durationSeconds, c.id || `clip_${idx}`),
 		transitionIn: (c as ExtendedTimelineVideoClip).transitionIn
 	}));
-	const plannedXfadeGraph = buildXfadeJoinGraph(plannedSegSpecs);
+	const plannedXfadeGraph = modularPlan.useModularAssembly ? null : buildXfadeJoinGraph(plannedSegSpecs);
 	const rawTotalDuration = Math.max(
 		2,
 		plannedSegSpecs.reduce((acc, c) => acc + c.durationSeconds, 0)
 	);
+	if (!Number.isFinite(rawTotalDuration) || rawTotalDuration > MAX_MODULAR_TIMELINE_DURATION_SEC) {
+		throw new Error(`timeline_total_duration_out_of_bounds:${String(rawTotalDuration)}`);
+	}
 	const targetAudioDuration = Math.max(
 		2,
 		plannedXfadeGraph ? plannedXfadeGraph.effectiveDuration : rawTotalDuration
 	);
+	const renderTimeoutMs = computeScaledRenderTimeoutMs(targetAudioDuration);
 
 	const scratch = await mkdtemp(join(tmpdir(), 'open-creator-tl-'));
 	const outDir = join(resolveMediaRoot(), 'projects', project.slug, 'renders');
@@ -456,6 +708,27 @@ export async function renderProjectTimeline(
 		encoder === 'h264_videotoolbox'
 			? ['-c:v', 'h264_videotoolbox', '-b:v', '12M']
 			: ['-c:v', 'libx264', '-preset', 'fast', '-crf', '19', '-threads', '0'];
+	const gopCodecArgs =
+		encoder === 'h264_videotoolbox'
+			? ['-c:v', 'h264_videotoolbox', '-b:v', '12M', '-g', String(modularPlan.gopSizeFrames)]
+			: [
+					'-c:v',
+					'libx264',
+					'-preset',
+					'fast',
+					'-crf',
+					'19',
+					'-g',
+					String(modularPlan.gopSizeFrames),
+					'-keyint_min',
+					String(modularPlan.gopSizeFrames),
+					'-sc_threshold',
+					'0',
+					'-force_key_frames',
+					`expr:gte(t,n_forced*${MODULAR_GOP_SECONDS})`,
+					'-threads',
+					'0'
+				];
 
 	const bt709ColorFilterTail = [
 		'scale=in_range=auto:out_range=tv:out_color_matrix=bt709',
@@ -542,36 +815,42 @@ export async function renderProjectTimeline(
 					? `${busOutputs[0]}atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
 					: `${busOutputs.join('')}amix=inputs=${busOutputs.length}:normalize=0,atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
 
-			await runFfmpeg([
-				...inputArgs,
-				'-filter_complex',
-				`${filters.join(';')};${amix}`,
-				'-map',
-				'[aout]',
-				'-c:a',
-				'pcm_s24le',
-				'-ar',
-				'48000',
-				'-ac',
-				'2',
-				preMasterWav
-			]);
+			await runFfmpeg(
+				[
+					...inputArgs,
+					'-filter_complex',
+					`${filters.join(';')};${amix}`,
+					'-map',
+					'[aout]',
+					'-c:a',
+					'pcm_s24le',
+					'-ar',
+					'48000',
+					'-ac',
+					'2',
+					preMasterWav
+				],
+				renderTimeoutMs
+			);
 		} else {
 			const bps = (Math.max(60, bpm) / 60).toFixed(4);
 			const expr = `0.32*sin(2*PI*55*t)*exp(-4.5*mod(t*${bps},1))+0.08*sin(2*PI*110*t)*exp(-2.2*mod(t*${bps},2))`;
-			await runFfmpeg([
-				'-f',
-				'lavfi',
-				'-i',
-				`aevalsrc='${expr}|${expr}':s=48000:d=${targetAudioDuration.toFixed(2)}`,
-				'-c:a',
-				'pcm_s24le',
-				'-ar',
-				'48000',
-				'-ac',
-				'2',
-				preMasterWav
-			]);
+			await runFfmpeg(
+				[
+					'-f',
+					'lavfi',
+					'-i',
+					`aevalsrc='${expr}|${expr}':s=48000:d=${targetAudioDuration.toFixed(2)}`,
+					'-c:a',
+					'pcm_s24le',
+					'-ar',
+					'48000',
+					'-ac',
+					'2',
+					preMasterWav
+				],
+				renderTimeoutMs
+			);
 		}
 
 		// EBU R128 Pass 1: Measure loudness stats
@@ -585,35 +864,39 @@ export async function renderProjectTimeline(
 				'null',
 				'-'
 			],
-			120_000,
+			renderTimeoutMs,
 			'info'
 		);
 		const measured = parseLoudnormJson(pass1.stderr);
 
 		// EBU R128 Pass 2: Apply exact linear mastering filter + transparent -1.5 dBFS pre-AAC brickwall ceiling
 		// so lossy AAC inter-sample peaks never breach -1.0 dBTP Master QC limits.
-		await runFfmpeg([
-			'-i',
-			preMasterWav,
-			'-af',
-			`${buildTwoPassLoudnormFilter(preset, measured)},alimiter=limit=0.84:level=false:attack=2:release=40`,
-			'-c:a',
-			'pcm_s24le',
-			'-ar',
-			'48000',
-			'-ac',
-			'2',
-			masterWav
-		]);
+		await runFfmpeg(
+			[
+				'-i',
+				preMasterWav,
+				'-af',
+				`${buildTwoPassLoudnormFilter(preset, measured)},alimiter=limit=0.84:level=false:attack=2:release=40`,
+				'-c:a',
+				'pcm_s24le',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				masterWav
+			],
+			renderTimeoutMs
+		);
 
 		// =========================================================================
 		// STAGE 2: Render each V1 clip with trim, speed, beat-synced FX & captions
 		// =========================================================================
+		const activeVideoCodecArgs = modularPlan.useModularAssembly ? gopCodecArgs : codecArgs;
 		const segSpecs: SegmentJoinSpec[] = [];
 		for (let i = 0; i < timeline.videoClips.length; i++) {
 			const clip = timeline.videoClips[i] as ExtendedTimelineVideoClip;
 			const src = assertSafeMediaPath(clip.sourcePath);
-			const dur = Math.max(0.5, Math.min(180, clip.durationSeconds));
+			const dur = validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `clip_${i}`);
 			const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
 			const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
 			const segPath = join(scratch, `seg-${String(i).padStart(3, '0')}.mp4`);
@@ -630,19 +913,22 @@ export async function renderProjectTimeline(
 					...fxExtra,
 					...bt709ColorFilterTail
 				].join(',');
-				await runFfmpeg([
-					'-loop',
-					'1',
-					'-i',
-					src,
-					'-vf',
-					vf,
-					'-t',
-					String(dur),
-					...codecArgs,
-					'-an',
-					segPath
-				]);
+				await runFfmpeg(
+					[
+						'-loop',
+						'1',
+						'-i',
+						src,
+						'-vf',
+						vf,
+						'-t',
+						String(dur),
+						...activeVideoCodecArgs,
+						'-an',
+						segPath
+					],
+					renderTimeoutMs
+				);
 			} else {
 				const pts = speed !== 1 ? [`setpts=${(1 / speed).toFixed(4)}*PTS`] : [];
 				const vf = [
@@ -653,43 +939,173 @@ export async function renderProjectTimeline(
 					...fxExtra,
 					...bt709ColorFilterTail
 				].join(',');
-				await runFfmpeg([
-					'-stream_loop',
-					'-1',
-					...(trimStart > 0 ? ['-ss', String(trimStart)] : []),
-					'-i',
-					src,
-					'-t',
-					String(dur),
-					'-vf',
-					vf,
-					...codecArgs,
-					'-an',
-					segPath
-				]);
+				await runFfmpeg(
+					[
+						'-stream_loop',
+						'-1',
+						...(trimStart > 0 ? ['-ss', String(trimStart)] : []),
+						'-i',
+						src,
+						'-t',
+						String(dur),
+						'-vf',
+						vf,
+						...activeVideoCodecArgs,
+						'-an',
+						segPath
+					],
+					renderTimeoutMs
+				);
 			}
 			segSpecs.push({ path: segPath, durationSeconds: dur, transitionIn: clip.transitionIn });
 		}
 
 		// =========================================================================
-		// STAGE 3: Join V1 track (mixed cut/xfade filtergraph OR lossless concat)
+		// STAGE 3: Join V1 track (modular 3.000s-GOP assembly OR mixed cut/xfade OR concat)
 		// =========================================================================
 		let joinedVideo = join(scratch, 'video-joined.mp4');
 		let totalDuration = rawTotalDuration;
-		const xfadeGraph = buildXfadeJoinGraph(segSpecs);
-		if (xfadeGraph) {
+		let assemblyPlanSha256: string | null = null;
+		const xfadeGraph = modularPlan.useModularAssembly ? null : buildXfadeJoinGraph(segSpecs);
+
+		if (modularPlan.useModularAssembly) {
+			const clipOffsets: number[] = [];
+			let accOffset = 0;
+			for (const s of segSpecs) {
+				clipOffsets.push(accOffset);
+				accOffset += s.durationSeconds;
+			}
+
+			const assemblyParts: EncodedAssemblyPart[] = [];
+			for (const segPlan of modularPlan.segments) {
+				const partPath = join(scratch, `${segPlan.id}.mp4`);
+				const partClips = segPlan.clipIndices.map((idx) => segSpecs[idx]).filter(Boolean);
+				if (partClips.length === 1) {
+					const onlyIdx = segPlan.clipIndices[0];
+					const clipStart = clipOffsets[onlyIdx] ?? 0;
+					const clipDur = segSpecs[onlyIdx]?.durationSeconds ?? segPlan.durationSeconds;
+					const sliceOffset = Math.max(0, Number((segPlan.startSeconds - clipStart).toFixed(3)));
+					const coversWholeClip =
+						sliceOffset <= 0.02 && Math.abs(segPlan.durationSeconds - clipDur) <= 0.05;
+					if (coversWholeClip) {
+						await runFfmpeg(
+							['-i', partClips[0].path, '-c', 'copy', partPath],
+							renderTimeoutMs
+						);
+					} else {
+						await runFfmpeg(
+							[
+								...(sliceOffset > 0 ? ['-ss', String(sliceOffset)] : []),
+								'-i',
+								partClips[0].path,
+								'-t',
+								String(segPlan.durationSeconds),
+								...gopCodecArgs,
+								'-an',
+								partPath
+							],
+							renderTimeoutMs
+						);
+					}
+				} else {
+					const partConcat = join(scratch, `${segPlan.id}-concat.txt`);
+					writeFileSync(
+						partConcat,
+						`${partClips
+							.map((s) => `file '${s.path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''")}'`)
+							.join('\n')}\n`,
+						'utf8'
+					);
+					await runFfmpeg(
+						[
+							'-f',
+							'concat',
+							'-safe',
+							'0',
+							'-i',
+							partConcat,
+							'-t',
+							String(segPlan.durationSeconds),
+							'-c',
+							'copy',
+							partPath
+						],
+						renderTimeoutMs
+					);
+				}
+
+				const partSha = await streamSha256File(partPath);
+				assemblyParts.push({
+					id: segPlan.id,
+					filePath: partPath,
+					sha256: partSha,
+					startFrame: segPlan.startFrame,
+					endFrame: segPlan.endFrame
+				});
+			}
+
+			const soundtrackSha = await streamSha256File(masterWav);
+			const timelineDigest = createHash('sha256').update(JSON.stringify(timeline)).digest('hex');
+			const assemblyPlan: EncodedAssemblyPlan = {
+				schema: 'aimvs-dj-mix-encoded-assembly/v1',
+				parentRevision: {
+					projectId: project.id,
+					revision: Math.max(1, timeline.revision ?? 1),
+					sha256: timelineDigest
+				},
+				soundtrack: {
+					filePath: masterWav,
+					sha256: soundtrackSha
+				},
+				parts: assemblyParts,
+				frameCount: modularPlan.totalFrames,
+				fps: modularPlan.fps,
+				title: project.title || project.slug
+			};
+			const planCheck = validateEncodedAssemblyPlan(assemblyPlan);
+			if (!planCheck.ok) {
+				throw new Error(`encoded_assembly_invalid:${planCheck.code}:${planCheck.message}`);
+			}
+			assemblyPlanSha256 = planCheck.planSha256 ?? null;
+
+			const concatList = join(scratch, 'concat.txt');
+			writeFileSync(
+				concatList,
+				`${assemblyParts
+					.map((p) => `file '${p.filePath.replace(/\\/g, '\\\\').replace(/'/g, "'\\''")}'`)
+					.join('\n')}\n`,
+				'utf8'
+			);
+			await runFfmpeg(
+				['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', joinedVideo],
+				renderTimeoutMs
+			);
+			buildProvenanceReceipt({
+				kind: 'encoded-assembly',
+				outputPath: joinedVideo,
+				outputSha256: await streamSha256File(joinedVideo),
+				byteLength: statSync(joinedVideo).size,
+				projectId: project.id,
+				projectRevision: Math.max(1, timeline.revision ?? 1),
+				engine: encoder,
+				inputs: assemblyParts.map((p) => ({ label: p.id, sha256: p.sha256 }))
+			});
+		} else if (xfadeGraph) {
 			const inputArgs: string[] = [];
 			for (const s of segSpecs) inputArgs.push('-i', s.path);
-			await runFfmpeg([
-				...inputArgs,
-				'-filter_complex',
-				`${xfadeGraph.filterComplex};${xfadeGraph.outLabel}${bt709ColorFilterTail.join(',')}[vout]`,
-				'-map',
-				'[vout]',
-				...codecArgs,
-				'-an',
-				joinedVideo
-			]);
+			await runFfmpeg(
+				[
+					...inputArgs,
+					'-filter_complex',
+					`${xfadeGraph.filterComplex};${xfadeGraph.outLabel}${bt709ColorFilterTail.join(',')}[vout]`,
+					'-map',
+					'[vout]',
+					...codecArgs,
+					'-an',
+					joinedVideo
+				],
+				renderTimeoutMs
+			);
 			totalDuration = xfadeGraph.effectiveDuration;
 		} else {
 			const concatList = join(scratch, 'concat.txt');
@@ -700,7 +1116,10 @@ export async function renderProjectTimeline(
 					.join('\n')}\n`,
 				'utf8'
 			);
-			await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', joinedVideo]);
+			await runFfmpeg(
+				['-f', 'concat', '-safe', '0', '-i', concatList, '-c', 'copy', joinedVideo],
+				renderTimeoutMs
+			);
 		}
 
 		// =========================================================================
@@ -719,70 +1138,82 @@ export async function renderProjectTimeline(
 				const postOverlay = shaderFilter
 					? `${shaderFilter},${bt709ColorFilterTail.join(',')}`
 					: bt709ColorFilterTail.join(',');
-				await runFfmpeg([
-					'-i',
-					joinedVideo,
-					'-i',
-					masterWav,
-					'-filter_complex',
-					`[1:a]${vizFilter}[viz];[0:v][viz]overlay=0:H-h-12:shortest=1,${postOverlay}[vout]`,
-					'-map',
-					'[vout]',
-					...codecArgs,
-					'-an',
-					styledVideo
-				]);
+				await runFfmpeg(
+					[
+						'-i',
+						joinedVideo,
+						'-i',
+						masterWav,
+						'-filter_complex',
+						`[1:a]${vizFilter}[viz];[0:v][viz]overlay=0:H-h-12:shortest=1,${postOverlay}[vout]`,
+						'-map',
+						'[vout]',
+						...codecArgs,
+						'-an',
+						styledVideo
+					],
+					renderTimeoutMs
+				);
 			} else if (shaderFilter) {
-				await runFfmpeg([
-					'-i',
-					joinedVideo,
-					'-vf',
-					`${shaderFilter},${bt709ColorFilterTail.join(',')}`,
-					...codecArgs,
-					'-an',
-					styledVideo
-				]);
+				await runFfmpeg(
+					[
+						'-i',
+						joinedVideo,
+						'-vf',
+						`${shaderFilter},${bt709ColorFilterTail.join(',')}`,
+						...codecArgs,
+						'-an',
+						styledVideo
+					],
+					renderTimeoutMs
+				);
 			}
 			joinedVideo = styledVideo;
 		}
 
 		// =========================================================================
-		// STAGE 5: Mux final BT.709 MP4 + AAC 256k proxy + peaks.json
+		// STAGE 5: Mux final BT.709 MP4 + AAC 256k proxy + peaks.json + captions + C2PA 2.4
 		// =========================================================================
-		await runFfmpeg([
-			'-i',
-			joinedVideo,
-			'-i',
-			masterWav,
-			'-map',
-			'0:v:0',
-			'-map',
-			'1:a:0',
-			'-c:v',
-			'copy',
-			'-c:a',
-			'aac',
-			'-b:a',
-			'256k',
-			'-ar',
-			'48000',
-			'-ac',
-			'2',
-			'-color_primaries',
-			'bt709',
-			'-color_trc',
-			'bt709',
-			'-colorspace',
-			'bt709',
-			'-color_range',
-			'tv',
-			'-shortest',
-			'-movflags',
-			'+faststart+write_colr',
-			outMp4
-		]);
+		await runFfmpeg(
+			[
+				'-i',
+				joinedVideo,
+				'-i',
+				masterWav,
+				'-map',
+				'0:v:0',
+				'-map',
+				'1:a:0',
+				'-c:v',
+				'copy',
+				'-c:a',
+				'aac',
+				'-b:a',
+				'256k',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				'-color_primaries',
+				'bt709',
+				'-color_trc',
+				'bt709',
+				'-colorspace',
+				'bt709',
+				'-color_range',
+				'tv',
+				'-shortest',
+				'-movflags',
+				'+faststart+write_colr',
+				outMp4
+			],
+			renderTimeoutMs
+		);
 
-		await runFfmpeg(['-i', masterWav, '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', outM4a]);
+		await runFfmpeg(
+			['-i', masterWav, '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', outM4a],
+			renderTimeoutMs
+		);
 
 		const peaks = extractAudioWaveformPeaks({
 			audioPath: masterWav,
@@ -791,6 +1222,39 @@ export async function renderProjectTimeline(
 			bins: 160
 		});
 		writeFileAtomic(outPeaks, JSON.stringify(peaks), { encoding: 'utf8' });
+
+		let outChapters: string | null = null;
+		if (resolvedChapters.length > 0) {
+			outChapters = join(outDir, `${runId}.chapters.json`);
+			writeFileAtomic(outChapters, JSON.stringify(resolvedChapters, null, 2), { encoding: 'utf8' });
+		}
+
+		const captionCues = extractCaptionCuesFromTimeline(
+			{
+				videoClips: timeline.videoClips,
+				captionCues: options?.captionCues ?? timeline.captionCues
+			},
+			options?.captionLanguage
+		);
+		let outVtt: string | null = null;
+		let outSrt: string | null = null;
+		if (captionCues.length > 0) {
+			outVtt = join(outDir, `${runId}.vtt`);
+			outSrt = join(outDir, `${runId}.srt`);
+			writeFileAtomic(
+				outVtt,
+				exportCaptionsToVtt(captionCues, {
+					language: options?.captionLanguage,
+					title: project.title || project.slug
+				}),
+				{ encoding: 'utf8' }
+			);
+			writeFileAtomic(
+				outSrt,
+				exportCaptionsToSrt(captionCues, { language: options?.captionLanguage }),
+				{ encoding: 'utf8' }
+			);
+		}
 
 		let qc: MasterQcReport | undefined;
 		if (options?.runMasterQc) {
@@ -829,6 +1293,63 @@ export async function renderProjectTimeline(
 
 		const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
 		const sha256 = await streamSha256File(outMp4);
+
+		const clipIngredients: C2paOriginAttribution[] = [];
+		for (const rawClip of timeline.videoClips) {
+			const clipMeta = rawClip as unknown as {
+				originAttribution?: C2paOriginAttribution | null;
+				sourceStartMs?: number;
+				sourceEndMs?: number;
+				provenanceTier?: string;
+			};
+			if (clipMeta.originAttribution) {
+				clipIngredients.push({
+					...clipMeta.originAttribution,
+					...(typeof clipMeta.provenanceTier === 'string' && clipMeta.provenanceTier.trim()
+						? { provenanceTier: clipMeta.provenanceTier.trim() }
+						: {}),
+					...(typeof clipMeta.sourceStartMs === 'number'
+						? { sourceStartMs: clipMeta.sourceStartMs }
+						: {}),
+					...(typeof clipMeta.sourceEndMs === 'number' ? { sourceEndMs: clipMeta.sourceEndMs } : {})
+				});
+			}
+		}
+		const mergedIngredients = deduplicateC2paIngredients([
+			...(options?.ingredients ?? []),
+			...clipIngredients
+		]);
+		const c2paClaim = buildC2paDualBindingClaim({
+			title: project.title || project.slug,
+			format: 'video/mp4',
+			assetSha256Hex: sha256,
+			durationSeconds: Number(totalDuration.toFixed(2)),
+			ocmeContentId: project.id,
+			...(options?.originAttribution ? { originAttribution: options.originAttribution } : {}),
+			...(mergedIngredients.length > 0 ? { ingredients: mergedIngredients } : {})
+		});
+		const outC2pa = join(outDir, `${runId}.c2pa.json`);
+		writeFileAtomic(
+			outC2pa,
+			JSON.stringify(
+				{
+					specVersion: c2paClaim.specVersion,
+					verificationStatus: c2paClaim.verificationStatus,
+					signed: c2paClaim.signed,
+					claimGenerator: c2paClaim.claimGenerator,
+					instanceId: c2paClaim.instanceId,
+					title: c2paClaim.title,
+					format: c2paClaim.format,
+					createdAt: c2paClaim.createdAt,
+					claimSha256: c2paClaim.claimSha256,
+					claimCborHex: c2paClaim.claimCborHex
+				},
+				null,
+				2
+			),
+			{ encoding: 'utf8' }
+		);
+
 		let takeNumber = 1;
 		try {
 			const existingReceipts = store.listRenderReceipts(project.id);
@@ -855,6 +1376,8 @@ export async function renderProjectTimeline(
 				integratedLufs: qc?.loudness.measured?.inputI ?? preset.targetI,
 				truePeakDbtp: qc?.loudness.measured?.inputTp ?? preset.targetTp,
 				bpm,
+				c2paPresent: true,
+				c2paManifestSha256: c2paClaim.claimSha256,
 				triageState: 'needs_review',
 				tags: ['timeline-master', preset.id],
 				crateHints: ['open-creator-studio']
@@ -876,6 +1399,12 @@ export async function renderProjectTimeline(
 			encoder,
 			colorMeta,
 			elapsedSeconds,
+			...(outVtt ? { vttPath: outVtt } : {}),
+			...(outSrt ? { srtPath: outSrt } : {}),
+			...(outChapters ? { chaptersPath: outChapters } : {}),
+			c2paClaimSha256: c2paClaim.claimSha256,
+			c2paClaimPath: outC2pa,
+			...(assemblyPlanSha256 ? { assemblyPlanSha256 } : {}),
 			createdAt: new Date().toISOString()
 		};
 		const savedTimeline = store.runTransaction(() => {

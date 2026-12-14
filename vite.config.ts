@@ -18,13 +18,14 @@ export default defineConfig({
 		})
 	],
 	ssr: {
-		external: ['better-sqlite3', 'sharp'],
+		external: ['better-sqlite3', 'sharp', '@huggingface/transformers', 'onnxruntime-node'],
 		noExternal: [
 			'@open-creator-studio/addon-cubicube-manager',
 			'@open-creator-studio/agent-os',
 			'@open-creator-studio/desktop-shell',
 			'@open-creator-studio/media-engine',
 			'@open-creator-studio/media-generation',
+			'@open-creator-studio/media-intelligence',
 			'@open-creator-studio/media-timeline',
 			'@open-creator-studio/platform-ports',
 			'@open-creator-studio/plugin-sdk'

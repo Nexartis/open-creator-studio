@@ -3369,7 +3369,7 @@ export function normalizeOcmeDerivationsAndSegmentsForPublish(
 		}
 
 		const declaredNow = typesBySource.get(sourceContentDid);
-		if (!declaredNow || !declaredNow.has(resolvedSegmentType)) {
+		if (!declaredNow?.has(resolvedSegmentType)) {
 			const autoKey = `${sourceContentDid}\0${resolvedSegmentType}`;
 			if (!derivationsByPair.has(autoKey)) {
 				const segLicenseRuleId = normalizeOptionalString(seg.licenseRuleId);

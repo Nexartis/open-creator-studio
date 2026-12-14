@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { eq } from 'drizzle-orm';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -22,7 +22,7 @@ const tempDirs: string[] = [];
 const handles: StudioDatabaseHandle[] = [];
 
 function createTestEnv(): { dir: string; dbHandle: StudioDatabaseHandle; mediaDir: string; artifactDir: string } {
-	const dir = mkdtempSync(join(tmpdir(), 'ocs-archive-test-'));
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ocs-archive-test-')));
 	tempDirs.push(dir);
 	const dbPath = join(dir, 'test-studio.db');
 	const dbHandle = openStudioDatabase(dbPath);

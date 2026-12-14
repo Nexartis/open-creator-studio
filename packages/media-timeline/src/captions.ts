@@ -47,7 +47,7 @@ export function formatSrtTimestamp(ms: number): string {
 function sanitizeCueText(raw: string): string {
 	return raw
 		.replace(/\r\n?/g, '\n')
-		.replace(/-->/g, '->')
+		.replaceAll('-->', '->')
 		.replace(/\n{2,}/g, '\n')
 		.trim();
 }

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	executeStudioAction,
 	listMcpToolDefinitions,
@@ -16,6 +16,7 @@ import {
 } from '$lib/server/creator-cubi-client';
 import {
 	cubiCodePreviewStatus,
+	cubiCodePreviewTicket,
 	cubiCodePromotePreview,
 	cubiCodePull,
 	cubiCodePushPreview,
@@ -46,18 +47,22 @@ afterEach(() => {
 });
 
 describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', () => {
-	it('exposes all 7 cubi_code_* tools including Operator-directed promote, status & rollback', async () => {
+	it('exposes all 8 cubi_code_* tools including preview ticket, promote, status & rollback', async () => {
 		const tools = listMcpToolDefinitions();
 		const names = tools.map((t) => t.name);
 		expect(names).toContain('cubi_code_pull');
 		expect(names).toContain('cubi_code_validate');
 		expect(names).toContain('cubi_code_push_preview');
 		expect(names).toContain('cubi_code_preview_status');
+		expect(names).toContain('cubi_code_preview_ticket');
 		expect(names).toContain('cubi_code_promote_preview');
 		expect(names).toContain('cubi_code_status');
 		expect(names).toContain('cubi_code_rollback');
 		const validateTool = tools.find((t) => t.name === 'cubi_code_validate');
 		expect(validateTool?.annotations?.readOnlyHint).toBe(true);
+		const ticketTool = tools.find((t) => t.name === 'cubi_code_preview_ticket');
+		expect(ticketTool?.annotations?.readOnlyHint).toBe(true);
+		expect(ticketTool?.annotations?.openWorldHint).toBe(true);
 		const promoteTool = tools.find((t) => t.name === 'cubi_code_promote_preview');
 		expect(promoteTool?.annotations?.openWorldHint).toBe(true);
 		const statusTool = tools.find((t) => t.name === 'cubi_code_status');
@@ -495,6 +500,165 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 			if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
 			else process.env.XDG_CONFIG_HOME = prevXdgConfig;
 			if (prevBearerEnv !== undefined) process.env.CUBI_BEARER_TOKEN = prevBearerEnv;
+		}
+	});
+
+	it('mints short-lived preview ticket URL via cubi_code_preview_ticket with Bearer auth and fail-closed guards', async () => {
+		const prevAgentToken = process.env.CUBICUBE_AGENT_TOKEN;
+		const prevAllowHttp = process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+		delete process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+
+		try {
+			const expiresAt = Date.now() + 300_000;
+			const signedUrl =
+				'https://studio-link--preview.creatorcubi.link/?__preview_ticket=1765751529000.abcdef123456';
+
+			const res = await cubiCodePreviewTicket({
+				domainId: 'dom-999',
+				previewId: 'prv_abc',
+				agentToken: `cubi_dev_abc123_${'c'.repeat(48)}`,
+				controlPlaneUrl: 'https://cubicube.com',
+				fetchFn: async (input, init) => {
+					expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-999/previews/prv_abc/ticket');
+					expect(init?.method).toBe('POST');
+					expect(init?.redirect).toBe('error');
+					const headers = new Headers(init?.headers);
+					expect(headers.get('authorization')).toBe(`Bearer cubi_dev_abc123_${'c'.repeat(48)}`);
+					expect(headers.get('cookie')).toBeNull();
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							previewId: 'prv_abc',
+							ticketUrl: signedUrl,
+							expiresAt
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+			});
+			expect(res).toEqual({
+				ok: true,
+				previewId: 'prv_abc',
+				ticketUrl: signedUrl,
+				expiresAt
+			});
+
+			// Rejects blank IDs before fetch
+			await expect(
+				cubiCodePreviewTicket({
+					domainId: '   ',
+					previewId: 'prv_abc',
+					agentToken: 'hdr.pay.sig',
+					fetchFn: async () => new Response('{}', { status: 200 })
+				})
+			).rejects.toThrow(/domainId is required/);
+
+			// Rejects unsafe ticketUrl protocol (e.g. javascript:)
+			await expect(
+				cubiCodePreviewTicket({
+					domainId: 'dom-999',
+					previewId: 'prv_abc',
+					agentToken: 'hdr.pay.sig',
+					controlPlaneUrl: 'https://cubicube.com',
+					fetchFn: async () =>
+						new Response(
+							JSON.stringify({
+								ok: true,
+								previewId: 'prv_abc',
+								ticketUrl: 'javascript:alert(1)',
+								expiresAt
+							}),
+							{ status: 200, headers: { 'content-type': 'application/json' } }
+						)
+				})
+			).rejects.toThrow(/unsafe URL protocol/);
+
+			// Rejects server errors cleanly (e.g. 409 PREVIEW_NOT_READY)
+			await expect(
+				cubiCodePreviewTicket({
+					domainId: 'dom-999',
+					previewId: 'prv_abc',
+					agentToken: 'hdr.pay.sig',
+					controlPlaneUrl: 'https://cubicube.com',
+					fetchFn: async () =>
+						new Response(
+							JSON.stringify({
+								ok: false,
+								code: 'PREVIEW_NOT_READY',
+								error: 'Preview URL is not ready yet.'
+							}),
+							{ status: 409, headers: { 'content-type': 'application/json' } }
+						)
+				})
+			).rejects.toThrow(/Preview URL is not ready yet/);
+
+			// Refuses to leak ambient CUBICUBE_AGENT_TOKEN to untrusted origin
+			process.env.CUBICUBE_AGENT_TOKEN = 'cubi_dev_ambient_ticket_secret';
+			let leaked = false;
+			await expect(
+				cubiCodePreviewTicket({
+					domainId: 'dom-999',
+					previewId: 'prv_abc',
+					controlPlaneUrl: 'https://evil.example',
+					fetchFn: async () => {
+						leaked = true;
+						return new Response('{}', { status: 200 });
+					}
+				})
+			).rejects.toThrow(/untrusted origin/i);
+			expect(leaked).toBe(false);
+
+			// Action metadata: observe / read-only & executes end-to-end via executeStudioAction without confirmation
+			const actionDef = STUDIO_ACTIONS.find((a) => a.name === 'cubi_code_preview_ticket');
+			expect(actionDef).toBeDefined();
+			expect(actionDef?.authorityTier).toBe('observe');
+			expect(actionDef?.mutates).toBe(false);
+
+			const hub = new AgentOsSessionHub({ initialMode: 'observe' });
+			const consent = new AgentOsConsentStore(null);
+			const origFetch = globalThis.fetch;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+					expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-999/previews/prv_abc/ticket');
+					expect(init?.method).toBe('POST');
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							previewId: 'prv_abc',
+							ticketUrl: signedUrl,
+							expiresAt
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				})
+			);
+			try {
+				const actionRes = await executeStudioAction(
+					'cubi_code_preview_ticket',
+					{
+						domainId: 'dom-999',
+						previewId: 'prv_abc',
+						agentToken: 'hdr.pay.sig',
+						controlPlaneUrl: 'https://cubicube.com'
+					},
+					{ hub, consent }
+				);
+				expect(actionRes.ok).toBe(true);
+				expect(actionRes.data).toEqual({
+					ok: true,
+					previewId: 'prv_abc',
+					ticketUrl: signedUrl,
+					expiresAt
+				});
+			} finally {
+				vi.stubGlobal('fetch', origFetch);
+			}
+		} finally {
+			if (prevAgentToken === undefined) delete process.env.CUBICUBE_AGENT_TOKEN;
+			else process.env.CUBICUBE_AGENT_TOKEN = prevAgentToken;
+			if (prevAllowHttp === undefined) delete process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
+			else process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP = prevAllowHttp;
 		}
 	});
 

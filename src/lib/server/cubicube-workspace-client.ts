@@ -968,3 +968,77 @@ export async function cubiCodeRollback(options: {
 		ok: true
 	};
 }
+
+export interface WorkspacePreviewTicketResult {
+	ok: boolean;
+	previewId?: string;
+	ticketUrl?: string;
+	expiresAt?: number;
+	[key: string]: unknown;
+}
+
+/**
+ * 8. Mint a short-lived signed preview ticket URL (`?__preview_ticket=...`) for inspecting
+ * a private isolated preview build in a browser or automated verification flow.
+ * Accepts either a `diagnostics:read`-scoped `cubi_dev_...` token or the Operator's Sentinel Bearer JWT.
+ */
+export async function cubiCodePreviewTicket(options: {
+	domainId: string;
+	previewId: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspacePreviewTicketResult> {
+	const domainId = options.domainId.trim();
+	const previewId = options.previewId.trim();
+	if (!domainId) {
+		throw new Error('domainId is required to mint a preview ticket.');
+	}
+	if (!previewId) {
+		throw new Error('previewId is required to mint a preview ticket.');
+	}
+
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/previews/${encodeURIComponent(previewId)}/ticket`,
+		{
+			method: 'POST',
+			headers: { Authorization: `Bearer ${token}` }
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Preview ticket mint failed (${res.status})`));
+	}
+
+	const ticketUrl = typeof data.ticketUrl === 'string' ? data.ticketUrl.trim() : '';
+	if (!ticketUrl) {
+		throw new Error('Preview ticket response missing ticketUrl.');
+	}
+	let parsedTicket: URL;
+	try {
+		parsedTicket = new URL(ticketUrl);
+	} catch {
+		throw new Error('Preview ticket response contained an invalid ticketUrl.');
+	}
+	if (
+		parsedTicket.protocol !== 'https:' &&
+		!(isLocalCubiCubeHttpAllowed() && parsedTicket.protocol === 'http:')
+	) {
+		throw new Error('Preview ticket returned an unsafe URL protocol.');
+	}
+
+	return {
+		...data,
+		ok: true,
+		previewId: typeof data.previewId === 'string' ? data.previewId : previewId,
+		ticketUrl,
+		...(typeof data.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {})
+	};
+}

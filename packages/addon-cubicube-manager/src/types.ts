@@ -118,6 +118,17 @@ export interface HydratedCubiCubeRecord {
 	hydrationError?: string | null;
 }
 
+export interface CubiCubeDnsRecord {
+	id: number;
+	host: string;
+	fqdn?: string;
+	type: string;
+	answer: string;
+	ttl: number;
+	priority?: number | null;
+	managed: boolean;
+}
+
 export interface CubiCubeFleetState {
 	controlPlaneUrl: string;
 	connectedControlPlane: boolean;

@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import { CUBICUBE_MANAGER_MANIFEST } from '@open-creator-studio/addon-cubicube-manager';
+import { isAllowedPluginDomain } from '@open-creator-studio/plugin-sdk';
 import { executeStudioAction, listMcpToolDefinitions } from '$lib/server/agent-os/studio-actions';
 import { isTrustedCubiTokenOrigin } from '$lib/server/creator-cubi-client';
 import {
@@ -50,9 +51,13 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 			expect(CUBICUBE_MANAGER_MANIFEST.allowedDomains).toContain(domain);
 		}
 
+		expect(isAllowedPluginDomain('https://gateway.cubisync.link', pluginJson.allowedDomains)).toBe(true);
+		expect(isAllowedPluginDomain('https://gateway-dev.cubisync.link', pluginJson.allowedDomains)).toBe(true);
 		expect(isTrustedCubiTokenOrigin('https://cubisync.link')).toBe(true);
 		expect(isTrustedCubiTokenOrigin('https://www.cubisync.link')).toBe(true);
 		expect(isTrustedCubiTokenOrigin('https://tenant.cubisync.link')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://gateway.cubisync.link')).toBe(false);
+		expect(isTrustedCubiTokenOrigin('https://gateway-dev.cubisync.link')).toBe(false);
 		expect(isTrustedCubiTokenOrigin('https://evil--preview.cubisync.link')).toBe(false);
 		expect(isTrustedCubiTokenOrigin('https://kraken.helixpods.ai')).toBe(false);
 		expect(isTrustedCubiTokenOrigin('https://kraken-dev.helixpods.ai')).toBe(false);
@@ -70,6 +75,9 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 		) as { contributes: { mcpTools: string[] } };
 		expect(pluginJson.contributes.mcpTools).toEqual(CUBICUBE_MANAGER_MANIFEST.contributes?.mcpTools);
 		for (const toolName of [
+			'cubicube_list_dns_records',
+			'cubicube_create_dns_record',
+			'cubicube_delete_dns_record',
 			'cubicube_list_subdomains',
 			'cubicube_prepare_subdomain',
 			'cubicube_enable_www',

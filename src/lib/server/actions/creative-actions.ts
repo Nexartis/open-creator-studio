@@ -42,6 +42,7 @@ import {
 } from '$lib/server/creator-cubi-client';
 import {
 	cubiCodePreviewStatus,
+	cubiCodePreviewTicket,
 	cubiCodePromotePreview,
 	cubiCodePull,
 	cubiCodePushPreview,
@@ -1697,6 +1698,22 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional()
 		}),
 		run: (args) => cubiCodePreviewStatus(args)
+	}),
+	defineAction({
+		name: 'cubi_code_preview_ticket',
+		description:
+			'Mint a short-lived (5-minute) signed preview ticket URL (?__preview_ticket=...) to inspect or verify a private CubiCube isolated preview build.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({
+			domainId: z.string().trim().min(1),
+			previewId: z.string().trim().min(1),
+			agentToken: z.string().optional(),
+			controlPlaneUrl: z.string().url().optional()
+		}),
+		run: (args) => cubiCodePreviewTicket(args)
 	}),
 	defineAction({
 		name: 'cubi_code_promote_preview',

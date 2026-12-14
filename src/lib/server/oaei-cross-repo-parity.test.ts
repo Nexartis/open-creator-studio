@@ -610,6 +610,7 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 			'cubi_code_pull',
 			'cubi_code_push_preview',
 			'cubi_code_preview_status',
+			'cubi_code_preview_ticket',
 			'cubi_code_promote_preview',
 			'cubi_code_status',
 			'cubi_code_rollback'

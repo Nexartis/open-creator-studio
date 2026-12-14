@@ -6,20 +6,28 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	ALLOWED_DNS_RECORD_TYPES,
 	assertSafeClientOutboundUrl,
 	CUBICUBE_MANAGER_MANIFEST,
 	createCubiCubeManagerPlugin,
+	createDomainDnsRecord,
+	deleteDomainDnsRecord,
 	deployFullStackCubiCube,
 	enableDomainWww,
 	fetchControlPlaneFleet,
 	hydrateSingleCubiCube,
+	listDomainDnsRecords,
 	listDomainSubdomains,
 	manageDomainUrlForward,
 	normalizeSafeCubiOrigin,
+	parsePositiveDnsRecordId,
 	prepareCustomDomainSubdomain,
-	searchControlPlaneDomains
+	searchControlPlaneDomains,
+	validateDnsRecordHost
 } from '@open-creator-studio/addon-cubicube-manager';
+import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import {
+	isAllowedPluginDomain,
 	type PluginHostContext,
 	type PluginHttpHandler,
 	PluginManifestSchema
@@ -28,6 +36,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
 import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
 import {
+	executeStudioAction,
 	getStudioAction,
 	listAllStudioActions,
 	listMcpToolDefinitions
@@ -65,7 +74,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		}
 	});
 
-	it('auto-activates default-installed cubicube-manager add-on, mounts station + 18 MCP tools + Copilot skill, and cleanly toggles off/on', async () => {
+	it('auto-activates default-installed cubicube-manager add-on, mounts station + 21 MCP tools + Copilot skill, and cleanly toggles off/on', async () => {
 		process.env.OPEN_CREATOR_DATA_DIR = makeTempDir('ocs-addon-data-');
 		resetPluginManagerForTests();
 
@@ -79,7 +88,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(cc?.packageName).toBe('@open-creator-studio/addon-cubicube-manager');
 		expect(cc?.activeStations).toEqual(['cubicubes']);
 		expect(cc?.activeSkills).toEqual(['cubicube-fullstack-builder']);
-		expect(cc?.activeMcpTools).toHaveLength(18);
+		expect(cc?.activeMcpTools).toHaveLength(21);
 
 		const pluginJson = JSON.parse(
 			readFileSync(resolve(process.cwd(), 'packages/addon-cubicube-manager/plugin.json'), 'utf8')
@@ -88,12 +97,16 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 
 		expect(getStudioAction('cubicube_list_subdomains')?.authorityTier).toBe('observe');
 		expect(getStudioAction('cubicube_list_subdomains')?.mutates).toBe(false);
+		expect(getStudioAction('cubicube_list_dns_records')?.authorityTier).toBe('observe');
+		expect(getStudioAction('cubicube_list_dns_records')?.mutates).toBe(false);
 		expect(getStudioAction('cubicube_preview_domain_purchase')?.authorityTier).toBe('observe');
 		expect(getStudioAction('cubicube_preview_domain_purchase')?.mutates).toBe(false);
 		for (const confirmTool of [
 			'cubicube_prepare_subdomain',
 			'cubicube_enable_www',
-			'cubicube_purchase_domain'
+			'cubicube_purchase_domain',
+			'cubicube_create_dns_record',
+			'cubicube_delete_dns_record'
 		]) {
 			const spec = getStudioAction(confirmTool);
 			expect(spec?.authorityTier).toBe('operator_confirm');
@@ -1948,5 +1961,382 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		} finally {
 			managerHostCtx.cleanup();
 		}
+	});
+
+	it('manages CubiCube Name.com DNS records with strict validation, reserved-host rejection, Bearer-only auth, and operator_confirm gates', async () => {
+		// Verify gateway.cubisync.link & gateway-dev.cubisync.link are covered by allowedDomains
+		expect(
+			isAllowedPluginDomain('https://gateway.cubisync.link', CUBICUBE_MANAGER_MANIFEST.allowedDomains)
+		).toBe(true);
+		expect(
+			isAllowedPluginDomain('https://gateway-dev.cubisync.link', CUBICUBE_MANAGER_MANIFEST.allowedDomains)
+		).toBe(true);
+
+		// Unit validation checks for DNS hosts & record IDs
+		for (const validHost of [
+			'@',
+			'*',
+			'*.staging',
+			'mail',
+			'api.v1',
+			'_dmarc',
+			'selector1._domainkey',
+			'_sip._tcp',
+			'_atproto'
+		]) {
+			expect(validateDnsRecordHost(validHost), validHost).toEqual({
+				ok: true,
+				host: validHost.toLowerCase()
+			});
+		}
+
+		for (const reservedHost of [
+			'_acme-challenge',
+			'_ACME-CHALLENGE',
+			'_acme-challenge.',
+			'_acme-challenge.www',
+			'sub._acme-challenge',
+			'_cf-custom-hostname',
+			'_cf-custom-hostname.',
+			'_cf-custom-hostname.api',
+			'sub._cf-custom-hostname'
+		]) {
+			const res = validateDnsRecordHost(reservedHost);
+			expect(res.ok, reservedHost).toBe(false);
+			if (!res.ok) expect(res.error).toMatch(/^reserved_dns_host:/);
+		}
+
+		for (const invalidHost of [
+			'',
+			'   ',
+			'-bad',
+			'bad-',
+			'foo..bar',
+			'.foo',
+			'foo.',
+			'sub.*',
+			'bad host',
+			'bad/host',
+			'../etc',
+			'a'.repeat(64)
+		]) {
+			const res = validateDnsRecordHost(invalidHost);
+			expect(res.ok, invalidHost).toBe(false);
+		}
+
+		expect(parsePositiveDnsRecordId(12345)).toBe(12345);
+		expect(parsePositiveDnsRecordId('67890')).toBe(67890);
+		for (const badId of [0, -1, 1.5, Number.NaN, '', '0', '-5', '12abc', '1.2']) {
+			expect(parsePositiveDnsRecordId(badId), String(badId)).toBeNull();
+		}
+
+		const auth = {
+			token: 'sentinel-dns-jwt-123456',
+			refreshToken: null,
+			email: 'creator@example.com',
+			hasRefreshToken: false,
+			source: 'keyring' as const
+		};
+
+		const recordedCalls: Array<{
+			method: string;
+			url: string;
+			auth: string | null;
+			cookie: string | null;
+			redirect?: RequestRedirect;
+			body?: unknown;
+		}> = [];
+
+		const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? 'GET';
+			const headers = new Headers(init?.headers);
+			const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+			recordedCalls.push({
+				method,
+				url,
+				auth: headers.get('authorization'),
+				cookie: headers.get('cookie'),
+				redirect: init?.redirect,
+				body: parsedBody
+			});
+
+			if (method === 'GET' && url === 'https://cubicube.com/api/domains/dom-dns-1/dns-records') {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						domainId: 'dom-dns-1',
+						domainName: 'eacc.tv',
+						hasLegacyApexCname: false,
+						autoUpgradedApexAname: false,
+						records: [
+							{
+								id: 101,
+								host: '@',
+								fqdn: 'eacc.tv.',
+								type: 'ANAME',
+								answer: 'fallback.cubicube.com',
+								ttl: 300,
+								priority: null,
+								managed: true
+							},
+							{
+								id: 202,
+								host: '_dmarc',
+								fqdn: '_dmarc.eacc.tv.',
+								type: 'TXT',
+								answer: 'v=DMARC1; p=none;',
+								ttl: 300,
+								priority: null,
+								managed: false
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+
+			if (method === 'POST' && url === 'https://cubicube.com/api/domains/dom-dns-1/dns-records') {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						record: {
+							id: 303,
+							host: parsedBody.host,
+							fqdn: `${parsedBody.host === '@' ? '' : `${parsedBody.host}.`}eacc.tv.`,
+							type: parsedBody.type,
+							answer: parsedBody.answer,
+							ttl: parsedBody.ttl ?? 300,
+							priority: parsedBody.priority ?? null,
+							managed: false
+						}
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+
+			if (method === 'DELETE' && url === 'https://cubicube.com/api/domains/dom-dns-1/dns-records') {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						deletedRecordId: parsedBody.recordId
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+
+			return new Response(JSON.stringify({ success: false, error: 'not_found' }), {
+				status: 404,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+
+		// Security & fail-closed validation BEFORE any network fetch
+		await expect(
+			listDomainDnsRecords('http://169.254.169.254', auth, { domainId: 'dom-dns-1' })
+		).rejects.toThrow();
+
+		const previewBlocked = await listDomainDnsRecords(
+			'https://evil--preview.cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(previewBlocked).toEqual({ ok: false, error: 'preview_origin_credential_blocked' });
+
+		const noToken = await listDomainDnsRecords(
+			'https://cubicube.com',
+			{ token: null, hasRefreshToken: false, source: 'none' },
+			{ domainId: 'dom-dns-1' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(noToken).toEqual({ ok: false, error: 'missing_sentinel_bearer_token' });
+
+		const reservedCreate = await createDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '_acme-challenge', answer: 'token' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(reservedCreate.ok).toBe(false);
+		expect(reservedCreate.error).toMatch(/^reserved_dns_host:/);
+
+		const reservedCfCreate = await createDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '_cf-custom-hostname.www', answer: 'token' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(reservedCfCreate.ok).toBe(false);
+		expect(reservedCfCreate.error).toMatch(/^reserved_dns_host:/);
+
+		const badTypeCreate = await createDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', type: 'NS' as never, host: 'sub', answer: 'ns1.evil.tld' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(badTypeCreate).toEqual({ ok: false, error: 'invalid_dns_record_type' });
+
+		const missingPriorityMx = await createDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', type: 'MX', host: '@', answer: 'mx.example.com' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(missingPriorityMx).toEqual({ ok: false, error: 'dns_priority_required_for_mx_srv' });
+
+		const badTtl = await createDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '@', answer: 'v=spf1 ~all', ttl: 60 },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(badTtl).toEqual({ ok: false, error: 'invalid_dns_ttl' });
+
+		const badDeleteId = await deleteDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', recordId: 0 },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(badDeleteId).toEqual({ ok: false, error: 'invalid_dns_record_id' });
+
+		expect(mockFetch).not.toHaveBeenCalled();
+
+		// Valid GET, POST (all allowed types checked), DELETE
+		const listed = await listDomainDnsRecords(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(listed.ok).toBe(true);
+		expect(listed.domainName).toBe('eacc.tv');
+		expect(listed.hasLegacyApexCname).toBe(false);
+		expect(listed.records).toHaveLength(2);
+		expect(listed.records?.[0]).toMatchObject({ id: 101, managed: true });
+
+		for (const recType of ALLOWED_DNS_RECORD_TYPES) {
+			const created = await createDomainDnsRecord(
+				'https://cubicube.com',
+				auth,
+				{
+					domainId: 'dom-dns-1',
+					type: recType,
+					host: recType === 'SRV' ? '_sip._tcp' : recType === 'TXT' ? '@' : 'app',
+					answer:
+						recType === 'A' ? '203.0.113.10' : recType === 'AAAA' ? '2001:db8::1' : 'target.example.com',
+					ttl: 600,
+					...(recType === 'MX' || recType === 'SRV' ? { priority: 10 } : {})
+				},
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			);
+			expect(created.ok, recType).toBe(true);
+			expect(created.record?.type).toBe(recType);
+		}
+
+		const deleted = await deleteDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', recordId: '202' },
+			{ fetchImpl: mockFetch as unknown as typeof fetch }
+		);
+		expect(deleted).toEqual({ ok: true, domainId: 'dom-dns-1', deletedRecordId: 202 });
+
+		// Verify wire contract: Bearer JWT only (NO Cookie header) and redirect: 'error'
+		expect(recordedCalls.length).toBe(8);
+		for (const call of recordedCalls) {
+			expect(call.auth).toBe('Bearer sentinel-dns-jwt-123456');
+			expect(call.cookie).toBeNull();
+			expect(call.redirect).toBe('error');
+		}
+		expect(recordedCalls[7].method).toBe('DELETE');
+		expect(recordedCalls[7].body).toEqual({ recordId: 202 });
+
+		// Plugin HTTP sub-routes + MCP action approval enforcement
+		let subHandler: PluginHttpHandler | null = null;
+		const plugin = createCubiCubeManagerPlugin({ fetchImpl: mockFetch as unknown as typeof fetch });
+		const managerHostCtx = createPluginHostContextForTests(CUBICUBE_MANAGER_MANIFEST);
+		try {
+			await plugin.activate({
+				...managerHostCtx.host,
+				getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({}) as T,
+				setConfig: () => {},
+				getMeta: () => null,
+				setMeta: () => {},
+				getCubiAuth: () => auth,
+				getActiveCubiSiteUrl: () => '',
+				registerStation: () => {},
+				registerSkill: () => {},
+				registerAction: () => {},
+				registerHttpHandler: (h) => {
+					subHandler = h;
+				}
+			});
+
+			const listHttp = await subHandler!({
+				method: 'GET',
+				path: 'dns-records',
+				query: { domainId: 'dom-dns-1' },
+				body: undefined,
+				headers: {}
+			});
+			expect(listHttp.status).toBe(200);
+
+			const badHostHttp = await subHandler!({
+				method: 'POST',
+				path: 'dns-records',
+				query: {},
+				body: { domainId: 'dom-dns-1', type: 'TXT', host: '_acme-challenge', answer: 'bad' },
+				headers: {}
+			});
+			expect(badHostHttp.status).toBe(400);
+
+			const delHttp = await subHandler!({
+				method: 'DELETE',
+				path: 'dns-records',
+				query: {},
+				body: { domainId: 'dom-dns-1', recordId: 202 },
+				headers: {}
+			});
+			expect(delHttp.status).toBe(200);
+		} finally {
+			managerHostCtx.cleanup();
+		}
+
+		// End-to-end Agent OS Studio action gate: autopilot still demands operator_confirm for DNS mutations
+		process.env.OPEN_CREATOR_DATA_DIR = makeTempDir('ocs-dns-gate-');
+		resetPluginManagerForTests();
+		await ensurePluginsBootstrapped();
+
+		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+		const consent = new AgentOsConsentStore(null);
+
+		const invalidReservedAction = await executeStudioAction(
+			'cubicube_create_dns_record',
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '_cf-custom-hostname', answer: 'bad' },
+			{ hub, consent }
+		);
+		expect(invalidReservedAction.ok).toBe(false);
+		expect(invalidReservedAction.blockedBy).toBe('validation_error');
+
+		const createBlocked = await executeStudioAction(
+			'cubicube_create_dns_record',
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '_dmarc', answer: 'v=DMARC1; p=none;' },
+			{ hub, consent }
+		);
+		expect(createBlocked.ok).toBe(false);
+		expect(createBlocked.blockedBy).toBe('approval_required');
+		expect(createBlocked.approvalPrompt?.id).toBeTruthy();
+
+		const deleteBlocked = await executeStudioAction(
+			'cubicube_delete_dns_record',
+			{ domainId: 'dom-dns-1', recordId: 202 },
+			{ hub, consent }
+		);
+		expect(deleteBlocked.ok).toBe(false);
+		expect(deleteBlocked.blockedBy).toBe('approval_required');
+		expect(deleteBlocked.approvalPrompt?.id).toBeTruthy();
 	});
 });

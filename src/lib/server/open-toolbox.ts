@@ -36,6 +36,7 @@ import {
 import { probeAceMusic } from '$lib/server/acemusic-client';
 import { assertSafeLocalServiceUrl, escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
+import { writeOmarchyMediaSidecarAtomic } from '$lib/server/omarchy-media-sidecar';
 import {
 	appendBoundedTail,
 	buildMemoryCappedSpawn,
@@ -736,6 +737,29 @@ export async function generateOpenVideo(options: {
 		createdAt: new Date().toISOString()
 	};
 	store.saveLocalAsset(asset);
+	try {
+		writeOmarchyMediaSidecarAtomic(outMp4, {
+			sha256: asset.sha256,
+			durationSeconds: asset.durationSeconds,
+			mimeType: 'video/mp4',
+			title: `${project.title || project.slug} · ${safeSceneId} (${asset.engine})`,
+			createdAt: asset.createdAt,
+			projectSlug: project.slug,
+			takeGroupId: `tg_${project.id}_${safeSceneId}`,
+			takeNumber: 1,
+			width,
+			height,
+			fpsNum: 16,
+			fpsDen: 1,
+			videoCodec: 'h264',
+			audioCodec: null,
+			triageState: 'inbox',
+			tags: [asset.engine, safeSceneId],
+			crateHints: ['open-creator-studio']
+		});
+	} catch (err) {
+		console.warn('[omarchy-media-sidecar] wan video sidecar warning:', err);
+	}
 	return asset;
 }
 
@@ -830,6 +854,29 @@ export async function animateStillToMotion(options: {
 		createdAt: new Date().toISOString()
 	};
 	store.saveLocalAsset(asset);
+	try {
+		writeOmarchyMediaSidecarAtomic(outMp4, {
+			sha256: asset.sha256,
+			durationSeconds: asset.durationSeconds,
+			mimeType: 'video/mp4',
+			title: `${project.title || project.slug} · ${safeSceneId} (Still-to-Motion)`,
+			createdAt: asset.createdAt,
+			projectSlug: project.slug,
+			takeGroupId: `tg_${project.id}_${safeSceneId}`,
+			takeNumber: 1,
+			width: 1280,
+			height: 720,
+			fpsNum: fps,
+			fpsDen: 1,
+			videoCodec: 'h264',
+			audioCodec: null,
+			triageState: 'inbox',
+			tags: ['still-motion', safeSceneId],
+			crateHints: ['open-creator-studio']
+		});
+	} catch (err) {
+		console.warn('[omarchy-media-sidecar] still-motion sidecar warning:', err);
+	}
 	return asset;
 }
 

@@ -184,7 +184,7 @@ describe('Open Creator Studio verified master pull provenance ledger', () => {
 		const outside = mkdtempSync(join(tmpdir(), 'ocs-outside-'));
 		tempDirs.push(outside);
 		writeFileSync(join(outside, 'secret.wav'), mediaBytes);
-		symlinkSync(outside, join(root, 'linked_dir'));
+		symlinkSync(outside, join(root, 'linked_dir'), process.platform === 'win32' ? 'junction' : 'dir');
 		const escapeRes = recordVerifiedMasterPullAtomic(root, {
 			pull_id: 'pull_escape_001',
 			pulled_at: '2026-12-14T09:04:00Z',

@@ -28,8 +28,20 @@ const BUNDLE_ID_RE = /^[a-z0-9][a-z0-9_-]{7,95}$/;
 const PULL_ID_RE = /^[A-Za-z0-9._-]{8,128}$/;
 const DID_RE = /^did:[a-z0-9]+:[A-Za-z0-9._:%-]+$/;
 const ISO_UTC_Z_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
-const CTRL_CHAR_RE = /[\u0000-\u001F\u007F]/;
-const NOTE_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+function hasDisallowedControlChars(value: string, allowNoteWhitespace = false): boolean {
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code === 0x7f) return true;
+		if (code < 0x20) {
+			if (allowNoteWhitespace && (code === 0x09 || code === 0x0a || code === 0x0d)) {
+				continue;
+			}
+			return true;
+		}
+	}
+	return false;
+}
 
 const SCREENING_MARKER_KEYS = new Set([
 	'schema',
@@ -157,7 +169,7 @@ function readNullableString(
 		value.length === 0 ||
 		value.length > maxLen ||
 		!isWellFormedUnicode(value) ||
-		CTRL_CHAR_RE.test(value)
+		hasDisallowedControlChars(value)
 	) {
 		return { ok: false, error: `invalid_${fieldName}` };
 	}
@@ -170,7 +182,7 @@ export function isSafeRelativeMediaPath(relPath: string): boolean {
 		!relPath ||
 		relPath.length > 512 ||
 		!isWellFormedUnicode(relPath) ||
-		CTRL_CHAR_RE.test(relPath) ||
+		hasDisallowedControlChars(relPath) ||
 		relPath.startsWith('/') ||
 		relPath.startsWith('\\')
 	) {
@@ -198,6 +210,11 @@ function openFlagsNoFollowRead(): number {
 }
 
 function hashRegularFileSha256NoFollow(filePath: string): string {
+	// Windows lacks POSIX O_NOFOLLOW; check lstatSync first, then open with O_NOFOLLOW on POSIX.
+	const preStat = lstatSync(filePath);
+	if (preStat.isSymbolicLink() || !preStat.isFile()) {
+		throw new Error('invalid_regular_media_file');
+	}
 	const fd = openSync(filePath, openFlagsNoFollowRead());
 	try {
 		const st = fstatSync(fd);
@@ -218,6 +235,16 @@ function hashRegularFileSha256NoFollow(filePath: string): string {
 }
 
 function readRegularUtf8NoFollow(filePath: string): string | null {
+	try {
+		const preStat = lstatSync(filePath);
+		if (preStat.isSymbolicLink() || !preStat.isFile()) {
+			throw new Error('invalid_ledger_file');
+		}
+	} catch (err: unknown) {
+		const code = (err as NodeJS.ErrnoException)?.code;
+		if (code === 'ENOENT') return null;
+		throw err;
+	}
 	let fd: number;
 	try {
 		fd = openSync(filePath, openFlagsNoFollowRead());
@@ -330,7 +357,7 @@ export function parseScreeningMarkerV1(
 		obj.author_kid.length === 0 ||
 		obj.author_kid.length > 128 ||
 		!isWellFormedUnicode(obj.author_kid) ||
-		CTRL_CHAR_RE.test(obj.author_kid)
+		hasDisallowedControlChars(obj.author_kid)
 	) {
 		return { ok: false, error: 'invalid_author_kid' };
 	}
@@ -368,7 +395,7 @@ export function parseScreeningMarkerV1(
 		typeof obj.note !== 'string' ||
 		obj.note.length > 2000 ||
 		!isWellFormedUnicode(obj.note) ||
-		NOTE_CTRL_RE.test(obj.note)
+		hasDisallowedControlChars(obj.note, true)
 	) {
 		return { ok: false, error: 'invalid_note' };
 	}
@@ -523,7 +550,7 @@ export function recordVerifiedMasterPullAtomic(
 			typeof input.license_code !== 'string' ||
 			input.license_code.trim().length === 0 ||
 			input.license_code.length > 64 ||
-			CTRL_CHAR_RE.test(input.license_code)
+			hasDisallowedControlChars(input.license_code)
 		) {
 			return { ok: false, error: 'missing_ocme_provenance' };
 		}
@@ -570,7 +597,7 @@ export function recordVerifiedMasterPullAtomic(
 		return { ok: false, error: 'pulled_asset_missing_or_symlink' };
 	}
 
-	let actualSha = '';
+	let actualSha: string;
 	try {
 		actualSha = hashRegularFileSha256NoFollow(fileAbs);
 	} catch {

@@ -22,6 +22,7 @@ import { studioRegistries } from '$lib/server/plugins/registry';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveShaderPresetPath } from '$lib/server/shaders';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
+import { writeOmarchyMediaSidecarAtomic } from '$lib/server/omarchy-media-sidecar';
 import { extractAudioWaveformPeaks } from '$lib/server/visual-engines';
 import {
 	appendBoundedTail,
@@ -828,6 +829,39 @@ export async function renderProjectTimeline(
 
 		const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
 		const sha256 = await streamSha256File(outMp4);
+		let takeNumber = 1;
+		try {
+			const existingReceipts = store.listRenderReceipts(project.id);
+			takeNumber =
+				existingReceipts.filter((r) => r.kind === 'timeline-master').length + 1;
+		} catch {
+			// fallback take 1
+		}
+		try {
+			writeOmarchyMediaSidecarAtomic(outMp4, {
+				sha256,
+				durationSeconds: Number(totalDuration.toFixed(2)),
+				mimeType: 'video/mp4',
+				title: `${project.title || project.slug} (Take ${takeNumber})`,
+				projectSlug: project.slug,
+				takeGroupId: `tg_${project.id}`,
+				takeNumber,
+				width,
+				height,
+				fpsNum: fps,
+				fpsDen: 1,
+				videoCodec: qc?.videoStream.codec ?? encoder,
+				audioCodec: qc?.audioStream.codec ?? 'aac',
+				integratedLufs: qc?.loudness.measured?.inputI ?? preset.targetI,
+				truePeakDbtp: qc?.loudness.measured?.inputTp ?? preset.targetTp,
+				bpm,
+				triageState: 'needs_review',
+				tags: ['timeline-master', preset.id],
+				crateHints: ['open-creator-studio']
+			});
+		} catch (err) {
+			console.warn('[omarchy-media-sidecar] timeline render sidecar warning:', err);
+		}
 		const receipt: RenderReceipt = {
 			id: randomUUID(),
 			projectId: project.id,

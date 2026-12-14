@@ -47,6 +47,9 @@ function isPrivateOrRestrictedIpv4Octets(a: number, b: number, c: number, d: num
 	if (a === 172 && b >= 16 && b <= 31) return true;
 	if (a === 192 && b === 168) return true;
 	if (a === 100 && b >= 64 && b <= 127) return true;
+	// Benchmark testing (198.18.0.0/15), multicast & reserved (>= 224.0.0.0/4)
+	if (a === 198 && (b === 18 || b === 19)) return true;
+	if (a >= 224) return true;
 	return false;
 }
 
@@ -115,9 +118,12 @@ function isPrivateOrRestrictedOriginHostname(rawHostname: string): boolean {
 			const d = groups[2] & 0xff;
 			if (isPrivateOrRestrictedIpv4Octets(a, b, c, d)) return true;
 		}
-		// IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+		// Teredo (2001::/32)
+		if (groups[0] === 0x2001 && groups[1] === 0x0000) return true;
+		// IPv6 ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8)
 		if ((groups[0] & 0xfe00) === 0xfc00) return true;
 		if ((groups[0] & 0xffc0) === 0xfe80) return true;
+		if ((groups[0] & 0xff00) === 0xff00) return true;
 		return false;
 	}
 

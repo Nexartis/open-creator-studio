@@ -8,11 +8,24 @@ export type DnsLookupFn = (
 	options: { all: true }
 ) => Promise<Array<{ address: string; family?: number }>>;
 
+function stripBrackets(value: string): string {
+	const trimmed = value.trim().toLowerCase();
+	if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+		return trimmed.slice(1, -1);
+	}
+	return trimmed;
+}
+
+function stripTrailingDots(value: string): string {
+	let end = value.length;
+	while (end > 0 && value.charCodeAt(end - 1) === 46) {
+		end -= 1;
+	}
+	return end === value.length ? value : value.slice(0, end);
+}
+
 export function isLoopbackHostname(hostname: string): boolean {
-	const host = hostname
-		.trim()
-		.toLowerCase()
-		.replace(/^\[|\]$/g, '');
+	const host = stripBrackets(hostname);
 	return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
@@ -124,12 +137,8 @@ export async function assertSafeOutboundUrl(
 }
 
 function matchesAllowedDomainPattern(hostname: string, pattern: string): boolean {
-	const host = hostname
-		.trim()
-		.toLowerCase()
-		.replace(/^\[|\]$/g, '')
-		.replace(/\.+$/, '');
-	const pat = pattern.trim().toLowerCase().replace(/\.+$/, '');
+	const host = stripTrailingDots(stripBrackets(hostname));
+	const pat = stripTrailingDots(pattern.trim().toLowerCase());
 	if (!host || !pat || pat === '*') return false;
 	if (!pat.startsWith('*.')) {
 		return host === pat;
@@ -159,10 +168,7 @@ export function isAllowedPluginDomain(
 	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
 		return false;
 	}
-	const host = parsed.hostname
-		.toLowerCase()
-		.replace(/^\[|\]$/g, '')
-		.replace(/\.+$/, '');
+	const host = stripTrailingDots(stripBrackets(parsed.hostname));
 	if (!host) return false;
 	if (isLoopbackHostname(host)) {
 		return options.allowLoopback !== false;

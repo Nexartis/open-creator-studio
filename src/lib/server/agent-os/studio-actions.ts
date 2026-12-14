@@ -941,6 +941,7 @@ const OPEN_WORLD_TOOLS = new Set([
 	'cubi_code_pull',
 	'cubi_code_push_preview',
 	'cubi_code_preview_status',
+	'cubi_code_preview_ticket',
 	'cubi_code_promote_preview',
 	'cubi_code_status',
 	'cubi_code_rollback'

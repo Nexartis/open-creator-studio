@@ -122,6 +122,34 @@ function sha256Hex(buf: Buffer | string): string {
 	return createHash('sha256').update(buf).digest('hex');
 }
 
+const SAFE_WORKSPACE_SEGMENT_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const ALLOWED_PREVIEW_TICKET_SUFFIXES = ['creatorcubi.link', 'cubicube.com', 'cubicubes.ai', 'cubisync.link'];
+
+export function assertSafeWorkspaceSegmentId(raw: string, fieldName: 'domainId' | 'previewId'): string {
+	const trimmed = typeof raw === 'string' ? raw.trim() : '';
+	if (
+		!trimmed ||
+		trimmed === '.' ||
+		trimmed === '..' ||
+		trimmed.includes('..') ||
+		!SAFE_WORKSPACE_SEGMENT_ID_RE.test(trimmed)
+	) {
+		throw new Error(
+			`Invalid ${fieldName}: must match /^[a-zA-Z0-9._-]+$/ and must not contain "." or ".." traversal.`
+		);
+	}
+	return trimmed;
+}
+
+function isAllowedPreviewTicketHost(parsedTicket: URL, baseUrl: string): boolean {
+	if (parsedTicket.origin === baseUrl) return true;
+	const host = parsedTicket.hostname.toLowerCase().replace(/\.+$/u, '');
+	if (isLocalCubiCubeHttpAllowed() && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
+		return true;
+	}
+	return ALLOWED_PREVIEW_TICKET_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
 function isLocalCubiCubeHttpAllowed(): boolean {
 	return process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP === '1';
 }
@@ -133,7 +161,7 @@ async function normalizeControlPlaneUrl(raw?: string, options?: { resolveDns?: b
 		allowLoopbackHttp: isLocalCubiCubeHttpAllowed(),
 		resolveDns: options?.resolveDns ?? true
 	});
-	return parsed.toString().replace(/\/+$/u, '');
+	return parsed.origin;
 }
 
 async function safeWorkspaceFetch(
@@ -396,6 +424,7 @@ export async function cubiCodePull(options: {
 }) {
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
 	const resolveDns = !options.fetchFn;
+	const domainId = assertSafeWorkspaceSegmentId(options.domainId, 'domainId');
 	if (options.workspaceDir) {
 		assertWorkspaceDirInJail(options.workspaceDir);
 	}
@@ -404,7 +433,7 @@ export async function cubiCodePull(options: {
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
-		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/pull`,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/pull`,
 		{
 			method: 'POST',
 			headers: {
@@ -608,12 +637,13 @@ export async function cubiCodePushPreview(options: {
 	const resolveDns = !options.fetchFn;
 	const workspaceDir = assertWorkspaceDirInJail(options.workspaceDir);
 	const meta = readLocalWorkspaceMeta(workspaceDir);
-	const domainId = options.domainId?.trim() || meta?.domainId;
-	if (!domainId) {
+	const rawDomainId = options.domainId?.trim() || meta?.domainId;
+	if (!rawDomainId) {
 		throw new Error(
 			'domainId is required (pass domainId or pull workspace first to create .cubi-sync.json).'
 		);
 	}
+	const domainId = assertSafeWorkspaceSegmentId(rawDomainId, 'domainId');
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl || meta?.controlPlaneUrl, {
 		resolveDns
 	});
@@ -766,6 +796,8 @@ export async function cubiCodePreviewStatus(options: {
 	controlPlaneUrl?: string;
 	fetchFn?: typeof globalThis.fetch;
 }): Promise<WorkspacePreviewStatusResult> {
+	const domainId = assertSafeWorkspaceSegmentId(options.domainId, 'domainId');
+	const previewId = assertSafeWorkspaceSegmentId(options.previewId, 'previewId');
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
 	const resolveDns = !options.fetchFn;
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
@@ -773,7 +805,7 @@ export async function cubiCodePreviewStatus(options: {
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
-		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/previews/${encodeURIComponent(options.previewId)}`,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/previews/${encodeURIComponent(previewId)}`,
 		{
 			method: 'GET',
 			headers: { Authorization: `Bearer ${token}` }
@@ -819,6 +851,8 @@ export async function cubiCodePromotePreview(options: {
 	controlPlaneUrl?: string;
 	fetchFn?: typeof globalThis.fetch;
 }): Promise<WorkspacePromoteResult> {
+	const domainId = assertSafeWorkspaceSegmentId(options.domainId, 'domainId');
+	const previewId = assertSafeWorkspaceSegmentId(options.previewId, 'previewId');
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
 	const resolveDns = !options.fetchFn;
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
@@ -831,7 +865,7 @@ export async function cubiCodePromotePreview(options: {
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
-		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/previews/${encodeURIComponent(options.previewId)}/promote`,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/previews/${encodeURIComponent(previewId)}/promote`,
 		{
 			method: 'POST',
 			headers: {
@@ -879,6 +913,7 @@ export async function cubiCodeStatus(options: {
 	controlPlaneUrl?: string;
 	fetchFn?: typeof globalThis.fetch;
 }): Promise<WorkspaceStatusResult> {
+	const domainId = assertSafeWorkspaceSegmentId(options.domainId, 'domainId');
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
 	const resolveDns = !options.fetchFn;
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
@@ -886,7 +921,7 @@ export async function cubiCodeStatus(options: {
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
-		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/status`,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/status`,
 		{
 			method: 'GET',
 			headers: { Authorization: `Bearer ${token}` }
@@ -931,6 +966,7 @@ export async function cubiCodeRollback(options: {
 	controlPlaneUrl?: string;
 	fetchFn?: typeof globalThis.fetch;
 }): Promise<WorkspaceRollbackResult> {
+	const domainId = assertSafeWorkspaceSegmentId(options.domainId, 'domainId');
 	const fetchFn = options.fetchFn ?? globalThis.fetch;
 	const resolveDns = !options.fetchFn;
 	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
@@ -947,7 +983,7 @@ export async function cubiCodeRollback(options: {
 
 	const res = await safeWorkspaceFetch(
 		fetchFn,
-		`${baseUrl}/api/v1/workspace/${encodeURIComponent(options.domainId)}/rollback`,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/rollback`,
 		{
 			method: 'POST',
 			headers: {
@@ -966,5 +1002,74 @@ export async function cubiCodeRollback(options: {
 	return {
 		...data,
 		ok: true
+	};
+}
+
+export interface WorkspacePreviewTicketResult {
+	ok: boolean;
+	previewId?: string;
+	ticketUrl?: string;
+	expiresAt?: number;
+	[key: string]: unknown;
+}
+
+/**
+ * 8. Mint a short-lived signed preview ticket URL (`?__preview_ticket=...`) for inspecting
+ * a private isolated preview build in a browser or automated verification flow.
+ * Accepts either a `diagnostics:read`-scoped `cubi_dev_...` token or the Operator's Sentinel Bearer JWT.
+ */
+export async function cubiCodePreviewTicket(options: {
+	domainId: string;
+	previewId: string;
+	agentToken?: string;
+	controlPlaneUrl?: string;
+	fetchFn?: typeof globalThis.fetch;
+}): Promise<WorkspacePreviewTicketResult> {
+	const domainId = assertSafeWorkspaceSegmentId(options.domainId, 'domainId');
+	const previewId = assertSafeWorkspaceSegmentId(options.previewId, 'previewId');
+
+	const fetchFn = options.fetchFn ?? globalThis.fetch;
+	const resolveDns = !options.fetchFn;
+	const baseUrl = await normalizeControlPlaneUrl(options.controlPlaneUrl, { resolveDns });
+	const token = resolveAgentToken(options.agentToken, baseUrl);
+
+	const res = await safeWorkspaceFetch(
+		fetchFn,
+		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/previews/${encodeURIComponent(previewId)}/ticket`,
+		{
+			method: 'POST',
+			headers: { Authorization: `Bearer ${token}` }
+		},
+		resolveDns
+	);
+	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+	if (!res.ok || !data.ok) {
+		throw new Error(String(data.error || `Preview ticket mint failed (${res.status})`));
+	}
+
+	const ticketUrl = typeof data.ticketUrl === 'string' ? data.ticketUrl.trim() : '';
+	if (!ticketUrl) {
+		throw new Error('Preview ticket response missing ticketUrl.');
+	}
+	const parsedTicket = await assertSafeOutboundUrl(ticketUrl, {
+		allowLoopbackHttp: isLocalCubiCubeHttpAllowed(),
+		resolveDns: false
+	});
+	if (
+		!parsedTicket.searchParams.has('__preview_ticket') ||
+		!parsedTicket.searchParams.get('__preview_ticket')?.trim()
+	) {
+		throw new Error('Preview ticket URL missing __preview_ticket query parameter.');
+	}
+	if (!isAllowedPreviewTicketHost(parsedTicket, baseUrl)) {
+		throw new Error(`Preview ticket returned untrusted host: ${parsedTicket.hostname}`);
+	}
+
+	return {
+		...data,
+		ok: true,
+		previewId: typeof data.previewId === 'string' ? data.previewId : previewId,
+		ticketUrl: parsedTicket.toString(),
+		...(typeof data.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {})
 	};
 }

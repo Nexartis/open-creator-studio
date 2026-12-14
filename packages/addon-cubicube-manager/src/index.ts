@@ -2,7 +2,7 @@
 // Default-Installed External Add-On Package: CubiCube Full-Stack Manager
 // Exercises Open Creator Studio's external plugin SDK:
 // - Registers UI Station (`cubicubes`)
-// - Registers 18 agentic MCP actions (`cubicube_*`)
+// - Registers 21 agentic MCP actions (`cubicube_*`)
 // - Registers Copilot skill (`cubicube-fullstack-builder`)
 // - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
 
@@ -18,26 +18,35 @@ import {
 } from '@open-creator-studio/plugin-sdk';
 import { z } from 'zod';
 import {
+	ALLOWED_DNS_RECORD_TYPES,
 	assertSafeClientOutboundUrl,
 	type CubiClientRequestOptions,
+	createDomainDnsRecord,
 	DEFAULT_CONTROL_PLANE_URL,
+	deleteDomainDnsRecord,
 	deployFullStackCubiCube,
 	enableDomainWww,
 	fetchControlPlaneFleet,
 	fetchControlPlaneTemplates,
 	getControlPlaneDomainOrderStatus,
+	hasDnsAnswerControlChars,
 	hydrateSingleCubiCube,
+	isProtectedDnsHostForType,
 	listControlPlaneFlowSessions,
+	listDomainDnsRecords,
 	listDomainSubdomains,
 	manageDomainUrlForward,
 	normalizeSafeCubiOrigin,
 	normalizeUrlForwardHost,
+	parsePositiveDnsRecordId,
+	parseSafeDomainId,
 	pollCubiCubeDeployment,
 	prepareCustomDomainSubdomain,
 	purchaseControlPlaneDomain,
 	searchControlPlaneDomains,
 	setCreatorCubiArchetype,
-	startControlPlaneFlowSession
+	startControlPlaneFlowSession,
+	validateDnsRecordHost
 } from './client.ts';
 import {
 	CREATOR_ARCHETYPE_IDS,
@@ -91,6 +100,9 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 			'cubicube_set_archetype',
 			'cubicube_deploy_stack',
 			'cubicube_manage_url_forward',
+			'cubicube_list_dns_records',
+			'cubicube_create_dns_record',
+			'cubicube_delete_dns_record',
 			'cubicube_list_subdomains',
 			'cubicube_prepare_subdomain',
 			'cubicube_enable_www',
@@ -368,7 +380,7 @@ export function createCubiCubeManagerPlugin(options?: {
 				]
 			});
 
-			// 3. Register 18 Agentic MCP Tools
+			// 3. Register 21 Agentic MCP Tools
 			host.registerAction({
 				name: 'cubicube_list_fleet',
 				description:
@@ -796,6 +808,152 @@ export function createCubiCubeManagerPlugin(options?: {
 			});
 
 			host.registerAction({
+				name: 'cubicube_list_dns_records',
+				description:
+					'List live Name.com DNS records for a CubiCube-owned domain, including platform-managed protection flags and legacy apex CNAME status.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					domainId: z
+						.string()
+						.trim()
+						.min(1)
+						.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' })
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
+					const auth = host.getCubiAuth(cpUrl);
+					return listDomainDnsRecords(
+						cpUrl,
+						auth,
+						{ domainId: args.domainId },
+						resolvePluginClientOptions(host)
+					);
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_create_dns_record',
+				description:
+					'Create a custom Name.com DNS record (A, AAAA, CNAME, MX, TXT, or SRV) on a CubiCube-owned domain. Rejects reserved platform hosts (_acme-challenge, _cf-custom-hostname) and managed apex/www routing records.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z
+					.object({
+						controlPlaneUrl: z.string().optional(),
+						domainId: z
+							.string()
+							.trim()
+							.min(1)
+							.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' }),
+						type: z.enum(ALLOWED_DNS_RECORD_TYPES),
+						host: z
+							.string()
+							.trim()
+							.min(1)
+							.max(253)
+							.superRefine((v, ctx) => {
+								const check = validateDnsRecordHost(v);
+								if (!check.ok) {
+									ctx.addIssue({ code: 'custom', message: check.error });
+								}
+							}),
+						answer: z
+							.string()
+							.trim()
+							.min(1)
+							.max(1024)
+							.refine((v) => !hasDnsAnswerControlChars(v), {
+								message: 'invalid_dns_answer: control characters are not allowed'
+							}),
+						ttl: z.number().int().min(300).max(86400).optional(),
+						priority: z.number().int().min(0).max(65535).optional()
+					})
+					.superRefine((v, ctx) => {
+						if ((v.type === 'MX' || v.type === 'SRV') && v.priority === undefined) {
+							ctx.addIssue({ code: 'custom', message: 'priority is required for MX and SRV records' });
+						}
+						const protectedErr = isProtectedDnsHostForType(v.host, v.type);
+						if (protectedErr) {
+							ctx.addIssue({ code: 'custom', message: protectedErr });
+						}
+					}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
+					const auth = host.getCubiAuth(cpUrl);
+					return createDomainDnsRecord(
+						cpUrl,
+						auth,
+						{
+							domainId: args.domainId,
+							type: args.type,
+							host: args.host,
+							answer: args.answer,
+							...(args.ttl !== undefined ? { ttl: args.ttl } : {}),
+							...(args.priority !== undefined ? { priority: args.priority } : {})
+						},
+						resolvePluginClientOptions(host)
+					);
+				}
+			});
+
+			host.registerAction({
+				name: 'cubicube_delete_dns_record',
+				description:
+					'Delete a non-managed Name.com DNS record by positive numeric recordId on a CubiCube-owned domain.',
+				category: 'cubicubes',
+				mutates: true,
+				authorityTier: 'operator_confirm',
+				riskLevel: 'high',
+				alwaysConfirm: true,
+				spotlightTarget: 'station-cubicubes',
+				schema: z.object({
+					controlPlaneUrl: z.string().optional(),
+					domainId: z
+						.string()
+						.trim()
+						.min(1)
+						.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' }),
+					recordId: z.union([
+						z.number().int().positive(),
+						z
+							.string()
+							.trim()
+							.regex(/^[1-9]\d*$/, 'recordId must be a positive integer')
+					])
+				}),
+				run: async (args) => {
+					const state = readFleetState(host);
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
+					const auth = host.getCubiAuth(cpUrl);
+					return deleteDomainDnsRecord(
+						cpUrl,
+						auth,
+						{ domainId: args.domainId, recordId: args.recordId },
+						resolvePluginClientOptions(host)
+					);
+				}
+			});
+
+			host.registerAction({
 				name: 'cubicube_list_subdomains',
 				description: 'List prepared and deployed subdomains under a CubiCube-owned parent domain.',
 				category: 'cubicubes',
@@ -1000,6 +1158,114 @@ export function createCubiCubeManagerPlugin(options?: {
 								preservePath: typeof body.preservePath === 'boolean' ? body.preservePath : undefined,
 								forwardId: typeof body.forwardId === 'string' ? body.forwardId : undefined
 							},
+							resolvePluginClientOptions(host)
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'GET' && routePath === 'dns-records') {
+						const state = readFleetState(host);
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
+						const domainId = parseSafeDomainId(String(req.query.domainId ?? ''));
+						if (!domainId) {
+							return { status: 400, body: { ok: false, error: 'invalid_domain_id' } };
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await listDomainDnsRecords(
+							cpUrl,
+							auth,
+							{ domainId },
+							resolvePluginClientOptions(host)
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'dns-records') {
+						const state = readFleetState(host);
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
+						const domainId = parseSafeDomainId(typeof body.domainId === 'string' ? body.domainId : '');
+						const recordType = typeof body.type === 'string' ? body.type.trim().toUpperCase() : '';
+						if (
+							!domainId ||
+							!ALLOWED_DNS_RECORD_TYPES.includes(recordType as (typeof ALLOWED_DNS_RECORD_TYPES)[number])
+						) {
+							return {
+								status: 400,
+								body: {
+									ok: false,
+									error: 'Valid domainId and DNS record type (A|AAAA|CNAME|MX|TXT|SRV) are required'
+								}
+							};
+						}
+						const typedRecordType = recordType as (typeof ALLOWED_DNS_RECORD_TYPES)[number];
+						const hostCheck = validateDnsRecordHost(typeof body.host === 'string' ? body.host : '');
+						if (!hostCheck.ok) {
+							return { status: 400, body: { ok: false, error: hostCheck.error } };
+						}
+						const protectedHostErr = isProtectedDnsHostForType(hostCheck.host, typedRecordType);
+						if (protectedHostErr) {
+							return { status: 400, body: { ok: false, error: protectedHostErr } };
+						}
+						const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
+						if (!answer || answer.length > 1024 || hasDnsAnswerControlChars(answer)) {
+							return { status: 400, body: { ok: false, error: 'invalid_dns_answer' } };
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await createDomainDnsRecord(
+							cpUrl,
+							auth,
+							{
+								domainId,
+								type: typedRecordType,
+								host: hostCheck.host,
+								answer,
+								...(typeof body.ttl === 'number' ? { ttl: body.ttl } : {}),
+								...(typeof body.priority === 'number' ? { priority: body.priority } : {})
+							},
+							resolvePluginClientOptions(host)
+						);
+						return { status: res.ok ? 200 : 400, body: res };
+					}
+
+					if (req.method === 'DELETE' && routePath === 'dns-records') {
+						const state = readFleetState(host);
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							(typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: req.query.controlPlaneUrl) ||
+								state.controlPlaneUrl ||
+								DEFAULT_CONTROL_PLANE_URL
+						);
+						const domainId = parseSafeDomainId(
+							typeof body.domainId === 'string' && body.domainId.trim()
+								? body.domainId
+								: String(req.query.domainId ?? '')
+						);
+						const rawRecordId =
+							typeof body.recordId === 'number' || typeof body.recordId === 'string'
+								? body.recordId
+								: String(req.query.recordId ?? '');
+						const recordId = parsePositiveDnsRecordId(rawRecordId);
+						if (!domainId || recordId === null) {
+							return {
+								status: 400,
+								body: { ok: false, error: 'Valid domainId and positive numeric recordId are required' }
+							};
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await deleteDomainDnsRecord(
+							cpUrl,
+							auth,
+							{ domainId, recordId },
 							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };

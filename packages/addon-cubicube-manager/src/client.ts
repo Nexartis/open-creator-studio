@@ -14,6 +14,7 @@ import type {
 	CreatorArchetypeId,
 	CreatorModuleFlagKey,
 	CubiCubeDeploymentSummary,
+	CubiCubeDnsRecord,
 	CubiCubeProposalSummary,
 	CubiCubeStackReadiness,
 	CubiCubeStackRole,
@@ -372,7 +373,7 @@ async function fetchControlPlaneJson(
 	auth: PluginCubiAuthContext,
 	fetchImpl: typeof fetch,
 	timeoutMs = 7000,
-	guardOptions?: CubiClientRequestOptions
+	guardOptions?: CubiClientRequestOptions & { allowCookieFallback?: boolean }
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
 	let parsedOrigin = '';
 	try {
@@ -424,7 +425,7 @@ async function fetchControlPlaneJson(
 			res = await sendWithBearer();
 		}
 	}
-	if (res.status !== 401) return res;
+	if (res.status !== 401 || guardOptions?.allowCookieFallback === false) return res;
 	// Fallback for pre-Bearer deployments of cubicube.com (access_token only)
 	const cookieHeaders = buildControlPlaneCookieFallbackHeaders(auth);
 	if (!cookieHeaders) return res;
@@ -2578,5 +2579,339 @@ export async function manageDomainUrlForward(
 					}
 				}
 			: {})
+	};
+}
+
+export const ALLOWED_DNS_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV'] as const;
+export type CubiDnsRecordType = (typeof ALLOWED_DNS_RECORD_TYPES)[number];
+
+const SAFE_PATH_SEGMENT_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const RESERVED_DNS_HOST_LABELS = new Set(['_acme-challenge', '_cf-custom-hostname']);
+const PROTECTED_ROUTING_DNS_TYPES = new Set<CubiDnsRecordType>(['A', 'AAAA', 'CNAME']);
+const DNS_STANDARD_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DNS_SERVICE_LABEL_RE = /^_[a-z0-9](?:[a-z0-9_-]{0,60}[a-z0-9])?$/;
+
+export function parseSafeDomainId(raw: string): string | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (
+		!trimmed ||
+		trimmed === '.' ||
+		trimmed === '..' ||
+		trimmed.includes('..') ||
+		!SAFE_PATH_SEGMENT_ID_RE.test(trimmed)
+	) {
+		return null;
+	}
+	return trimmed;
+}
+
+export function isProtectedDnsHostForType(host: string, type: CubiDnsRecordType): string | null {
+	const cleaned = host.trim().toLowerCase();
+	if ((cleaned === '@' || cleaned === 'www') && PROTECTED_ROUTING_DNS_TYPES.has(type)) {
+		return `protected_dns_host:${cleaned}:${type}`;
+	}
+	return null;
+}
+
+export function hasDnsAnswerControlChars(answer: string): boolean {
+	for (let i = 0; i < answer.length; i += 1) {
+		const code = answer.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return true;
+	}
+	return false;
+}
+
+export function validateDnsRecordHost(
+	raw: string
+): { ok: true; host: string } | { ok: false; error: string } {
+	if (typeof raw !== 'string') {
+		return { ok: false, error: 'invalid_dns_host' };
+	}
+	const cleaned = raw.trim().toLowerCase();
+	if (!cleaned || cleaned.length > 253) {
+		return { ok: false, error: 'invalid_dns_host' };
+	}
+	if (cleaned === '@' || cleaned === '*') {
+		return { ok: true, host: cleaned };
+	}
+	const probeNoTrailingDot = cleaned.replace(/\.+$/, '');
+	if (
+		probeNoTrailingDot === '_acme-challenge' ||
+		probeNoTrailingDot.startsWith('_acme-challenge.') ||
+		probeNoTrailingDot === '_cf-custom-hostname' ||
+		probeNoTrailingDot.startsWith('_cf-custom-hostname.')
+	) {
+		return { ok: false, error: `reserved_dns_host:${probeNoTrailingDot}` };
+	}
+	if (cleaned.startsWith('.') || cleaned.endsWith('.') || cleaned.includes('..')) {
+		return { ok: false, error: 'invalid_dns_host' };
+	}
+	const labels = cleaned.split('.');
+	for (let i = 0; i < labels.length; i += 1) {
+		const label = labels[i];
+		if (!label || label.length > 63) {
+			return { ok: false, error: 'invalid_dns_host' };
+		}
+		if (RESERVED_DNS_HOST_LABELS.has(label)) {
+			return { ok: false, error: `reserved_dns_host:${cleaned}` };
+		}
+		if (label === '*') {
+			if (i !== 0) {
+				return { ok: false, error: 'invalid_dns_host' };
+			}
+			continue;
+		}
+		if (!DNS_STANDARD_LABEL_RE.test(label) && !DNS_SERVICE_LABEL_RE.test(label)) {
+			return { ok: false, error: 'invalid_dns_host' };
+		}
+	}
+	return { ok: true, host: cleaned };
+}
+
+export function parsePositiveDnsRecordId(raw: number | string): number | null {
+	if (typeof raw === 'number') {
+		return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+	}
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!/^[1-9]\d*$/.test(trimmed)) return null;
+		const parsed = Number(trimmed);
+		return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+	}
+	return null;
+}
+
+function normalizeDnsRecordObject(raw: unknown): CubiCubeDnsRecord | null {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	const rec = raw as Record<string, unknown>;
+	const id = parsePositiveDnsRecordId(typeof rec.id === 'number' || typeof rec.id === 'string' ? rec.id : -1);
+	if (id === null) return null;
+	return {
+		id,
+		host: typeof rec.host === 'string' && rec.host.trim() ? rec.host.trim() : '@',
+		...(typeof rec.fqdn === 'string' ? { fqdn: rec.fqdn } : {}),
+		type: String(rec.type ?? ''),
+		answer: String(rec.answer ?? ''),
+		ttl: typeof rec.ttl === 'number' && Number.isFinite(rec.ttl) ? rec.ttl : 300,
+		priority: typeof rec.priority === 'number' && Number.isFinite(rec.priority) ? rec.priority : null,
+		managed: Boolean(rec.managed)
+	};
+}
+
+export async function listDomainDnsRecords(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+	},
+	options?: CubiClientRequestOptions
+): Promise<{
+	ok: boolean;
+	domainId?: string;
+	domainName?: string;
+	hasLegacyApexCname?: boolean;
+	autoUpgradedApexAname?: boolean;
+	records?: CubiCubeDnsRecord[];
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	if (isPreviewOrigin(origin)) {
+		return { ok: false, error: 'preview_origin_credential_blocked' };
+	}
+	const domainId = parseSafeDomainId(payload.domainId);
+	if (!domainId) {
+		return { ok: false, error: 'invalid_domain_id' };
+	}
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/${encodeURIComponent(domainId)}/dns-records`,
+		{ method: 'GET' },
+		auth,
+		fetchImpl,
+		7000,
+		{ ...options, allowCookieFallback: false }
+	);
+	if (!res.ok || !res.data || res.data.success === false) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `dns_records_list_http_${res.status || 'network'}`)
+		};
+	}
+	const rawList = Array.isArray(res.data.records) ? res.data.records : [];
+	const records = rawList
+		.map((item) => normalizeDnsRecordObject(item))
+		.filter((item): item is CubiCubeDnsRecord => item !== null);
+	return {
+		ok: true,
+		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : domainId,
+		...(typeof res.data.domainName === 'string' ? { domainName: res.data.domainName } : {}),
+		...(typeof res.data.hasLegacyApexCname === 'boolean'
+			? { hasLegacyApexCname: res.data.hasLegacyApexCname }
+			: {}),
+		...(typeof res.data.autoUpgradedApexAname === 'boolean'
+			? { autoUpgradedApexAname: res.data.autoUpgradedApexAname }
+			: {}),
+		records
+	};
+}
+
+export async function createDomainDnsRecord(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+		type: CubiDnsRecordType;
+		host: string;
+		answer: string;
+		ttl?: number;
+		priority?: number;
+	},
+	options?: CubiClientRequestOptions
+): Promise<{
+	ok: boolean;
+	domainId?: string;
+	record?: CubiCubeDnsRecord;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	if (isPreviewOrigin(origin)) {
+		return { ok: false, error: 'preview_origin_credential_blocked' };
+	}
+	const domainId = parseSafeDomainId(payload.domainId);
+	if (!domainId) {
+		return { ok: false, error: 'invalid_domain_id' };
+	}
+	if (!ALLOWED_DNS_RECORD_TYPES.includes(payload.type)) {
+		return { ok: false, error: 'invalid_dns_record_type' };
+	}
+	const hostCheck = validateDnsRecordHost(payload.host);
+	if (!hostCheck.ok) {
+		return { ok: false, error: hostCheck.error };
+	}
+	const protectedHostErr = isProtectedDnsHostForType(hostCheck.host, payload.type);
+	if (protectedHostErr) {
+		return { ok: false, error: protectedHostErr };
+	}
+	const answer = typeof payload.answer === 'string' ? payload.answer.trim() : '';
+	if (!answer || answer.length > 1024 || hasDnsAnswerControlChars(answer)) {
+		return { ok: false, error: 'invalid_dns_answer' };
+	}
+	if (payload.ttl !== undefined) {
+		if (!Number.isInteger(payload.ttl) || payload.ttl < 300 || payload.ttl > 86400) {
+			return { ok: false, error: 'invalid_dns_ttl' };
+		}
+	}
+	if (payload.priority !== undefined) {
+		if (!Number.isInteger(payload.priority) || payload.priority < 0 || payload.priority > 65535) {
+			return { ok: false, error: 'invalid_dns_priority' };
+		}
+	}
+	if ((payload.type === 'MX' || payload.type === 'SRV') && payload.priority === undefined) {
+		return { ok: false, error: 'dns_priority_required_for_mx_srv' };
+	}
+
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/${encodeURIComponent(domainId)}/dns-records`,
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				host: hostCheck.host,
+				type: payload.type,
+				answer,
+				...(payload.ttl !== undefined ? { ttl: payload.ttl } : {}),
+				...(payload.priority !== undefined ? { priority: payload.priority } : {})
+			})
+		},
+		auth,
+		fetchImpl,
+		12_000,
+		{ ...options, allowCookieFallback: false }
+	);
+	if (!res.ok || !res.data || res.data.success === false) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `dns_records_create_http_${res.status || 'network'}`)
+		};
+	}
+	const record = normalizeDnsRecordObject(res.data.record);
+	return {
+		ok: true,
+		domainId,
+		...(record ? { record } : {})
+	};
+}
+
+export async function deleteDomainDnsRecord(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	payload: {
+		domainId: string;
+		recordId: number | string;
+	},
+	options?: CubiClientRequestOptions
+): Promise<{
+	ok: boolean;
+	domainId?: string;
+	deletedRecordId?: number;
+	error?: string;
+	code?: string;
+}> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
+	if (!auth.token) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+	if (isPreviewOrigin(origin)) {
+		return { ok: false, error: 'preview_origin_credential_blocked' };
+	}
+	const domainId = parseSafeDomainId(payload.domainId);
+	if (!domainId) {
+		return { ok: false, error: 'invalid_domain_id' };
+	}
+	const recordId = parsePositiveDnsRecordId(payload.recordId);
+	if (recordId === null) {
+		return { ok: false, error: 'invalid_dns_record_id' };
+	}
+
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/domains/${encodeURIComponent(domainId)}/dns-records`,
+		{
+			method: 'DELETE',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ recordId })
+		},
+		auth,
+		fetchImpl,
+		12_000,
+		{ ...options, allowCookieFallback: false }
+	);
+	if (!res.ok || !res.data || res.data.success === false) {
+		return {
+			ok: false,
+			...extractControlPlaneError(res.data, `dns_records_delete_http_${res.status || 'network'}`)
+		};
+	}
+	const deletedRecordId =
+		typeof res.data.deletedRecordId === 'number' && Number.isSafeInteger(res.data.deletedRecordId)
+			? res.data.deletedRecordId
+			: recordId;
+	return {
+		ok: true,
+		domainId,
+		deletedRecordId
 	};
 }

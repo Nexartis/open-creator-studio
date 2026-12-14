@@ -37,7 +37,7 @@ const ALWAYS_FORBIDDEN_PATH_RE =
 	/(?:^|\/)(?:\.git|\.github|\.npmrc|\.dev\.vars(?:\.[^/]+)?|\.env(?:\.[^/]+)?|\.wrangler|node_modules|wrangler\.(?:json|jsonc|toml)|cube\.jsonc|cubicube\.jsonc?)(?:\/|$)/i;
 
 const MANAGED_CORE_SERVER_RE =
-	/(?:^src\/hooks(?:\.server)?\.[cm]?[tj]s$|^src\/service-worker\.[cm]?[tj]s$|^src\/params\/|^src\/lib\/(?:server|auth|db|logger|kraken|core)\/|^src\/routes\/(?:api|auth|workspace|\.well-known|content|embed|media|review)\/|(?:^|\/)\+(?:page|layout)?\.server\.[cm]?[tj]s$|(?:^|\/)\+server\.[cm]?[tj]s$|^drizzle\/|^scripts\/|^vite\.config\.[cm]?[tj]s$|^svelte\.config\.[cm]?[tj]s$|^postcss\.config\.[cm]?[tj]s$|^tailwind\.config\.[cm]?[tj]s$|^tsconfig\.json$|^eslint\.config\.[cm]?[tj]s$|^static\/\.well-known\/|^static\/_worker\.js$|^static\/_routes\.json$|^static\/sw\.js$|^static\/onboarding\/)/i;
+	/(?:^src\/hooks(?:\.server)?\.[cm]?[tj]s$|^src\/service-worker\.[cm]?[tj]s$|^src\/params\/|^src\/lib\/(?:server|auth|db|logger|cubisync|kraken|core)\/|^src\/routes\/(?:api|auth|workspace|\.well-known|content|embed|media|review)\/|(?:^|\/)\+(?:page|layout)?\.server\.[cm]?[tj]s$|(?:^|\/)\+server\.[cm]?[tj]s$|^drizzle\/|^scripts\/|^vite\.config\.[cm]?[tj]s$|^svelte\.config\.[cm]?[tj]s$|^postcss\.config\.[cm]?[tj]s$|^tailwind\.config\.[cm]?[tj]s$|^tsconfig\.json$|^eslint\.config\.[cm]?[tj]s$|^static\/\.well-known\/|^static\/_worker\.js$|^static\/_routes\.json$|^static\/sw\.js$|^static\/onboarding\/)/i;
 
 const UNSAFE_DEP_SPEC_RE = /^(?:file:|link:|portal:|patch:|git\+|github:|gitlab:|bitbucket:|https?:)/i;
 

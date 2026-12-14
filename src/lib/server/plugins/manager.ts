@@ -8,8 +8,11 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, r
 import { join, resolve, sep } from 'node:path';
 import { CUBICUBE_MANAGER_PLUGIN } from '@open-creator-studio/addon-cubicube-manager';
 import {
+	assertAllowedPluginDomain,
+	assertSafeOutboundUrl,
 	type CopilotSkillPlugin,
 	discoverPluginManifests,
+	isAllowedPluginDomain,
 	type PluginActionSpec,
 	type PluginHostContext,
 	type PluginHttpHandler,
@@ -144,9 +147,37 @@ function normalizeContributes(manifest: PluginManifest): NonNullable<PluginManif
 function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle): PluginHostContext {
 	const caps = new Set(manifest.capabilities);
 	const pluginId = manifest.id;
+	const allowedDomains = [...manifest.allowedDomains];
+
+	const assertAllowedDomain = async (
+		targetUrl: string,
+		options?: { allowLoopback?: boolean; resolveDns?: boolean }
+	): Promise<URL> => {
+		if (!caps.has('network:domain')) {
+			throw new Error(`plugin_capability_denied:${pluginId}:network:domain`);
+		}
+		const allowLoopback = options?.allowLoopback ?? true;
+		assertAllowedPluginDomain(targetUrl, allowedDomains, {
+			allowLoopback,
+			pluginId
+		});
+		return assertSafeOutboundUrl(targetUrl, {
+			allowLoopbackHttp: allowLoopback,
+			resolveDns: options?.resolveDns ?? process.env.VITEST !== 'true'
+		});
+	};
 
 	return {
 		pluginId,
+		allowedDomains,
+		assertAllowedDomain,
+		fetchSafe: async (targetUrl, init, options) => {
+			const safeUrl = await assertAllowedDomain(targetUrl, options);
+			return fetch(safeUrl.toString(), {
+				...init,
+				redirect: 'error'
+			});
+		},
 		getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => {
 			const state = readPersistedState();
 			return (state[pluginId]?.config ?? {}) as T;
@@ -187,6 +218,16 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 			}
 		},
 		getCubiAuth: (siteUrl) => {
+			if (
+				!caps.has('network:domain') ||
+				(siteUrl?.trim() && !isAllowedPluginDomain(siteUrl, allowedDomains, { allowLoopback: true }))
+			) {
+				return {
+					token: null,
+					hasRefreshToken: false,
+					source: 'none'
+				};
+			}
 			const resolved = resolveCubiBearerToken(siteUrl);
 			const refreshToken = resolveCubiRefreshToken(siteUrl);
 			return {

@@ -2,7 +2,14 @@
 // SSRF-hardened CubiCube Control Plane + Individual CubiCube Full-Stack MCP Hydration Client.
 
 import { randomUUID } from 'node:crypto';
-import type { PluginCubiAuthContext } from '@open-creator-studio/plugin-sdk';
+import {
+	assertAllowedPluginDomain,
+	assertSafeOutboundUrl,
+	type DnsLookupFn,
+	isLoopbackHostname,
+	isPrivateOrMetadataHostname,
+	type PluginCubiAuthContext
+} from '@open-creator-studio/plugin-sdk';
 import type {
 	CreatorArchetypeId,
 	CreatorModuleFlagKey,
@@ -22,9 +29,11 @@ const CREATOR_V2_MARKER_TOOLS = new Set([
 	'cubi_list_collections'
 ]);
 
-function isLoopbackHost(hostname: string): boolean {
-	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+export interface CubiClientRequestOptions {
+	fetchImpl?: typeof fetch;
+	resolveDns?: boolean;
+	lookupImpl?: DnsLookupFn;
+	allowedDomains?: readonly string[];
 }
 
 function isPreviewOrigin(origin: string): boolean {
@@ -33,30 +42,6 @@ function isPreviewOrigin(origin: string): boolean {
 	} catch {
 		return true;
 	}
-}
-
-function isPrivateOrMetadataHost(hostname: string): boolean {
-	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	if (isLoopbackHost(host)) return false;
-	if (/^10\./.test(host)) return true;
-	if (/^127\./.test(host)) return true;
-	if (/^0\./.test(host)) return true;
-	if (/^169\.254\./.test(host)) return true;
-	if (/^192\.168\./.test(host)) return true;
-	if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
-	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
-	if (host.includes(':')) {
-		if (
-			host === '::' ||
-			/^fe[89ab][0-9a-f]?:/i.test(host) ||
-			/^f[cd][0-9a-f]{0,2}:/i.test(host) ||
-			host.startsWith('::ffff:')
-		) {
-			return true;
-		}
-	}
-	if (host === 'metadata.google.internal' || host.endsWith('.internal')) return true;
-	return false;
 }
 
 export function normalizeSafeCubiOrigin(rawUrl: string): string {
@@ -69,13 +54,36 @@ export function normalizeSafeCubiOrigin(rawUrl: string): string {
 	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
 		throw new Error('Only https:// or loopback http:// CubiCube URLs are allowed.');
 	}
-	if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+	if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname)) {
 		throw new Error('Plaintext http:// CubiCube URLs are only allowed for loopback hosts.');
 	}
-	if (isPrivateOrMetadataHost(parsed.hostname)) {
+	if (!isLoopbackHostname(parsed.hostname) && isPrivateOrMetadataHostname(parsed.hostname)) {
 		throw new Error(`Private or metadata host refused: ${parsed.hostname}`);
 	}
 	return parsed.origin;
+}
+
+/**
+ * Validates an outbound CubiCube URL against SSRF, DNS-rebinding private/metadata IPs,
+ * and optional plugin `allowedDomains` rules before any fetch occurs.
+ */
+export async function assertSafeClientOutboundUrl(
+	targetUrl: string,
+	options?: CubiClientRequestOptions
+): Promise<URL> {
+	const resolveDns = options?.resolveDns ?? (!options?.fetchImpl && process.env.VITEST !== 'true');
+	const parsed = await assertSafeOutboundUrl(targetUrl, {
+		allowLoopbackHttp: true,
+		resolveDns,
+		lookupImpl: options?.lookupImpl
+	});
+	if (options?.allowedDomains) {
+		assertAllowedPluginDomain(parsed, options.allowedDomains, {
+			allowLoopback: true,
+			pluginId: 'cubicube-manager'
+		});
+	}
+	return parsed;
 }
 
 export function detectStackRole(
@@ -197,9 +205,11 @@ async function tryRefreshCubiToken(
 	origin: string,
 	refreshToken: string,
 	fetchImpl: typeof fetch,
-	timeoutMs = 8000
+	timeoutMs = 8000,
+	guardOptions?: CubiClientRequestOptions
 ): Promise<{ accessToken: string; refreshToken: string | null } | null> {
 	if (isPreviewOrigin(origin)) return null;
+	await assertSafeClientOutboundUrl(`${origin}/api/auth/refresh`, guardOptions);
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
@@ -248,11 +258,13 @@ async function callCubiMcp(
 	method: string,
 	params: Record<string, unknown>,
 	fetchImpl: typeof fetch,
-	timeoutMs = 8000
+	timeoutMs = 8000,
+	guardOptions?: CubiClientRequestOptions
 ): Promise<Record<string, unknown> | null> {
 	const token = typeof authOrToken === 'string' ? authOrToken : authOrToken.token;
 	const refreshToken = typeof authOrToken === 'string' ? null : (authOrToken.refreshToken ?? null);
 	if (!token || isPreviewOrigin(origin)) return null;
+	await assertSafeClientOutboundUrl(`${origin}/api/mcp`, guardOptions);
 
 	const sendOnce = async (bearer: string) => {
 		const ctrl = new AbortController();
@@ -283,7 +295,7 @@ async function callCubiMcp(
 	try {
 		let res = await sendOnce(token);
 		if ((res.status === 401 || res.status === 403) && refreshToken) {
-			const rotated = await tryRefreshCubiToken(origin, refreshToken, fetchImpl, timeoutMs);
+			const rotated = await tryRefreshCubiToken(origin, refreshToken, fetchImpl, timeoutMs, guardOptions);
 			if (rotated) {
 				if (typeof authOrToken !== 'string') {
 					authOrToken.token = rotated.accessToken;
@@ -318,8 +330,10 @@ async function fetchJsonSafe(
 	url: string,
 	init: RequestInit,
 	fetchImpl: typeof fetch,
-	timeoutMs = 7000
+	timeoutMs = 7000,
+	guardOptions?: CubiClientRequestOptions
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+	await assertSafeClientOutboundUrl(url, guardOptions);
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
@@ -357,7 +371,8 @@ async function fetchControlPlaneJson(
 	init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> },
 	auth: PluginCubiAuthContext,
 	fetchImpl: typeof fetch,
-	timeoutMs = 7000
+	timeoutMs = 7000,
+	guardOptions?: CubiClientRequestOptions
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
 	let parsedOrigin = '';
 	try {
@@ -380,12 +395,19 @@ async function fetchControlPlaneJson(
 				}
 			},
 			fetchImpl,
-			timeoutMs
+			timeoutMs,
+			guardOptions
 		);
 
 	let res = await sendWithBearer();
 	if (res.status === 401 && auth.refreshToken) {
-		const rotated = await tryRefreshCubiToken(parsedOrigin, auth.refreshToken, fetchImpl, timeoutMs);
+		const rotated = await tryRefreshCubiToken(
+			parsedOrigin,
+			auth.refreshToken,
+			fetchImpl,
+			timeoutMs,
+			guardOptions
+		);
 		if (rotated) {
 			auth.token = rotated.accessToken;
 			if (rotated.refreshToken) {
@@ -416,7 +438,8 @@ async function fetchControlPlaneJson(
 			}
 		},
 		fetchImpl,
-		timeoutMs
+		timeoutMs,
+		guardOptions
 	);
 }
 
@@ -520,22 +543,22 @@ function extractProposals(
 export async function hydrateSingleCubiCube(
 	rawSiteUrl: string,
 	auth: PluginCubiAuthContext,
-	options?: {
+	options?: CubiClientRequestOptions & {
 		existing?: Partial<HydratedCubiCubeRecord>;
 		source?: HydratedCubiCubeRecord['source'];
-		fetchImpl?: typeof fetch;
 	}
 ): Promise<HydratedCubiCubeRecord> {
 	const origin = normalizeSafeCubiOrigin(rawSiteUrl);
+	await assertSafeClientOutboundUrl(origin, options);
 	const domainName = new URL(origin).host;
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const nowIso = new Date().toISOString();
 
 	const [mcpDiscRes, agentCardRes, healthRes, versionRes] = await Promise.all([
-		fetchJsonSafe(`${origin}/.well-known/mcp.json`, { method: 'GET' }, fetchImpl),
-		fetchJsonSafe(`${origin}/.well-known/agent-card.json`, { method: 'GET' }, fetchImpl),
-		fetchJsonSafe(`${origin}/api/health`, { method: 'GET' }, fetchImpl),
-		fetchJsonSafe(`${origin}/api/version`, { method: 'GET' }, fetchImpl)
+		fetchJsonSafe(`${origin}/.well-known/mcp.json`, { method: 'GET' }, fetchImpl, 7000, options),
+		fetchJsonSafe(`${origin}/.well-known/agent-card.json`, { method: 'GET' }, fetchImpl, 7000, options),
+		fetchJsonSafe(`${origin}/api/health`, { method: 'GET' }, fetchImpl, 7000, options),
+		fetchJsonSafe(`${origin}/api/version`, { method: 'GET' }, fetchImpl, 7000, options)
 	]);
 
 	const mcpDisc = mcpDiscRes.ok ? mcpDiscRes.data : null;
@@ -546,7 +569,7 @@ export async function hydrateSingleCubiCube(
 	const mcpTools: Array<{ name: string; description?: string }> = [];
 	const liveAuth: PluginCubiAuthContext = { ...auth };
 	if (liveAuth.token) {
-		const toolsResult = await callCubiMcp(origin, liveAuth, 'tools/list', {}, fetchImpl);
+		const toolsResult = await callCubiMcp(origin, liveAuth, 'tools/list', {}, fetchImpl, 8000, options);
 		const rawTools = Array.isArray(toolsResult?.tools) ? toolsResult.tools : [];
 		for (const t of rawTools) {
 			if (t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string') {
@@ -596,29 +619,45 @@ export async function hydrateSingleCubiCube(
 					liveAuth,
 					'tools/call',
 					{ name: 'cubi_get_site_config', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
-				callCubiMcp(origin, liveAuth, 'tools/call', { name: 'cubi_get_archetype', arguments: {} }, fetchImpl),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'cubi_get_archetype', arguments: {} },
+					fetchImpl,
+					8000,
+					options
+				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'cubi_list_collections', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'cubi_list_releases', arguments: { limit: 50 } },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'cubi_list_pending_proposals', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				)
 			]);
 			const siteObj = (cfg?.site && typeof cfg.site === 'object' ? cfg.site : cfg) as Record<
@@ -672,28 +711,36 @@ export async function hydrateSingleCubiCube(
 					liveAuth,
 					'tools/call',
 					{ name: 'showrunner_get_site_info', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'showrunner_list_channels', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'showrunner_list_playlists', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'showrunner_list_pending_proposals', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				)
 			]);
 			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
@@ -708,21 +755,27 @@ export async function hydrateSingleCubiCube(
 					liveAuth,
 					'tools/call',
 					{ name: 'broadcaster_get_channel_info', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'broadcaster_list_catalog', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				),
 				callCubiMcp(
 					origin,
 					liveAuth,
 					'tools/call',
 					{ name: 'broadcaster_list_pending_proposals', arguments: {} },
-					fetchImpl
+					fetchImpl,
+					8000,
+					options
 				)
 			]);
 			if (typeof info?.name === 'string' && info.name.trim()) title = info.name.trim();
@@ -774,21 +827,28 @@ export async function hydrateSingleCubiCube(
 
 export async function fetchControlPlaneTemplates(
 	controlPlaneUrl: string,
-	options?: {
+	options?: CubiClientRequestOptions & {
 		auth?: PluginCubiAuthContext;
 		buildFlowSessionId?: string;
-		fetchImpl?: typeof fetch;
 	}
 ): Promise<{ ok: boolean; templates: CubiCubeTemplateSummary[]; error?: string }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const target = new URL(`${origin}/api/templates/curated-bases`);
 	if (options?.buildFlowSessionId?.trim()) {
 		target.searchParams.set('build_flow_session_id', options.buildFlowSessionId.trim());
 	}
 	const res = options?.auth?.token
-		? await fetchControlPlaneJson(target.toString(), { method: 'GET' }, options.auth, fetchImpl)
-		: await fetchJsonSafe(target.toString(), { method: 'GET' }, fetchImpl);
+		? await fetchControlPlaneJson(
+				target.toString(),
+				{ method: 'GET' },
+				options.auth,
+				fetchImpl,
+				7000,
+				options
+			)
+		: await fetchJsonSafe(target.toString(), { method: 'GET' }, fetchImpl, 7000, options);
 	if (!res.ok || !res.data) {
 		return { ok: false, templates: [], error: `templates_http_${res.status || 'network'}` };
 	}
@@ -820,7 +880,7 @@ export async function fetchControlPlaneTemplates(
 export async function fetchControlPlaneFleet(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	connected: boolean;
@@ -830,10 +890,11 @@ export async function fetchControlPlaneFleet(
 	error?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const templatesRes = await fetchControlPlaneTemplates(origin, {
-		...(auth.token ? { auth } : {}),
-		fetchImpl
+		...options,
+		...(auth.token ? { auth } : {})
 	});
 
 	if (!auth.token) {
@@ -849,13 +910,29 @@ export async function fetchControlPlaneFleet(
 	}
 
 	const [voiceRes, profileRes, activeDepRes] = await Promise.all([
-		fetchControlPlaneJson(`${origin}/api/voice/cubicubes?limit=100`, { method: 'GET' }, auth, fetchImpl),
-		fetchControlPlaneJson(`${origin}/api/creators/profile`, { method: 'GET' }, auth, fetchImpl),
+		fetchControlPlaneJson(
+			`${origin}/api/voice/cubicubes?limit=100`,
+			{ method: 'GET' },
+			auth,
+			fetchImpl,
+			7000,
+			options
+		),
+		fetchControlPlaneJson(
+			`${origin}/api/creators/profile`,
+			{ method: 'GET' },
+			auth,
+			fetchImpl,
+			7000,
+			options
+		),
 		fetchControlPlaneJson(
 			`${origin}/api/domains/active-deployments?phases=true`,
 			{ method: 'GET' },
 			auth,
-			fetchImpl
+			fetchImpl,
+			7000,
+			options
 		)
 	]);
 
@@ -1004,9 +1081,10 @@ export async function setCreatorCubiArchetype(
 		archetypeId: CreatorArchetypeId;
 		modules?: Partial<Record<CreatorModuleFlagKey, boolean>>;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{ ok: boolean; data?: unknown; error?: string }> {
 	const origin = normalizeSafeCubiOrigin(siteUrl);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1023,7 +1101,9 @@ export async function setCreatorCubiArchetype(
 				...(payload.modules ? { modules: payload.modules } : {})
 			}
 		},
-		fetchImpl
+		fetchImpl,
+		8000,
+		options
 	);
 	if (!result) {
 		return { ok: false, error: 'cubi_set_archetype_failed' };
@@ -1079,7 +1159,7 @@ function normalizeDomainInput(raw: string): string | null {
 export async function listControlPlaneFlowSessions(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	sessions?: Array<Record<string, unknown>>;
@@ -1088,11 +1168,19 @@ export async function listControlPlaneFlowSessions(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const res = await fetchControlPlaneJson(`${origin}/api/flow/sessions`, { method: 'GET' }, auth, fetchImpl);
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/flow/sessions`,
+		{ method: 'GET' },
+		auth,
+		fetchImpl,
+		7000,
+		options
+	);
 	if (!res.ok || !res.data?.success) {
 		return {
 			ok: false,
@@ -1116,7 +1204,7 @@ export async function startControlPlaneFlowSession(
 		buildFlowId?: string;
 		domainId?: string;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	session?: {
@@ -1138,6 +1226,7 @@ export async function startControlPlaneFlowSession(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1160,7 +1249,8 @@ export async function startControlPlaneFlowSession(
 		},
 		auth,
 		fetchImpl,
-		12_000
+		12_000,
+		options
 	);
 	if (!res.ok || !res.data?.success || !res.data.session || typeof res.data.session !== 'object') {
 		return {
@@ -1202,7 +1292,7 @@ export async function advanceControlPlaneFlowSession(
 		nextStageId: string;
 		completingStageId?: string;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	session?: { id: string; currentStageId: string | null; status: string };
@@ -1211,6 +1301,7 @@ export async function advanceControlPlaneFlowSession(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1233,7 +1324,8 @@ export async function advanceControlPlaneFlowSession(
 		},
 		auth,
 		fetchImpl,
-		12_000
+		12_000,
+		options
 	);
 	if (!res.ok || !res.data?.success) {
 		return {
@@ -1265,7 +1357,7 @@ export async function prepareCustomDomainSubdomain(
 		parentDomainId: string;
 		subdomainName: string;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	subdomainId?: string;
@@ -1280,6 +1372,7 @@ export async function prepareCustomDomainSubdomain(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1307,7 +1400,8 @@ export async function prepareCustomDomainSubdomain(
 		},
 		auth,
 		fetchImpl,
-		12_000
+		12_000,
+		options
 	);
 	if (
 		!res.ok ||
@@ -1345,7 +1439,7 @@ export async function listDomainSubdomains(
 	payload: {
 		domainId: string;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	domainId?: string;
@@ -1355,6 +1449,7 @@ export async function listDomainSubdomains(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1370,7 +1465,9 @@ export async function listDomainSubdomains(
 		`${origin}/api/domains/${encodeURIComponent(domainId)}/subdomains`,
 		{ method: 'GET' },
 		auth,
-		fetchImpl
+		fetchImpl,
+		7000,
+		options
 	);
 	if (!res.ok || !res.data || res.data.success === false) {
 		return {
@@ -1399,7 +1496,7 @@ export async function enableDomainWww(
 	payload: {
 		domainId: string;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	domainId?: string;
@@ -1414,6 +1511,7 @@ export async function enableDomainWww(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1430,7 +1528,8 @@ export async function enableDomainWww(
 		{ method: 'POST' },
 		auth,
 		fetchImpl,
-		12_000
+		12_000,
+		options
 	);
 	if (!res.ok || !res.data || res.data.success === false) {
 		return {
@@ -1457,14 +1556,17 @@ async function resolveOwnedParentDomainId(
 	origin: string,
 	auth: PluginCubiAuthContext,
 	parentDomainName: string,
-	fetchImpl: typeof fetch
+	fetchImpl: typeof fetch,
+	guardOptions?: CubiClientRequestOptions
 ): Promise<{ ok: true; domainId: string } | { ok: false; error: string; code?: string }> {
 	const targetName = parentDomainName.toLowerCase();
 	const ownedRes = await fetchControlPlaneJson(
 		`${origin}/api/flow/owned-domains`,
 		{ method: 'GET' },
 		auth,
-		fetchImpl
+		fetchImpl,
+		7000,
+		guardOptions
 	);
 	if (ownedRes.ok && ownedRes.data && ownedRes.data.success !== false) {
 		const dataObj =
@@ -1502,7 +1604,7 @@ async function resolveOwnedParentDomainId(
 		}
 	}
 
-	const fleet = await fetchControlPlaneFleet(origin, auth, { fetchImpl });
+	const fleet = await fetchControlPlaneFleet(origin, auth, guardOptions ?? { fetchImpl });
 	const fleetIds = new Set<string>();
 	for (const cubi of fleet.cubicubes) {
 		const id = typeof cubi.domainId === 'string' ? cubi.domainId.trim() : '';
@@ -1553,7 +1655,7 @@ export async function deployFullStackCubiCube(
 		aiPrompt?: string;
 		addonCubeIds?: string[];
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	deploymentId?: string;
@@ -1566,6 +1668,7 @@ export async function deployFullStackCubiCube(
 	agreement?: Record<string, unknown>;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -1595,7 +1698,7 @@ export async function deployFullStackCubiCube(
 			origin,
 			auth,
 			{ slug: payload.flowSlug.trim() },
-			{ fetchImpl }
+			options
 		);
 		if (!preflightFlowRes.ok || !preflightFlowRes.session) {
 			return {
@@ -1630,7 +1733,13 @@ export async function deployFullStackCubiCube(
 		}
 		if (parentDomainId || parentDomainName) {
 			if (!parentDomainId && parentDomainName) {
-				const resolvedParent = await resolveOwnedParentDomainId(origin, auth, parentDomainName, fetchImpl);
+				const resolvedParent = await resolveOwnedParentDomainId(
+					origin,
+					auth,
+					parentDomainName,
+					fetchImpl,
+					options
+				);
 				if (!resolvedParent.ok) {
 					return {
 						ok: false,
@@ -1647,7 +1756,7 @@ export async function deployFullStackCubiCube(
 					parentDomainId: parentDomainId!,
 					subdomainName: cleanSub
 				},
-				{ fetchImpl }
+				options
 			);
 			if (!prepResult.ok) {
 				return {
@@ -1673,7 +1782,8 @@ export async function deployFullStackCubiCube(
 				},
 				auth,
 				fetchImpl,
-				12_000
+				12_000,
+				options
 			);
 			if (!prepRes.ok || !prepRes.data?.success) {
 				return {
@@ -1701,7 +1811,7 @@ export async function deployFullStackCubiCube(
 							slug: payload.flowSlug.trim(),
 							...(domainId ? { domainId } : {})
 						},
-						{ fetchImpl }
+						options
 					);
 		if (!startRes.ok || !startRes.session) {
 			return {
@@ -1772,7 +1882,8 @@ export async function deployFullStackCubiCube(
 					},
 					auth,
 					fetchImpl,
-					12_000
+					12_000,
+					options
 				);
 				if (!saveRes.ok || !saveRes.data?.success) {
 					return {
@@ -1809,7 +1920,7 @@ export async function deployFullStackCubiCube(
 					nextStageId: nextStage.id,
 					completingStageId: currentStageId
 				},
-				{ fetchImpl }
+				options
 			);
 			if (!advRes.ok || !advRes.session?.currentStageId) {
 				return {
@@ -1862,9 +1973,9 @@ export async function deployFullStackCubiCube(
 	const requestedSlug = payload.templateSlug?.trim().toLowerCase() || '';
 	if (!resolvedCoreCubiId && requestedSlug) {
 		const templatesRes = await fetchControlPlaneTemplates(origin, {
+			...options,
 			auth,
-			...(buildFlowSessionId ? { buildFlowSessionId } : {}),
-			fetchImpl
+			...(buildFlowSessionId ? { buildFlowSessionId } : {})
 		});
 		if (!templatesRes.ok) {
 			return {
@@ -1904,7 +2015,8 @@ export async function deployFullStackCubiCube(
 		},
 		auth,
 		fetchImpl,
-		15_000
+		15_000,
+		options
 	);
 
 	if (!deployRes.ok || !deployRes.data?.success) {
@@ -1979,7 +2091,7 @@ export async function searchControlPlaneDomains(
 		query?: string;
 		includeSuggestions?: boolean;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	results: Array<Record<string, unknown>>;
@@ -1988,6 +2100,7 @@ export async function searchControlPlaneDomains(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const jsonHeaders = { 'content-type': 'application/json' };
 
@@ -2015,8 +2128,8 @@ export async function searchControlPlaneDomains(
 			body: JSON.stringify(body)
 		};
 		return auth.token
-			? fetchControlPlaneJson(url, init, auth, fetchImpl, 12_000)
-			: fetchJsonSafe(url, init, fetchImpl, 12_000);
+			? fetchControlPlaneJson(url, init, auth, fetchImpl, 12_000, options)
+			: fetchJsonSafe(url, init, fetchImpl, 12_000, options);
 	};
 
 	const results: Array<Record<string, unknown>> = [];
@@ -2075,7 +2188,7 @@ export async function purchaseControlPlaneDomain(
 		flowSessionId?: string;
 		autoRegisterIfCoveredByCredits?: boolean;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	status?: 'preview' | 'checkout_required' | 'registered' | 'ready_to_register';
@@ -2095,6 +2208,7 @@ export async function purchaseControlPlaneDomain(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -2120,7 +2234,8 @@ export async function purchaseControlPlaneDomain(
 			},
 			auth,
 			fetchImpl,
-			12_000
+			12_000,
+			options
 		);
 		if (!res.ok || !res.data) {
 			return {
@@ -2151,7 +2266,8 @@ export async function purchaseControlPlaneDomain(
 		},
 		auth,
 		fetchImpl,
-		15_000
+		15_000,
+		options
 	);
 	if (!checkoutRes.ok || !checkoutRes.data) {
 		return {
@@ -2187,7 +2303,8 @@ export async function purchaseControlPlaneDomain(
 			},
 			auth,
 			fetchImpl,
-			25_000
+			25_000,
+			options
 		);
 		if (!regRes.ok || !regRes.data?.success) {
 			return {
@@ -2250,7 +2367,7 @@ export async function getControlPlaneDomainOrderStatus(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
 	orderId: string,
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	orderId?: string;
@@ -2262,6 +2379,7 @@ export async function getControlPlaneDomainOrderStatus(
 	code?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -2274,7 +2392,9 @@ export async function getControlPlaneDomainOrderStatus(
 		`${origin}/api/domains/orders/${encodeURIComponent(id)}/status`,
 		{ method: 'GET' },
 		auth,
-		fetchImpl
+		fetchImpl,
+		7000,
+		options
 	);
 	if (!res.ok || !res.data) {
 		return {
@@ -2296,9 +2416,10 @@ export async function pollCubiCubeDeployment(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
 	deploymentId: string,
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{ ok: boolean; deployment?: CubiCubeDeploymentSummary; error?: string }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -2309,7 +2430,9 @@ export async function pollCubiCubeDeployment(
 		`${origin}/api/deployments/${encodeURIComponent(id)}/status?phases=true&logs=false&artifacts=false`,
 		{ method: 'GET' },
 		auth,
-		fetchImpl
+		fetchImpl,
+		7000,
+		options
 	);
 	if (!res.ok || !res.data) {
 		return { ok: false, error: `deployment_status_http_${res.status || 'network'}` };
@@ -2343,7 +2466,7 @@ export async function manageDomainUrlForward(
 		preservePath?: boolean;
 		forwardId?: string;
 	},
-	options?: { fetchImpl?: typeof fetch }
+	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
 	forwards?: Array<Record<string, unknown>>;
@@ -2353,6 +2476,7 @@ export async function manageDomainUrlForward(
 	error?: string;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
 	if (!auth.token) {
 		return { ok: false, error: 'missing_sentinel_bearer_token' };
 	}
@@ -2372,7 +2496,7 @@ export async function manageDomainUrlForward(
 	const endpoint = `${origin}/api/domains/${encodeURIComponent(domainId)}/url-forwards`;
 
 	if (payload.operation === 'list') {
-		const res = await fetchControlPlaneJson(endpoint, { method: 'GET' }, auth, fetchImpl);
+		const res = await fetchControlPlaneJson(endpoint, { method: 'GET' }, auth, fetchImpl, 7000, options);
 		if (!res.ok || !res.data?.success) {
 			return {
 				ok: false,
@@ -2393,7 +2517,14 @@ export async function manageDomainUrlForward(
 		const target = new URL(endpoint);
 		if (forwardId) target.searchParams.set('id', forwardId);
 		if (normalizedHost) target.searchParams.set('host', normalizedHost);
-		const res = await fetchControlPlaneJson(target.toString(), { method: 'DELETE' }, auth, fetchImpl);
+		const res = await fetchControlPlaneJson(
+			target.toString(),
+			{ method: 'DELETE' },
+			auth,
+			fetchImpl,
+			7000,
+			options
+		);
 		if (!res.ok || !res.data?.success) {
 			return {
 				ok: false,
@@ -2423,7 +2554,9 @@ export async function manageDomainUrlForward(
 			})
 		},
 		auth,
-		fetchImpl
+		fetchImpl,
+		7000,
+		options
 	);
 	if (!res.ok || !res.data?.success) {
 		return {

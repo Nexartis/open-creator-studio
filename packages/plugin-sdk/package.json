@@ -10,7 +10,8 @@
 		"./manifest": "./src/manifest.ts",
 		"./registries": "./src/registries.ts",
 		"./lifecycle": "./src/lifecycle.ts",
-		"./loader": "./src/loader.ts"
+		"./loader": "./src/loader.ts",
+		"./net-guard": "./src/net-guard.ts"
 	},
 	"dependencies": {
 		"zod": "^4.6.7"

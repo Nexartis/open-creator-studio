@@ -52,6 +52,16 @@ export interface PluginCubiAuthContext {
 
 export interface PluginHostContext {
 	pluginId: string;
+	allowedDomains?: readonly string[];
+	assertAllowedDomain?: (
+		targetUrl: string,
+		options?: { allowLoopback?: boolean; resolveDns?: boolean }
+	) => Promise<URL>;
+	fetchSafe?: (
+		targetUrl: string,
+		init?: RequestInit,
+		options?: { allowLoopback?: boolean; resolveDns?: boolean }
+	) => Promise<Response>;
 	getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => T;
 	setConfig: (next: Record<string, unknown>) => void;
 	getMeta: (key: string) => string | null;

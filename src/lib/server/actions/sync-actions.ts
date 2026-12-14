@@ -21,7 +21,6 @@ const MAX_ROOM_TITLE_LEN = 120;
 const MAX_INVITEE_LABEL_LEN = 100;
 const DEFAULT_INVITE_TTL_HOURS = 72;
 const MAX_INVITE_TTL_HOURS = 24 * 30;
-const MAX_INVITE_TTL_SECONDS = MAX_INVITE_TTL_HOURS * 3600;
 
 export const SYNC_ACCESS_POLICIES = ['invite_only', 'token_gated', 'owner_only'] as const;
 export type SyncAccessPolicy = (typeof SYNC_ACCESS_POLICIES)[number];
@@ -52,10 +51,6 @@ export interface SyncCreateRoomInput {
 	accessPolicy?: SyncAccessPolicy;
 	relayRequired?: boolean;
 	gatingRuleId?: string;
-	/** @deprecated Use `accessPolicy` instead. Mapped to `accessPolicy` on the wire. */
-	accessMode?: string;
-	/** @deprecated Use `relayRequired` instead. Mapped to `relayRequired` on the wire. */
-	requireRelay?: boolean;
 }
 
 export interface SyncCreateRoomResult {
@@ -71,8 +66,6 @@ export interface SyncCreateInviteInput {
 	role?: SyncInviteRole;
 	contactId?: string;
 	ttlHours?: number;
-	/** @deprecated Use `ttlHours` instead. Converted cleanly to integer `ttlHours` in [1, 720]. */
-	ttlSeconds?: number;
 }
 
 export interface SyncCreateInviteResult {
@@ -118,8 +111,7 @@ function resolveCandidateCubiSiteUrl(explicitSiteUrl?: string): string {
 		return trimmed;
 	}
 
-	const envUrl =
-		process.env.OPEN_CREATOR_STUDIO_CUBI_URL?.trim() || process.env.PUBLIC_CUBI_SITE_URL?.trim();
+	const envUrl = process.env.OPEN_CREATOR_STUDIO_CUBI_URL?.trim() || process.env.PUBLIC_CUBI_SITE_URL?.trim();
 	if (envUrl) return envUrl;
 
 	try {
@@ -195,7 +187,10 @@ function unwrapSyncPayload(raw: unknown): Record<string, unknown> {
 	return obj;
 }
 
-function combineRequestSignal(callerSignal?: AbortSignal, timeoutMs = DEFAULT_SYNC_TIMEOUT_MS): {
+function combineRequestSignal(
+	callerSignal?: AbortSignal,
+	timeoutMs = DEFAULT_SYNC_TIMEOUT_MS
+): {
 	signal: AbortSignal;
 	cleanup: () => void;
 } {
@@ -293,7 +288,8 @@ export async function syncListContacts(options?: SyncRequestOptions): Promise<Sy
 				? unwrapped.items
 				: [];
 	const contacts = listCandidate.filter(
-		(entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+		(entry): entry is Record<string, unknown> =>
+			Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
 	);
 	return {
 		ok: true,
@@ -310,14 +306,12 @@ export async function syncCreateRoom(
 ): Promise<SyncCreateRoomResult> {
 	const title = input.title.trim();
 	if (!title || title.length > MAX_ROOM_TITLE_LEN) {
-		throw new Error(
-			`invalid_room_title: title must be 1-${MAX_ROOM_TITLE_LEN} non-whitespace characters.`
-		);
+		throw new Error(`invalid_room_title: title must be 1-${MAX_ROOM_TITLE_LEN} non-whitespace characters.`);
 	}
 	const postId = validateOptionalEntityId(input.postId, 'postId');
 	const gatingRuleId = validateOptionalEntityId(input.gatingRuleId, 'gatingRuleId');
 
-	const rawAccessPolicy = input.accessPolicy ?? input.accessMode;
+	const rawAccessPolicy = input.accessPolicy;
 	let accessPolicy: SyncAccessPolicy = 'invite_only';
 	if (rawAccessPolicy !== undefined) {
 		const cleaned = rawAccessPolicy.trim();
@@ -329,8 +323,7 @@ export async function syncCreateRoom(
 		accessPolicy = cleaned as SyncAccessPolicy;
 	}
 
-	const rawRelayRequired = input.relayRequired ?? input.requireRelay;
-	const relayRequired = Boolean(rawRelayRequired ?? false);
+	const relayRequired = Boolean(input.relayRequired ?? false);
 
 	const payload: Record<string, unknown> = {
 		title,
@@ -358,7 +351,7 @@ export async function syncCreateRoom(
 	};
 }
 
-function resolveInviteTtlHours(ttlHours?: number, ttlSeconds?: number): number {
+function resolveInviteTtlHours(ttlHours?: number): number {
 	if (ttlHours !== undefined) {
 		if (!Number.isInteger(ttlHours) || ttlHours < 1 || ttlHours > MAX_INVITE_TTL_HOURS) {
 			throw new Error(
@@ -366,14 +359,6 @@ function resolveInviteTtlHours(ttlHours?: number, ttlSeconds?: number): number {
 			);
 		}
 		return ttlHours;
-	}
-	if (ttlSeconds !== undefined) {
-		if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > MAX_INVITE_TTL_SECONDS) {
-			throw new Error(
-				`invalid_invite_ttl: ttlSeconds must be a positive number up to ${MAX_INVITE_TTL_SECONDS}.`
-			);
-		}
-		return Math.min(MAX_INVITE_TTL_HOURS, Math.max(1, Math.ceil(ttlSeconds / 3600)));
 	}
 	return DEFAULT_INVITE_TTL_HOURS;
 }
@@ -389,9 +374,7 @@ export async function syncCreateInvite(
 	if (input.role !== undefined) {
 		const cleanedRole = String(input.role).trim();
 		if (!SYNC_INVITE_ROLE_SET.has(cleanedRole)) {
-			throw new Error(
-				`invalid_invite_role: role must be one of ${SYNC_INVITE_ROLES.join(', ')}.`
-			);
+			throw new Error(`invalid_invite_role: role must be one of ${SYNC_INVITE_ROLES.join(', ')}.`);
 		}
 		role = cleanedRole as SyncInviteRole;
 	}
@@ -408,13 +391,10 @@ export async function syncCreateInvite(
 		}
 		inviteeLabel = cleanedLabel;
 	} else {
-		inviteeLabel = (contactId ? `Contact ${contactId}` : `CubiSync ${role}`).slice(
-			0,
-			MAX_INVITEE_LABEL_LEN
-		);
+		inviteeLabel = (contactId ? `Contact ${contactId}` : `CubiSync ${role}`).slice(0, MAX_INVITEE_LABEL_LEN);
 	}
 
-	const ttlHours = resolveInviteTtlHours(input.ttlHours, input.ttlSeconds);
+	const ttlHours = resolveInviteTtlHours(input.ttlHours);
 
 	const payload: Record<string, unknown> = {
 		inviteeLabel,
@@ -450,9 +430,9 @@ function hasTurnIceUrl(entry: unknown): boolean {
 	return list.some((url) => typeof url === 'string' && /^turns?:/i.test(url.trim()));
 }
 
-/** Probe Kraken ICE/TURN readiness via Creator Cubi without ever returning raw credentials. */
+/** Probe CubiSync ICE/TURN readiness via Creator Cubi without ever returning raw credentials. */
 export async function syncGetIceStatus(options?: SyncRequestOptions): Promise<SyncIceStatusResult> {
-	const { origin, rawBody } = await callPairedCubiSyncApi('POST', '/api/kraken/ice', {
+	const { origin, rawBody } = await callPairedCubiSyncApi('POST', '/api/cubisync/ice', {
 		...options,
 		body: {}
 	});
@@ -467,8 +447,8 @@ export async function syncGetIceStatus(options?: SyncRequestOptions): Promise<Sy
 		iceServers.length > 0
 			? iceServers.length
 			: typeof payload.iceServerCount === 'number' &&
-				  Number.isFinite(payload.iceServerCount) &&
-				  payload.iceServerCount >= 0
+					Number.isFinite(payload.iceServerCount) &&
+					payload.iceServerCount >= 0
 				? payload.iceServerCount
 				: 0;
 
@@ -518,15 +498,7 @@ export const SYNC_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			postId: z.string().trim().min(1).max(128).optional(),
 			accessPolicy: z.enum(SYNC_ACCESS_POLICIES).optional(),
 			relayRequired: z.boolean().optional(),
-			gatingRuleId: z.string().trim().min(1).max(128).optional(),
-			accessMode: z
-				.enum(SYNC_ACCESS_POLICIES)
-				.optional()
-				.describe('Deprecated alias for accessPolicy.'),
-			requireRelay: z
-				.boolean()
-				.optional()
-				.describe('Deprecated alias for relayRequired.')
+			gatingRuleId: z.string().trim().min(1).max(128).optional()
 		}),
 		run: async (args, ctx) => syncCreateRoom(args, { signal: ctx.signal })
 	}),
@@ -551,20 +523,14 @@ export const SYNC_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				.describe('Display label for the invitee (1-100 chars).'),
 			role: z.enum(SYNC_INVITE_ROLES).optional(),
 			contactId: z.string().trim().min(1).max(128).optional(),
-			ttlHours: z.number().int().min(1).max(MAX_INVITE_TTL_HOURS).optional(),
-			ttlSeconds: z
-				.number()
-				.positive()
-				.max(MAX_INVITE_TTL_SECONDS)
-				.optional()
-				.describe('Deprecated alias for ttlHours (converted to integer hours in 1..720).')
+			ttlHours: z.number().int().min(1).max(MAX_INVITE_TTL_HOURS).optional()
 		}),
 		run: async (args, ctx) => syncCreateInvite(args, { signal: ctx.signal })
 	}),
 	defineAction({
 		name: 'studio_sync_get_ice_status',
 		description:
-			'Check Kraken WebRTC ICE/TURN relay readiness via the paired Creator Cubi site (returns non-secret summary only).',
+			'Check CubiSync WebRTC ICE/TURN relay readiness via the paired Creator Cubi site (returns non-secret summary only).',
 		category: 'publish',
 		mutates: false,
 		authorityTier: 'observe',

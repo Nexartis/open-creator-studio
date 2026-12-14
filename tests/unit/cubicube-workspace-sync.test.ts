@@ -147,8 +147,10 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 	it('enforces managed_core_cubi vs universal_app boundaries, package.json guards & case collisions locally', () => {
 		const wsDir = makeTempDir('ocs-cubi-validate-');
 		mkdirSync(join(wsDir, 'src/routes'), { recursive: true });
+		mkdirSync(join(wsDir, 'src/lib/cubisync'), { recursive: true });
 		writeFileSync(join(wsDir, 'src/routes/+page.svelte'), '<h1>OK</h1>', 'utf8');
 		writeFileSync(join(wsDir, 'src/routes/+page.server.ts'), 'export const load = () => {};', 'utf8');
+		writeFileSync(join(wsDir, 'src/lib/cubisync/ice.ts'), 'export const x = 1;', 'utf8');
 		writeFileSync(
 			join(wsDir, 'package.json'),
 			JSON.stringify({
@@ -161,6 +163,7 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		const managed = cubiCodeValidate({ workspaceDir: wsDir, mode: 'managed_core_cubi' });
 		expect(managed.ok).toBe(false);
 		expect(managed.errors.some((e) => e.includes('+page.server.ts'))).toBe(true);
+		expect(managed.errors.some((e) => e.includes('src/lib/cubisync/ice.ts'))).toBe(true);
 		expect(managed.errors.some((e) => e.includes('Disallowed dependency specifier'))).toBe(true);
 		expect(managed.errors.some((e) => e.includes('Forbidden lifecycle script'))).toBe(true);
 

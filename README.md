@@ -182,8 +182,12 @@ pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
 Open Creator Studio pairs natively with **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**:
 
 - [**Creator Cubi v2 (`creatorcubi.link`)**](https://creatorcubi.link) — Flagship creator home & storefront (composable archetypes, Stripe Connect v2 commerce, R2 multipart ingest, GPX/GoPro Telemetry HUD, Crew Review Rooms, Remote MCP, WebMCP & x402).
-- [**CubiCube® (`cubicube.com`)**](https://cubicube.com) — Launch and personalize your own Creator Cubi v2 site in minutes with full audience & catalog ownership.
-- [**OCME Registry (`ocmeregistry.com`)**](https://ocmeregistry.com) — Open `did:webvh` provenance, 10,000-bps split sheets, and federated remix clearance.
+- [**Showrunner Media Studio**](https://nexartis.github.io/showrunner-media-studio/) — 24/7 OCME broadcast channel programming, FFmpeg QC, and Show Wheel compilation.
+- [**Omarchy Rocks (`v2.4.0`)**](https://nexartis.github.io/omarchy-rocks/) — Native Linux Wayland broadcast & E2EE vault player (`C++20`, `38 bezz_*` tools, RAM-only `VaultStreamProxy`).
+- [**OCME Portable Player**](https://nexartis.github.io/ocme-player/) — Portable `<ocme-player>` Shadow DOM Web Component, Svelte 5 adapter, and cookieless embed edge.
+- [**OmarchyKit (`v0.3.2`)**](https://nexartis.github.io/omarchy-kit/) & [**Voyager Edge (`v1.2.0`)**](https://nexartis.github.io/voyager-edge/) — Post-quantum Linux SDK and six MIT zero-knowledge Cloudflare Workers.
+- [**OCME Portal (`ocmeco.org`)**](https://ocmeco.org) · [**OCME Registry (`ocmeregistry.com`)**](https://ocmeregistry.com) · [**CubiCube® (`cubicube.com`)**](https://cubicube.com) — Open `did:webvh` provenance, 10,000-bps split sheets, and creator site launchpad.
+- [**Nexartis Cognition (`nexartis.ai`)**](https://nexartis.ai) · [**Voyager Suite (`voyagersuite.com`)**](https://voyagersuite.com) — Research hub and sovereign post-quantum communications portal.
 
 ---
 

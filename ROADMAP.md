@@ -18,6 +18,19 @@
 
 ---
 
+## Shipped Post-v0.4.0 (PRs #50–#59)
+
+- **Scoped Agent-OS Approvals & MCP Session Isolation (`#50`):** Decoupled post-approval TTLs, introduced bounded scoped approvals, and hardened MCP session isolation.
+- **OCME Video Proxy & Poster Auto-Attach (`#51`):** Automatically attaches `stream.mp4` (`video_proxy`) and `poster.webp` renditions on OCME video publish.
+- **RIC v4 Composite Derivation Contract (`#52`):** Aligned OCME composite derivations and segments with the RIC v4 contract.
+- **Canonical `originAttribution` & `.origin.json` Sidecars (`#53`):** Added canonical `originAttribution` contract enforcement, license firewall checks, and `.origin.json` sidecar generation on publish.
+- **CubiSync ICE & Plugin SSRF Hardening (`#54`, `#55`):** Migrated ICE probe to `/api/cubisync/ice`, hardened plugin SSRF and `allowedDomains` validation, and removed temporary `src/lib/kraken` retention from `MANAGED_CORE_SERVER_RE`.
+- **IPv6 Net-Guard & SSRF CIDR Hardening (`#56`, `#59`):** Normalized IPv6 and trailing-dot hostnames, enforced fail-closed DNS error handling in `net-guard`, and aligned origin-attribution SSRF CIDR blocklists across Studio and Showrunner.
+- **Atomic `.omarchy-media.json` Export Sidecars (`#57`):** Emits atomic `.omarchy-media.json` sidecar files alongside rendered exports.
+- **Inbound `omarchy.screening-marker/v1` & Verified Master Pull (`#58`):** Added inbound `omarchy.screening-marker/v1` receiver and verified master pull ledger integration.
+
+---
+
 ## 2. Released in `v0.4.0`
 
 - **Live Active Tasks Sidebar (`#40`):** Real-time Active Tasks tracker in the Studio sidebar with click-to-jump navigation across pending approvals, agent turns, builds, and background jobs.

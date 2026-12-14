@@ -543,35 +543,83 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 				expiresAt
 			});
 
-			// Rejects blank IDs before fetch
-			await expect(
-				cubiCodePreviewTicket({
-					domainId: '   ',
-					previewId: 'prv_abc',
-					agentToken: 'hdr.pay.sig',
-					fetchFn: async () => new Response('{}', { status: 200 })
-				})
-			).rejects.toThrow(/domainId is required/);
+			// Strips path/query/hash from controlPlaneUrl down to origin
+			const strippedOriginRes = await cubiCodePreviewTicket({
+				domainId: 'dom-999',
+				previewId: 'prv_abc',
+				agentToken: 'hdr.pay.sig',
+				controlPlaneUrl: 'https://cubicube.com/injected/path?foo=bar#frag',
+				fetchFn: async (input) => {
+					expect(String(input)).toBe('https://cubicube.com/api/v1/workspace/dom-999/previews/prv_abc/ticket');
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							previewId: 'prv_abc',
+							ticketUrl: signedUrl,
+							expiresAt
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+			});
+			expect(strippedOriginRes.ok).toBe(true);
 
-			// Rejects unsafe ticketUrl protocol (e.g. javascript:)
-			await expect(
-				cubiCodePreviewTicket({
-					domainId: 'dom-999',
-					previewId: 'prv_abc',
-					agentToken: 'hdr.pay.sig',
-					controlPlaneUrl: 'https://cubicube.com',
-					fetchFn: async () =>
-						new Response(
-							JSON.stringify({
-								ok: true,
-								previewId: 'prv_abc',
-								ticketUrl: 'javascript:alert(1)',
-								expiresAt
-							}),
-							{ status: 200, headers: { 'content-type': 'application/json' } }
-						)
-				})
-			).rejects.toThrow(/unsafe URL protocol/);
+			// Rejects blank, traversal, and invalid domainId / previewId before fetch
+			let invalidIdFetched = false;
+			for (const badId of ['   ', '.', '..', '../admin', 'a/b', 'a?x=1', 'a#frag', 'a..b', 'bad id']) {
+				await expect(
+					cubiCodePreviewTicket({
+						domainId: badId,
+						previewId: 'prv_abc',
+						agentToken: 'hdr.pay.sig',
+						fetchFn: async () => {
+							invalidIdFetched = true;
+							return new Response('{}', { status: 200 });
+						}
+					})
+				).rejects.toThrow(/Invalid domainId/);
+				await expect(
+					cubiCodePreviewTicket({
+						domainId: 'dom-999',
+						previewId: badId,
+						agentToken: 'hdr.pay.sig',
+						fetchFn: async () => {
+							invalidIdFetched = true;
+							return new Response('{}', { status: 200 });
+						}
+					})
+				).rejects.toThrow(/Invalid previewId/);
+			}
+			expect(invalidIdFetched).toBe(false);
+
+			// Rejects unsafe ticketUrl variants: javascript:, credentials, private IP, non-loopback http:, missing __preview_ticket, untrusted host
+			for (const badTicketUrl of [
+				'javascript:alert(1)',
+				'https://user:pass@studio-link--preview.creatorcubi.link/?__preview_ticket=1.abc',
+				'https://169.254.169.254/?__preview_ticket=1.abc',
+				'http://studio-link--preview.creatorcubi.link/?__preview_ticket=1.abc',
+				'https://studio-link--preview.creatorcubi.link/',
+				'https://evil.example/?__preview_ticket=1.abc'
+			]) {
+				await expect(
+					cubiCodePreviewTicket({
+						domainId: 'dom-999',
+						previewId: 'prv_abc',
+						agentToken: 'hdr.pay.sig',
+						controlPlaneUrl: 'https://cubicube.com',
+						fetchFn: async () =>
+							new Response(
+								JSON.stringify({
+									ok: true,
+									previewId: 'prv_abc',
+									ticketUrl: badTicketUrl,
+									expiresAt
+								}),
+								{ status: 200, headers: { 'content-type': 'application/json' } }
+							)
+					})
+				).rejects.toThrow();
+			}
 
 			// Rejects server errors cleanly (e.g. 409 PREVIEW_NOT_READY)
 			await expect(

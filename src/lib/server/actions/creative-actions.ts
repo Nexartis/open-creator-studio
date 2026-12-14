@@ -1708,8 +1708,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({
-			domainId: z.string().trim().min(1),
-			previewId: z.string().trim().min(1),
+			domainId: z
+				.string()
+				.trim()
+				.min(1)
+				.regex(/^[a-zA-Z0-9._-]+$/)
+				.refine((v) => v !== '.' && v !== '..' && !v.includes('..'), { message: 'invalid_domain_id' }),
+			previewId: z
+				.string()
+				.trim()
+				.min(1)
+				.regex(/^[a-zA-Z0-9._-]+$/)
+				.refine((v) => v !== '.' && v !== '..' && !v.includes('..'), { message: 'invalid_preview_id' }),
 			agentToken: z.string().optional(),
 			controlPlaneUrl: z.string().url().optional()
 		}),

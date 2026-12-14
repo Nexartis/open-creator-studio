@@ -20,8 +20,8 @@ import { z } from 'zod';
 import {
 	ALLOWED_DNS_RECORD_TYPES,
 	assertSafeClientOutboundUrl,
-	createDomainDnsRecord,
 	type CubiClientRequestOptions,
+	createDomainDnsRecord,
 	DEFAULT_CONTROL_PLANE_URL,
 	deleteDomainDnsRecord,
 	deployFullStackCubiCube,
@@ -29,7 +29,9 @@ import {
 	fetchControlPlaneFleet,
 	fetchControlPlaneTemplates,
 	getControlPlaneDomainOrderStatus,
+	hasDnsAnswerControlChars,
 	hydrateSingleCubiCube,
+	isProtectedDnsHostForType,
 	listControlPlaneFlowSessions,
 	listDomainDnsRecords,
 	listDomainSubdomains,
@@ -37,6 +39,7 @@ import {
 	normalizeSafeCubiOrigin,
 	normalizeUrlForwardHost,
 	parsePositiveDnsRecordId,
+	parseSafeDomainId,
 	pollCubiCubeDeployment,
 	prepareCustomDomainSubdomain,
 	purchaseControlPlaneDomain,
@@ -814,7 +817,11 @@ export function createCubiCubeManagerPlugin(options?: {
 				riskLevel: 'low',
 				schema: z.object({
 					controlPlaneUrl: z.string().optional(),
-					domainId: z.string().trim().min(1)
+					domainId: z
+						.string()
+						.trim()
+						.min(1)
+						.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' })
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
@@ -835,7 +842,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			host.registerAction({
 				name: 'cubicube_create_dns_record',
 				description:
-					'Create a custom Name.com DNS record (A, AAAA, CNAME, MX, TXT, or SRV) on a CubiCube-owned domain. Rejects reserved platform hosts (_acme-challenge, _cf-custom-hostname).',
+					'Create a custom Name.com DNS record (A, AAAA, CNAME, MX, TXT, or SRV) on a CubiCube-owned domain. Rejects reserved platform hosts (_acme-challenge, _cf-custom-hostname) and managed apex/www routing records.',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
@@ -845,7 +852,11 @@ export function createCubiCubeManagerPlugin(options?: {
 				schema: z
 					.object({
 						controlPlaneUrl: z.string().optional(),
-						domainId: z.string().trim().min(1),
+						domainId: z
+							.string()
+							.trim()
+							.min(1)
+							.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' }),
 						type: z.enum(ALLOWED_DNS_RECORD_TYPES),
 						host: z
 							.string()
@@ -858,12 +869,25 @@ export function createCubiCubeManagerPlugin(options?: {
 									ctx.addIssue({ code: 'custom', message: check.error });
 								}
 							}),
-						answer: z.string().trim().min(1).max(1024),
+						answer: z
+							.string()
+							.trim()
+							.min(1)
+							.max(1024)
+							.refine((v) => !hasDnsAnswerControlChars(v), {
+								message: 'invalid_dns_answer: control characters are not allowed'
+							}),
 						ttl: z.number().int().min(300).max(86400).optional(),
 						priority: z.number().int().min(0).max(65535).optional()
 					})
-					.refine((v) => (v.type !== 'MX' && v.type !== 'SRV') || v.priority !== undefined, {
-						message: 'priority is required for MX and SRV records'
+					.superRefine((v, ctx) => {
+						if ((v.type === 'MX' || v.type === 'SRV') && v.priority === undefined) {
+							ctx.addIssue({ code: 'custom', message: 'priority is required for MX and SRV records' });
+						}
+						const protectedErr = isProtectedDnsHostForType(v.host, v.type);
+						if (protectedErr) {
+							ctx.addIssue({ code: 'custom', message: protectedErr });
+						}
 					}),
 				run: async (args) => {
 					const state = readFleetState(host);
@@ -900,7 +924,11 @@ export function createCubiCubeManagerPlugin(options?: {
 				spotlightTarget: 'station-cubicubes',
 				schema: z.object({
 					controlPlaneUrl: z.string().optional(),
-					domainId: z.string().trim().min(1),
+					domainId: z
+						.string()
+						.trim()
+						.min(1)
+						.refine((v) => parseSafeDomainId(v) !== null, { message: 'invalid_domain_id' }),
 					recordId: z.union([
 						z.number().int().positive(),
 						z
@@ -1141,9 +1169,9 @@ export function createCubiCubeManagerPlugin(options?: {
 							host,
 							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 						);
-						const domainId = String(req.query.domainId ?? '').trim();
+						const domainId = parseSafeDomainId(String(req.query.domainId ?? ''));
 						if (!domainId) {
-							return { status: 400, body: { ok: false, error: 'domainId is required' } };
+							return { status: 400, body: { ok: false, error: 'invalid_domain_id' } };
 						}
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await listDomainDnsRecords(
@@ -1163,7 +1191,7 @@ export function createCubiCubeManagerPlugin(options?: {
 								? body.controlPlaneUrl.trim()
 								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 						);
-						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
+						const domainId = parseSafeDomainId(typeof body.domainId === 'string' ? body.domainId : '');
 						const recordType = typeof body.type === 'string' ? body.type.trim().toUpperCase() : '';
 						if (
 							!domainId ||
@@ -1173,16 +1201,21 @@ export function createCubiCubeManagerPlugin(options?: {
 								status: 400,
 								body: {
 									ok: false,
-									error: 'domainId and valid DNS record type (A|AAAA|CNAME|MX|TXT|SRV) are required'
+									error: 'Valid domainId and DNS record type (A|AAAA|CNAME|MX|TXT|SRV) are required'
 								}
 							};
 						}
+						const typedRecordType = recordType as (typeof ALLOWED_DNS_RECORD_TYPES)[number];
 						const hostCheck = validateDnsRecordHost(typeof body.host === 'string' ? body.host : '');
 						if (!hostCheck.ok) {
 							return { status: 400, body: { ok: false, error: hostCheck.error } };
 						}
+						const protectedHostErr = isProtectedDnsHostForType(hostCheck.host, typedRecordType);
+						if (protectedHostErr) {
+							return { status: 400, body: { ok: false, error: protectedHostErr } };
+						}
 						const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
-						if (!answer || answer.length > 1024) {
+						if (!answer || answer.length > 1024 || hasDnsAnswerControlChars(answer)) {
 							return { status: 400, body: { ok: false, error: 'invalid_dns_answer' } };
 						}
 						const auth = host.getCubiAuth(cpUrl);
@@ -1191,7 +1224,7 @@ export function createCubiCubeManagerPlugin(options?: {
 							auth,
 							{
 								domainId,
-								type: recordType as (typeof ALLOWED_DNS_RECORD_TYPES)[number],
+								type: typedRecordType,
 								host: hostCheck.host,
 								answer,
 								...(typeof body.ttl === 'number' ? { ttl: body.ttl } : {}),
@@ -1212,10 +1245,11 @@ export function createCubiCubeManagerPlugin(options?: {
 								state.controlPlaneUrl ||
 								DEFAULT_CONTROL_PLANE_URL
 						);
-						const domainId =
+						const domainId = parseSafeDomainId(
 							typeof body.domainId === 'string' && body.domainId.trim()
-								? body.domainId.trim()
-								: String(req.query.domainId ?? '').trim();
+								? body.domainId
+								: String(req.query.domainId ?? '')
+						);
 						const rawRecordId =
 							typeof body.recordId === 'number' || typeof body.recordId === 'string'
 								? body.recordId
@@ -1224,7 +1258,7 @@ export function createCubiCubeManagerPlugin(options?: {
 						if (!domainId || recordId === null) {
 							return {
 								status: 400,
-								body: { ok: false, error: 'domainId and positive numeric recordId are required' }
+								body: { ok: false, error: 'Valid domainId and positive numeric recordId are required' }
 							};
 						}
 						const auth = host.getCubiAuth(cpUrl);

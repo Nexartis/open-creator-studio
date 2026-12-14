@@ -2202,7 +2202,95 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		);
 		expect(badDeleteId).toEqual({ ok: false, error: 'invalid_dns_record_id' });
 
+		// Strict domainId path-segment validation rejects traversal & invalid chars before fetch
+		for (const badDomainId of ['.', '..', '../admin', 'dom/sub', 'dom?x=1', 'dom#frag', 'a..b', 'bad id']) {
+			expect(
+				await listDomainDnsRecords(
+					'https://cubicube.com',
+					auth,
+					{ domainId: badDomainId },
+					{ fetchImpl: mockFetch as unknown as typeof fetch }
+				)
+			).toEqual({ ok: false, error: 'invalid_domain_id' });
+			expect(
+				await createDomainDnsRecord(
+					'https://cubicube.com',
+					auth,
+					{ domainId: badDomainId, type: 'TXT', host: '_dmarc', answer: 'v=DMARC1; p=none;' },
+					{ fetchImpl: mockFetch as unknown as typeof fetch }
+				)
+			).toEqual({ ok: false, error: 'invalid_domain_id' });
+			expect(
+				await deleteDomainDnsRecord(
+					'https://cubicube.com',
+					auth,
+					{ domainId: badDomainId, recordId: 202 },
+					{ fetchImpl: mockFetch as unknown as typeof fetch }
+				)
+			).toEqual({ ok: false, error: 'invalid_domain_id' });
+		}
+
+		// Managed apex (@) and www routing records block A/AAAA/CNAME, while allowing TXT/MX/SRV
+		for (const protectedHost of ['@', 'www', 'WWW']) {
+			for (const blockedType of ['A', 'AAAA', 'CNAME'] as const) {
+				const blockedRes = await createDomainDnsRecord(
+					'https://cubicube.com',
+					auth,
+					{ domainId: 'dom-dns-1', type: blockedType, host: protectedHost, answer: '203.0.113.10' },
+					{ fetchImpl: mockFetch as unknown as typeof fetch }
+				);
+				expect(blockedRes).toEqual({
+					ok: false,
+					error: `protected_dns_host:${protectedHost.toLowerCase()}:${blockedType}`
+				});
+			}
+		}
+
+		// Control characters in DNS answer are rejected before fetch
+		for (const badAnswer of ['v=spf1\r\ninclude:evil.tld', 'v=spf1\n~all', 'v=spf1\0~all']) {
+			const ctrlRes = await createDomainDnsRecord(
+				'https://cubicube.com',
+				auth,
+				{ domainId: 'dom-dns-1', type: 'TXT', host: '@', answer: badAnswer },
+				{ fetchImpl: mockFetch as unknown as typeof fetch }
+			);
+			expect(ctrlRes).toEqual({ ok: false, error: 'invalid_dns_answer' });
+		}
+
 		expect(mockFetch).not.toHaveBeenCalled();
+
+		// 401 on DNS endpoints MUST NOT replay with Cookie: access_token=... fallback
+		const dns401Cookies: Array<string | null> = [];
+		const dns401Fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			dns401Cookies.push(new Headers(init?.headers).get('cookie'));
+			return new Response(JSON.stringify({ success: false, error: 'unauthorized' }), {
+				status: 401,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+		const list401 = await listDomainDnsRecords(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1' },
+			{ fetchImpl: dns401Fetch as unknown as typeof fetch }
+		);
+		expect(list401.ok).toBe(false);
+		const create401 = await createDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '_dmarc', answer: 'v=DMARC1; p=none;' },
+			{ fetchImpl: dns401Fetch as unknown as typeof fetch }
+		);
+		expect(create401.ok).toBe(false);
+		const delete401 = await deleteDomainDnsRecord(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom-dns-1', recordId: 202 },
+			{ fetchImpl: dns401Fetch as unknown as typeof fetch }
+		);
+		expect(delete401.ok).toBe(false);
+		expect(dns401Fetch).toHaveBeenCalledTimes(3);
+		expect(dns401Cookies).toEqual([null, null, null]);
 
 		// Valid GET, POST (all allowed types checked), DELETE
 		const listed = await listDomainDnsRecords(
@@ -2320,6 +2408,30 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		);
 		expect(invalidReservedAction.ok).toBe(false);
 		expect(invalidReservedAction.blockedBy).toBe('validation_error');
+
+		const invalidProtectedApexAction = await executeStudioAction(
+			'cubicube_create_dns_record',
+			{ domainId: 'dom-dns-1', type: 'A', host: '@', answer: '203.0.113.10' },
+			{ hub, consent }
+		);
+		expect(invalidProtectedApexAction.ok).toBe(false);
+		expect(invalidProtectedApexAction.blockedBy).toBe('validation_error');
+
+		const invalidControlCharAnswerAction = await executeStudioAction(
+			'cubicube_create_dns_record',
+			{ domainId: 'dom-dns-1', type: 'TXT', host: '@', answer: 'line1\nline2' },
+			{ hub, consent }
+		);
+		expect(invalidControlCharAnswerAction.ok).toBe(false);
+		expect(invalidControlCharAnswerAction.blockedBy).toBe('validation_error');
+
+		const invalidTraversalDomainAction = await executeStudioAction(
+			'cubicube_list_dns_records',
+			{ domainId: '../admin' },
+			{ hub, consent }
+		);
+		expect(invalidTraversalDomainAction.ok).toBe(false);
+		expect(invalidTraversalDomainAction.blockedBy).toBe('validation_error');
 
 		const createBlocked = await executeStudioAction(
 			'cubicube_create_dns_record',

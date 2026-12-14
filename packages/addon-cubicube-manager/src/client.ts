@@ -373,7 +373,7 @@ async function fetchControlPlaneJson(
 	auth: PluginCubiAuthContext,
 	fetchImpl: typeof fetch,
 	timeoutMs = 7000,
-	guardOptions?: CubiClientRequestOptions
+	guardOptions?: CubiClientRequestOptions & { allowCookieFallback?: boolean }
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
 	let parsedOrigin = '';
 	try {
@@ -425,7 +425,7 @@ async function fetchControlPlaneJson(
 			res = await sendWithBearer();
 		}
 	}
-	if (res.status !== 401) return res;
+	if (res.status !== 401 || guardOptions?.allowCookieFallback === false) return res;
 	// Fallback for pre-Bearer deployments of cubicube.com (access_token only)
 	const cookieHeaders = buildControlPlaneCookieFallbackHeaders(auth);
 	if (!cookieHeaders) return res;
@@ -2585,9 +2585,42 @@ export async function manageDomainUrlForward(
 export const ALLOWED_DNS_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV'] as const;
 export type CubiDnsRecordType = (typeof ALLOWED_DNS_RECORD_TYPES)[number];
 
+const SAFE_PATH_SEGMENT_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const RESERVED_DNS_HOST_LABELS = new Set(['_acme-challenge', '_cf-custom-hostname']);
+const PROTECTED_ROUTING_DNS_TYPES = new Set<CubiDnsRecordType>(['A', 'AAAA', 'CNAME']);
 const DNS_STANDARD_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DNS_SERVICE_LABEL_RE = /^_[a-z0-9](?:[a-z0-9_-]{0,60}[a-z0-9])?$/;
+
+export function parseSafeDomainId(raw: string): string | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (
+		!trimmed ||
+		trimmed === '.' ||
+		trimmed === '..' ||
+		trimmed.includes('..') ||
+		!SAFE_PATH_SEGMENT_ID_RE.test(trimmed)
+	) {
+		return null;
+	}
+	return trimmed;
+}
+
+export function isProtectedDnsHostForType(host: string, type: CubiDnsRecordType): string | null {
+	const cleaned = host.trim().toLowerCase();
+	if ((cleaned === '@' || cleaned === 'www') && PROTECTED_ROUTING_DNS_TYPES.has(type)) {
+		return `protected_dns_host:${cleaned}:${type}`;
+	}
+	return null;
+}
+
+export function hasDnsAnswerControlChars(answer: string): boolean {
+	for (let i = 0; i < answer.length; i += 1) {
+		const code = answer.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return true;
+	}
+	return false;
+}
 
 export function validateDnsRecordHost(
 	raw: string
@@ -2691,9 +2724,9 @@ export async function listDomainDnsRecords(
 	if (isPreviewOrigin(origin)) {
 		return { ok: false, error: 'preview_origin_credential_blocked' };
 	}
-	const domainId = payload.domainId.trim();
+	const domainId = parseSafeDomainId(payload.domainId);
 	if (!domainId) {
-		return { ok: false, error: 'domain_id_required' };
+		return { ok: false, error: 'invalid_domain_id' };
 	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const res = await fetchControlPlaneJson(
@@ -2702,7 +2735,7 @@ export async function listDomainDnsRecords(
 		auth,
 		fetchImpl,
 		7000,
-		options
+		{ ...options, allowCookieFallback: false }
 	);
 	if (!res.ok || !res.data || res.data.success === false) {
 		return {
@@ -2755,9 +2788,9 @@ export async function createDomainDnsRecord(
 	if (isPreviewOrigin(origin)) {
 		return { ok: false, error: 'preview_origin_credential_blocked' };
 	}
-	const domainId = payload.domainId.trim();
+	const domainId = parseSafeDomainId(payload.domainId);
 	if (!domainId) {
-		return { ok: false, error: 'domain_id_required' };
+		return { ok: false, error: 'invalid_domain_id' };
 	}
 	if (!ALLOWED_DNS_RECORD_TYPES.includes(payload.type)) {
 		return { ok: false, error: 'invalid_dns_record_type' };
@@ -2766,8 +2799,12 @@ export async function createDomainDnsRecord(
 	if (!hostCheck.ok) {
 		return { ok: false, error: hostCheck.error };
 	}
+	const protectedHostErr = isProtectedDnsHostForType(hostCheck.host, payload.type);
+	if (protectedHostErr) {
+		return { ok: false, error: protectedHostErr };
+	}
 	const answer = typeof payload.answer === 'string' ? payload.answer.trim() : '';
-	if (!answer || answer.length > 1024) {
+	if (!answer || answer.length > 1024 || hasDnsAnswerControlChars(answer)) {
 		return { ok: false, error: 'invalid_dns_answer' };
 	}
 	if (payload.ttl !== undefined) {
@@ -2801,7 +2838,7 @@ export async function createDomainDnsRecord(
 		auth,
 		fetchImpl,
 		12_000,
-		options
+		{ ...options, allowCookieFallback: false }
 	);
 	if (!res.ok || !res.data || res.data.success === false) {
 		return {
@@ -2840,9 +2877,9 @@ export async function deleteDomainDnsRecord(
 	if (isPreviewOrigin(origin)) {
 		return { ok: false, error: 'preview_origin_credential_blocked' };
 	}
-	const domainId = payload.domainId.trim();
+	const domainId = parseSafeDomainId(payload.domainId);
 	if (!domainId) {
-		return { ok: false, error: 'domain_id_required' };
+		return { ok: false, error: 'invalid_domain_id' };
 	}
 	const recordId = parsePositiveDnsRecordId(payload.recordId);
 	if (recordId === null) {
@@ -2860,7 +2897,7 @@ export async function deleteDomainDnsRecord(
 		auth,
 		fetchImpl,
 		12_000,
-		options
+		{ ...options, allowCookieFallback: false }
 	);
 	if (!res.ok || !res.data || res.data.success === false) {
 		return {

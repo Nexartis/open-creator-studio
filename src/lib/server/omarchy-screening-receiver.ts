@@ -51,11 +51,7 @@ const SCREENING_MARKER_KEYS = new Set([
 
 const VALID_CATEGORIES = new Set(['audio', 'visual', 'cut', 'pacing', 'metadata', 'legal', 'general']);
 const VALID_VERDICTS = new Set(['approved', 'needs_fix', 'rejected', 'note']);
-const VALID_TARGET_APPS = new Set([
-	'open-creator-studio',
-	'dj-squircle-studio',
-	'showrunner-media-studio'
-]);
+const VALID_TARGET_APPS = new Set(['open-creator-studio', 'showrunner-media-studio']);
 const OPEN_CREATIVE_LICENSES = new Set([
 	'US-GOV-PD',
 	'PDM-1.0',
@@ -72,7 +68,7 @@ const LOCK_STALE_MS = 30_000;
 
 export type ScreeningMarkerCategory = 'audio' | 'visual' | 'cut' | 'pacing' | 'metadata' | 'legal' | 'general';
 export type ScreeningMarkerVerdict = 'approved' | 'needs_fix' | 'rejected' | 'note';
-export type ScreeningTargetStudioApp = 'open-creator-studio' | 'dj-squircle-studio' | 'showrunner-media-studio';
+export type ScreeningTargetStudioApp = 'open-creator-studio' | 'showrunner-media-studio';
 
 export interface OmarchyScreeningMarkerV1 {
 	schema: typeof OMARCHY_SCREENING_MARKER_SCHEMA_V1;

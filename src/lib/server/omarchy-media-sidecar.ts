@@ -149,15 +149,15 @@ export function writeOmarchyMediaSidecarAtomic(
 		}
 	}
 
-	const rawTg = input.takeGroupId?.trim() || null;
+	const rawTg = input.takeGroupId?.trim().slice(0, 128) || null;
 	const rawTn = rawTg ? (positiveIntOrNull(input.takeNumber ?? 1) ?? 1) : null;
 	const fpsNum = positiveIntOrNull(input.fpsNum);
 	const fpsDen = fpsNum !== null ? (positiveIntOrNull(input.fpsDen) ?? 1) : null;
 	const c2paPresent = Boolean(input.c2paPresent);
-	const c2paDigest =
-		c2paPresent && input.c2paManifestSha256 && SHA256_RE.test(input.c2paManifestSha256)
-			? input.c2paManifestSha256
-			: null;
+	const rawC2paDigest = input.c2paManifestSha256?.trim().toLowerCase() ?? null;
+	const c2paDigest = c2paPresent && rawC2paDigest && SHA256_RE.test(rawC2paDigest) ? rawC2paDigest : null;
+	const rawParentSha = input.parentSha256?.trim().toLowerCase() ?? null;
+	const parentSha = rawParentSha && SHA256_RE.test(rawParentSha) ? rawParentSha : null;
 
 	const sidecar: OmarchyMediaSidecarV1 = {
 		schema: OMARCHY_MEDIA_SIDECAR_SCHEMA_V1,
@@ -179,7 +179,7 @@ export function writeOmarchyMediaSidecarAtomic(
 			project_slug: normalizeProjectSlug(input.projectSlug),
 			take_group_id: rawTg,
 			take_number: rawTn,
-			parent_sha256: input.parentSha256 && SHA256_RE.test(input.parentSha256) ? input.parentSha256 : null,
+			parent_sha256: parentSha,
 			source_session_id: input.sourceSessionId?.trim().slice(0, 200) || null,
 			cubicle_thread_id: input.cubicleThreadId?.trim().slice(0, 128) || null
 		},

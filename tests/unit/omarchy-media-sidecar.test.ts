@@ -53,7 +53,9 @@ describe('Open Creator Studio .omarchy-media.json sidecar writer', () => {
 
 		expect(sidecarPath).toBe(omarchyMediaSidecarPathFor(mp4Path));
 		expect(existsSync(sidecarPath)).toBe(true);
-		expect(statSync(sidecarPath).mode & 0o777).toBe(0o644);
+		if (process.platform !== 'win32') {
+			expect(statSync(sidecarPath).mode & 0o777).toBe(0o644);
+		}
 		const disk = JSON.parse(readFileSync(sidecarPath, 'utf8'));
 		expect(disk).toEqual(sidecar);
 		expect(disk.schema).toBe(OMARCHY_MEDIA_SIDECAR_SCHEMA_V1);

@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import {
 	hasAnyScopeTargetField,
 	hasConcreteScopeTarget,
+	SCOPE_TARGET_KEYS,
 	sanitizeScopeTarget,
 	type AgentOsConsentStore,
 	type AgentOsEvent,
@@ -80,6 +81,21 @@ export const NON_BUNDLEABLE_ACTIONS = new Set([
 	'studio_dev_apply_patch',
 	'studio_dev_commit',
 	'studio_gc_media'
+]);
+
+const CONTROL_PLANE_SCOPED_ACTIONS = new Set([
+	'cubi_code_pull',
+	'cubi_code_push_preview',
+	'cubi_code_promote_preview',
+	'cubi_code_rollback',
+	'cubicube_hydrate_fleet',
+	'cubicube_deploy_stack',
+	'cubicube_start_flow_session',
+	'cubicube_manage_url_forward',
+	'cubicube_create_dns_record',
+	'cubicube_delete_dns_record',
+	'cubicube_prepare_subdomain',
+	'cubicube_enable_www'
 ]);
 
 const RISK_ORDER: Record<ApprovalRiskLevel, number> = {
@@ -567,8 +583,14 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				}
 			}
 			const sanitizedTarget = sanitizeScopeTarget(args.target);
-			if (args.target && hasAnyScopeTargetField(args.target) && !hasAnyScopeTargetField(sanitizedTarget)) {
-				throw new Error('invalid_scope_target');
+			if (args.target) {
+				for (const key of SCOPE_TARGET_KEYS) {
+					if (Object.hasOwn(args.target, key) && args.target[key] !== undefined) {
+						if (!sanitizedTarget || sanitizedTarget[key] === undefined) {
+							throw new Error('invalid_scope_target');
+						}
+					}
+				}
 			}
 			if (includesHighRisk && !hasConcreteScopeTarget(sanitizedTarget)) {
 				throw new Error('high_risk_scope_requires_target');
@@ -1159,6 +1181,7 @@ export async function executeStudioAction(
 	const needsApproval =
 		def.mutates && (mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
 	let authorizedScopeId: string | undefined;
+	let authorizedScope: ApprovalScopeGrant | undefined;
 	if (needsApproval) {
 		const forceIndividual = isIndividualConfirmationForced(actionName, validatedArgs);
 		let authorizedByScope = false;
@@ -1181,6 +1204,7 @@ export async function executeStudioAction(
 					};
 				}
 				authorizedByScope = true;
+				authorizedScope = scoped.scope;
 				authorizedScopeId = scoped.scope?.id;
 			} else {
 				const autoScoped = hub.consumeApprovalScope(actionName, validatedArgs, {
@@ -1188,6 +1212,7 @@ export async function executeStudioAction(
 				});
 				if (autoScoped.ok) {
 					authorizedByScope = true;
+					authorizedScope = autoScoped.scope;
 					authorizedScopeId = autoScoped.scope?.id;
 				}
 			}
@@ -1247,12 +1272,24 @@ export async function executeStudioAction(
 		}
 	}
 
+	// Pin omitted controlPlaneUrl on scoped control-plane actions to the scope's bound origin (or prod default)
+	// so downstream handlers cannot silently fall back to a dev state.controlPlaneUrl / meta.controlPlaneUrl / env var.
+	const executionArgs =
+		authorizedScope &&
+		CONTROL_PLANE_SCOPED_ACTIONS.has(actionName) &&
+		(!Object.hasOwn(validatedArgs, 'controlPlaneUrl') || validatedArgs.controlPlaneUrl === undefined)
+			? {
+					...validatedArgs,
+					controlPlaneUrl: authorizedScope.target?.controlPlaneUrl ?? 'https://cubicube.com'
+				}
+			: validatedArgs;
+
 	// 6. Execute action with live presence, spotlight, and per-tool timeout/abort guard
 	hub.updatePresence({ status: 'acting', activeTool: actionName, message: `Running ${actionName}` });
 	if (def.spotlightTarget && consent.isGranted('live_telemetry_spotlight')) {
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
-	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: validatedArgs });
+	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: executionArgs });
 
 	const maxTimeoutCeiling = Math.max(
 		30_000,
@@ -1285,7 +1322,7 @@ export async function executeStudioAction(
 		try {
 			return await Promise.race([
 				Promise.resolve(
-					def.run(validatedArgs, {
+					def.run(executionArgs, {
 						hub,
 						consent,
 						agentId: options?.agentId,
@@ -1310,7 +1347,7 @@ export async function executeStudioAction(
 			actionName,
 			ok: true,
 			summary: `${actionName} completed cleanly.`,
-			input: validatedArgs,
+			input: executionArgs,
 			output: data,
 			durationMs,
 			details: {
@@ -1338,7 +1375,7 @@ export async function executeStudioAction(
 			actionName,
 			ok: false,
 			summary: `${actionName} failed: ${message}`,
-			input: validatedArgs,
+			input: executionArgs,
 			output: { error: message },
 			durationMs
 		});

@@ -250,117 +250,215 @@ export function sanitizeScopeTarget(
 	return Object.keys(target).length > 0 ? target : undefined;
 }
 
+export const SCOPE_TARGET_KEYS = [
+	'domainId',
+	'domainName',
+	'siteUrl',
+	'controlPlaneUrl',
+	'projectId',
+	'workspaceDir'
+] as const;
+
+const SCOPE_TARGET_KEY_SET = new Set<string>(SCOPE_TARGET_KEYS);
+
 const PARENT_DOMAIN_ID_TARGET_ACTIONS = new Set(['cubicube_prepare_subdomain']);
+
+const DOMAIN_ID_AUTHORITATIVE_ACTIONS = new Set([
+	'cubi_code_pull',
+	'cubi_code_push_preview',
+	'cubi_code_promote_preview',
+	'cubi_code_preview_ticket',
+	'cubi_code_rollback',
+	'cubicube_create_dns_record',
+	'cubicube_delete_dns_record',
+	'cubicube_manage_url_forward',
+	'cubicube_enable_www',
+	'cubicube_prepare_subdomain',
+	'cubicube_start_flow_session',
+	'cubicube_deploy_stack'
+]);
+
+function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
+	return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 export function matchesScopeTarget(
 	target: ApprovalScopeTarget | undefined,
 	args: Record<string, unknown>,
 	actionName?: string
 ): boolean {
-	if (!target) return true;
-	const keys = Object.keys(target) as Array<keyof ApprovalScopeTarget>;
-	if (keys.length === 0) return true;
+	if (!args || typeof args !== 'object') return false;
+	const isParentDomainIdAction = Boolean(actionName && PARENT_DOMAIN_ID_TARGET_ACTIONS.has(actionName));
+
+	if (!target) {
+		return !isParentDomainIdAction;
+	}
+	const targetRecord = target as Record<string, unknown>;
+	const keys = Object.keys(targetRecord);
+	if (keys.length === 0) {
+		return !isParentDomainIdAction;
+	}
+
+	let recognizedFieldCount = 0;
+	for (const key of keys) {
+		if (!SCOPE_TARGET_KEY_SET.has(key)) {
+			return false;
+		}
+		if (getOwnProp(targetRecord, key) !== undefined) {
+			recognizedFieldCount += 1;
+		}
+	}
+	if (recognizedFieldCount === 0) return false;
+
+	const targetDomainId = getOwnProp(targetRecord, 'domainId');
+	const targetDomainName = getOwnProp(targetRecord, 'domainName');
+	const targetSiteUrl = getOwnProp(targetRecord, 'siteUrl');
+	const targetControlPlaneUrl = getOwnProp(targetRecord, 'controlPlaneUrl');
+	const targetProjectId = getOwnProp(targetRecord, 'projectId');
+	const targetWorkspaceDir = getOwnProp(targetRecord, 'workspaceDir');
+
+	if (isParentDomainIdAction && targetDomainId === undefined) {
+		return false;
+	}
 
 	let domainIdMatched = false;
-	if (target.domainId !== undefined) {
-		const expectedDomainId = target.domainId.trim();
+	if (targetDomainId !== undefined) {
+		if (typeof targetDomainId !== 'string') return false;
+		const expectedDomainId = targetDomainId.trim();
 		if (!expectedDomainId) return false;
-		if (actionName && PARENT_DOMAIN_ID_TARGET_ACTIONS.has(actionName)) {
-			if (
-				typeof args.parentDomainId !== 'string' ||
-				args.parentDomainId.trim() !== expectedDomainId
-			) {
+		const argDomainId = getOwnProp(args, 'domainId');
+		if (isParentDomainIdAction) {
+			const argParentDomainId = getOwnProp(args, 'parentDomainId');
+			if (typeof argParentDomainId !== 'string' || argParentDomainId.trim() !== expectedDomainId) {
 				return false;
 			}
 			if (
-				args.domainId !== undefined &&
-				(typeof args.domainId !== 'string' || args.domainId.trim() !== expectedDomainId)
+				argDomainId !== undefined &&
+				(typeof argDomainId !== 'string' || argDomainId.trim() !== expectedDomainId)
 			) {
 				return false;
+			}
+			const argParentDomainName = getOwnProp(args, 'parentDomainName');
+			if (argParentDomainName !== undefined) {
+				if (
+					typeof argParentDomainName !== 'string' ||
+					typeof targetDomainName !== 'string' ||
+					!targetDomainName.trim() ||
+					argParentDomainName.trim().toLowerCase() !== targetDomainName.trim().toLowerCase()
+				) {
+					return false;
+				}
 			}
 		} else {
-			if (typeof args.domainId !== 'string' || args.domainId.trim() !== expectedDomainId) {
+			if (typeof argDomainId !== 'string' || argDomainId.trim() !== expectedDomainId) {
 				return false;
 			}
 		}
 		domainIdMatched = true;
 	}
-	if (target.domainName !== undefined) {
-		const expectedDomainName = target.domainName.trim().toLowerCase();
+
+	const canOmitDomainMetadata =
+		domainIdMatched && Boolean(actionName && DOMAIN_ID_AUTHORITATIVE_ACTIONS.has(actionName));
+
+	if (targetDomainName !== undefined) {
+		if (typeof targetDomainName !== 'string') return false;
+		const expectedDomainName = targetDomainName.trim().toLowerCase();
 		if (!expectedDomainName) return false;
-		if (args.domainName !== undefined) {
+		const argDomainName = getOwnProp(args, 'domainName');
+		if (argDomainName !== undefined) {
 			if (
-				typeof args.domainName !== 'string' ||
-				args.domainName.trim().toLowerCase() !== expectedDomainName
+				typeof argDomainName !== 'string' ||
+				argDomainName.trim().toLowerCase() !== expectedDomainName
 			) {
 				return false;
 			}
-		} else if (!domainIdMatched) {
-			// Metadata domainName may only be omitted when canonical target.domainId is also set and matched
+		} else if (!canOmitDomainMetadata) {
+			// Metadata domainName may only be omitted on allowlisted domainId-authoritative actions when target.domainId matched
 			return false;
 		}
 	}
-	if (target.siteUrl !== undefined) {
-		const expectedOrigin = normalizeOriginSafe(target.siteUrl.trim());
+
+	if (targetSiteUrl !== undefined) {
+		if (typeof targetSiteUrl !== 'string') return false;
+		const expectedOrigin = normalizeOriginSafe(targetSiteUrl.trim());
 		if (!expectedOrigin) return false;
-		if (args.siteUrl !== undefined) {
-			if (typeof args.siteUrl !== 'string') return false;
-			const actualOrigin = normalizeOriginSafe(args.siteUrl.trim());
+		const argSiteUrl = getOwnProp(args, 'siteUrl');
+		if (argSiteUrl !== undefined) {
+			if (typeof argSiteUrl !== 'string') return false;
+			const actualOrigin = normalizeOriginSafe(argSiteUrl.trim());
 			if (!actualOrigin || actualOrigin !== expectedOrigin) {
 				return false;
 			}
-		} else if (!domainIdMatched) {
-			// Metadata siteUrl may only be omitted when canonical target.domainId is also set and matched
+		} else if (!canOmitDomainMetadata) {
+			// Metadata siteUrl may only be omitted on allowlisted domainId-authoritative actions when target.domainId matched
 			return false;
 		}
 	}
-	if (args.controlPlaneUrl !== undefined && typeof args.controlPlaneUrl !== 'string') {
-		return false;
-	}
-	if (target.controlPlaneUrl !== undefined) {
-		const expectedCp = normalizeOriginSafe(target.controlPlaneUrl.trim());
-		const rawCp =
-			typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()
-				? args.controlPlaneUrl.trim()
-				: 'https://cubicube.com';
-		const actualCp = normalizeOriginSafe(rawCp);
-		if (!expectedCp || !actualCp || actualCp !== expectedCp) {
+
+	const argControlPlaneUrl = getOwnProp(args, 'controlPlaneUrl');
+	if (argControlPlaneUrl !== undefined) {
+		if (typeof argControlPlaneUrl !== 'string' || !argControlPlaneUrl.trim()) {
 			return false;
 		}
-	} else if (typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()) {
+		if (!normalizeOriginSafe(argControlPlaneUrl.trim())) {
+			return false;
+		}
+	}
+	if (targetControlPlaneUrl !== undefined) {
+		if (typeof targetControlPlaneUrl !== 'string') return false;
+		const expectedCp = normalizeOriginSafe(targetControlPlaneUrl.trim());
+		if (!expectedCp) return false;
+		if (typeof argControlPlaneUrl !== 'string' || !argControlPlaneUrl.trim()) {
+			return false;
+		}
+		const actualCp = normalizeOriginSafe(argControlPlaneUrl.trim());
+		if (!actualCp || actualCp !== expectedCp) {
+			return false;
+		}
+	} else if (typeof argControlPlaneUrl === 'string') {
 		// Prevent silent cross-environment controlPlaneUrl pivot when scope omitted controlPlaneUrl
-		if (normalizeOriginSafe(args.controlPlaneUrl.trim()) !== 'https://cubicube.com') {
+		if (normalizeOriginSafe(argControlPlaneUrl.trim()) !== 'https://cubicube.com') {
 			return false;
 		}
 	}
-	if (target.projectId !== undefined) {
-		const expectedProjectId = target.projectId.trim();
+
+	if (targetProjectId !== undefined) {
+		if (typeof targetProjectId !== 'string') return false;
+		const expectedProjectId = targetProjectId.trim();
 		if (!expectedProjectId) return false;
-		if (typeof args.projectId !== 'string' || args.projectId.trim() !== expectedProjectId) {
+		const argProjectId = getOwnProp(args, 'projectId');
+		if (typeof argProjectId !== 'string' || argProjectId.trim() !== expectedProjectId) {
 			return false;
 		}
 	}
-	if (target.workspaceDir !== undefined) {
-		if (typeof args.workspaceDir !== 'string' || !args.workspaceDir.trim()) return false;
-		const actualPath = canonicalizeScopeWorkspacePath(args.workspaceDir);
-		const expectedPath = canonicalizeScopeWorkspacePath(target.workspaceDir);
+
+	if (targetWorkspaceDir !== undefined) {
+		if (typeof targetWorkspaceDir !== 'string') return false;
+		const argWorkspaceDir = getOwnProp(args, 'workspaceDir');
+		if (typeof argWorkspaceDir !== 'string' || !argWorkspaceDir.trim()) return false;
+		const actualPath = canonicalizeScopeWorkspacePath(argWorkspaceDir);
+		const expectedPath = canonicalizeScopeWorkspacePath(targetWorkspaceDir);
 		if (!actualPath || !expectedPath || actualPath !== expectedPath) {
 			return false;
 		}
 	}
 
-	// Block subdomain/parentDomain/domainId pivots inside cubicube_deploy_stack
+	// Block subdomain/parentDomain/domainId/domainName pivots inside cubicube_deploy_stack
 	if (actionName === 'cubicube_deploy_stack') {
-		const hasSubPivot = Boolean(
-			(typeof args.subdomainName === 'string' && args.subdomainName.trim()) ||
-				(typeof args.parentDomainId === 'string' && args.parentDomainId.trim()) ||
-				(typeof args.parentDomainName === 'string' && args.parentDomainName.trim())
-		);
-		if (target.domainId !== undefined) {
+		const hasSubPivot =
+			getOwnProp(args, 'subdomainName') !== undefined ||
+			getOwnProp(args, 'parentDomainId') !== undefined ||
+			getOwnProp(args, 'parentDomainName') !== undefined;
+		const argDomainId = getOwnProp(args, 'domainId');
+		const argDomainName = getOwnProp(args, 'domainName');
+		if (targetDomainId !== undefined) {
 			if (hasSubPivot) {
 				return false;
 			}
-		} else if (hasSubPivot || (typeof args.domainId === 'string' && args.domainId.trim())) {
+			if (targetDomainName === undefined && argDomainName !== undefined) {
+				return false;
+			}
+		} else if (hasSubPivot || argDomainId !== undefined) {
 			return false;
 		}
 	}

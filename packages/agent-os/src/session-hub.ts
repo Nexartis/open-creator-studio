@@ -250,6 +250,8 @@ export function sanitizeScopeTarget(
 	return Object.keys(target).length > 0 ? target : undefined;
 }
 
+const PARENT_DOMAIN_ID_TARGET_ACTIONS = new Set(['cubicube_prepare_subdomain']);
+
 export function matchesScopeTarget(
 	target: ApprovalScopeTarget | undefined,
 	args: Record<string, unknown>,
@@ -259,32 +261,68 @@ export function matchesScopeTarget(
 	const keys = Object.keys(target) as Array<keyof ApprovalScopeTarget>;
 	if (keys.length === 0) return true;
 
+	let domainIdMatched = false;
 	if (target.domainId !== undefined) {
-		if (typeof args.domainId !== 'string' || args.domainId.trim() !== target.domainId.trim()) {
-			return false;
+		const expectedDomainId = target.domainId.trim();
+		if (!expectedDomainId) return false;
+		if (actionName && PARENT_DOMAIN_ID_TARGET_ACTIONS.has(actionName)) {
+			if (
+				typeof args.parentDomainId !== 'string' ||
+				args.parentDomainId.trim() !== expectedDomainId
+			) {
+				return false;
+			}
+			if (
+				args.domainId !== undefined &&
+				(typeof args.domainId !== 'string' || args.domainId.trim() !== expectedDomainId)
+			) {
+				return false;
+			}
+		} else {
+			if (typeof args.domainId !== 'string' || args.domainId.trim() !== expectedDomainId) {
+				return false;
+			}
 		}
+		domainIdMatched = true;
 	}
 	if (target.domainName !== undefined) {
-		if (
-			typeof args.domainName !== 'string' ||
-			args.domainName.trim().toLowerCase() !== target.domainName.trim().toLowerCase()
-		) {
+		const expectedDomainName = target.domainName.trim().toLowerCase();
+		if (!expectedDomainName) return false;
+		if (args.domainName !== undefined) {
+			if (
+				typeof args.domainName !== 'string' ||
+				args.domainName.trim().toLowerCase() !== expectedDomainName
+			) {
+				return false;
+			}
+		} else if (!domainIdMatched) {
+			// Metadata domainName may only be omitted when canonical target.domainId is also set and matched
 			return false;
 		}
 	}
 	if (target.siteUrl !== undefined) {
-		if (typeof args.siteUrl !== 'string') return false;
-		const actualOrigin = normalizeOriginSafe(args.siteUrl.trim());
 		const expectedOrigin = normalizeOriginSafe(target.siteUrl.trim());
-		if (!actualOrigin || !expectedOrigin || actualOrigin !== expectedOrigin) {
+		if (!expectedOrigin) return false;
+		if (args.siteUrl !== undefined) {
+			if (typeof args.siteUrl !== 'string') return false;
+			const actualOrigin = normalizeOriginSafe(args.siteUrl.trim());
+			if (!actualOrigin || actualOrigin !== expectedOrigin) {
+				return false;
+			}
+		} else if (!domainIdMatched) {
+			// Metadata siteUrl may only be omitted when canonical target.domainId is also set and matched
 			return false;
 		}
 	}
+	if (args.controlPlaneUrl !== undefined && typeof args.controlPlaneUrl !== 'string') {
+		return false;
+	}
 	if (target.controlPlaneUrl !== undefined) {
 		const expectedCp = normalizeOriginSafe(target.controlPlaneUrl.trim());
-		const rawCp = typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()
-			? args.controlPlaneUrl.trim()
-			: 'https://cubicube.com';
+		const rawCp =
+			typeof args.controlPlaneUrl === 'string' && args.controlPlaneUrl.trim()
+				? args.controlPlaneUrl.trim()
+				: 'https://cubicube.com';
 		const actualCp = normalizeOriginSafe(rawCp);
 		if (!expectedCp || !actualCp || actualCp !== expectedCp) {
 			return false;
@@ -296,7 +334,9 @@ export function matchesScopeTarget(
 		}
 	}
 	if (target.projectId !== undefined) {
-		if (typeof args.projectId !== 'string' || args.projectId.trim() !== target.projectId.trim()) {
+		const expectedProjectId = target.projectId.trim();
+		if (!expectedProjectId) return false;
+		if (typeof args.projectId !== 'string' || args.projectId.trim() !== expectedProjectId) {
 			return false;
 		}
 	}
@@ -317,9 +357,7 @@ export function matchesScopeTarget(
 				(typeof args.parentDomainName === 'string' && args.parentDomainName.trim())
 		);
 		if (target.domainId !== undefined) {
-			if (
-				hasSubPivot
-			) {
+			if (hasSubPivot) {
 				return false;
 			}
 		} else if (hasSubPivot || (typeof args.domainId === 'string' && args.domainId.trim())) {

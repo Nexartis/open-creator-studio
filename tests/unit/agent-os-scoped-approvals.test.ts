@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
+import { AgentOsConsentStore, AgentOsSessionHub, matchesScopeTarget } from '@open-creator-studio/agent-os';
 import {
 	assertNoForbiddenMcpTools,
 	buildRelatedScopeSuggestion,
@@ -754,5 +754,421 @@ describe('Agent OS 2.1 Approval Windows & Scoped Approval Grants', () => {
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
+	});
+
+	it('allows domain-bound scopes with metadata domainName/siteUrl and parentDomainId on cubicube_prepare_subdomain', () => {
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const target = {
+			domainId: 'domain-cubisync-1',
+			domainName: 'cubisync.link',
+			siteUrl: 'https://cubisync.link',
+			controlPlaneUrl: 'https://cubicube.com'
+		};
+		const scope = hub.grantScopeDirect({
+			label: 'cubisync.link Domain Workflow',
+			summary: 'Pull, preview, promote, DNS, and subdomain prep on cubisync.link',
+			allowedActions: [
+				'cubi_code_pull',
+				'cubi_code_push_preview',
+				'cubi_code_promote_preview',
+				'cubicube_create_dns_record',
+				'cubicube_delete_dns_record',
+				'cubicube_prepare_subdomain',
+				'cubicube_deploy_stack'
+			],
+			target,
+			maxRiskLevel: 'high',
+			includesHighRisk: true,
+			maxCalls: 25,
+			source: 'mcp',
+			agentId: 'ocs_mcp_dogfood'
+		});
+
+		// Bug A: tools that take domainId (+ controlPlaneUrl) and omit domainName/siteUrl match canonical domainId
+		expect(
+			hub.consumeApprovalScope(
+				'cubi_code_pull',
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 'https://cubicube.com' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubi_code_push_preview',
+				{
+					domainId: 'domain-cubisync-1',
+					workspaceDir: '/var/tmp/cubicubes/cubisync-link',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubi_code_promote_preview',
+				{
+					domainId: 'domain-cubisync-1',
+					previewId: 'prev_123',
+					artifactSha256: 'a'.repeat(64),
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			matchesScopeTarget(
+				target,
+				{
+					domainId: 'domain-cubisync-1',
+					previewId: 'prev_123',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				'cubi_code_preview_ticket'
+			)
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_create_dns_record',
+				{
+					domainId: 'domain-cubisync-1',
+					type: 'TXT',
+					host: '@',
+					answer: 'v=spf1 ~all',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_delete_dns_record',
+				{ domainId: 'domain-cubisync-1', recordId: 42 },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_deploy_stack',
+				{ domainId: 'domain-cubisync-1', templateSlug: 'core-cubi-creator-v2' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_deploy_stack',
+				{
+					domainId: 'domain-cubisync-1',
+					domainName: 'CUBISYNC.LINK',
+					templateSlug: 'core-cubi-creator-v2'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+
+		// Bug B: cubicube_prepare_subdomain passes parentDomainId (both with metadata target and minimal target)
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_prepare_subdomain',
+				{
+					parentDomainId: 'domain-cubisync-1',
+					subdomainName: 'live',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			hub.consumeApprovalScope(
+				'cubicube_prepare_subdomain',
+				{ parentDomainId: 'domain-cubisync-1', subdomainName: 'radio' },
+				{ scopeId: scope.id, agentId: 'ocs_mcp_dogfood' }
+			).ok
+		).toBe(true);
+		expect(
+			matchesScopeTarget(
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 'https://cubicube.com' },
+				{
+					domainId: 'domain-cubisync-1',
+					parentDomainId: 'domain-cubisync-1',
+					subdomainName: 'studio'
+				},
+				'cubicube_prepare_subdomain'
+			)
+		).toBe(true);
+	});
+
+	it('fails closed on adversarial target mismatches, domainName-only omission, parentDomainId pivots, controlPlaneUrl pivots, and workspaceDir omission/traversal', () => {
+		const fullTarget = {
+			domainId: 'domain-cubisync-1',
+			domainName: 'cubisync.link',
+			siteUrl: 'https://cubisync.link',
+			controlPlaneUrl: 'https://cubicube.com'
+		};
+
+		// Mismatched or malformed explicit domainName MUST fail even when domainId matches
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', domainName: 'evil.com' },
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', domainName: '' },
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', domainName: '   ' },
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', domainName: null },
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+
+		// Mismatched or malformed explicit siteUrl MUST fail even when domainId matches
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', siteUrl: 'https://evil.com' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', siteUrl: 'javascript:alert(1)' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', siteUrl: '' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+
+		// When target has ONLY domainName or ONLY siteUrl (no target.domainId), omission MUST fail even if caller supplies domainId
+		expect(
+			matchesScopeTarget(
+				{ domainName: 'cubisync.link' },
+				{ domainId: 'domain-cubisync-1' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				{ siteUrl: 'https://cubisync.link' },
+				{ domainId: 'domain-cubisync-1' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+
+		// Tools without domainId cannot satisfy a scope that binds target.domainId
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ siteUrl: 'https://cubisync.link', archetypeId: 'music-dj' },
+				'cubicube_set_archetype'
+			)
+		).toBe(false);
+
+		// cubicube_prepare_subdomain adversarial checks: wrong parentDomainId, conflicting domainId+parentDomainId, missing parentDomainId
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ parentDomainId: 'domain-other', subdomainName: 'live' },
+				'cubicube_prepare_subdomain'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', parentDomainId: 'domain-other', subdomainName: 'live' },
+				'cubicube_prepare_subdomain'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-other', parentDomainId: 'domain-cubisync-1', subdomainName: 'live' },
+				'cubicube_prepare_subdomain'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', subdomainName: 'live' },
+				'cubicube_prepare_subdomain'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				{ domainName: 'cubisync.link' },
+				{ parentDomainId: 'domain-cubisync-1', subdomainName: 'live' },
+				'cubicube_prepare_subdomain'
+			)
+		).toBe(false);
+
+		// parentDomainId MUST NOT satisfy target.domainId on cubicube_deploy_stack or any other non-allowlisted action
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{
+					parentDomainId: 'domain-cubisync-1',
+					subdomainName: 'live',
+					templateSlug: 'core-cubi-creator-v2'
+				},
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{
+					domainId: 'domain-cubisync-1',
+					parentDomainId: 'domain-cubisync-1',
+					subdomainName: 'live',
+					templateSlug: 'core-cubi-creator-v2'
+				},
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{
+					domainId: 'domain-cubisync-1',
+					subdomainName: 'live',
+					templateSlug: 'core-cubi-creator-v2'
+				},
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{
+					domainId: 'domain-cubisync-1',
+					parentDomainName: 'cubisync.link',
+					templateSlug: 'core-cubi-creator-v2'
+				},
+				'cubicube_deploy_stack'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ parentDomainId: 'domain-cubisync-1' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ parentDomainId: 'domain-cubisync-1', type: 'TXT', host: '@', answer: 'v=spf1' },
+				'cubicube_create_dns_record'
+			)
+		).toBe(false);
+
+		// controlPlaneUrl cross-environment pivots and malformed types fail closed
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 'https://dev.cubicube.com' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				{ domainId: 'domain-cubisync-1' },
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 'https://dev.cubicube.com' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 'https://dev.cubicube.com' },
+				{ domainId: 'domain-cubisync-1' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				fullTarget,
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 12345 },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+
+		// workspaceDir MUST remain strictly required even when domainId matches (blocks omission & traversal)
+		const workspaceBoundTarget = {
+			...fullTarget,
+			workspaceDir: '/var/tmp/cubicubes/cubisync-link'
+		};
+		expect(
+			matchesScopeTarget(
+				workspaceBoundTarget,
+				{ domainId: 'domain-cubisync-1', controlPlaneUrl: 'https://cubicube.com' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				workspaceBoundTarget,
+				{
+					domainId: 'domain-cubisync-1',
+					workspaceDir: '/var/tmp/cubicubes/cubisync-link/../other-site',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				'cubi_code_push_preview'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				workspaceBoundTarget,
+				{
+					domainId: 'domain-cubisync-1',
+					workspaceDir: '/var/tmp/cubicubes/cubisync-link',
+					controlPlaneUrl: 'https://cubicube.com'
+				},
+				'cubi_code_push_preview'
+			)
+		).toBe(true);
+
+		// projectId MUST remain strictly required even when domainId matches
+		expect(
+			matchesScopeTarget(
+				{ ...fullTarget, projectId: 'proj-1' },
+				{ domainId: 'domain-cubisync-1' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+
+		// Unsanitized/malformed target fields fail closed even when domainId matches
+		expect(
+			matchesScopeTarget(
+				{ domainId: '   ', domainName: 'cubisync.link' },
+				{ domainId: '   ', domainName: 'cubisync.link' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
+		expect(
+			matchesScopeTarget(
+				{ domainId: 'domain-cubisync-1', siteUrl: 'javascript:alert(1)' },
+				{ domainId: 'domain-cubisync-1' },
+				'cubi_code_pull'
+			)
+		).toBe(false);
 	});
 });

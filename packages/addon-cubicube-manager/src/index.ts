@@ -7,6 +7,9 @@
 // - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
 
 import {
+	assertAllowedPluginDomain,
+	type DnsLookupFn,
+	isAllowedPluginDomain,
 	type PluginHostContext,
 	type PluginHttpRequest,
 	type PluginHttpResponse,
@@ -15,6 +18,8 @@ import {
 } from '@open-creator-studio/plugin-sdk';
 import { z } from 'zod';
 import {
+	assertSafeClientOutboundUrl,
+	type CubiClientRequestOptions,
 	DEFAULT_CONTROL_PLANE_URL,
 	deployFullStackCubiCube,
 	enableDomainWww,
@@ -156,19 +161,56 @@ function upsertFleetRecord(
 	return next;
 }
 
-export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch }): StudioPluginModule {
-	const fetchImpl = options?.fetchImpl ?? fetch;
+export function createCubiCubeManagerPlugin(options?: {
+	fetchImpl?: typeof fetch;
+	resolveDns?: boolean;
+	lookupImpl?: DnsLookupFn;
+}): StudioPluginModule {
+	function resolvePluginClientOptions(host: PluginHostContext): CubiClientRequestOptions {
+		const allowedDomains = host.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains;
+		return {
+			fetchImpl: options?.fetchImpl,
+			resolveDns: options?.resolveDns,
+			lookupImpl: options?.lookupImpl,
+			allowedDomains
+		};
+	}
+
+	async function assertPluginTargetAllowed(host: PluginHostContext, rawUrl: string): Promise<string> {
+		const origin = normalizeSafeCubiOrigin(rawUrl);
+		const clientOpts = resolvePluginClientOptions(host);
+		if (host.assertAllowedDomain) {
+			await host.assertAllowedDomain(origin, {
+				allowLoopback: true,
+				resolveDns: clientOpts.resolveDns ?? (!clientOpts.fetchImpl && process.env.VITEST !== 'true')
+			});
+		} else {
+			assertAllowedPluginDomain(
+				origin,
+				clientOpts.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains,
+				{
+					allowLoopback: true,
+					pluginId: CUBICUBE_MANAGER_MANIFEST.id
+				}
+			);
+			await assertSafeClientOutboundUrl(origin, clientOpts);
+		}
+		return origin;
+	}
 
 	async function hydrateFleet(
 		host: PluginHostContext,
 		params?: { controlPlaneUrl?: string; includeActiveProject?: boolean }
 	): Promise<CubiCubeFleetState> {
 		const prev = readFleetState(host);
-		const controlPlaneUrl = normalizeSafeCubiOrigin(
+		const clientOpts = resolvePluginClientOptions(host);
+		const allowedDomains = clientOpts.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains;
+		const controlPlaneUrl = await assertPluginTargetAllowed(
+			host,
 			params?.controlPlaneUrl || prev.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 		);
 		const cpAuth = host.getCubiAuth(controlPlaneUrl);
-		const cpResult = await fetchControlPlaneFleet(controlPlaneUrl, cpAuth, { fetchImpl });
+		const cpResult = await fetchControlPlaneFleet(controlPlaneUrl, cpAuth, clientOpts);
 
 		const existingByOrigin = new Map(prev.cubicubes.map((c) => [c.origin, c]));
 		const targets = new Map<
@@ -182,11 +224,16 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			if (item.source === 'control-plane' && (controlPlaneChanged || cpResult.connected)) {
 				continue;
 			}
-			targets.set(item.origin, { existing: item, source: item.source });
+			if (isAllowedPluginDomain(item.origin, allowedDomains, { allowLoopback: true })) {
+				targets.set(item.origin, { existing: item, source: item.source });
+			}
 		}
 
 		// Merge CubiCubes discovered from cubicube.com control plane
 		for (const cpItem of cpResult.cubicubes) {
+			if (!isAllowedPluginDomain(cpItem.origin, allowedDomains, { allowLoopback: true })) {
+				continue;
+			}
 			const mergedExisting = {
 				...existingByOrigin.get(cpItem.origin),
 				...cpItem
@@ -200,7 +247,10 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			if (activeSite) {
 				try {
 					const activeOrigin = normalizeSafeCubiOrigin(activeSite);
-					if (!targets.has(activeOrigin)) {
+					if (
+						!targets.has(activeOrigin) &&
+						isAllowedPluginDomain(activeOrigin, allowedDomains, { allowLoopback: true })
+					) {
 						targets.set(activeOrigin, { source: 'active-project' });
 					}
 				} catch {
@@ -213,9 +263,9 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 			Array.from(targets.entries()).map(async ([siteOrigin, meta]) => {
 				const siteAuth = host.getCubiAuth(siteOrigin);
 				return hydrateSingleCubiCube(siteOrigin, siteAuth, {
+					...clientOpts,
 					existing: meta.existing,
-					source: meta.source,
-					fetchImpl
+					source: meta.source
 				});
 			})
 		);
@@ -241,14 +291,15 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 		host: PluginHostContext,
 		siteUrl: string
 	): Promise<{ record: HydratedCubiCubeRecord; state: CubiCubeFleetState }> {
-		const origin = normalizeSafeCubiOrigin(siteUrl);
+		const origin = await assertPluginTargetAllowed(host, siteUrl);
+		const clientOpts = resolvePluginClientOptions(host);
 		const prev = readFleetState(host);
 		const existing = prev.cubicubes.find((c) => c.origin === origin);
 		const auth = host.getCubiAuth(origin);
 		const record = await hydrateSingleCubiCube(origin, auth, {
+			...clientOpts,
 			existing,
-			source: existing?.source ?? 'manual',
-			fetchImpl
+			source: existing?.source ?? 'manual'
 		});
 		const nextState: CubiCubeFleetState = {
 			...prev,
@@ -386,14 +437,14 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					siteUrl: z.string().min(3)
 				}),
 				run: async (args) => {
-					const origin = normalizeSafeCubiOrigin(args.siteUrl);
+					const origin = await assertPluginTargetAllowed(host, args.siteUrl);
 					const prev = readFleetState(host);
 					const existing = prev.cubicubes.find((c) => c.origin === origin);
 					const auth = host.getCubiAuth(origin);
 					return hydrateSingleCubiCube(origin, auth, {
+						...resolvePluginClientOptions(host),
 						existing,
-						source: existing?.source ?? 'manual',
-						fetchImpl
+						source: existing?.source ?? 'manual'
 					});
 				}
 			});
@@ -412,12 +463,15 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
 					const res = await fetchControlPlaneTemplates(cpUrl, {
+						...resolvePluginClientOptions(host),
 						...(auth.token ? { auth } : {}),
-						...(args.buildFlowSessionId ? { buildFlowSessionId: args.buildFlowSessionId } : {}),
-						fetchImpl
+						...(args.buildFlowSessionId ? { buildFlowSessionId: args.buildFlowSessionId } : {})
 					});
 					if (res.ok && res.templates.length > 0) {
 						writeFleetState(host, { ...state, templates: res.templates });
@@ -442,7 +496,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					modules: z.record(z.string(), z.boolean()).optional()
 				}),
 				run: async (args) => {
-					const origin = normalizeSafeCubiOrigin(args.siteUrl);
+					const origin = await assertPluginTargetAllowed(host, args.siteUrl);
 					const auth = host.getCubiAuth(origin);
 					const res = await setCreatorCubiArchetype(
 						origin,
@@ -451,7 +505,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 							archetypeId: args.archetypeId,
 							modules: args.modules as Partial<Record<CreatorModuleFlagKey, boolean>> | undefined
 						},
-						{ fetchImpl }
+						resolvePluginClientOptions(host)
 					);
 					if (res.ok) {
 						await connectAndHydrateSite(host, origin).catch(() => null);
@@ -492,9 +546,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return deployFullStackCubiCube(cpUrl, auth, args, { fetchImpl });
+					return deployFullStackCubiCube(cpUrl, auth, args, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -511,9 +568,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return listControlPlaneFlowSessions(cpUrl, auth, { fetchImpl });
+					return listControlPlaneFlowSessions(cpUrl, auth, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -539,9 +599,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return startControlPlaneFlowSession(cpUrl, auth, args, { fetchImpl });
+					return startControlPlaneFlowSession(cpUrl, auth, args, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -558,9 +621,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return pollCubiCubeDeployment(cpUrl, auth, args.deploymentId, { fetchImpl });
+					return pollCubiCubeDeployment(cpUrl, auth, args.deploymentId, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -584,9 +650,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return searchControlPlaneDomains(cpUrl, auth, args, { fetchImpl });
+					return searchControlPlaneDomains(cpUrl, auth, args, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -606,9 +675,17 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return purchaseControlPlaneDomain(cpUrl, auth, { ...args, mode: 'preview' }, { fetchImpl });
+					return purchaseControlPlaneDomain(
+						cpUrl,
+						auth,
+						{ ...args, mode: 'preview' },
+						resolvePluginClientOptions(host)
+					);
 				}
 			});
 
@@ -634,9 +711,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return purchaseControlPlaneDomain(cpUrl, auth, args, { fetchImpl });
+					return purchaseControlPlaneDomain(cpUrl, auth, args, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -654,9 +734,17 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return getControlPlaneDomainOrderStatus(cpUrl, auth, args.orderId, { fetchImpl });
+					return getControlPlaneDomainOrderStatus(
+						cpUrl,
+						auth,
+						args.orderId,
+						resolvePluginClientOptions(host)
+					);
 				}
 			});
 
@@ -698,9 +786,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return manageDomainUrlForward(cpUrl, auth, args, { fetchImpl });
+					return manageDomainUrlForward(cpUrl, auth, args, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -717,9 +808,17 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return listDomainSubdomains(cpUrl, auth, { domainId: args.domainId }, { fetchImpl });
+					return listDomainSubdomains(
+						cpUrl,
+						auth,
+						{ domainId: args.domainId },
+						resolvePluginClientOptions(host)
+					);
 				}
 			});
 
@@ -740,13 +839,16 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
 					return prepareCustomDomainSubdomain(
 						cpUrl,
 						auth,
 						{ parentDomainId: args.parentDomainId, subdomainName: args.subdomainName },
-						{ fetchImpl }
+						resolvePluginClientOptions(host)
 					);
 				}
 			});
@@ -767,9 +869,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
-					const cpUrl = args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+					const cpUrl = await assertPluginTargetAllowed(
+						host,
+						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					);
 					const auth = host.getCubiAuth(cpUrl);
-					return enableDomainWww(cpUrl, auth, { domainId: args.domainId }, { fetchImpl });
+					return enableDomainWww(cpUrl, auth, { domainId: args.domainId }, resolvePluginClientOptions(host));
 				}
 			});
 
@@ -837,23 +942,28 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 
 					if (req.method === 'GET' && routePath === 'templates') {
 						const state = readFleetState(host);
-						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const auth = host.getCubiAuth(cpUrl);
 						const buildFlowSessionId = req.query.buildFlowSessionId?.trim() || undefined;
 						const res = await fetchControlPlaneTemplates(cpUrl, {
+							...resolvePluginClientOptions(host),
 							...(auth.token ? { auth } : {}),
-							...(buildFlowSessionId ? { buildFlowSessionId } : {}),
-							fetchImpl
+							...(buildFlowSessionId ? { buildFlowSessionId } : {})
 						});
 						return { status: res.ok ? 200 : 502, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'url-forwards') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
 						const operation =
 							body.operation === 'list' || body.operation === 'upsert' || body.operation === 'delete'
@@ -890,29 +1000,39 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 								preservePath: typeof body.preservePath === 'boolean' ? body.preservePath : undefined,
 								forwardId: typeof body.forwardId === 'string' ? body.forwardId : undefined
 							},
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'GET' && routePath === 'subdomains') {
 						const state = readFleetState(host);
-						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const domainId = String(req.query.domainId ?? '').trim();
 						if (!domainId) {
 							return { status: 400, body: { ok: false, error: 'domainId is required' } };
 						}
 						const auth = host.getCubiAuth(cpUrl);
-						const res = await listDomainSubdomains(cpUrl, auth, { domainId }, { fetchImpl });
+						const res = await listDomainSubdomains(
+							cpUrl,
+							auth,
+							{ domainId },
+							resolvePluginClientOptions(host)
+						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'subdomains/prepare') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const parentDomainId = typeof body.parentDomainId === 'string' ? body.parentDomainId.trim() : '';
 						const subdomainName = typeof body.subdomainName === 'string' ? body.subdomainName.trim() : '';
 						if (!parentDomainId || !subdomainName) {
@@ -926,23 +1046,25 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 							cpUrl,
 							auth,
 							{ parentDomainId, subdomainName },
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'domains/enable-www') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const domainId = typeof body.domainId === 'string' ? body.domainId.trim() : '';
 						if (!domainId) {
 							return { status: 400, body: { ok: false, error: 'domainId is required' } };
 						}
 						const auth = host.getCubiAuth(cpUrl);
-						const res = await enableDomainWww(cpUrl, auth, { domainId }, { fetchImpl });
+						const res = await enableDomainWww(cpUrl, auth, { domainId }, resolvePluginClientOptions(host));
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
@@ -958,7 +1080,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 								body: { ok: false, error: 'Valid siteUrl and archetypeId are required' }
 							};
 						}
-						const origin = normalizeSafeCubiOrigin(siteUrl);
+						const origin = await assertPluginTargetAllowed(host, siteUrl);
 						const auth = host.getCubiAuth(origin);
 						const res = await setCreatorCubiArchetype(
 							origin,
@@ -970,7 +1092,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 										? (body.modules as Partial<Record<CreatorModuleFlagKey, boolean>>)
 										: undefined
 							},
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						if (!res.ok) {
 							return { status: 400, body: res };
@@ -981,10 +1103,12 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 
 					if (req.method === 'POST' && routePath === 'deploy') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const coreCubiId = typeof body.coreCubiId === 'string' ? body.coreCubiId.trim() : '';
 						const templateSlug = typeof body.templateSlug === 'string' ? body.templateSlug.trim() : '';
 						const buildFlowSessionId =
@@ -1030,25 +1154,30 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 									? body.addonCubeIds.map((x) => String(x))
 									: undefined
 							},
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'GET' && routePath === 'flow-sessions') {
 						const state = readFleetState(host);
-						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const auth = host.getCubiAuth(cpUrl);
-						const res = await listControlPlaneFlowSessions(cpUrl, auth, { fetchImpl });
+						const res = await listControlPlaneFlowSessions(cpUrl, auth, resolvePluginClientOptions(host));
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'flow-sessions') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await startControlPlaneFlowSession(
 							cpUrl,
@@ -1058,17 +1187,19 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 								buildFlowId: typeof body.buildFlowId === 'string' ? body.buildFlowId : undefined,
 								domainId: typeof body.domainId === 'string' ? body.domainId : undefined
 							},
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'domains/search') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						if (Array.isArray(body.domains) && body.domains.length > 20) {
 							return {
 								status: 400,
@@ -1084,17 +1215,19 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 								query: typeof body.query === 'string' ? body.query : undefined,
 								includeSuggestions: body.includeSuggestions === true
 							},
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'domains/purchase') {
 						const state = readFleetState(host);
-						const cpUrl =
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
 							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
 								? body.controlPlaneUrl.trim()
-								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const domain = typeof body.domain === 'string' ? body.domain : '';
 						if (!domain.trim()) {
 							return { status: 400, body: { ok: false, error: 'domain is required' } };
@@ -1121,7 +1254,7 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 										? body.autoRegisterIfCoveredByCredits
 										: undefined
 							},
-							{ fetchImpl }
+							resolvePluginClientOptions(host)
 						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
@@ -1129,18 +1262,29 @@ export function createCubiCubeManagerPlugin(options?: { fetchImpl?: typeof fetch
 					if (req.method === 'GET' && routePath === 'domains/order') {
 						const id = String(req.query.id ?? '').trim();
 						const state = readFleetState(host);
-						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const auth = host.getCubiAuth(cpUrl);
-						const res = await getControlPlaneDomainOrderStatus(cpUrl, auth, id, { fetchImpl });
+						const res = await getControlPlaneDomainOrderStatus(
+							cpUrl,
+							auth,
+							id,
+							resolvePluginClientOptions(host)
+						);
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 
 					if (req.method === 'GET' && routePath === 'deployment') {
 						const id = String(req.query.id ?? '').trim();
 						const state = readFleetState(host);
-						const cpUrl = req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL;
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
 						const auth = host.getCubiAuth(cpUrl);
-						const res = await pollCubiCubeDeployment(cpUrl, auth, id, { fetchImpl });
+						const res = await pollCubiCubeDeployment(cpUrl, auth, id, resolvePluginClientOptions(host));
 						return { status: res.ok ? 200 : 400, body: res };
 					}
 

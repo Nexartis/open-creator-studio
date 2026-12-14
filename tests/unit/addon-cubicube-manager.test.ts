@@ -6,10 +6,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	assertSafeClientOutboundUrl,
 	CUBICUBE_MANAGER_MANIFEST,
 	createCubiCubeManagerPlugin,
 	deployFullStackCubiCube,
 	enableDomainWww,
+	fetchControlPlaneFleet,
 	hydrateSingleCubiCube,
 	listDomainSubdomains,
 	manageDomainUrlForward,
@@ -17,8 +19,12 @@ import {
 	prepareCustomDomainSubdomain,
 	searchControlPlaneDomains
 } from '@open-creator-studio/addon-cubicube-manager';
-import type { PluginHostContext, PluginHttpHandler } from '@open-creator-studio/plugin-sdk';
-import { afterEach, describe, expect, it } from 'vitest';
+import {
+	type PluginHostContext,
+	type PluginHttpHandler,
+	PluginManifestSchema
+} from '@open-creator-studio/plugin-sdk';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { selectScopedToolsForTurn } from '../../src/lib/server/agent-os/agent-backend';
 import { routeLocalDeterministicCommand } from '../../src/lib/server/agent-os/omarchy-bridge';
 import {
@@ -28,6 +34,7 @@ import {
 } from '../../src/lib/server/agent-os/studio-actions';
 import {
 	activatePlugin,
+	createPluginHostContextForTests,
 	deactivatePlugin,
 	dispatchPluginHttpRequest,
 	ensurePluginsBootstrapped,
@@ -1698,5 +1705,248 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 			domainId: 'dom-eacc-tv'
 		});
 		expect((listSubAction as { ok: boolean }).ok).toBe(true);
+	});
+
+	it('blocks DNS-rebinding SSRF targets in addon-cubicube-manager client before any fetch', async () => {
+		const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+		const auth = {
+			token: 'sentinel-jwt-test-123456',
+			refreshToken: null,
+			hasRefreshToken: false,
+			source: 'keyring' as const
+		};
+
+		for (const privateIp of ['169.254.169.254', '10.0.0.5', '127.0.0.1', '192.168.1.10', 'fc00::1']) {
+			const rebindingLookup = async () => [{ address: privateIp, family: privateIp.includes(':') ? 6 : 4 }];
+			await expect(
+				assertSafeClientOutboundUrl('https://rebind.cubicube.com/api/health', {
+					resolveDns: true,
+					lookupImpl: rebindingLookup
+				})
+			).rejects.toThrow(/outbound_url_dns_private_ip_refused/);
+
+			await expect(
+				hydrateSingleCubiCube('https://rebind.creatorcubi.link', auth, {
+					fetchImpl: fetchSpy as unknown as typeof fetch,
+					resolveDns: true,
+					lookupImpl: rebindingLookup
+				})
+			).rejects.toThrow(/outbound_url_dns_private_ip_refused/);
+
+			await expect(
+				fetchControlPlaneFleet('https://cubicube.com', auth, {
+					fetchImpl: fetchSpy as unknown as typeof fetch,
+					resolveDns: true,
+					lookupImpl: rebindingLookup
+				})
+			).rejects.toThrow(/outbound_url_dns_private_ip_refused/);
+
+			await expect(
+				deployFullStackCubiCube(
+					'https://cubicube.com',
+					auth,
+					{ domainId: 'dom-1', coreCubiId: 'cc-1' },
+					{
+						fetchImpl: fetchSpy as unknown as typeof fetch,
+						resolveDns: true,
+						lookupImpl: rebindingLookup
+					}
+				)
+			).rejects.toThrow(/outbound_url_dns_private_ip_refused/);
+		}
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		// Public DNS resolution and local dev loopback pass safely
+		const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+		const safePublic = await assertSafeClientOutboundUrl('https://cubicube.com/api/health', {
+			resolveDns: true,
+			lookupImpl: publicLookup
+		});
+		expect(safePublic.origin).toBe('https://cubicube.com');
+
+		const safeLoopback = await assertSafeClientOutboundUrl('http://127.0.0.1:8787/api/health', {
+			resolveDns: true,
+			lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }]
+		});
+		expect(safeLoopback.origin).toBe('http://127.0.0.1:8787');
+	});
+
+	it('enforces plugin allowedDomains and network:domain capability at runtime in PluginHostContext and cubicube-manager', async () => {
+		const restrictedManifest = PluginManifestSchema.parse({
+			id: 'domain-guarded-plugin',
+			name: 'Domain Guarded Plugin',
+			version: '1.0.0',
+			apiVersion: '1.0',
+			license: 'MIT',
+			description: 'Tests runtime allowedDomains enforcement.',
+			capabilities: ['network:domain'],
+			allowedDomains: ['cubicube.com', '*.creatorcubi.link', '*.com']
+		});
+		const noNetManifest = PluginManifestSchema.parse({
+			id: 'no-net-plugin',
+			name: 'No Network Plugin',
+			version: '1.0.0',
+			apiVersion: '1.0',
+			license: 'MIT',
+			description: 'Lacks network:domain capability.',
+			capabilities: [],
+			allowedDomains: ['cubicube.com']
+		});
+
+		const guardedCtx = createPluginHostContextForTests(restrictedManifest);
+		const noNetCtx = createPluginHostContextForTests(noNetManifest);
+		try {
+			// Exact, wildcard, and local dev loopback allowed
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('https://cubicube.com/api/health', { resolveDns: false })
+			).resolves.toBeInstanceOf(URL);
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('https://maya.creatorcubi.link/api/mcp', {
+					resolveDns: false
+				})
+			).resolves.toBeInstanceOf(URL);
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('http://127.0.0.1:8787/api/health', { resolveDns: false })
+			).resolves.toBeInstanceOf(URL);
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('http://localhost:5173/api/health', { resolveDns: false })
+			).resolves.toBeInstanceOf(URL);
+
+			// Unlisted domain, suffix spoofing, overly broad wildcard (`*.com`), non-loopback http, and loopback=false denied
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('https://evil.example.org/steal', { resolveDns: false })
+			).rejects.toThrow(/plugin_domain_not_allowed:domain-guarded-plugin:evil\.example\.org/);
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('https://evilcubicube.com/steal', { resolveDns: false })
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('http://cubicube.com/api/health', { resolveDns: false })
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+			await expect(
+				guardedCtx.host.assertAllowedDomain!('http://127.0.0.1:8787', {
+					allowLoopback: false,
+					resolveDns: false
+				})
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+
+			// Missing network:domain capability fails closed even for listed domains and loopback
+			await expect(
+				noNetCtx.host.assertAllowedDomain!('https://cubicube.com', { resolveDns: false })
+			).rejects.toThrow(/plugin_capability_denied:no-net-plugin:network:domain/);
+			await expect(
+				noNetCtx.host.assertAllowedDomain!('http://127.0.0.1:8787', { resolveDns: false })
+			).rejects.toThrow(/plugin_capability_denied:no-net-plugin:network:domain/);
+			expect(noNetCtx.host.getCubiAuth('https://cubicube.com')).toEqual({
+				token: null,
+				hasRefreshToken: false,
+				source: 'none'
+			});
+			expect(guardedCtx.host.getCubiAuth('https://evil.example.org')).toEqual({
+				token: null,
+				hasRefreshToken: false,
+				source: 'none'
+			});
+		} finally {
+			guardedCtx.cleanup();
+			noNetCtx.cleanup();
+		}
+
+		// End-to-end enforcement inside createCubiCubeManagerPlugin MCP actions + HTTP sub-routes
+		const fetchSpy = vi.fn(async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith('/api/health')) {
+				return new Response(JSON.stringify({ status: 'healthy' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response(JSON.stringify({ success: true, bases: [], cubicubes: [] }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+
+		const managerHostCtx = createPluginHostContextForTests(CUBICUBE_MANAGER_MANIFEST);
+		const actions = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+		let subHandler: PluginHttpHandler | null = null;
+		const plugin = createCubiCubeManagerPlugin({ fetchImpl: fetchSpy as unknown as typeof fetch });
+		try {
+			await plugin.activate({
+				...managerHostCtx.host,
+				getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({}) as T,
+				setConfig: () => {},
+				getMeta: () => null,
+				setMeta: () => {},
+				getCubiAuth: () => ({
+					token: 'sentinel-jwt-123456',
+					refreshToken: null,
+					hasRefreshToken: false,
+					source: 'keyring'
+				}),
+				getActiveCubiSiteUrl: () => '',
+				registerStation: () => {},
+				registerSkill: () => {},
+				registerAction: (spec) => {
+					actions.set(spec.name, async (args) => spec.run(args as never));
+				},
+				registerHttpHandler: (h) => {
+					subHandler = h;
+				}
+			});
+
+			await expect(
+				actions.get('cubicube_connect_site')!({ siteUrl: 'https://evil.example.org' })
+			).rejects.toThrow(/plugin_domain_not_allowed:cubicube-manager:evil\.example\.org/);
+			await expect(
+				actions.get('cubicube_inspect_stack')!({ siteUrl: 'https://evilcreatorcubi.link' })
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+			await expect(
+				actions.get('cubicube_hydrate_fleet')!({ controlPlaneUrl: 'https://attacker.tld' })
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+			await expect(
+				actions.get('cubicube_list_templates')!({ controlPlaneUrl: 'https://attacker.tld' })
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+			await expect(
+				actions.get('cubicube_set_archetype')!({
+					siteUrl: 'https://attacker.tld',
+					archetypeId: 'music-dj'
+				})
+			).rejects.toThrow(/plugin_domain_not_allowed/);
+
+			const blockedConnectHttp = await subHandler!({
+				method: 'POST',
+				path: 'connect',
+				query: {},
+				body: { siteUrl: 'https://evil.example.org' },
+				headers: {}
+			});
+			expect(blockedConnectHttp.status).toBe(400);
+			expect(String((blockedConnectHttp.body as { error?: string }).error)).toMatch(
+				/plugin_domain_not_allowed/
+			);
+
+			const blockedTemplatesHttp = await subHandler!({
+				method: 'GET',
+				path: 'templates',
+				query: { controlPlaneUrl: 'https://evil.example.org' },
+				body: undefined,
+				headers: {}
+			});
+			expect(blockedTemplatesHttp.status).toBe(400);
+			expect(fetchSpy).not.toHaveBeenCalled();
+
+			// Allowed wildcard domain & local dev loopback succeed
+			const allowedSite = (await actions.get('cubicube_inspect_stack')!({
+				siteUrl: 'https://maya.creatorcubi.link'
+			})) as { origin: string };
+			expect(allowedSite.origin).toBe('https://maya.creatorcubi.link');
+
+			const allowedLoopback = (await actions.get('cubicube_inspect_stack')!({
+				siteUrl: 'http://127.0.0.1:8787'
+			})) as { origin: string };
+			expect(allowedLoopback.origin).toBe('http://127.0.0.1:8787');
+		} finally {
+			managerHostCtx.cleanup();
+		}
 	});
 });

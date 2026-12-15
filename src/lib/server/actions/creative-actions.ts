@@ -764,7 +764,15 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			projectId: z.string().default('proj-creator-launch'),
 			customShaderPath: z.string().optional(),
 			masteringPreset: z
-				.enum(['web-release', 'social-punch', 'club-dj', 'broadcast-tv', 'social-x', 'social-x-punch'])
+				.enum([
+					'web-release',
+					'social-punch',
+					'club-dj',
+					'broadcast-tv',
+					'spoken-edu',
+					'social-x',
+					'social-x-punch'
+				])
 				.optional(),
 			visualizerOverlay: z.boolean().optional(),
 			runMasterQc: z.boolean().optional()

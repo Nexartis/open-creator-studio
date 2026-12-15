@@ -20,7 +20,9 @@ import {
 	type OaeiReceipt
 } from '@open-creator-studio/agent-os';
 import { z } from 'zod';
+import { ARCHIVE_STUDIO_ACTIONS } from '$lib/server/actions/archive-actions';
 import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
+import { SERIES_STUDIO_ACTIONS } from '$lib/server/actions/series-actions';
 import {
 	type ActionAuthorityTier,
 	type ActionRunContext,
@@ -864,7 +866,9 @@ const dynamicPluginActions: StudioActionDefinition[] = [];
 
 export const STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	...CORE_STUDIO_ACTIONS,
-	...CREATIVE_STUDIO_ACTIONS
+	...CREATIVE_STUDIO_ACTIONS,
+	...ARCHIVE_STUDIO_ACTIONS,
+	...SERIES_STUDIO_ACTIONS
 ];
 
 export function listAllStudioActions(): readonly StudioActionDefinition[] {

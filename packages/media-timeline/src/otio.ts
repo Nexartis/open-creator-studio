@@ -2,6 +2,15 @@
 // OpenTimelineIO (OTIO v1) JSON interchange serializer and importer for Open Creator Studio.
 // Interoperates with DaVinci Resolve, Adobe Premiere, Kdenlive, and Python opentimelineio.
 
+import {
+	normalizeCaptionCues,
+	normalizeTimelineChapters,
+	type TimelineCaptionCue,
+	type TimelineChapter
+} from './captions.ts';
+
+export type { TimelineCaptionCue, TimelineChapter };
+
 export interface OtioRationalTime {
 	OTIO_SCHEMA: 'RationalTime.1';
 	value: number;
@@ -101,8 +110,32 @@ export interface PortableTimeline {
 	shaderPreset?: string | null;
 	videoClips: PortableVideoClip[];
 	audioClips: PortableAudioClip[];
+	chapters?: TimelineChapter[];
+	captionCues?: TimelineCaptionCue[];
 	lastMasterPath: string | null;
 	updatedAt: string;
+}
+
+export function extractCaptionCuesFromTimeline(
+	timeline: Pick<PortableTimeline, 'videoClips' | 'captionCues'>,
+	language?: string
+): TimelineCaptionCue[] {
+	if (Array.isArray(timeline.captionCues) && timeline.captionCues.length > 0) {
+		return normalizeCaptionCues(timeline.captionCues, language);
+	}
+	const derived: TimelineCaptionCue[] = [];
+	for (const clip of timeline.videoClips) {
+		const text = clip.caption?.trim();
+		if (!text) continue;
+		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
+		const endMs = startMs + Math.max(100, Math.round(clip.durationSeconds * 1000));
+		derived.push({
+			startMs,
+			endMs,
+			text: clip.subcaption?.trim() ? `${text}\n${clip.subcaption.trim()}` : text
+		});
+	}
+	return normalizeCaptionCues(derived, language);
 }
 
 export function rationalTime(seconds: number, rate: number): OtioRationalTime {
@@ -246,7 +279,13 @@ export function exportTimelineToOtio(timeline: PortableTimeline, name?: string):
 				width: timeline.width,
 				height: timeline.height,
 				targetLufs: timeline.targetLufs,
-				shaderPreset: timeline.shaderPreset ?? null
+				shaderPreset: timeline.shaderPreset ?? null,
+				...(timeline.chapters?.length
+					? { chapters: normalizeTimelineChapters(timeline.chapters) }
+					: {}),
+				...(timeline.captionCues?.length
+					? { captionCues: normalizeCaptionCues(timeline.captionCues) }
+					: {})
 			}
 		}
 	};
@@ -334,6 +373,13 @@ export function importTimelineFromOtio(
 		}
 	}
 
+	const restoredChapters = Array.isArray(meta.chapters)
+		? normalizeTimelineChapters(meta.chapters as TimelineChapter[])
+		: undefined;
+	const restoredCues = Array.isArray(meta.captionCues)
+		? normalizeCaptionCues(meta.captionCues as TimelineCaptionCue[])
+		: undefined;
+
 	return {
 		id: defaults.id || (typeof meta.id === 'string' && meta.id ? meta.id : `tl-${defaults.projectId}`),
 		projectId: defaults.projectId,
@@ -345,6 +391,8 @@ export function importTimelineFromOtio(
 		shaderPreset: typeof meta.shaderPreset === 'string' ? meta.shaderPreset : null,
 		videoClips,
 		audioClips,
+		...(restoredChapters && restoredChapters.length > 0 ? { chapters: restoredChapters } : {}),
+		...(restoredCues && restoredCues.length > 0 ? { captionCues: restoredCues } : {}),
 		lastMasterPath: null,
 		updatedAt: new Date().toISOString()
 	};

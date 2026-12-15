@@ -8,6 +8,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./otio": "./src/otio.ts",
-		"./history": "./src/history.ts"
+		"./history": "./src/history.ts",
+		"./captions": "./src/captions.ts"
 	}
 }

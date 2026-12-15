@@ -654,11 +654,16 @@ class OpenCreatorStore {
 	 */
 	listProjectAttributionWithAssets(
 		projectId: string
-	): Array<{ grant: AttributionGrantRecord; assetOutputPath: string | null }> {
+	): Array<{
+		grant: AttributionGrantRecord;
+		assetOutputPath: string | null;
+		assetDurationSeconds: number | null;
+	}> {
 		const rows = this.drizzleDb
 			.select({
 				grant: schema.attributionGrants,
-				assetOutputPath: schema.localAssets.outputPath
+				assetOutputPath: schema.localAssets.outputPath,
+				assetDurationSeconds: schema.localAssets.durationSeconds
 			})
 			.from(schema.attributionGrants)
 			.leftJoin(schema.localAssets, eq(schema.attributionGrants.assetId, schema.localAssets.id))
@@ -667,7 +672,8 @@ class OpenCreatorStore {
 			.all();
 		return rows.map((row) => ({
 			grant: this.mapAttributionGrantRow(row.grant),
-			assetOutputPath: row.assetOutputPath ?? null
+			assetOutputPath: row.assetOutputPath ?? null,
+			assetDurationSeconds: row.assetDurationSeconds ?? null
 		}));
 	}
 

@@ -322,15 +322,16 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 		// Stage 2: Native C++ squircle DSP when available, else FFmpeg 2-pass EBU R128
 		let engine: 'squircle-native' | 'ffmpeg-ebur128' = 'ffmpeg-ebur128';
 		const squircleBin = resolveNativeSquircleBinary();
-		const squircleProfileMap: Record<MasteringProfileId, string> = {
+		const squircleProfileMap: Partial<Record<MasteringProfileId, string>> = {
 			'club-dj': 'club-dj',
 			'social-punch': 'social-x-punch',
 			'web-release': 'social-x',
 			'broadcast-tv': 'broadcast-tv'
 		};
+		const squircleProfile = squircleProfileMap[profile.id];
 
 		let mastered = false;
-		if (squircleBin) {
+		if (squircleBin && squircleProfile) {
 			const sqRes = await runGuarded(
 				squircleBin,
 				[
@@ -340,7 +341,7 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 					'--out',
 					input.outputWavPath,
 					'--profile',
-					squircleProfileMap[profile.id],
+					squircleProfile,
 					'--json'
 				],
 				180_000

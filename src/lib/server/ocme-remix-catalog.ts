@@ -69,36 +69,7 @@ export interface SearchOcmeRemixCatalogResult {
 	errors: Array<{ site: string; error: string }>;
 }
 
-function isLoopbackHost(hostname: string): boolean {
-	const norm = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	return norm === 'localhost' || norm === '127.0.0.1' || norm === '::1';
-}
-
-function isPrivateOrMetadataHost(hostname: string): boolean {
-	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	if (isLoopbackHost(host)) return false;
-	// IPv4 private, link-local, metadata, unspecified ranges
-	if (/^10\./.test(host)) return true;
-	if (/^127\./.test(host)) return true;
-	if (/^0\./.test(host)) return true;
-	if (/^169\.254\./.test(host)) return true;
-	if (/^192\.168\./.test(host)) return true;
-	if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
-	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
-	// IPv6 link-local / unique-local / unspecified / mapped IPv4 (ONLY for true IPv6 literals containing ':')
-	if (host.includes(':')) {
-		if (
-			host === '::' ||
-			/^fe[89ab][0-9a-f]?:/i.test(host) ||
-			/^f[cd][0-9a-f]{0,2}:/i.test(host) ||
-			host.startsWith('::ffff:')
-		) {
-			return true;
-		}
-	}
-	if (host === 'metadata.google.internal' || host.endsWith('.internal')) return true;
-	return false;
-}
+import { isLoopbackHostname, isPrivateOrMetadataHostname } from '$lib/server/net-guard';
 
 /**
  * Strict SSRF guard for OCME Remix Catalog site origins and media download/stream URLs.
@@ -115,10 +86,10 @@ export function validateRemixMediaUrl(rawUrl: string, fallbackOrigin?: string): 
 	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
 		throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
 	}
-	if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+	if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname)) {
 		throw new Error('Plaintext http:// media URLs are only allowed for loopback hosts.');
 	}
-	if (isPrivateOrMetadataHost(parsed.hostname)) {
+	if (!isLoopbackHostname(parsed.hostname) && isPrivateOrMetadataHostname(parsed.hostname)) {
 		throw new Error(`Private or link-local host refused: ${parsed.hostname}`);
 	}
 	return parsed.toString();

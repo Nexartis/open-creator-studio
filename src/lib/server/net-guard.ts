@@ -10,6 +10,11 @@ import {
 
 export { assertSafeOutboundUrl, type DnsLookupFn, isPrivateOrMetadataHostname, isPrivateOrMetadataIp };
 
+export function isLoopbackHostname(hostname: string): boolean {
+	const norm = hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+	return norm === 'localhost' || norm === '127.0.0.1' || norm === '::1';
+}
+
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 
 export function escapeXml(value: string): string {

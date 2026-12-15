@@ -36,19 +36,20 @@ afterEach(() => {
 });
 
 describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
-	it('includes cubisync.link and Kraken ICE domains in addon-cubicube-manager allowedDomains and keeps wildcard/Kraken JWT isolation', () => {
+	it('includes cubisync.link in addon-cubicube-manager allowedDomains, excludes retired helixpods hosts, and keeps wildcard/gateway JWT isolation', () => {
 		const pluginJson = JSON.parse(
 			readFileSync(resolve(process.cwd(), 'packages/addon-cubicube-manager/plugin.json'), 'utf8')
 		) as { allowedDomains: string[] };
 
-		for (const domain of [
-			'cubisync.link',
-			'*.cubisync.link',
-			'kraken.helixpods.ai',
-			'kraken-dev.helixpods.ai'
-		]) {
+		for (const domain of ['cubisync.link', '*.cubisync.link']) {
 			expect(pluginJson.allowedDomains).toContain(domain);
 			expect(CUBICUBE_MANAGER_MANIFEST.allowedDomains).toContain(domain);
+		}
+
+		for (const retiredDomain of ['kraken.helixpods.ai', 'kraken-dev.helixpods.ai']) {
+			expect(pluginJson.allowedDomains).not.toContain(retiredDomain);
+			expect(CUBICUBE_MANAGER_MANIFEST.allowedDomains).not.toContain(retiredDomain);
+			expect(isAllowedPluginDomain(`https://${retiredDomain}`, pluginJson.allowedDomains)).toBe(false);
 		}
 
 		expect(isAllowedPluginDomain('https://gateway.cubisync.link', pluginJson.allowedDomains)).toBe(true);
@@ -468,7 +469,7 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 
 		const secretTurnUsername = '1799999999:cubisync-ephemeral-user';
 		const secretTurnCredential = 'SUPER_SECRET_HMAC_TURN_CREDENTIAL_XYZ_987654';
-		const secretTurnUri = 'turns:kraken.helixpods.ai:5349?transport=tcp';
+		const secretTurnUri = 'turns:gateway.cubisync.link:5349?transport=tcp';
 
 		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			expect(String(input)).toBe('https://creatorcubi.link/api/cubisync/ice');
@@ -479,7 +480,7 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 					ok: true,
 					ttlSeconds: 3600,
 					iceServers: [
-						{ urls: ['stun:kraken.helixpods.ai:3478'] },
+						{ urls: ['stun:gateway.cubisync.link:3478'] },
 						{
 							urls: [secretTurnUri],
 							username: secretTurnUsername,

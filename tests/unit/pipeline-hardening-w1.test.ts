@@ -181,21 +181,27 @@ describe('OCS Wave 1 hardening', () => {
 		expect(resolveCubiBearerToken('https://creatorcubi.link').token).toBeNull();
 		expect(resolveCubiBearerToken('http://127.0.0.1:8787').token).toBe('dev-only-token-0123456789');
 
-		// World-readable prod file must be rejected
-		const prodSessionPath = join(bridgeDir, 'session-prod.json');
-		writeFileSync(prodSessionPath, JSON.stringify({ accessToken: 'loose-prod-token-0123456789' }), {
-			mode: 0o644
-		});
-		chmodSync(prodSessionPath, 0o644);
-		expect(resolveCubiBearerToken('https://creatorcubi.link').token).toBeNull();
+		// World-readable prod file must be rejected (POSIX permissions)
+		if (process.platform !== 'win32') {
+			const prodSessionPath = join(bridgeDir, 'session-prod.json');
+			writeFileSync(prodSessionPath, JSON.stringify({ accessToken: 'loose-prod-token-0123456789' }), {
+				mode: 0o644
+			});
+			chmodSync(prodSessionPath, 0o644);
+			expect(resolveCubiBearerToken('https://creatorcubi.link').token).toBeNull();
+		}
 
 		// Symlink session.json must be rejected
 		const targetFile = join(xdg, 'outside.json');
 		writeFileSync(targetFile, JSON.stringify({ accessToken: 'sym-token-0123456789' }), {
 			mode: 0o600
 		});
-		symlinkSync(targetFile, join(bridgeDir, 'session.json'));
-		expect(resolveCubiBearerToken('https://creatorcubi.link').token).toBeNull();
+		try {
+			symlinkSync(targetFile, join(bridgeDir, 'session.json'));
+			expect(resolveCubiBearerToken('https://creatorcubi.link').token).toBeNull();
+		} catch (err) {
+			if (process.platform !== 'win32') throw err;
+		}
 
 		// Explicit flag & net-guard SSRF consolidation checks + hostname plane classification + fail-closed health readiness
 		expect(resolveCubiPlane('https://mydev.com')).toBe('prod');

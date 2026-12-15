@@ -105,8 +105,10 @@ function isOwnerPrivateBridgeDir(dirPath: string): boolean {
 	try {
 		const lst = lstatSync(dirPath);
 		if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
-		if (typeof process.getuid === 'function' && lst.uid !== process.getuid()) return false;
-		if ((lst.mode & 0o077) !== 0) return false;
+		if (process.platform !== 'win32') {
+			if (typeof process.getuid === 'function' && lst.uid !== process.getuid()) return false;
+			if ((lst.mode & 0o077) !== 0) return false;
+		}
 		return true;
 	} catch {
 		return false;
@@ -116,12 +118,16 @@ function isOwnerPrivateBridgeDir(dirPath: string): boolean {
 function readOwnerPrivateSessionText(fullPath: string): string | null {
 	let fd: number | null = null;
 	try {
+		const pre = lstatSync(fullPath);
+		if (pre.isSymbolicLink() || !pre.isFile()) return null;
 		const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 		fd = openSync(fullPath, flags);
 		const fst = fstatSync(fd);
 		if (!fst.isFile() || fst.size <= 0 || fst.size > MAX_CUBI_BRIDGE_BYTES) return null;
-		if (typeof process.getuid === 'function' && fst.uid !== process.getuid()) return null;
-		if ((fst.mode & 0o077) !== 0) return null;
+		if (process.platform !== 'win32') {
+			if (typeof process.getuid === 'function' && fst.uid !== process.getuid()) return null;
+			if ((fst.mode & 0o077) !== 0) return null;
+		}
 		return readFileSync(fd, 'utf8');
 	} catch {
 		return null;

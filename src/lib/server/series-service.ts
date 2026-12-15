@@ -37,6 +37,7 @@ import {
 } from './origin-attribution';
 import { streamSha256File } from './process-guard';
 import { getStudioStore, type StudioStore } from './studio-store';
+import { inspectDossierExplicitStatus } from './archive-service';
 import {
 	MAX_MODULAR_TIMELINE_DURATION_SEC,
 	type MasteringPresetId,
@@ -615,6 +616,12 @@ export function assembleEpisodeFromArchive(
 		if (srcRow.licenseStatus !== 'approved') {
 			throw new Error(`archive_license_not_approved:${srcRow.id}:${srcRow.licenseStatus}`);
 		}
+		const explicitStatus = inspectDossierExplicitStatus(srcRow.dossierJson);
+		const allowExplicit =
+			(input as { allowViewerDiscretion?: boolean }).allowViewerDiscretion === true;
+		if ((explicitStatus === 'viewer_discretion' && !allowExplicit) || explicitStatus === 'corrupted') {
+			throw new Error(`archive_explicit_content_blocked:${srcRow.id}:${explicitStatus}`);
+		}
 
 		const parsedOrigin = safeJsonParse<unknown>(srcRow.originAttributionJson, null);
 		if (!parsedOrigin) {
@@ -1187,6 +1194,13 @@ export async function prepareSeriesBatchRenderPublish(
 			}
 			if (srcRow.licenseStatus !== 'approved') {
 				lineageError = `archive_license_not_approved:${srcRow.id}:${srcRow.licenseStatus}`;
+				break;
+			}
+			const explicitStatus = inspectDossierExplicitStatus(srcRow.dossierJson);
+			const allowExplicit =
+				(input as { allowViewerDiscretion?: boolean }).allowViewerDiscretion === true;
+			if ((explicitStatus === 'viewer_discretion' && !allowExplicit) || explicitStatus === 'corrupted') {
+				lineageError = `archive_explicit_content_blocked:${srcRow.id}:${explicitStatus}`;
 				break;
 			}
 			if (srcRow.durationMs && srcRow.durationMs > 0 && usage.sourceEndMs > srcRow.durationMs) {

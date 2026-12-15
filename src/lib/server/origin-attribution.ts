@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { isPrivateOrMetadataHostname } from '$lib/server/net-guard';
 
 export const ALLOWED_ORIGIN_LICENSE_CODES = [
 	'US-GOV-PD',
@@ -25,121 +26,6 @@ const ORIGIN_SOURCE_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_ORIGIN_SIDECAR_BYTES = 64 * 1024;
 
-function isPrivateOrRestrictedIpv4Octets(a: number, b: number, c: number, d: number): boolean {
-	if (
-		!Number.isInteger(a) ||
-		!Number.isInteger(b) ||
-		!Number.isInteger(c) ||
-		!Number.isInteger(d) ||
-		a < 0 ||
-		a > 255 ||
-		b < 0 ||
-		b > 255 ||
-		c < 0 ||
-		c > 255 ||
-		d < 0 ||
-		d > 255
-	) {
-		return true;
-	}
-	if (a === 0 || a === 10 || a === 127) return true;
-	if (a === 169 && b === 254) return true;
-	if (a === 172 && b >= 16 && b <= 31) return true;
-	if (a === 192 && b === 168) return true;
-	if (a === 100 && b >= 64 && b <= 127) return true;
-	// Benchmark testing (198.18.0.0/15), multicast & reserved (>= 224.0.0.0/4)
-	if (a === 198 && (b === 18 || b === 19)) return true;
-	if (a >= 224) return true;
-	return false;
-}
-
-function parseIpv6Groups(host: string): number[] | null {
-	const clean = host.split('%')[0];
-	const parts = clean.split('::');
-	if (parts.length > 2) return null;
-	const left = parts[0] ? parts[0].split(':').filter(Boolean) : [];
-	const right = parts[1] ? parts[1].split(':').filter(Boolean) : [];
-	if (parts.length === 1 && left.length !== 8) return null;
-	const missing = 8 - (left.length + right.length);
-	if (missing < 0) return null;
-	if (parts.length === 2 && missing === 0) return null;
-	const hexGroups = [...left, ...Array<string>(missing).fill('0'), ...right];
-	if (hexGroups.length !== 8) return null;
-	const out: number[] = [];
-	for (const g of hexGroups) {
-		if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
-		out.push(Number.parseInt(g, 16));
-	}
-	return out;
-}
-
-function isPrivateOrRestrictedOriginHostname(rawHostname: string): boolean {
-	const host = rawHostname
-		.trim()
-		.toLowerCase()
-		.replace(/^\[|\]$/g, '')
-		.replace(/\.+$/, '');
-	if (!host) return true;
-
-	if (
-		host === 'localhost' ||
-		host.endsWith('.localhost') ||
-		host.endsWith('.local') ||
-		host.endsWith('.internal') ||
-		host === 'metadata' ||
-		host === 'metadata.google.internal'
-	) {
-		return true;
-	}
-
-	if (host.includes(':')) {
-		const groups = parseIpv6Groups(host);
-		if (!groups) return true;
-		const firstFiveZero =
-			groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0;
-		const firstFourZero = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0;
-
-		// ::/96 (covers ::, ::1, ::127.0.0.1 / ::7f00:1, etc.)
-		if (firstFiveZero && groups[5] === 0) return true;
-		// ::ffff:0:0/96 (IPv4-mapped IPv6)
-		if (firstFiveZero && groups[5] === 0xffff) return true;
-		// ::ffff:0:0:0/96 (SIIT IPv4-translated IPv6)
-		if (firstFourZero && groups[4] === 0xffff && groups[5] === 0) return true;
-		// NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
-		if (groups[0] === 0x0064 && groups[1] === 0xff9b) {
-			if (groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) return true;
-			if (groups[2] === 0x0001) return true;
-		}
-		// 6to4 2002::/16 carrying private/loopback/link-local IPv4
-		if (groups[0] === 0x2002) {
-			const a = (groups[1] >> 8) & 0xff;
-			const b = groups[1] & 0xff;
-			const c = (groups[2] >> 8) & 0xff;
-			const d = groups[2] & 0xff;
-			if (isPrivateOrRestrictedIpv4Octets(a, b, c, d)) return true;
-		}
-		// Teredo (2001::/32)
-		if (groups[0] === 0x2001 && groups[1] === 0x0000) return true;
-		// IPv6 ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8)
-		if ((groups[0] & 0xfe00) === 0xfc00) return true;
-		if ((groups[0] & 0xffc0) === 0xfe80) return true;
-		if ((groups[0] & 0xff00) === 0xff00) return true;
-		return false;
-	}
-
-	const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-	if (ipv4) {
-		return isPrivateOrRestrictedIpv4Octets(
-			Number(ipv4[1]),
-			Number(ipv4[2]),
-			Number(ipv4[3]),
-			Number(ipv4[4])
-		);
-	}
-
-	return false;
-}
-
 export function isSafeOriginHttpsUrl(rawUrl: string, maxLength: number): boolean {
 	if (typeof rawUrl !== 'string') return false;
 	const trimmed = rawUrl.trim();
@@ -157,7 +43,9 @@ export function isSafeOriginHttpsUrl(rawUrl: string, maxLength: number): boolean
 	}
 	if (parsed.protocol !== 'https:') return false;
 	if (parsed.username || parsed.password) return false;
-	if (!parsed.hostname || isPrivateOrRestrictedOriginHostname(parsed.hostname)) return false;
+	if (!parsed.hostname || isPrivateOrMetadataHostname(parsed.hostname)) {
+		return false;
+	}
 	return true;
 }
 

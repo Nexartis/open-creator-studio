@@ -165,24 +165,28 @@ export async function forwardStdioCallToDaemon(
 			});
 
 		let res = await sendCall(sessionIdHeader);
-		let json = res.ok
-			? ((await res.json()) as {
-					error?: { code?: number; message?: string; data?: { code?: string } };
-					result?: {
-						isError?: boolean;
-						content?: Array<{ type: string; text?: string }>;
-						structuredContent?: unknown;
-					};
-				})
-			: null;
+		let json = (await res.json().catch(() => null)) as {
+			error?: { code?: number; message?: string; data?: { code?: string } };
+			result?: {
+				isError?: boolean;
+				content?: Array<{ type: string; text?: string }>;
+				structuredContent?: unknown;
+			};
+		} | null;
 
+		const shouldReinit =
+			!isCustomFetch &&
+			(res.status === 400 ||
+				res.status === 404 ||
+				res.status === 410 ||
+				json?.error?.data?.code === 'mcp_session_required');
 		// Re-initialize transparently once if the Studio HTTP daemon restarted cleanly
-		if (!isCustomFetch && json?.error?.data?.code === 'mcp_session_required') {
+		if (shouldReinit) {
 			daemonSessionByOrigin.delete(baseUrl);
 			const refreshed = await ensureDaemonMcpSessionId(baseUrl, fetchFn, timeoutMs);
 			if (refreshed) {
 				res = await sendCall(refreshed);
-				json = res.ok ? await res.json() : null;
+				json = (await res.json().catch(() => null)) as typeof json;
 			}
 		}
 
@@ -250,22 +254,32 @@ async function readStdioResourceText(uri: string): Promise<string> {
 	const baseUrl = resolveLoopbackStudioBaseUrl();
 	if (baseUrl) {
 		try {
-			const res = await fetch(`${baseUrl}/api/mcp`, {
-				method: 'POST',
-				headers: {
-					'content-type': 'application/json',
-					origin: baseUrl,
-					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
-					'mcp-session-id': STDIO_SESSION_ID
-				},
-				body: JSON.stringify({
-					jsonrpc: '2.0',
-					id: `stdio_res_${Date.now()}`,
-					method: 'resources/read',
-					params: { uri }
-				}),
-				signal: AbortSignal.timeout(10_000)
-			});
+			let sessionId =
+				daemonSessionByOrigin.get(baseUrl) ??
+				(await ensureDaemonMcpSessionId(baseUrl, fetch, 10_000));
+			const sendRead = (sid: string | null) =>
+				fetch(`${baseUrl}/api/mcp`, {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						origin: baseUrl,
+						'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
+						...(sid ? { 'mcp-session-id': sid } : {})
+					},
+					body: JSON.stringify({
+						jsonrpc: '2.0',
+						id: `stdio_res_${Date.now()}`,
+						method: 'resources/read',
+						params: { uri }
+					}),
+					signal: AbortSignal.timeout(10_000)
+				});
+			let res = await sendRead(sessionId);
+			if (res.status === 400 || res.status === 404 || res.status === 410) {
+				daemonSessionByOrigin.delete(baseUrl);
+				sessionId = await ensureDaemonMcpSessionId(baseUrl, fetch, 10_000);
+				res = await sendRead(sessionId);
+			}
 			if (res.ok) {
 				const body = (await res.json().catch(() => null)) as {
 					result?: { contents?: Array<{ text?: string }> };

@@ -163,6 +163,10 @@ export function isPrivateOrMetadataIp(ip: string): boolean {
 		if (groups[0] === 0x2002) {
 			return isPrivateOrMetadataIpv4Words(groups[1], groups[2]);
 		}
+		// Teredo 2001::/32 tunneling arbitrary IPv4
+		if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+			return true;
+		}
 		// Discard-only 100::/64 (RFC 6666)
 		if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) {
 			return true;

@@ -373,14 +373,6 @@ export const POST: RequestHandler = async ({ request }) => {
 	const method = payload.method;
 	const id = payload.id ?? null;
 
-	// Notification: MUST return 202 Accepted with empty body per Streamable HTTP 2025-06-18
-	if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
-		return new Response(null, {
-			status: 202,
-			headers: buildBaseHeaders(incomingSessionId)
-		});
-	}
-
 	if (method === 'initialize') {
 		const requestedProtocol =
 			typeof payload.params?.protocolVersion === 'string'
@@ -410,6 +402,24 @@ export const POST: RequestHandler = async ({ request }) => {
 			},
 			sessionId
 		);
+	}
+
+	if (incomingSessionId && !issuedMcpSessions.has(incomingSessionId)) {
+		return rpcError(
+			id,
+			-32000,
+			'Unknown or expired Mcp-Session-Id; call initialize first',
+			404,
+			{ code: 'mcp_session_required' }
+		);
+	}
+
+	// Notification: MUST return 202 Accepted with empty body per Streamable HTTP 2025-06-18
+	if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+		return new Response(null, {
+			status: 202,
+			headers: buildBaseHeaders(incomingSessionId)
+		});
 	}
 
 	const sessionId = incomingSessionId;
@@ -535,15 +545,6 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		let boundAgentId: string;
 		if (incomingSessionId) {
-			if (!issuedMcpSessions.has(incomingSessionId)) {
-				return rpcError(
-					id,
-					-32000,
-					'Unknown or expired Mcp-Session-Id; call initialize first',
-					200,
-					{ code: 'mcp_session_required' }
-				);
-			}
 			boundAgentId = incomingSessionId;
 		} else {
 			if (requiresIssuedSession) {

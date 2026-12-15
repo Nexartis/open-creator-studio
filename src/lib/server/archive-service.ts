@@ -82,6 +82,24 @@ const ARCHIVE_MEDIA_EXTENSIONS = new Set([
 
 const QUARANTINED_LICENSE_PATTERN = /(?:^|[-_])(NC|ND|SA|IGO|ARR)(?:$|[-_0-9.])/iu;
 
+export function inspectDossierExplicitStatus(
+	dossierJson: string | null | undefined
+): 'clean' | 'mild' | 'viewer_discretion' | 'corrupted' {
+	if (dossierJson === null || dossierJson === undefined || dossierJson === '') {
+		return 'clean';
+	}
+	try {
+		const parsed = JSON.parse(dossierJson) as { explicitFlag?: unknown } | null;
+		if (!parsed || typeof parsed !== 'object') return 'corrupted';
+		if (parsed.explicitFlag === 'viewer_discretion') return 'viewer_discretion';
+		if (parsed.explicitFlag === 'mild') return 'mild';
+		if (parsed.explicitFlag === 'clean' || parsed.explicitFlag === undefined) return 'clean';
+		return 'corrupted';
+	} catch {
+		return 'corrupted';
+	}
+}
+
 function resolveArchiveDb(input?: ArchiveDbInput): {
 	sqlite: Database.Database;
 	db: StudioDrizzleDb;
@@ -855,11 +873,17 @@ export async function searchArchive(
 	const normalizedLang = input.language?.trim().toLowerCase() || null;
 	const normalizedTopic = input.topic?.trim().toLowerCase() || null;
 
-	const allSources = db.select().from(schema.archiveSources).all().map(mapSourceRow);
+	const excludeExplicit = (input as { excludeExplicit?: boolean }).excludeExplicit !== false;
+	const rawSources = db.select().from(schema.archiveSources).all();
 	const eligibleSourceMap = new Map<string, ArchiveSourceRecord>();
-	for (const src of allSources) {
+	for (const row of rawSources) {
+		const src = mapSourceRow(row);
 		if (commercialSafeOnly && src.licenseStatus !== 'approved') continue;
 		if (!commercialSafeOnly && src.licenseStatus === 'quarantined') continue;
+		if (excludeExplicit) {
+			const explicitStatus = inspectDossierExplicitStatus(row.dossierJson);
+			if (explicitStatus === 'viewer_discretion' || explicitStatus === 'corrupted') continue;
+		}
 		if (normalizedLang && src.language.toLowerCase() !== normalizedLang) continue;
 		eligibleSourceMap.set(src.id, src);
 	}
@@ -1196,6 +1220,11 @@ export function clipArchiveSegmentToTimeline(
 	}
 	if (source.licenseStatus !== 'approved') {
 		throw new Error(`archive_license_not_approved:${source.licenseStatus}`);
+	}
+	const explicitStatus = inspectDossierExplicitStatus(srcRow.dossierJson);
+	const allowExplicit = (options as { allowViewerDiscretion?: boolean }).allowViewerDiscretion === true;
+	if ((explicitStatus === 'viewer_discretion' && !allowExplicit) || explicitStatus === 'corrupted') {
+		throw new Error(`archive_explicit_content_blocked:${source.id}:${explicitStatus}`);
 	}
 
 	if (!source.originAttribution) {

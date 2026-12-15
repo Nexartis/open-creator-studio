@@ -201,14 +201,15 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 	it('resolves cubi-bridge session.json and completes Sentinel passwordless login + 401 refresh retry', async () => {
 		const xdgDir = makeTempDir('ocs-xdg-');
 		const bridgeDir = join(xdgDir, 'nexartis-cubi-bridge');
-		mkdirSync(bridgeDir, { recursive: true });
+		mkdirSync(bridgeDir, { recursive: true, mode: 0o700 });
 		writeFileSync(
 			join(bridgeDir, 'session.json'),
 			JSON.stringify({
 				accessToken: 'bridge-jwt-token-1234567890abcdef',
 				refreshToken: 'bridge-refresh-token-1234567890',
 				email: 'creator@example.com'
-			})
+			}),
+			{ mode: 0o600 }
 		);
 		setEnv('XDG_CONFIG_HOME', xdgDir);
 		setEnv('CUBI_BEARER_TOKEN', undefined);

@@ -10,7 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
 	closeSync,
+	constants,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -31,6 +33,7 @@ import {
 } from '@open-creator-studio/platform-ports';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
+import { isLoopbackHostname, isPrivateOrMetadataHostname } from '$lib/server/net-guard';
 import { omarchyMediaSidecarPathFor } from '$lib/server/omarchy-media-sidecar';
 import {
 	type CanonicalOriginAttribution,
@@ -46,7 +49,92 @@ const KEYRING_SERVICE = 'open-creator-studio-cubi';
 const KEYRING_ACCOUNT = 'sentinel-bearer';
 const KEYRING_REFRESH_ACCOUNT = 'sentinel-refresh';
 const PAIRED_CUBI_EMAIL_META_KEY = 'paired_cubi_email_v1';
+const PAIRED_CUBI_PLANE_META_KEY = 'paired_cubi_plane_v1';
 const MCP_PROTOCOL_VERSION = '2025-06-18';
+const CUBI_USER_AGENT = 'OpenCreatorStudio/1.0 (Nexartis-CubiBridge/1.0)';
+const MAX_CUBI_BRIDGE_BYTES = 64 * 1024;
+const TOKEN_EXPIRY_SKEW_MS = 30_000;
+
+export type CubiPlane = 'dev' | 'prod';
+
+export function resolveCubiPlane(siteUrl?: string): CubiPlane {
+	if (!siteUrl) return 'prod';
+	try {
+		const host = new URL(siteUrl).hostname.toLowerCase();
+		if (
+			isLoopbackHostname(host) ||
+			host.startsWith('dev.') ||
+			host.includes('.dev.') ||
+			host.endsWith('.cubicubes.ai')
+		) {
+			return 'dev';
+		}
+	} catch {
+		// Unparseable origin conservatively resolves to prod
+	}
+	return 'prod';
+}
+
+function keyringAccountFor(baseAccount: string, plane: CubiPlane): string {
+	return `${baseAccount}:${plane}`;
+}
+
+function isJwtOrBridgeExpired(token: string, expiresAt?: string): boolean {
+	if (expiresAt) {
+		const expMs = Date.parse(expiresAt);
+		if (Number.isFinite(expMs)) {
+			return expMs <= Date.now() + TOKEN_EXPIRY_SKEW_MS;
+		}
+	}
+	const parts = token.split('.');
+	if (parts.length === 3 && parts[1]) {
+		try {
+			const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+			const payload = JSON.parse(payloadJson) as { exp?: unknown };
+			if (typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
+				return payload.exp * 1000 <= Date.now() + TOKEN_EXPIRY_SKEW_MS;
+			}
+		} catch {
+			// opaque non-JSON payload; treat as non-expired unless expiresAt set
+		}
+	}
+	return false;
+}
+
+function isOwnerPrivateBridgeDir(dirPath: string): boolean {
+	try {
+		const lst = lstatSync(dirPath);
+		if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+		if (typeof process.getuid === 'function' && lst.uid !== process.getuid()) return false;
+		if ((lst.mode & 0o077) !== 0) return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function readOwnerPrivateSessionText(fullPath: string): string | null {
+	let fd: number | null = null;
+	try {
+		const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+		fd = openSync(fullPath, flags);
+		const fst = fstatSync(fd);
+		if (!fst.isFile() || fst.size <= 0 || fst.size > MAX_CUBI_BRIDGE_BYTES) return null;
+		if (typeof process.getuid === 'function' && fst.uid !== process.getuid()) return null;
+		if ((fst.mode & 0o077) !== 0) return null;
+		return readFileSync(fd, 'utf8');
+	} catch {
+		return null;
+	} finally {
+		if (fd !== null) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore close error
+			}
+		}
+	}
+}
 
 export interface CubiAuthStatus {
 	configured: boolean;
@@ -115,41 +203,49 @@ function extractCookieValue(cookiePairs: string[], names: string[]): string | nu
 }
 
 function readCubiBridgeToken(
-	siteUrl?: string
+	siteUrl?: string,
+	options?: { allowExpiredForRefresh?: boolean }
 ): { token: string; refreshToken?: string; hint: string; email?: string; expiresAt?: string } | null {
 	const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
 	const configBase = xdgConfig && xdgConfig.length > 0 ? xdgConfig : join(homedir(), '.config');
 	const dir = join(configBase, 'nexartis-cubi-bridge');
-	const isDev = Boolean(siteUrl && /dev\./i.test(siteUrl));
-	const candidates = isDev
-		? ['session-dev.json', 'session.json', 'session-prod.json']
-		: ['session.json', 'session-prod.json', 'session-dev.json'];
+	if (!isOwnerPrivateBridgeDir(dir)) return null;
+	const targetPlane = resolveCubiPlane(siteUrl);
+	const candidates =
+		targetPlane === 'dev' ? ['session-dev.json'] : ['session-prod.json', 'session.json'];
 
 	for (const file of candidates) {
 		const full = join(dir, file);
-		if (!existsSync(full)) continue;
+		const rawText = readOwnerPrivateSessionText(full);
+		if (!rawText) continue;
 		try {
-			const parsed = JSON.parse(readFileSync(full, 'utf8')) as {
+			const parsed = JSON.parse(rawText) as {
 				accessToken?: string;
 				access_token?: string;
 				token?: string;
 				refreshToken?: string;
 				refresh_token?: string;
 				expiresAt?: string;
+				plane?: string;
 				email?: string;
 				user?: { email?: string };
 			};
+			if (typeof parsed.plane === 'string' && parsed.plane.trim()) {
+				if (parsed.plane.trim().toLowerCase() !== targetPlane) continue;
+			}
 			const tok = (parsed.accessToken || parsed.access_token || parsed.token || '').trim();
 			const refTok = (parsed.refreshToken || parsed.refresh_token || '').trim();
-			if (tok) {
-				return {
-					token: tok,
-					...(refTok ? { refreshToken: refTok } : {}),
-					hint: `~/.config/nexartis-cubi-bridge/${file}`,
-					email: parsed.email || parsed.user?.email,
-					...(parsed.expiresAt ? { expiresAt: parsed.expiresAt } : {})
-				};
+			if (!tok) continue;
+			if (!options?.allowExpiredForRefresh && isJwtOrBridgeExpired(tok, parsed.expiresAt)) {
+				continue;
 			}
+			return {
+				token: tok,
+				...(refTok ? { refreshToken: refTok } : {}),
+				hint: `~/.config/nexartis-cubi-bridge/${file}`,
+				email: parsed.email || parsed.user?.email,
+				...(parsed.expiresAt ? { expiresAt: parsed.expiresAt } : {})
+			};
 		} catch {
 			// ignore malformed session
 		}
@@ -201,12 +297,33 @@ export function readPairedCubiEmail(): string | undefined {
 	}
 }
 
-function readKeyringToken(): string | null {
-	return readKeyringSecret(KEYRING_ACCOUNT);
+function readPairedCubiPlane(): CubiPlane | undefined {
+	try {
+		const val = getStudioStore().getMeta(PAIRED_CUBI_PLANE_META_KEY)?.trim().toLowerCase();
+		return val === 'dev' || val === 'prod' ? val : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
-function readKeyringRefreshToken(): string | null {
-	return readKeyringSecret(KEYRING_REFRESH_ACCOUNT);
+function readKeyringToken(siteUrl?: string): string | null {
+	const targetPlane = resolveCubiPlane(siteUrl);
+	const scoped = readKeyringSecret(keyringAccountFor(KEYRING_ACCOUNT, targetPlane));
+	if (scoped) return scoped;
+	if (readPairedCubiPlane() === targetPlane) {
+		return readKeyringSecret(KEYRING_ACCOUNT);
+	}
+	return null;
+}
+
+function readKeyringRefreshToken(siteUrl?: string): string | null {
+	const targetPlane = resolveCubiPlane(siteUrl);
+	const scoped = readKeyringSecret(keyringAccountFor(KEYRING_REFRESH_ACCOUNT, targetPlane));
+	if (scoped) return scoped;
+	if (readPairedCubiPlane() === targetPlane) {
+		return readKeyringSecret(KEYRING_REFRESH_ACCOUNT);
+	}
+	return null;
 }
 
 export function resolveCubiRefreshToken(siteUrl?: string): string | null {
@@ -215,9 +332,9 @@ export function resolveCubiRefreshToken(siteUrl?: string): string | null {
 	}
 	const envRef = process.env.CUBI_REFRESH_TOKEN?.trim();
 	if (envRef) return envRef;
-	const keyringRef = readKeyringRefreshToken();
+	const keyringRef = readKeyringRefreshToken(siteUrl);
 	if (keyringRef) return keyringRef;
-	const bridge = readCubiBridgeToken(siteUrl);
+	const bridge = readCubiBridgeToken(siteUrl, { allowExpiredForRefresh: true });
 	return bridge?.refreshToken ?? null;
 }
 
@@ -230,7 +347,7 @@ export function resolveCubiBearerToken(siteUrl?: string): { token: string | null
 	if (envTok) {
 		return { token: envTok, status: { configured: true, source: 'env', hasRefreshToken } };
 	}
-	const keyringTok = readKeyringToken();
+	const keyringTok = readKeyringToken(siteUrl);
 	if (keyringTok) {
 		const bridge = readCubiBridgeToken(siteUrl);
 		const resolvedEmail = readPairedCubiEmail() || bridge?.email;
@@ -261,41 +378,87 @@ export function resolveCubiBearerToken(siteUrl?: string): { token: string | null
 	return { token: null, status: { configured: false, source: 'none', hasRefreshToken } };
 }
 
+function clearAllKeyringCubiAccounts(): { accessClearedOk: boolean; refreshClearedOk: boolean } {
+	let accessClearedOk = true;
+	let refreshClearedOk = true;
+	for (const acct of [
+		KEYRING_ACCOUNT,
+		keyringAccountFor(KEYRING_ACCOUNT, 'dev'),
+		keyringAccountFor(KEYRING_ACCOUNT, 'prod')
+	]) {
+		try {
+			const res = deleteKeyringSecret(KEYRING_SERVICE, acct);
+			if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
+				accessClearedOk = false;
+			}
+		} catch {
+			// ignore missing secret
+		}
+	}
+	for (const acct of [
+		KEYRING_REFRESH_ACCOUNT,
+		keyringAccountFor(KEYRING_REFRESH_ACCOUNT, 'dev'),
+		keyringAccountFor(KEYRING_REFRESH_ACCOUNT, 'prod')
+	]) {
+		try {
+			const res = deleteKeyringSecret(KEYRING_SERVICE, acct);
+			if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
+				refreshClearedOk = false;
+			}
+		} catch {
+			// ignore missing secret
+		}
+	}
+	return { accessClearedOk, refreshClearedOk };
+}
+
 export function clearCubiSession(): { ok: boolean } {
-	try {
-		deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
-	} catch {
-		// ignore missing secret
-	}
-	try {
-		deleteKeyringSecret(KEYRING_SERVICE, KEYRING_REFRESH_ACCOUNT);
-	} catch {
-		// ignore missing secret
-	}
+	clearAllKeyringCubiAccounts();
 	try {
 		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, '');
+		getStudioStore().setMeta(PAIRED_CUBI_PLANE_META_KEY, '');
 	} catch {
 		// ignore store unavailable
 	}
 	return { ok: true };
 }
 
-export function saveCubiBearerToken(rawToken: string): { ok: boolean; backend: string; error?: string } {
+export function saveCubiBearerToken(
+	rawToken: string,
+	siteUrl?: string
+): { ok: boolean; backend: string; error?: string } {
 	const cleaned = rawToken.replace(/^Bearer\s+/i, '').trim();
 	if (cleaned.length < 16) {
 		return { ok: false, backend: 'none', error: 'Token looks too short (expected Sentinel JWT).' };
 	}
-	return writeKeyringSecret(KEYRING_ACCOUNT, 'Open Creator Studio (Creator Cubi v2)', cleaned);
+	const plane = resolveCubiPlane(siteUrl);
+	const saved = writeKeyringSecret(
+		keyringAccountFor(KEYRING_ACCOUNT, plane),
+		`Open Creator Studio (Creator Cubi v2 ${plane})`,
+		cleaned
+	);
+	if (saved.ok) {
+		try {
+			getStudioStore().setMeta(PAIRED_CUBI_PLANE_META_KEY, plane);
+		} catch {
+			// Best-effort metadata hint
+		}
+	}
+	return saved;
 }
 
-export function saveCubiRefreshToken(rawToken: string): { ok: boolean; backend: string; error?: string } {
+export function saveCubiRefreshToken(
+	rawToken: string,
+	siteUrl?: string
+): { ok: boolean; backend: string; error?: string } {
 	const cleaned = rawToken.trim();
 	if (cleaned.length < 12) {
 		return { ok: false, backend: 'none', error: 'Refresh token looks too short.' };
 	}
+	const plane = resolveCubiPlane(siteUrl);
 	return writeKeyringSecret(
-		KEYRING_REFRESH_ACCOUNT,
-		'Open Creator Studio (Creator Cubi v2 Refresh)',
+		keyringAccountFor(KEYRING_REFRESH_ACCOUNT, plane),
+		`Open Creator Studio (Creator Cubi v2 Refresh ${plane})`,
 		cleaned
 	);
 }
@@ -307,50 +470,21 @@ export function clearCubiAuthTokens(siteUrl?: string): {
 	remainingSource: CubiAuthStatus['source'];
 	sessionHint?: string;
 } {
-	const accessCleared = deleteKeyringSecret(KEYRING_SERVICE, KEYRING_ACCOUNT);
-	const refreshCleared = deleteKeyringSecret(KEYRING_SERVICE, KEYRING_REFRESH_ACCOUNT);
+	const { accessClearedOk, refreshClearedOk } = clearAllKeyringCubiAccounts();
 	try {
 		getStudioStore().setMeta(PAIRED_CUBI_EMAIL_META_KEY, '');
+		getStudioStore().setMeta(PAIRED_CUBI_PLANE_META_KEY, '');
 	} catch {
 		// Best-effort metadata cleanup
 	}
 	const after = resolveCubiBearerToken(siteUrl);
 	return {
-		ok: accessCleared.ok && refreshCleared.ok,
-		clearedKeyring: accessCleared.ok && refreshCleared.ok,
+		ok: accessClearedOk && refreshClearedOk,
+		clearedKeyring: accessClearedOk && refreshClearedOk,
 		fallbackRemaining: after.status.configured,
 		remainingSource: after.status.source,
 		...(after.status.sessionHint ? { sessionHint: after.status.sessionHint } : {})
 	};
-}
-
-function isLoopbackHostname(hostname: string): boolean {
-	const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
-}
-
-function isPrivateOrMetadataHostname(hostname: string): boolean {
-	const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	if (isLoopbackHostname(host)) return false;
-	if (/^10\./.test(host)) return true;
-	if (/^127\./.test(host)) return true;
-	if (/^0\./.test(host)) return true;
-	if (/^169\.254\./.test(host)) return true;
-	if (/^192\.168\./.test(host)) return true;
-	if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return true;
-	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
-	if (host.includes(':')) {
-		if (
-			host === '::' ||
-			/^fe[89ab][0-9a-f]{0,2}:/i.test(host) ||
-			/^f[cd][0-9a-f]{0,2}:/i.test(host) ||
-			host.startsWith('::ffff:')
-		) {
-			return true;
-		}
-	}
-	if (host === 'metadata.google.internal' || host.endsWith('.internal')) return true;
-	return false;
 }
 
 export function normalizeCubiOrigin(rawUrl: string): string {
@@ -366,7 +500,7 @@ export function normalizeCubiOrigin(rawUrl: string): string {
 			'Plaintext http:// Creator Cubi origins are only allowed for loopback hosts (localhost, 127.0.0.1, ::1).'
 		);
 	}
-	if (isPrivateOrMetadataHostname(parsed.hostname)) {
+	if (!isLoopbackHostname(parsed.hostname) && isPrivateOrMetadataHostname(parsed.hostname)) {
 		throw new Error(`Private or metadata Creator Cubi host refused: ${parsed.hostname}`);
 	}
 	return parsed.origin;
@@ -623,12 +757,12 @@ export async function pollOrVerifySentinelSession(
 	// Fast path: caller pasted/supplied an access token directly to verify + persist
 	if (options?.accessToken?.trim()) {
 		const tok = options.accessToken.replace(/^Bearer\s+/i, '').trim();
-		const saved = persist ? saveCubiBearerToken(tok) : { ok: true, backend: 'memory' };
+		const saved = persist ? saveCubiBearerToken(tok, origin) : { ok: true, backend: 'memory' };
 		if (!saved.ok) {
 			return { ok: false, authenticated: false, status: 'failed', origin, error: saved.error };
 		}
 		if (options.refreshToken?.trim() && persist) {
-			saveCubiRefreshToken(options.refreshToken.trim());
+			saveCubiRefreshToken(options.refreshToken.trim(), origin);
 		}
 		return {
 			ok: true,
@@ -757,9 +891,9 @@ export async function pollOrVerifySentinelSession(
 		}
 
 		if (accessToken) {
-			const saved = persist ? saveCubiBearerToken(accessToken) : { ok: true, backend: 'memory' };
+			const saved = persist ? saveCubiBearerToken(accessToken, origin) : { ok: true, backend: 'memory' };
 			if (refreshToken && persist) {
-				saveCubiRefreshToken(refreshToken);
+				saveCubiRefreshToken(refreshToken, origin);
 			}
 			if (saved.ok && pending?.email) {
 				registerPairedCubiEmail(pending.email);
@@ -864,6 +998,7 @@ export async function refreshSentinelToken(
 	try {
 		const headers: Record<string, string> = {
 			'content-type': 'application/json',
+			'user-agent': CUBI_USER_AGENT,
 			cookie: `sentinel_refresh_token=${encodeURIComponent(refreshToken)}; refresh_token=${encodeURIComponent(refreshToken)}`
 		};
 		if (currentAccess) {
@@ -906,9 +1041,9 @@ export async function refreshSentinelToken(
 			};
 		}
 
-		const saved = persist ? saveCubiBearerToken(rotatedAccess) : { ok: true, backend: 'memory' };
+		const saved = persist ? saveCubiBearerToken(rotatedAccess, origin) : { ok: true, backend: 'memory' };
 		if (rotatedRefresh && persist) {
-			saveCubiRefreshToken(rotatedRefresh);
+			saveCubiRefreshToken(rotatedRefresh, origin);
 		}
 		return {
 			ok: saved.ok,
@@ -955,6 +1090,7 @@ export async function callCubiMcpTool(
 				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
+					'user-agent': CUBI_USER_AGENT,
 					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
 					authorization: `Bearer ${bearer}`
 				},
@@ -1031,6 +1167,10 @@ export async function probeCreatorCubiSite(
 	options?: { allowTokenProbe?: boolean; fetchImpl?: typeof fetch }
 ): Promise<{
 	ok: boolean;
+	ready: boolean;
+	readinessIssues: string[];
+	siteOwnerConfigured: boolean | null;
+	mcpAuthStatus: 'authenticated' | 'unauthorized' | 'unauthenticated';
 	origin: string;
 	gatewayUrl: string;
 	auth: CubiAuthStatus;
@@ -1048,8 +1188,16 @@ export async function probeCreatorCubiSite(
 	const timer = setTimeout(() => ctrl.abort(), 6000);
 	try {
 		const [healthRes, mcpDiscRes] = await Promise.allSettled([
-			fetchImpl(`${origin}/api/health`, { redirect: 'error', signal: ctrl.signal }),
-			fetchImpl(`${origin}/.well-known/mcp.json`, { redirect: 'error', signal: ctrl.signal })
+			fetchImpl(`${origin}/api/health`, {
+				redirect: 'error',
+				headers: { 'user-agent': CUBI_USER_AGENT },
+				signal: ctrl.signal
+			}),
+			fetchImpl(`${origin}/.well-known/mcp.json`, {
+				redirect: 'error',
+				headers: { 'user-agent': CUBI_USER_AGENT },
+				signal: ctrl.signal
+			})
 		]);
 
 		const health =
@@ -1061,32 +1209,70 @@ export async function probeCreatorCubiSite(
 				? ((await mcpDiscRes.value.json()) as Record<string, unknown>)
 				: null;
 
+		const readiness =
+			health && typeof health.readiness === 'object' && health.readiness !== null
+				? (health.readiness as Record<string, unknown>)
+				: null;
+		const siteOwnerConfigured =
+			typeof readiness?.siteOwnerConfigured === 'boolean'
+				? readiness.siteOwnerConfigured
+				: typeof health?.siteOwnerConfigured === 'boolean'
+					? health.siteOwnerConfigured
+					: null;
+		const readinessIssues: string[] = [];
+		if (!health) readinessIssues.push('health_unreachable');
+		else if (health.ok === false) readinessIssues.push('health_not_ok');
+		if (!health && !mcpDiscovery) readinessIssues.push('site_unreachable');
+		if (siteOwnerConfigured === false) readinessIssues.push('site_owner_unconfigured');
+		const ready = Boolean(health && health.ok !== false) && siteOwnerConfigured !== false;
+
 		let mcpTools: Array<{ name: string; description?: string }> = [];
+		let mcpAuthStatus: 'authenticated' | 'unauthorized' | 'unauthenticated' = 'unauthenticated';
 		const canSendStoredToken = Boolean(
 			token && (options?.allowTokenProbe === true || isTrustedCubiTokenOrigin(origin))
 		);
-		if (canSendStoredToken && token) {
-			const toolsRes = await fetchImpl(`${origin}/api/mcp`, {
+		const probeMcp = (bearer: string) =>
+			fetchImpl(`${origin}/api/mcp`, {
 				method: 'POST',
 				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
+					'user-agent': CUBI_USER_AGENT,
 					'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
-					authorization: `Bearer ${token}`
+					authorization: `Bearer ${bearer}`
 				},
 				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
 				signal: ctrl.signal
 			});
+
+		if (canSendStoredToken && token) {
+			let toolsRes = await probeMcp(token);
+			if ((toolsRes.status === 401 || toolsRes.status === 403) && resolveCubiRefreshToken(origin)) {
+				const refreshed = await refreshSentinelToken(origin, {
+					currentAccessToken: token,
+					fetchImpl
+				});
+				if (refreshed.ok && refreshed.token) {
+					toolsRes = await probeMcp(refreshed.token);
+				}
+			}
 			if (toolsRes.ok) {
 				const body = (await toolsRes.json()) as {
 					result?: { tools?: Array<{ name: string; description?: string }> };
 				};
 				mcpTools = body.result?.tools ?? [];
+				mcpAuthStatus = 'authenticated';
+			} else {
+				mcpAuthStatus = 'unauthorized';
 			}
 		}
 
 		return {
-			ok: Boolean(health || mcpDiscovery),
+			ok: ready,
+			ready,
+			readinessIssues,
+			siteOwnerConfigured,
+			mcpAuthStatus,
 			origin,
 			gatewayUrl,
 			auth,
@@ -1097,6 +1283,10 @@ export async function probeCreatorCubiSite(
 	} catch (err) {
 		return {
 			ok: false,
+			ready: false,
+			readinessIssues: ['probe_failed'],
+			siteOwnerConfigured: null,
+			mcpAuthStatus: 'unauthenticated',
 			origin,
 			gatewayUrl,
 			auth,
@@ -1229,7 +1419,10 @@ export async function fetchOcmeShowrunners(
 	try {
 		const res = await fetch(`${gatewayUrl}/api/sites`, {
 			redirect: 'error',
-			headers: { authorization: `Bearer ${token}` },
+			headers: {
+				authorization: `Bearer ${token}`,
+				'user-agent': CUBI_USER_AGENT
+			},
 			signal: ctrl.signal
 		});
 		if (!res.ok) return { ok: false, gatewayUrl, sites: [], error: `gateway_http_${res.status}` };
@@ -3920,14 +4113,20 @@ export async function uploadAndPublishToOcme(options: {
 		return { ok: false, error: 'file_not_found' };
 	}
 	const filePath = realpathSync(rawLocalPath);
-	const mediaRootExists = existsSync(resolveMediaRoot());
-	const allowedMediaRoot = mediaRootExists ? realpathSync(resolveMediaRoot()) : null;
-	const insideMediaRoot = Boolean(
-		allowedMediaRoot && (filePath === allowedMediaRoot || filePath.startsWith(`${allowedMediaRoot}${sep}`))
-	);
+	const authorizedRoots = resolveAllAuthorizedMediaRoots();
+	let insideAuthorizedMediaRoot = false;
+	let matchedAuthorizedRoot: string | null = null;
+	try {
+		const checked = assertPathWithinMediaRoots(rawLocalPath, authorizedRoots);
+		insideAuthorizedMediaRoot = true;
+		matchedAuthorizedRoot =
+			authorizedRoots.find((root) => root.id === checked.rootId)?.resolvedPath ?? null;
+	} catch {
+		insideAuthorizedMediaRoot = false;
+	}
 	let insideExplicitBulkRoot = false;
 	let resolvedBulkRoot: string | null = null;
-	if (!insideMediaRoot && options.allowedBaseRoot && existsSync(resolve(options.allowedBaseRoot))) {
+	if (!insideAuthorizedMediaRoot && options.allowedBaseRoot && existsSync(resolve(options.allowedBaseRoot))) {
 		const bulkRoot = realpathSync(resolve(options.allowedBaseRoot));
 		if (
 			isPathConfinedToAllowedBulkRoots(bulkRoot, options.allowedRoots) &&
@@ -3937,12 +4136,14 @@ export async function uploadAndPublishToOcme(options: {
 			resolvedBulkRoot = bulkRoot;
 		}
 	}
-	if (!insideMediaRoot && !insideExplicitBulkRoot) {
+	if (!insideAuthorizedMediaRoot && !insideExplicitBulkRoot) {
 		return { ok: false, error: 'media_root_escape_refused' };
 	}
 
 	if (!validatedOriginAttribution) {
-		const sidecarRoot = insideMediaRoot ? allowedMediaRoot! : resolvedBulkRoot!;
+		const sidecarRoot = insideAuthorizedMediaRoot
+			? (matchedAuthorizedRoot ?? realpathSync(resolveMediaRoot()))
+			: resolvedBulkRoot!;
 		const sidecar = loadValidatedOriginSidecar(filePath, sidecarRoot);
 		if (sidecar.found) {
 			if (!sidecar.ok) {

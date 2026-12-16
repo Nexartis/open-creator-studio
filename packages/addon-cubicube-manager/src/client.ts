@@ -1801,6 +1801,19 @@ export async function deployFullStackCubiCube(
 		}
 	}
 
+	if (!domainId && domainName && !payload.subdomainName?.trim() && payload.flowSlug?.trim()) {
+		const resolvedOwned = await resolveOwnedParentDomainId(
+			origin,
+			auth,
+			domainName,
+			fetchImpl,
+			options
+		);
+		if (resolvedOwned.ok) {
+			domainId = resolvedOwned.domainId;
+		}
+	}
+
 	if (!buildFlowSessionId && payload.flowSlug?.trim()) {
 		const startRes =
 			!domainId && preflightFlowRes

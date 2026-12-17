@@ -43,11 +43,13 @@ import {
 	pollCubiCubeDeployment,
 	prepareCustomDomainSubdomain,
 	purchaseControlPlaneDomain,
+	requestPrivateDev,
 	searchControlPlaneDomains,
 	setCreatorCubiArchetype,
 	startControlPlaneFlowSession,
 	validateDnsRecordHost
 } from './client.ts';
+import { devMutation, type DevMutation } from './dev-contract.ts';
 import {
 	CREATOR_ARCHETYPE_IDS,
 	type CreatorModuleFlagKey,
@@ -107,6 +109,7 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 			'cubicube_list_flow_sessions',
 			'cubicube_start_flow_session',
 			'cubicube_get_deployment_status',
+			'cubicube_get_dev_review',
 			'cubicube_search_domains',
 			'cubicube_preview_domain_purchase',
 			'cubicube_purchase_domain',
@@ -176,36 +179,56 @@ export function createCubiCubeManagerPlugin(options?: {
 	resolveDns?: boolean;
 	lookupImpl?: DnsLookupFn;
 }): StudioPluginModule {
-	function resolvePluginClientOptions(host: PluginHostContext): CubiClientRequestOptions {
+	function resolvePluginClientOptions(
+		host: PluginHostContext,
+		siteOrigin?: string
+	): CubiClientRequestOptions {
 		const allowedDomains = host.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains;
 		return {
 			fetchImpl: options?.fetchImpl,
 			resolveDns: options?.resolveDns,
 			lookupImpl: options?.lookupImpl,
-			allowedDomains
+			allowedDomains,
+			approvedSiteOrigin:
+				siteOrigin && host.configuredCubiSiteOrigins?.includes(siteOrigin) ? siteOrigin : undefined
 		};
 	}
 
-	async function assertPluginTargetAllowed(host: PluginHostContext, rawUrl: string): Promise<string> {
+	async function assertPluginTargetAllowed(
+		host: PluginHostContext,
+		rawUrl: string,
+		target: 'site' | 'control-plane' = 'control-plane'
+	): Promise<string> {
 		const origin = normalizeSafeCubiOrigin(rawUrl);
-		const clientOpts = resolvePluginClientOptions(host);
+		const clientOpts = resolvePluginClientOptions(host, target === 'site' ? origin : undefined);
 		if (host.assertAllowedDomain) {
 			await host.assertAllowedDomain(origin, {
 				allowLoopback: true,
+				allowConfiguredCubiSite: target === 'site',
 				resolveDns: clientOpts.resolveDns ?? (!clientOpts.fetchImpl && process.env.VITEST !== 'true')
 			});
 		} else {
-			assertAllowedPluginDomain(
-				origin,
-				clientOpts.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains,
-				{
-					allowLoopback: true,
-					pluginId: CUBICUBE_MANAGER_MANIFEST.id
-				}
-			);
+			if (!clientOpts.approvedSiteOrigin) {
+				assertAllowedPluginDomain(
+					origin,
+					clientOpts.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains,
+					{ allowLoopback: true, pluginId: CUBICUBE_MANAGER_MANIFEST.id }
+				);
+			}
 			await assertSafeClientOutboundUrl(origin, clientOpts);
 		}
 		return origin;
+	}
+
+	async function devReview(host: PluginHostContext, domainId: string, mutation?: DevMutation) {
+		const state = readFleetState(host);
+		// Only address an installed app present in the signed-in fleet. CubiCube
+		// still checks current membership and the compare-and-swap inputs.
+		if (!state.connectedControlPlane || !state.cubicubes.some((app) => app.domainId === domainId)) {
+			return { status: 404, body: { ok: false, error: 'dev_app_not_in_fleet' } };
+		}
+		const origin = await assertPluginTargetAllowed(host, state.controlPlaneUrl);
+		return requestPrivateDev(origin, host.getCubiAuth(origin), domainId, mutation, resolvePluginClientOptions(host));
 	}
 
 	async function hydrateFleet(
@@ -215,6 +238,9 @@ export function createCubiCubeManagerPlugin(options?: {
 		const prev = readFleetState(host);
 		const clientOpts = resolvePluginClientOptions(host);
 		const allowedDomains = clientOpts.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains;
+		const isAllowedSite = (origin: string) =>
+			host.configuredCubiSiteOrigins?.includes(origin) ||
+			isAllowedPluginDomain(origin, allowedDomains, { allowLoopback: true });
 		const controlPlaneUrl = await assertPluginTargetAllowed(
 			host,
 			params?.controlPlaneUrl || prev.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
@@ -234,14 +260,14 @@ export function createCubiCubeManagerPlugin(options?: {
 			if (item.source === 'control-plane' && (controlPlaneChanged || cpResult.connected)) {
 				continue;
 			}
-			if (isAllowedPluginDomain(item.origin, allowedDomains, { allowLoopback: true })) {
+			if (isAllowedSite(item.origin)) {
 				targets.set(item.origin, { existing: item, source: item.source });
 			}
 		}
 
 		// Merge CubiCubes discovered from cubicube.com control plane
 		for (const cpItem of cpResult.cubicubes) {
-			if (!isAllowedPluginDomain(cpItem.origin, allowedDomains, { allowLoopback: true })) {
+			if (!isAllowedSite(cpItem.origin)) {
 				continue;
 			}
 			const mergedExisting = {
@@ -257,10 +283,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			if (activeSite) {
 				try {
 					const activeOrigin = normalizeSafeCubiOrigin(activeSite);
-					if (
-						!targets.has(activeOrigin) &&
-						isAllowedPluginDomain(activeOrigin, allowedDomains, { allowLoopback: true })
-					) {
+					if (!targets.has(activeOrigin) && isAllowedSite(activeOrigin)) {
 						targets.set(activeOrigin, { source: 'active-project' });
 					}
 				} catch {
@@ -273,7 +296,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			Array.from(targets.entries()).map(async ([siteOrigin, meta]) => {
 				const siteAuth = host.getCubiAuth(siteOrigin);
 				return hydrateSingleCubiCube(siteOrigin, siteAuth, {
-					...clientOpts,
+					...resolvePluginClientOptions(host, siteOrigin),
 					existing: meta.existing,
 					source: meta.source
 				});
@@ -301,8 +324,8 @@ export function createCubiCubeManagerPlugin(options?: {
 		host: PluginHostContext,
 		siteUrl: string
 	): Promise<{ record: HydratedCubiCubeRecord; state: CubiCubeFleetState }> {
-		const origin = await assertPluginTargetAllowed(host, siteUrl);
-		const clientOpts = resolvePluginClientOptions(host);
+		const origin = await assertPluginTargetAllowed(host, siteUrl, 'site');
+		const clientOpts = resolvePluginClientOptions(host, origin);
 		const prev = readFleetState(host);
 		const existing = prev.cubicubes.find((c) => c.origin === origin);
 		const auth = host.getCubiAuth(origin);
@@ -447,12 +470,12 @@ export function createCubiCubeManagerPlugin(options?: {
 					siteUrl: z.string().min(3)
 				}),
 				run: async (args) => {
-					const origin = await assertPluginTargetAllowed(host, args.siteUrl);
+					const origin = await assertPluginTargetAllowed(host, args.siteUrl, 'site');
 					const prev = readFleetState(host);
 					const existing = prev.cubicubes.find((c) => c.origin === origin);
 					const auth = host.getCubiAuth(origin);
 					return hydrateSingleCubiCube(origin, auth, {
-						...resolvePluginClientOptions(host),
+						...resolvePluginClientOptions(host, origin),
 						existing,
 						source: existing?.source ?? 'manual'
 					});
@@ -1046,12 +1069,39 @@ export function createCubiCubeManagerPlugin(options?: {
 				}
 			});
 
+			host.registerAction({
+				name: 'cubicube_get_dev_review',
+				description: 'Read the shared private Dev review for an installed CubiCube domain.',
+				category: 'cubicubes',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				schema: z.object({ domainId: z.string().refine((value) => parseSafeDomainId(value) !== null) }),
+				run: async ({ domainId }) => (await devReview(host, domainId)).body
+			});
+
 			// 4. Register Plugin HTTP Sub-Handler (`/api/plugins/cubicube-manager/*`)
 			host.registerHttpHandler(async (req: PluginHttpRequest): Promise<PluginHttpResponse> => {
 				const routePath = req.path.replace(/^\/+|\/+$/g, '');
 				const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
 
 				try {
+					if (routePath === 'dev' && (req.method === 'GET' || req.method === 'POST')) {
+						const suppliedId = req.method === 'GET' ? req.query.domainId : body.domainId;
+						const domainId = typeof suppliedId === 'string' ? parseSafeDomainId(suppliedId) : null;
+						if (!domainId) return { status: 400, body: { ok: false, error: 'invalid_domain_id' } };
+						if (req.method === 'GET') return await devReview(host, domainId);
+						const mutation = devMutation.safeParse(body);
+						if (!mutation.success) return { status: 400, body: { ok: false, error: 'dev_invalid_request' } };
+						if (
+							(['replace', 'approve', 'publish'].includes(mutation.data.action) && mutation.data.confirmed !== true)
+							|| (mutation.data.action === 'feedback' && !mutation.data.text)
+						) {
+							return { status: 400, body: { ok: false, error: 'dev_invalid_request' } };
+						}
+						return await devReview(host, domainId, mutation.data);
+					}
+
 					if (req.method === 'GET' && (routePath === '' || routePath === 'state')) {
 						const state = readFleetState(host);
 						const auth = host.getCubiAuth(state.controlPlaneUrl);

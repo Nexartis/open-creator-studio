@@ -49,6 +49,7 @@
 			"cubicube_list_flow_sessions",
 			"cubicube_start_flow_session",
 			"cubicube_get_deployment_status",
+			"cubicube_get_dev_review",
 			"cubicube_search_domains",
 			"cubicube_preview_domain_purchase",
 			"cubicube_purchase_domain",

@@ -22,6 +22,7 @@ import {
 	normalizeSafeCubiOrigin,
 	parsePositiveDnsRecordId,
 	prepareCustomDomainSubdomain,
+	requestPrivateDev,
 	searchControlPlaneDomains,
 	validateDnsRecordHost
 } from '@open-creator-studio/addon-cubicube-manager';
@@ -74,7 +75,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		}
 	});
 
-	it('auto-activates default-installed cubicube-manager add-on, mounts station + 21 MCP tools + Copilot skill, and cleanly toggles off/on', async () => {
+	it('auto-activates the CubiCube add-on and registers its station, tools and skill', async () => {
 		process.env.OPEN_CREATOR_DATA_DIR = makeTempDir('ocs-addon-data-');
 		resetPluginManagerForTests();
 
@@ -88,7 +89,8 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(cc?.packageName).toBe('@open-creator-studio/addon-cubicube-manager');
 		expect(cc?.activeStations).toEqual(['cubicubes']);
 		expect(cc?.activeSkills).toEqual(['cubicube-fullstack-builder']);
-		expect(cc?.activeMcpTools).toHaveLength(21);
+		expect(cc?.activeMcpTools).toHaveLength(CUBICUBE_MANAGER_MANIFEST.contributes?.mcpTools?.length ?? 0);
+		expect(getStudioAction('cubicube_get_dev_review')?.mutates).toBe(false);
 
 		const pluginJson = JSON.parse(
 			readFileSync(resolve(process.cwd(), 'packages/addon-cubicube-manager/plugin.json'), 'utf8')
@@ -170,6 +172,110 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(react.ok).toBe(true);
 		expect(studioRegistries.stations.has('cubicubes')).toBe(true);
 		expect(listMcpToolDefinitions().some((t) => t.name === 'cubicube_list_fleet')).toBe(true);
+	});
+
+	it('sends the private Dev decision to the control plane and preserves stale responses', async () => {
+		const origin = 'https://cubicube.com';
+		const auth = { token: 'test-bearer', source: 'keyring' as const, hasRefreshToken: false };
+		const decision = {
+			action: 'replace' as const,
+			generation: 4, activity: 2, releaseId: 'release-1', candidateId: 'candidate-2',
+			confirmed: true
+		};
+		const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+			Response.json({ ok: false, error: 'dev_conflict' }, { status: 409 })
+		);
+		const result = await requestPrivateDev(origin, auth, '123', decision, { fetchImpl });
+		expect(result).toEqual({ status: 409, body: { ok: false, error: 'dev_conflict' } });
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledWith(`${origin}/api/v1/workspace/123/dev`, expect.objectContaining({
+			method: 'POST', redirect: 'error', body: JSON.stringify(decision),
+			headers: { authorization: 'Bearer test-bearer', accept: 'application/json', 'content-type': 'application/json' }
+		}));
+	});
+
+	it('validates private Dev confirmations, build requests and fleet membership', async () => {
+		let handle: PluginHttpHandler | undefined;
+		const fetchImpl = vi.fn<typeof fetch>();
+		const meta = JSON.stringify({
+			controlPlaneUrl: 'https://cubicube.com', connectedControlPlane: true, cubicubes: [{ domainId: '123' }]
+		});
+		await createCubiCubeManagerPlugin({ fetchImpl }).activate({
+			pluginId: 'cubicube-manager',
+			getConfig: <T extends Record<string, unknown>>() => ({}) as T,
+			setConfig: () => {},
+			getMeta: () => meta,
+			setMeta: () => {},
+			getCubiAuth: () => ({ token: 'test-bearer', source: 'keyring', hasRefreshToken: false }),
+			getActiveCubiSiteUrl: () => '',
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerAction: () => {},
+			registerHttpHandler: (h) => { handle = h; }
+		});
+		expect(handle).toBeDefined();
+		const publish = await handle!({
+			method: 'POST', path: 'dev', query: {}, headers: {},
+			body: { action: 'publish', domainId: '123', releaseId: 'release-1', candidateId: null, activity: 1, generation: 2 }
+		});
+		expect(publish.status).toBe(400);
+		const foreign = await handle!({ method: 'GET', path: 'dev', query: { domainId: '456' }, headers: {}, body: null });
+		expect(foreign.status).toBe(404);
+		expect(fetchImpl).not.toHaveBeenCalled();
+
+		const state = {
+			appId: 'shop', host: 'dev.bajautv.com', generation: 2, activity: 1, releaseId: 'release-1',
+			candidateId: null, reviewer: null, canReplace: true, canPublish: false, canBuild: true,
+			blockers: [], services: [], feedback: []
+		};
+		const queue = {
+			method: 'POST', path: 'dev', query: {}, headers: {},
+			body: { action: 'build', domainId: '123', releaseId: 'release-1', candidateId: null, activity: 1, generation: 2 }
+		};
+		expect((await handle!(queue)).status).toBe(400);
+		expect((await handle!({ ...queue, body: { ...queue.body, requestId: 'missing-uuid' } })).status).toBe(400);
+		expect(fetchImpl).not.toHaveBeenCalled();
+
+		const requestId = 'ae1cd12b-fcf5-4ed3-a963-ae55acda671e';
+		const { domainId, ...build } = queue.body;
+		fetchImpl.mockResolvedValueOnce(Response.json({ ok: true, dev: state, queue: 'accepted' }, { status: 202 }));
+		const queued = await handle!({
+			...queue,
+			body: { ...build, domainId, requestId, sourceUrl: 'https://example.com', artifact: 'unused' }
+		});
+		expect(queued).toEqual({ status: 202, body: { ok: true, dev: state } });
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		const [target, init] = fetchImpl.mock.calls[0];
+		expect(target).toBe('https://cubicube.com/api/v1/workspace/123/dev');
+		expect(init?.method).toBe('POST');
+		expect(JSON.parse(String(init?.body))).toEqual({ ...build, requestId });
+	});
+
+	it('returns short-lived access links only for explicit access to the verified Dev host', async () => {
+		const dev = {
+			appId: 'shop', host: 'dev.bajautv.com', generation: 2, activity: 1, releaseId: 'release-1',
+			candidateId: null, reviewer: null, canReplace: true, canPublish: false, blockers: [],
+			services: [], feedback: []
+		};
+		const token = 'example_code_only_for_this_test';
+		const accessUrl = `https://dev.bajautv.com/.well-known/cubicube-dev/session#${token}`;
+		const auth = { token: 'test-bearer', source: 'keyring' as const, hasRefreshToken: false };
+		const decision = { action: 'access' as const, generation: 2, activity: 1, releaseId: 'release-1', candidateId: null };
+		const request = (value: string, access = true) => requestPrivateDev(
+			'https://cubicube.com', auth, '123', access ? decision : undefined,
+			{ fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ok: true, dev, accessUrl: value })) }
+		);
+		const parsedDev = { ...dev, canBuild: false };
+		expect((await request(accessUrl)).body).toEqual({ ok: true, dev: parsedDev, accessUrl });
+		expect((await request(accessUrl, false)).body).toEqual({ ok: true, dev: parsedDev });
+		for (const value of [
+			accessUrl.replace('dev.bajautv.com', 'bajautv.com'),
+			accessUrl.replace('dev.bajautv.com', 'dev.bajautv.com:8443'),
+			accessUrl.replace('cubicube-dev/session', 'another-path'),
+			accessUrl.replace('#', '?code=')
+		]) {
+			expect(await request(value)).toEqual({ status: 502, body: { ok: false, error: 'HOST_UNVERIFIED' } });
+		}
 	});
 
 	it('installs, activates, and uninstalls an external user add-on package directory cleanly', async () => {
@@ -1782,6 +1888,100 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 			lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }]
 		});
 		expect(safeLoopback.origin).toBe('http://127.0.0.1:8787');
+	});
+
+	it('allows a configured exact Cubi origin for site reads without granting control-plane access', async () => {
+		const origin = 'https://managed-store.example.org';
+		vi.stubEnv('OPEN_CREATOR_TRUSTED_CUBI_ORIGINS', origin);
+		vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-token');
+		vi.stubEnv('CUBI_REFRESH_TOKEN', 'fixture-refresh');
+		const manager = createPluginHostContextForTests(CUBICUBE_MANAGER_MANIFEST);
+		const unrelated = createPluginHostContextForTests({
+			...CUBICUBE_MANAGER_MANIFEST,
+			id: 'unrelated-plugin'
+		});
+		const noCapability = createPluginHostContextForTests({
+			...CUBICUBE_MANAGER_MANIFEST,
+			capabilities: []
+		});
+		const fetchSpy = vi.fn<typeof fetch>(async (input) => {
+			const url = new URL(String(input));
+			if (url.hostname === 'cubicube.com') {
+				return Response.json({ ok: true, cubicubes: [] });
+			}
+			return Response.json({ service: 'showrunner' });
+		});
+		const actions = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+		let handler: PluginHttpHandler | undefined;
+		let state: string | null = null;
+		const plugin = createCubiCubeManagerPlugin({ fetchImpl: fetchSpy, resolveDns: false });
+		try {
+			await plugin.activate({
+				...manager.host,
+				getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => ({}) as T,
+				getMeta: () => state,
+				setMeta: (_key, value) => {
+					state = value;
+				},
+				getCubiAuth: () => ({ token: null, hasRefreshToken: false, source: 'none' }),
+				getActiveCubiSiteUrl: () => origin,
+				registerStation: () => {},
+				registerSkill: () => {},
+				registerAction: (spec) => {
+					actions.set(spec.name, async (args) => spec.run(args as never));
+				},
+				registerHttpHandler: (value) => {
+					handler = value;
+				}
+			});
+			const assertSite = { allowConfiguredCubiSite: true, resolveDns: false };
+			for (const rejected of [`${origin}:8443`, 'https://sub.managed-store.example.org']) {
+				await expect(actions.get('cubicube_connect_site')!({ siteUrl: rejected })).rejects.toThrow(
+					/plugin_domain_not_allowed/
+				);
+			}
+			await expect(actions.get('cubicube_hydrate_fleet')!({ controlPlaneUrl: origin })).rejects.toThrow(
+				/plugin_domain_not_allowed/
+			);
+			await expect(unrelated.host.assertAllowedDomain!(origin, assertSite)).rejects.toThrow(
+				/plugin_domain_not_allowed/
+			);
+			await expect(noCapability.host.assertAllowedDomain!(origin, assertSite)).rejects.toThrow(
+				/plugin_capability_denied/
+			);
+			expect(fetchSpy).not.toHaveBeenCalled();
+			expect(manager.host.getCubiAuth(origin).token).toBe('fixture-token');
+			expect(manager.host.getCubiAuth(`${origin}:8443`).token).toBeNull();
+
+			await expect(actions.get('cubicube_inspect_stack')!({ siteUrl: origin })).resolves.toMatchObject({
+				origin,
+				stackRole: 'showrunner-v2'
+			});
+			await expect(actions.get('cubicube_connect_site')!({ siteUrl: origin })).resolves.toMatchObject({
+				record: { origin }
+			});
+			await expect(
+				handler!({ method: 'POST', path: 'connect', query: {}, body: { siteUrl: origin }, headers: {} })
+			).resolves.toMatchObject({ status: 200, body: { record: { origin } } });
+			await expect(actions.get('cubicube_hydrate_fleet')!({})).resolves.toMatchObject({
+				cubicubes: [{ origin }]
+			});
+
+			await expect(
+				assertSafeClientOutboundUrl(origin, {
+					allowedDomains: [],
+					approvedSiteOrigin: origin,
+					resolveDns: true,
+					lookupImpl: async () => [{ address: '192.168.1.2', family: 4 }]
+				})
+			).rejects.toThrow(/outbound_url_dns_private_ip_refused/);
+			expect(fetchSpy.mock.calls.every(([, init]) => init?.redirect === 'error')).toBe(true);
+		} finally {
+			manager.cleanup();
+			unrelated.cleanup();
+			noCapability.cleanup();
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it('enforces plugin allowedDomains and network:domain capability at runtime in PluginHostContext and cubicube-manager', async () => {

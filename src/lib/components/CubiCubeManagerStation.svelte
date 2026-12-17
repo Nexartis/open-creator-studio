@@ -2,6 +2,7 @@
 <script lang="ts">
 	import type { CreatorProject } from '$lib/studio/types';
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
+	import CubiCubeDevReview from '$lib/components/CubiCubeDevReview.svelte';
 	import {
 		CREATOR_ARCHETYPE_IDS,
 		CREATOR_MODULE_FLAG_KEYS,
@@ -80,7 +81,7 @@
 	});
 
 	let selectedOrigin = $state<string | null>(null);
-	let inspectorTab = $state<'overview' | 'archetype' | 'mcp' | 'deployments'>('overview');
+	let inspectorTab = $state<'overview' | 'dev' | 'archetype' | 'mcp' | 'deployments'>('overview');
 	let fleetSearch = $state('');
 	let toolFilter = $state('');
 	let connectUrlInput = $state('');
@@ -788,9 +789,10 @@
 					</div>
 				</div>
 
-				<div class="flex items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-4 py-1.5">
+				<div class="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-4 py-1.5">
 					{#each [
 						{ id: 'overview', label: 'Stack Overview' },
+						{ id: 'dev', label: 'Dev' },
 						{ id: 'archetype', label: 'Archetype & Modules' },
 						{ id: 'mcp', label: `MCP & Proposals (${selectedCubi.mcpTools.length})` },
 						{ id: 'deployments', label: `Deployments (${fleet.activeDeployments.length})` }
@@ -886,6 +888,10 @@
 								</button>
 							</div>
 						</div>
+					{:else if inspectorTab === 'dev'}
+						{#key selectedCubi.origin}
+							<CubiCubeDevReview domainId={selectedCubi.domainId ?? null} liveOrigin={selectedCubi.origin} />
+						{/key}
 					{:else if inspectorTab === 'archetype'}
 						{#if selectedCubi.stackRole !== 'creator-v2'}
 							<div class="py-6 text-center text-[11px] text-[var(--ink-muted)]">

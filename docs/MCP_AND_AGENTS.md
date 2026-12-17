@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # MCP & AI Agent Co-Drive Guide
 
-Open Creator Studio includes **MIT Agent-OS** (`@open-creator-studio/agent-os`) and a unified **103-tool Model Context Protocol (MCP) registry** (`89` built-in studio tools + `14` CubiCube Manager add-on tools) defined once via Zod schemas (`defineAction`).
+Open Creator Studio includes **MIT Agent-OS** (`@open-creator-studio/agent-os`) and a unified **Model Context Protocol (MCP) registry** defined once via Zod schemas (`defineAction`).
+
+CubiCube Manager's Dev tab shows the active build, candidate, reviewer and test services for an enrolled app. Co-Drive can inspect this state with `cubicube_get_dev_review`. Use the Dev tab to confirm a replacement, approve a build and separately request publication.
 
 ---
 
@@ -41,20 +43,26 @@ Manual stdio configuration example for any MCP client:
 
 ---
 
+### CubiSync Creator companion
+
+When your project points to a Showrunner, set `OPEN_CREATOR_STUDIO_SYNC_ORIGIN` to the exact HTTPS origin of an already trusted Creator Cubi site, for example `https://creatorcubi.link`. For the native desktop app, add it to your Open Creator Studio local `env` file and restart the app. For source or embedded stdio sessions, set it in the launched process environment.
+
+This setting applies only to the CubiSync contacts, room, invite, and WebRTC ICE status tools. Explicit `siteUrl` arguments take precedence. The project and publishing destinations are unchanged. The companion must still pass the existing origin trust and Sentinel checks. The setting does not pair a site or add it to the trust list.
+
 ## 3. Co-Drive Modes & Human Priority Law
 
 Every agent session operates under **Human Priority Law**:
 
 - **Observe:** Read-only project, timeline, asset, QC, and catalog inspection.
 - **Co-Drive:** Safe local edits and media generation alongside you; the agent yields immediately whenever you interact with the UI.
-- **Autopilot (within guardrails):** Multi-step generation and assembly, while high-risk actions (`alwaysConfirm: true`, e.g., OCME publishing, multi-Showrunner batch dispatch, BYOK cloud video spend, domain purchases, CubiCode rollbacks) **always** require single-use, argument-bound human approval.
+- **Autopilot** can execute multiple steps. High-risk actions require operator approval. An active approval scope may authorize a matching call within its limits. Actions marked individual-only and stack replacement require a separate confirmation. Check mode, consent and scope on the connected Studio session before acting.
 
 ---
 
-## 4. Tool Surface Overview (103 Tools)
+## 4. Tool Surface Overview
 
 - **Projects, Scenes & Assets:** Project creation, scene sequencing, local asset generation, voice/music/stem pipelines (`ACE-Music V1 Flash`, `ACE-Step`, `Kokoro`, `Qwen3-TTS`, `Audio AI`), and take hearting.
 - **Timeline & Mastering (`OTIO` + FFmpeg):** Clip placement, beat-synced FX, EBU R128 mastering, Master QC, C2PA 2.4 claim inspection, and `.otio` import/export.
 - **Splits & OCME Publishing:** 10,000-bps split sheet calculation, federated OCME Remix Catalog search/import, Creator Cubi v2 uploads, multi-Showrunner batch dispatch, and Studio Sync (`studio_sync_*`).
-- **CubiCubes Manager Add-On (`14` tools):** Fleet hydration, stack inspection, archetype config, Pegasus deploy, Build Flow sessions, domain availability/purchase, HTTPS URL forwarding, and HITL-gated `cubi_code_rollback`.
+- **CubiCube Manager add-on (`21` tools):** Fleet hydration, stack inspection, archetype config, Pegasus deploy, Build Flow sessions, domain availability/purchase, HTTPS URL forwarding, and HITL-gated `cubi_code_rollback`.
 - **Self-Evolution (`studio_dev_*`):** Isolated git-worktree branches with mandatory `pnpm run validate` verification digest and MIT SPDX gating.

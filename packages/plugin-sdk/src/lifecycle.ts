@@ -53,9 +53,10 @@ export interface PluginCubiAuthContext {
 export interface PluginHostContext {
 	pluginId: string;
 	allowedDomains?: readonly string[];
+	configuredCubiSiteOrigins?: readonly string[];
 	assertAllowedDomain?: (
 		targetUrl: string,
-		options?: { allowLoopback?: boolean; resolveDns?: boolean }
+		options?: { allowLoopback?: boolean; resolveDns?: boolean; allowConfiguredCubiSite?: boolean }
 	) => Promise<URL>;
 	fetchSafe?: (
 		targetUrl: string,

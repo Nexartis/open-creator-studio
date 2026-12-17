@@ -577,6 +577,18 @@ const TRUSTED_CANONICAL_CUBI_HOSTS = new Set([
 	'www.creatorcubi.test'
 ]);
 
+export function listConfiguredTrustedCubiOrigins(): string[] {
+	const origins = new Set<string>();
+	for (const candidate of (process.env.OPEN_CREATOR_TRUSTED_CUBI_ORIGINS ?? '').split(',')) {
+		try {
+			origins.add(new URL(candidate.trim()).origin);
+		} catch {
+			// Ignore invalid configured entries.
+		}
+	}
+	return [...origins];
+}
+
 /**
  * Returns true if `origin` is trusted to automatically receive the stored Sentinel Bearer JWT
  * during an unauthenticated probe (loopback, configured default Cubi origin, explicit allowlist env,
@@ -599,17 +611,7 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 	} catch {
 		// ignore malformed default
 	}
-	const extra = (process.env.OPEN_CREATOR_TRUSTED_CUBI_ORIGINS ?? '')
-		.split(',')
-		.map((s) => s.trim())
-		.filter(Boolean);
-	for (const candidate of extra) {
-		try {
-			if (new URL(candidate).origin === parsed.origin) return true;
-		} catch {
-			// ignore invalid env entry
-		}
-	}
+	if (listConfiguredTrustedCubiOrigins().includes(parsed.origin)) return true;
 	for (const paired of listTrustedPairedCubiOrigins()) {
 		try {
 			if (new URL(paired).origin === parsed.origin) return true;

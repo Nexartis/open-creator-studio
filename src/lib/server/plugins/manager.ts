@@ -33,6 +33,7 @@ import {
 	unregisterStudioAction
 } from '$lib/server/agent-os/studio-actions';
 import {
+	listConfiguredTrustedCubiOrigins,
 	resolveCubiBearerToken,
 	resolveCubiRefreshToken,
 	saveCubiBearerToken,
@@ -148,19 +149,36 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 	const caps = new Set(manifest.capabilities);
 	const pluginId = manifest.id;
 	const allowedDomains = [...manifest.allowedDomains];
+	const configuredCubiSiteOrigins =
+		pluginId === CUBICUBE_MANAGER_PLUGIN.manifest.id && caps.has('network:domain')
+			? listConfiguredTrustedCubiOrigins().filter((origin) => {
+					if (!origin.startsWith('https://')) return false;
+					return !new URL(origin).hostname.includes('--preview.');
+				})
+			: [];
+	const matchesConfiguredCubiSite = (targetUrl: string) => {
+		try {
+			const target = new URL(targetUrl);
+			return !target.username && !target.password && configuredCubiSiteOrigins.includes(target.origin);
+		} catch {
+			return false;
+		}
+	};
 
 	const assertAllowedDomain = async (
 		targetUrl: string,
-		options?: { allowLoopback?: boolean; resolveDns?: boolean }
+		options?: { allowLoopback?: boolean; resolveDns?: boolean; allowConfiguredCubiSite?: boolean }
 	): Promise<URL> => {
 		if (!caps.has('network:domain')) {
 			throw new Error(`plugin_capability_denied:${pluginId}:network:domain`);
 		}
 		const allowLoopback = options?.allowLoopback ?? true;
-		assertAllowedPluginDomain(targetUrl, allowedDomains, {
-			allowLoopback,
-			pluginId
-		});
+		if (!options?.allowConfiguredCubiSite || !matchesConfiguredCubiSite(targetUrl)) {
+			assertAllowedPluginDomain(targetUrl, allowedDomains, {
+				allowLoopback,
+				pluginId
+			});
+		}
 		return assertSafeOutboundUrl(targetUrl, {
 			allowLoopbackHttp: allowLoopback,
 			resolveDns: options?.resolveDns ?? process.env.VITEST !== 'true'
@@ -170,6 +188,7 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 	return {
 		pluginId,
 		allowedDomains,
+		configuredCubiSiteOrigins,
 		assertAllowedDomain,
 		fetchSafe: async (targetUrl, init, options) => {
 			const safeUrl = await assertAllowedDomain(targetUrl, options);
@@ -220,7 +239,9 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 		getCubiAuth: (siteUrl) => {
 			if (
 				!caps.has('network:domain') ||
-				(siteUrl?.trim() && !isAllowedPluginDomain(siteUrl, allowedDomains, { allowLoopback: true }))
+				(siteUrl?.trim() &&
+					!matchesConfiguredCubiSite(siteUrl) &&
+					!isAllowedPluginDomain(siteUrl, allowedDomains, { allowLoopback: true }))
 			) {
 				return {
 					token: null,

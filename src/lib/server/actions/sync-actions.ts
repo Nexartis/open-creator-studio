@@ -138,12 +138,25 @@ function resolveCandidateCubiSiteUrl(explicitSiteUrl?: string): string {
 	throw new Error('missing_cubi_base_url: No paired Creator Cubi base URL is configured.');
 }
 
+function resolveConfiguredSyncOrigin(): string | undefined {
+	const configured = process.env.OPEN_CREATOR_STUDIO_SYNC_ORIGIN;
+	if (configured === undefined) return undefined;
+
+	const value = configured.trim();
+	const origin = URL.parse(value);
+	if (origin?.protocol !== 'https:' || (value !== origin.origin && value !== `${origin.origin}/`)) {
+		throw new Error('invalid_cubi_sync_origin: Configure an exact HTTPS Creator Cubi origin.');
+	}
+	return origin.origin;
+}
+
 async function resolveAuthenticatedSyncContext(options?: SyncRequestOptions): Promise<{
 	origin: string;
 	token: string;
 	fetchImpl: typeof fetch;
 }> {
-	const rawSiteUrl = resolveCandidateCubiSiteUrl(options?.siteUrl);
+	const configuredSyncOrigin = options?.siteUrl === undefined ? resolveConfiguredSyncOrigin() : undefined;
+	const rawSiteUrl = configuredSyncOrigin ?? resolveCandidateCubiSiteUrl(options?.siteUrl);
 	let origin: string;
 	try {
 		origin = normalizeCubiOrigin(rawSiteUrl);
@@ -154,11 +167,12 @@ async function resolveAuthenticatedSyncContext(options?: SyncRequestOptions): Pr
 	}
 
 	await assertSafeOutboundUrl(origin, {
-		allowLoopbackHttp: true,
+		allowLoopbackHttp: configuredSyncOrigin === undefined,
 		resolveDns: !options?.fetchImpl && process.env.VITEST !== 'true'
 	});
 
-	if (!options?.token && !isTrustedCubiTokenOrigin(origin)) {
+	// Selecting a companion must not grant it trust, even if a caller supplied a bearer.
+	if ((configuredSyncOrigin !== undefined || !options?.token) && !isTrustedCubiTokenOrigin(origin)) {
 		throw new Error(
 			`untrusted_cubi_origin: ${origin} is not a paired or canonical trusted Creator Cubi origin.`
 		);

@@ -49,7 +49,7 @@ import {
 	startControlPlaneFlowSession,
 	validateDnsRecordHost
 } from './client.ts';
-import { devMutation, type DevMutation } from './dev-contract.ts';
+import { devMutation, type DevMutation, verifiedDevSetupUrl } from './dev-contract.ts';
 import {
 	CREATOR_ARCHETYPE_IDS,
 	type CreatorModuleFlagKey,
@@ -224,11 +224,18 @@ export function createCubiCubeManagerPlugin(options?: {
 		const state = readFleetState(host);
 		// Only address an installed app present in the signed-in fleet. CubiCube
 		// still checks current membership and the compare-and-swap inputs.
-		if (!state.connectedControlPlane || !state.cubicubes.some((app) => app.domainId === domainId)) {
+		const app = state.cubicubes.find((entry) => entry.domainId === domainId);
+		if (!state.connectedControlPlane || !app) {
 			return { status: 404, body: { ok: false, error: 'dev_app_not_in_fleet' } };
 		}
 		const origin = await assertPluginTargetAllowed(host, state.controlPlaneUrl);
-		return requestPrivateDev(origin, host.getCubiAuth(origin), domainId, mutation, resolvePluginClientOptions(host));
+		const response = await requestPrivateDev(
+			origin, host.getCubiAuth(origin), domainId, mutation, resolvePluginClientOptions(host)
+		);
+		const setupUrl = !mutation && app.source === 'control-plane' && app.domainId
+			? verifiedDevSetupUrl(state.controlPlaneUrl, app.domainId, app.origin)
+			: null;
+		return setupUrl ? { ...response, body: { ...response.body, setupUrl } } : response;
 	}
 
 	async function hydrateFleet(

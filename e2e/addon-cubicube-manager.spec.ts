@@ -50,3 +50,213 @@ test.describe('External Add-On Package Manager & CubiCube Full-Stack Manager Sta
 		expect(pageErrors).toEqual([]);
 	});
 });
+
+const devEndpoint = '**/api/plugins/cubicube-manager/dev*';
+const baseReview = {
+	appId: 'app-showrunner',
+	host: 'dev.tenant.example',
+	generation: 2,
+	activity: 7,
+	releaseId: 'release-one',
+	candidateId: 'candidate-two',
+	reviewer: 'Marisol',
+	canBuild: true,
+	canReplace: true,
+	canPublish: false,
+	blockers: [],
+	services: [],
+	feedback: []
+};
+
+async function mockFleet(page: import('@playwright/test').Page, domainId: string | null = 'domain-one') {
+	await page.route('**/api/plugins/cubicube-manager/state', (route) => route.fulfill({
+		json: {
+			state: {
+				controlPlaneUrl: 'https://cubicube.com',
+				connectedControlPlane: true,
+				lastFleetHydrationAt: null,
+				cubicubes: [{
+					id: 'app-showrunner', domainId, origin: 'https://tenant.example',
+					domainName: 'tenant.example', title: 'Showrunner', stackRole: 'showrunner-v2',
+					source: domainId ? 'control-plane' : 'manual', readiness: { status: 'healthy' },
+					mcpTools: [], pendingProposals: []
+				}],
+				activeDeployments: [], templates: []
+			}
+		}
+	}));
+}
+
+test.describe('Private Dev tenant review', () => {
+	test('opens the shared Dev panel in Spanish and asks before replacing a teammate’s review', async ({ page }) => {
+		await mockFleet(page);
+		const mutations: unknown[] = [];
+		await page.route(devEndpoint, (route) => {
+			const req = route.request();
+			if (req.method() === 'GET') return route.fulfill({ json: { ok: true, dev: baseReview } });
+			mutations.push(req.postDataJSON());
+			return route.fulfill({ json: {
+				ok: true,
+				dev: { ...baseReview, generation: 3, activity: 8, releaseId: 'candidate-two', candidateId: null }
+			} });
+		});
+		await page.goto('/?station=cubicubes');
+		await page.getByRole('button', { name: 'Preview in Dev' }).click();
+		const panel = page.getByRole('region', { name: 'Private Dev' });
+		await expect(panel.getByRole('heading', { name: 'Private Dev' })).toBeFocused();
+		await panel.getByRole('combobox', { name: 'Language' }).selectOption('es');
+		const spanish = page.getByRole('region', { name: 'Dev privado' });
+		await expect(page.getByRole('button', { name: 'Probar en Dev' })).toBeVisible();
+		await expect(spanish).toContainText('Tu equipo comparte un sitio privado de Dev');
+		await spanish.getByRole('button', { name: 'Probar versión' }).click();
+		await expect(spanish.getByRole('group')).toContainText('Marisol está revisando release-one');
+		await spanish.getByRole('button', { name: 'Mantener revisión' }).click();
+		expect(mutations).toEqual([]);
+		await spanish.getByRole('button', { name: 'Probar versión' }).click();
+		await spanish.getByRole('button', { name: 'Reemplazar versión de Dev' }).click();
+		await expect(spanish).toContainText('candidate-two');
+		expect(mutations).toEqual([{
+			domainId: 'domain-one', action: 'replace', generation: 2, activity: 7,
+			releaseId: 'release-one', candidateId: 'candidate-two', confirmed: true
+		}]);
+		await expect(spanish.getByRole('button', { name: 'Publicar en producción' })).toHaveCount(0);
+	});
+
+	test('explains unavailable Dev without falling back to Live', async ({ page }) => {
+		await mockFleet(page);
+		const calls: string[] = [];
+		await page.route(devEndpoint, (route) => {
+			calls.push(route.request().method());
+			return route.fulfill({ status: 503, json: { ok: false, error: 'DEV_UNAVAILABLE' } });
+		});
+		await page.goto('/?station=cubicubes');
+		await page.getByRole('button', { name: 'Preview in Dev' }).click();
+		const panel = page.getByRole('region', { name: 'Private Dev' });
+		await expect(panel.getByRole('alert')).toContainText('Private Dev is unavailable for this app.');
+		await expect(panel.getByRole('button', { name: 'Open Dev' })).toHaveCount(0);
+		await expect(panel.getByRole('link')).toHaveCount(0);
+		await expect(page.getByRole('link', { name: 'Open live site' })).toHaveAttribute('href', 'https://tenant.example');
+		expect(calls).toEqual(['GET']);
+	});
+
+	test('offers CubiCube setup for an unapproved plan with a token-free bilingual handoff', async ({ page, context }) => {
+		await mockFleet(page);
+		const setup = 'https://cubicube.com/workspace/domain-one/dev/setup';
+		const requests: Array<{ url: string; referer?: string; authorization?: string }> = [];
+		await context.route(setup, (route) => {
+			const request = route.request();
+			requests.push({
+				url: request.url(), referer: request.headers().referer, authorization: request.headers().authorization
+			});
+			return route.fulfill({ contentType: 'text/html', body: '<h1>CubiCube Dev setup</h1>' });
+		});
+		await page.route(devEndpoint, (route) => route.fulfill({
+			status: 409, json: { ok: false, error: 'DEV_PLAN_UNAVAILABLE', setupUrl: setup }
+		}));
+		await page.goto('/?station=cubicubes');
+		await page.getByRole('button', { name: 'Preview in Dev' }).click();
+		const panel = page.getByRole('region', { name: 'Private Dev' });
+		await expect(panel.getByRole('alert')).toContainText('Approve a private Dev build plan');
+		await expect(panel.getByRole('link', { name: 'Review Dev setup in CubiCube' })).toHaveAttribute('href', setup);
+		await panel.getByRole('combobox', { name: 'Language' }).selectOption('es');
+		const spanish = page.getByRole('region', { name: 'Dev privado' });
+		await expect(spanish).toHaveAttribute('lang', 'es-MX');
+		await expect(spanish.getByRole('alert')).toContainText('Aprueba un plan de compilación de Dev privado');
+		const link = spanish.getByRole('link', { name: 'Revisar la configuración de Dev en CubiCube' });
+		await expect(link).toHaveAttribute('target', '_blank');
+		await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+		expect(requests).toEqual([]);
+		const opened = context.waitForEvent('page');
+		await link.click();
+		const popup = await opened;
+		await expect(popup.getByRole('heading', { name: 'CubiCube Dev setup' })).toBeVisible();
+		await expect(popup).toHaveURL(setup);
+		expect(await popup.evaluate(() => window.opener)).toBeNull();
+		expect(requests).toEqual([{ url: setup, referer: undefined, authorization: undefined }]);
+		await expect(page.getByRole('link', { name: 'Abrir sitio público' })).toHaveAttribute('href', 'https://tenant.example');
+	});
+
+	test('explains invalid plans and unavailable builders, and hides a mismatched setup URL', async ({ page }) => {
+		await mockFleet(page);
+		let state = true;
+		await page.route(devEndpoint, (route) => state
+			? route.fulfill({
+				json: {
+					ok: true, dev: { ...baseReview, canBuild: false, blockers: ['DEV_PLAN_INVALID'] },
+					setupUrl: 'https://tenant.example/workspace/domain-one/dev/setup'
+				}
+			})
+			: route.fulfill({
+				status: 503, json: {
+					ok: false, error: 'PRIVATE_BUILD_UNAVAILABLE',
+					setupUrl: 'https://cubicube.com/workspace/other-domain/dev/setup'
+				}
+			})
+		);
+		await page.goto('/?station=cubicubes');
+		await page.getByRole('button', { name: 'Preview in Dev' }).click();
+		const panel = page.getByRole('region', { name: 'Private Dev' });
+		await expect(panel.getByRole('list', { name: 'Build readiness' })).toContainText('no longer matches this app');
+		await expect(panel.getByRole('button', { name: 'Preview', exact: true })).toBeEnabled();
+		await expect(panel.getByRole('button', { name: 'Build for Dev' })).toHaveCount(0);
+		await expect(panel.getByRole('link')).toHaveCount(0);
+		state = false;
+		await panel.getByRole('button', { name: 'Refresh' }).click();
+		await expect(panel.getByRole('alert')).toContainText('The private build service is unavailable.');
+		await expect(panel.getByRole('link')).toHaveCount(0);
+	});
+
+	test('handles a manually connected app with no authoritative domain ID', async ({ page }) => {
+		await mockFleet(page, null);
+		const calls: string[] = [];
+		await page.route(devEndpoint, (route) => {
+			calls.push(route.request().method());
+			return route.abort();
+		});
+		await page.goto('/?station=cubicubes');
+		await page.getByRole('button', { name: 'Preview in Dev' }).click();
+		const panel = page.getByRole('region', { name: 'Private Dev' });
+		await expect(panel.getByRole('status')).toContainText('Refresh the CubiCube fleet');
+		await expect(panel.getByRole('button', { name: 'Open Dev' })).toHaveCount(0);
+		expect(calls).toEqual([]);
+	});
+
+	test('opens only an explicit private session and does not expose the code in Studio or the HTTP request', async ({ page, context }) => {
+		await mockFleet(page);
+		const code = 'fake_one_use_code_for_browser_test';
+		const session = 'https://dev.tenant.example/.well-known/cubicube-dev/session';
+		const requests: Array<{ url: string; referer?: string }> = [];
+		await context.route('https://dev.tenant.example/**', (route) => {
+			const req = route.request();
+			requests.push({ url: req.url(), referer: req.headers().referer });
+			return route.fulfill({
+				contentType: 'text/html',
+				body: '<script>history.replaceState(null, "", location.pathname)</script><h1>Private Dev handoff</h1>'
+			});
+		});
+		const mutations: unknown[] = [];
+		await page.route(devEndpoint, (route) => {
+			const req = route.request();
+			if (req.method() === 'GET') return route.fulfill({ json: { ok: true, dev: baseReview } });
+			mutations.push(req.postDataJSON());
+			return route.fulfill({ json: { ok: true, dev: baseReview, accessUrl: `${session}#${code}` } });
+		});
+		await page.goto('/?station=cubicubes');
+		await page.getByRole('button', { name: 'Preview in Dev' }).click();
+		const openDev = page.getByRole('button', { name: 'Open Dev' });
+		await expect(openDev).toBeVisible();
+		expect(mutations).toEqual([]);
+		const popupPromise = page.waitForEvent('popup');
+		await openDev.click();
+		const popup = await popupPromise;
+		await expect(popup.getByRole('heading', { name: 'Private Dev handoff' })).toBeVisible();
+		await expect(popup).toHaveURL(session);
+		expect(await popup.evaluate(() => window.opener)).toBeNull();
+		expect(requests).toEqual([{ url: session, referer: undefined }]);
+		expect(await page.content()).not.toContain(code);
+		expect(mutations).toEqual([{
+			domainId: 'domain-one', action: 'access', generation: 2, activity: 7,
+			releaseId: 'release-one', candidateId: 'candidate-two'
+		}]);
+	});
+});

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { tick } from 'svelte';
 	import type { CreatorProject } from '$lib/studio/types';
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
 	import CubiCubeDevReview from '$lib/components/CubiCubeDevReview.svelte';
@@ -81,6 +82,7 @@
 	});
 
 	let selectedOrigin = $state<string | null>(null);
+	let reviewLanguage = $state<'en' | 'es'>('en');
 	let inspectorTab = $state<'overview' | 'dev' | 'archetype' | 'mcp' | 'deployments'>('overview');
 	let fleetSearch = $state('');
 	let toolFilter = $state('');
@@ -176,9 +178,16 @@
 	$effect(() => {
 		if (!didInitLoad) {
 			didInitLoad = true;
+			reviewLanguage = navigator.language.toLowerCase().startsWith('es') ? 'es' : 'en';
 			void loadState();
 		}
 	});
+
+	async function showPrivateDev() {
+		inspectorTab = 'dev';
+		await tick();
+		document.getElementById('cubi-dev-heading')?.focus();
+	}
 
 	async function hydrateFleet() {
 		if (hydrating) return;
@@ -778,13 +787,17 @@
 						>
 							Use for Active Project
 						</button>
+						<button type="button" class="studio-btn studio-btn-sm studio-btn-primary"
+							onclick={showPrivateDev}>
+							{reviewLanguage === 'es' ? 'Probar en Dev' : 'Preview in Dev'}
+						</button>
 						<a
 							href={selectedCubi.origin}
 							target="_blank"
 							rel="noreferrer"
 							class="studio-btn studio-btn-sm"
 						>
-							Open Site
+							{reviewLanguage === 'es' ? 'Abrir sitio público' : 'Open live site'}
 						</a>
 					</div>
 				</div>
@@ -792,7 +805,7 @@
 				<div class="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-4 py-1.5">
 					{#each [
 						{ id: 'overview', label: 'Stack Overview' },
-						{ id: 'dev', label: 'Dev' },
+						{ id: 'dev', label: reviewLanguage === 'es' ? 'Dev privado' : 'Private Dev' },
 						{ id: 'archetype', label: 'Archetype & Modules' },
 						{ id: 'mcp', label: `MCP & Proposals (${selectedCubi.mcpTools.length})` },
 						{ id: 'deployments', label: `Deployments (${fleet.activeDeployments.length})` }
@@ -889,8 +902,12 @@
 							</div>
 						</div>
 					{:else if inspectorTab === 'dev'}
-						{#key selectedCubi.origin}
-							<CubiCubeDevReview domainId={selectedCubi.domainId ?? null} liveOrigin={selectedCubi.origin} />
+						{#key JSON.stringify([selectedCubi.origin, selectedCubi.domainId, fleet.controlPlaneUrl])}
+							<CubiCubeDevReview domainId={selectedCubi.domainId ?? null} liveOrigin={selectedCubi.origin}
+								controlOrigin={selectedCubi.source === 'control-plane' && fleet.connectedControlPlane
+									? fleet.controlPlaneUrl
+									: ''}
+								bind:language={reviewLanguage} />
 						{/key}
 					{:else if inspectorTab === 'archetype'}
 						{#if selectedCubi.stackRole !== 'creator-v2'}

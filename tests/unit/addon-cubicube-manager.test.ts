@@ -26,6 +26,7 @@ import {
 	searchControlPlaneDomains,
 	validateDnsRecordHost
 } from '@open-creator-studio/addon-cubicube-manager';
+import { verifiedDevSetupUrl } from '@open-creator-studio/addon-cubicube-manager/types';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import {
 	isAllowedPluginDomain,
@@ -249,6 +250,72 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(target).toBe('https://cubicube.com/api/v1/workspace/123/dev');
 		expect(init?.method).toBe('POST');
 		expect(JSON.parse(String(init?.body))).toEqual({ ...build, requestId });
+	});
+
+	it('derives only the authorized CubiCube setup link for a fleet domain, including a plan blocker', async () => {
+		const fetchImpl = vi.fn<typeof fetch>();
+		let handle: PluginHttpHandler | undefined;
+		let controlPlaneUrl = 'https://dev.cubicube.com';
+		let source: 'control-plane' | 'manual' = 'control-plane';
+		let connectedControlPlane = true;
+		const origin = 'https://tenant.cubicubes.ai';
+		await createCubiCubeManagerPlugin({ fetchImpl }).activate({
+			pluginId: 'cubicube-manager',
+			getConfig: <T extends Record<string, unknown>>() => ({}) as T,
+			setConfig: () => {},
+			getMeta: () => JSON.stringify({
+				controlPlaneUrl, connectedControlPlane, cubicubes: [{ domainId: 'shop_123.4', source, origin }]
+			}),
+			setMeta: () => {},
+			getCubiAuth: () => ({ token: 'test-bearer', source: 'keyring', hasRefreshToken: false }),
+			getActiveCubiSiteUrl: () => '',
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerAction: () => {},
+			registerHttpHandler: (handler) => { handle = handler; }
+		});
+		const read = (domainId = 'shop_123.4') => handle!({
+			method: 'GET', path: 'dev', query: { domainId, controlPlaneUrl: 'https://spoof.invalid' }, headers: {}, body: null
+		});
+		const blocker = () => Response.json({
+			error: 'DEV_PLAN_UNAVAILABLE', setupUrl: 'https://spoof.invalid/?token=untrusted'
+		}, { status: 409 });
+		fetchImpl.mockResolvedValueOnce(blocker());
+		expect(await read()).toEqual({
+			status: 409,
+			body: {
+				ok: false, error: 'DEV_PLAN_UNAVAILABLE',
+				setupUrl: 'https://dev.cubicube.com/workspace/shop_123.4/dev/setup'
+			}
+		});
+		expect(fetchImpl).toHaveBeenCalledWith(
+			'https://dev.cubicube.com/api/v1/workspace/shop_123.4/dev', expect.objectContaining({ method: 'GET' })
+		);
+		source = 'manual';
+		fetchImpl.mockResolvedValueOnce(blocker());
+		expect((await read()).body).toEqual({ ok: false, error: 'DEV_PLAN_UNAVAILABLE' });
+		source = 'control-plane';
+		controlPlaneUrl = 'https://customer.cubicube.com';
+		fetchImpl.mockResolvedValueOnce(blocker());
+		expect((await read()).body).toEqual({ ok: false, error: 'DEV_PLAN_UNAVAILABLE' });
+		connectedControlPlane = false;
+		expect((await read()).body).toEqual({ ok: false, error: 'dev_app_not_in_fleet' });
+		expect((await read('other-app')).body).toEqual({ ok: false, error: 'dev_app_not_in_fleet' });
+	});
+
+	it('rejects untrusted setup destinations and unsafe path segments', () => {
+		const control = 'https://cubicube.com';
+		const live = 'https://bajautv.example';
+		expect(verifiedDevSetupUrl(control, 'baja-shop_3', live)).toBe(`${control}/workspace/baja-shop_3/dev/setup`);
+		for (const target of [
+			'https://sub.cubicube.com', 'http://cubicube.com', 'https://cubicube.com:8443',
+			'https://cubicube.com.example', 'https://cubicube.com@bad.example', 'https://bad@cubicube.com',
+			'https://cubicube.com/next', 'https://cubicube.com/?token=secret', 'https://cubicube.com/#secret'
+		]) expect(verifiedDevSetupUrl(target, 'baja-shop_3', live)).toBeNull();
+		for (const domainId of ['.', '..', '../elsewhere', 'a/b', 'a?token=bad', 'a%2Felsewhere', 'a#token']) {
+			expect(verifiedDevSetupUrl(control, domainId, live)).toBeNull();
+		}
+		expect(verifiedDevSetupUrl(control, 'baja-shop_3', control)).toBeNull();
 	});
 
 	it('returns short-lived access links only for explicit access to the verified Dev host', async () => {

@@ -2,7 +2,7 @@
 // Client-safe TypeScript contracts for the CubiCube Full-Stack Manager Add-On.
 
 export type { DevMutation, DevState } from './dev-contract.ts';
-export { verifiedDevAccessUrl } from './dev-contract.ts';
+export { verifiedDevAccessUrl, verifiedDevOrigin, verifiedDevSetupUrl } from './dev-contract.ts';
 
 export type CubiCubeStackRole =
 	| 'creator-v2'

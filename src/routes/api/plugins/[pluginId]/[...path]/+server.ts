@@ -45,7 +45,12 @@ async function handlePluginRequest(event: Parameters<RequestHandler>[0]): Promis
 		body,
 		headers
 	});
-	return json(res.body, { status: res.status });
+	return json(res.body, {
+		status: res.status,
+		...(pluginId === 'cubicube-manager' && subPath === 'dev'
+			? { headers: { 'cache-control': 'no-store' } }
+			: {})
+	});
 }
 
 export const GET: RequestHandler = (event) => handlePluginRequest(event);

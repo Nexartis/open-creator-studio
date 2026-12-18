@@ -215,6 +215,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		'COMFYUI_URL',
 		'CUBICUBE_CONTROL_PLANE_URL',
 		'OPEN_CREATOR_TRUSTED_CUBI_ORIGINS',
+		'OPEN_CREATOR_STUDIO_SYNC_ORIGIN',
 		'OPEN_CREATOR_WORKSPACE_ROOT',
 		'CUBI_BEARER_TOKEN',
 		'CUBI_REFRESH_TOKEN',

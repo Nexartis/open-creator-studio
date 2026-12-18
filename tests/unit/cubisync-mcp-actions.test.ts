@@ -14,7 +14,7 @@ import {
 	syncListContacts,
 	validateSyncRoomId
 } from '$lib/server/actions/sync-actions';
-import { resetStudioStoreSingleton } from '$lib/server/studio-store';
+import { getStudioStore, resetStudioStoreSingleton } from '$lib/server/studio-store';
 
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -126,6 +126,89 @@ describe('CubiSync Wave 3C: allowedDomains & studio_sync_* MCP tools', () => {
 			/invalid_cubi_base_url/
 		);
 		expect(spyFetch).not.toHaveBeenCalled();
+	});
+
+	it('uses the configured Creator companion only for CubiSync and keeps explicit siteUrl first', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-fixture-token-123456');
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', undefined);
+		setTempEnv('PUBLIC_CUBI_SITE_URL', undefined);
+		setTempEnv('OPEN_CREATOR_STUDIO_SYNC_ORIGIN', 'https://creatorcubi.link/');
+
+		const store = getStudioStore();
+		const projectOrigin = 'https://showrunner.example.test';
+		store.createProject({
+			title: 'Showrunner project fixture',
+			cubiSiteUrl: projectOrigin
+		});
+		expect(store.getLatestProjectCubiUrl()).toBe(projectOrigin);
+		const calls: string[] = [];
+		const fetchImpl: typeof fetch = async (input, init) => {
+			calls.push(String(input));
+			expect(init?.redirect).toBe('error');
+			return Response.json({
+				ok: true,
+				contacts: [],
+				room: { id: 'fixture' },
+				invite: { id: 'fixture' }
+			});
+		};
+
+		for (const result of [
+			await syncGetIceStatus({ fetchImpl }),
+			await syncListContacts({ fetchImpl }),
+			await syncCreateRoom({ title: 'Fixture room' }, { fetchImpl }),
+			await syncCreateInvite({ roomId: 'fixture' }, { fetchImpl })
+		]) {
+			expect(result.siteUrl).toBe('https://creatorcubi.link');
+		}
+		expect(calls).toEqual([
+			'https://creatorcubi.link/api/cubisync/ice',
+			'https://creatorcubi.link/api/workspace/sync/contacts',
+			'https://creatorcubi.link/api/workspace/sync/rooms',
+			'https://creatorcubi.link/api/workspace/sync/rooms/fixture/invites'
+		]);
+		expect(store.getLatestProjectCubiUrl()).toBe(projectOrigin);
+
+		const missing = vi.fn<typeof fetch>(async () => Response.json({}, { status: 404 }));
+		await expect(syncGetIceStatus({ fetchImpl: missing })).rejects.toThrow(/cubi_sync_http_404/);
+		expect(missing).toHaveBeenCalledExactlyOnceWith(
+			'https://creatorcubi.link/api/cubisync/ice',
+			expect.objectContaining({ redirect: 'error' })
+		);
+
+		setTempEnv('OPEN_CREATOR_STUDIO_SYNC_ORIGIN', 'https://untrusted.example.test');
+		await expect(
+			syncGetIceStatus({ siteUrl: 'https://www.creatorcubi.link', fetchImpl })
+		).resolves.toMatchObject({ siteUrl: 'https://www.creatorcubi.link' });
+		expect(calls.at(-1)).toBe('https://www.creatorcubi.link/api/cubisync/ice');
+	});
+
+	it('rejects malformed or untrusted configured companions without fallback or bearer dispatch', async () => {
+		setTempEnv('CUBI_BEARER_TOKEN', 'sentinel-fixture-token-123456');
+		setTempEnv('OPEN_CREATOR_STUDIO_CUBI_URL', 'https://creatorcubi.link');
+		const fetchImpl = vi.fn<typeof fetch>();
+
+		for (const invalid of [
+			'',
+			'creatorcubi.link',
+			'http://creatorcubi.link',
+			'https://creatorcubi.link/path',
+			'https://creatorcubi.link?query=1',
+			'https://creatorcubi.link#secret',
+			'https://user:secret@creatorcubi.link'
+		]) {
+			setTempEnv('OPEN_CREATOR_STUDIO_SYNC_ORIGIN', invalid);
+			await expect(syncGetIceStatus({ fetchImpl })).rejects.toThrow(/invalid_cubi_sync_origin/);
+		}
+		setTempEnv('OPEN_CREATOR_STUDIO_SYNC_ORIGIN', 'https://127.0.0.1');
+		await expect(syncGetIceStatus({ fetchImpl })).rejects.toThrow(/outbound_url_loopback_refused/);
+		setTempEnv('OPEN_CREATOR_STUDIO_SYNC_ORIGIN', 'https://untrusted.example.test');
+		expect(isTrustedCubiTokenOrigin('https://untrusted.example.test')).toBe(false);
+		await expect(syncGetIceStatus({ fetchImpl })).rejects.toThrow(/untrusted_cubi_origin/);
+		await expect(syncListContacts({ fetchImpl, token: 'explicit-test-bearer' })).rejects.toThrow(
+			/untrusted_cubi_origin/
+		);
+		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
 	it('validates roomId strictly and rejects path traversal before making any HTTP calls', async () => {

@@ -2,6 +2,7 @@
 // SSRF-hardened CubiCube Control Plane + Individual CubiCube Full-Stack MCP Hydration Client.
 
 import { randomUUID } from 'node:crypto';
+import { devState, verifiedDevAccessUrl, type DevMutation } from './dev-contract.ts';
 import {
 	assertAllowedPluginDomain,
 	assertSafeOutboundUrl,
@@ -35,6 +36,7 @@ export interface CubiClientRequestOptions {
 	resolveDns?: boolean;
 	lookupImpl?: DnsLookupFn;
 	allowedDomains?: readonly string[];
+	approvedSiteOrigin?: string;
 }
 
 function isPreviewOrigin(origin: string): boolean {
@@ -78,7 +80,7 @@ export async function assertSafeClientOutboundUrl(
 		resolveDns,
 		lookupImpl: options?.lookupImpl
 	});
-	if (options?.allowedDomains) {
+	if (options?.allowedDomains && parsed.origin !== options.approvedSiteOrigin) {
 		assertAllowedPluginDomain(parsed, options.allowedDomains, {
 			allowLoopback: true,
 			pluginId: 'cubicube-manager'
@@ -442,6 +444,45 @@ async function fetchControlPlaneJson(
 		timeoutMs,
 		guardOptions
 	);
+}
+
+export async function requestPrivateDev(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	domainId: string,
+	mutation?: DevMutation,
+	options?: CubiClientRequestOptions
+) {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl);
+	const id = parseSafeDomainId(domainId);
+	if (!id) return { status: 400, body: { ok: false, error: 'invalid_domain_id' } };
+	if (!auth.token) return { status: 401, body: { ok: false, error: 'dev_sign_in_required' } };
+	const result = await fetchControlPlaneJson(
+		`${origin}/api/v1/workspace/${encodeURIComponent(id)}/dev`,
+		mutation
+			? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(mutation) }
+			: { method: 'GET' },
+		auth,
+		options?.fetchImpl ?? fetch,
+		12_000,
+		{ ...options, allowCookieFallback: false }
+	);
+	if (!result.ok) {
+		return {
+			status: result.status || 502,
+			body: { ok: false, error: typeof result.data?.error === 'string' ? result.data.error : 'dev_unavailable' }
+		};
+	}
+	const state = devState.safeParse(result.data?.dev);
+	if (result.data?.ok !== true || !state.success) {
+		return { status: 502, body: { ok: false, error: 'dev_invalid_response' } };
+	}
+	if (mutation?.action === 'access') {
+		const accessUrl = verifiedDevAccessUrl(result.data.accessUrl, state.data.host);
+		if (!accessUrl) return { status: 502, body: { ok: false, error: 'HOST_UNVERIFIED' } };
+		return { status: result.status, body: { ok: true, dev: state.data, accessUrl } };
+	}
+	return { status: result.status, body: { ok: true, dev: state.data } };
 }
 
 function parseReadiness(
@@ -1798,6 +1839,19 @@ export async function deployFullStackCubiCube(
 					? prepRes.data.domainName
 					: `${cleanSub}.${payload.platformDomain ?? 'cubicube.com'}`;
 			preparedPlatformSubdomain = true;
+		}
+	}
+
+	if (!domainId && domainName && !payload.subdomainName?.trim() && payload.flowSlug?.trim()) {
+		const resolvedOwned = await resolveOwnedParentDomainId(
+			origin,
+			auth,
+			domainName,
+			fetchImpl,
+			options
+		);
+		if (resolvedOwned.ok) {
+			domainId = resolvedOwned.domainId;
 		}
 	}
 

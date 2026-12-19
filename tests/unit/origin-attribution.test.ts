@@ -17,6 +17,7 @@ import { getOperatorNonce, OPERATOR_NONCE_HEADER } from '../../src/lib/server/lo
 import {
 	ALLOWED_ORIGIN_LICENSE_CODES,
 	loadValidatedOriginSidecar,
+	ORIGIN_CUSTODIAN_ROLES,
 	type OriginAttribution,
 	originAttributionSchema,
 	validateOriginAttribution
@@ -79,6 +80,78 @@ describe('Origin Attribution Canonical Contract & License Firewall', () => {
 		);
 		expect(remixCustodian.custodianRole).toBe('curated_remix_custodian');
 		expect(remixCustodian.originYear).toBeNull();
+	});
+
+	it('accepts OCME-STUDIO-ORIGINAL with first_party_studio_custodian and rejects unknown roles or license codes', () => {
+		expect(ALLOWED_ORIGIN_LICENSE_CODES).toContain('OCME-STUDIO-ORIGINAL');
+		expect(ORIGIN_CUSTODIAN_ROLES).toContain('first_party_studio_custodian');
+
+		const firstPartyOrigin = makeValidOrigin({
+			originSource: 'ocme_studio_original',
+			originAgencyOrAuthor: 'Nexartis Media Studios',
+			originTitle: 'Desert Shack Original Session',
+			originUrl: 'https://ocmeregistry.com/originals/desert-shack-01',
+			originYear: 2026,
+			licenseCode: 'OCME-STUDIO-ORIGINAL',
+			licenseUrl: 'https://ocmeregistry.com/licenses/ocme-studio-original',
+			archiveIdentifier: 'OCME-ORIG-2026-001',
+			custodianRole: 'first_party_studio_custodian'
+		});
+
+		const validated = validateOriginAttribution(firstPartyOrigin);
+		expect(validated.ok).toBe(true);
+		if (validated.ok) {
+			expect(validated.originAttribution.licenseCode).toBe('OCME-STUDIO-ORIGINAL');
+			expect(validated.originAttribution.custodianRole).toBe('first_party_studio_custodian');
+		}
+
+		// C2PA dual-binding claim accepts first_party_studio_custodian + OCME-STUDIO-ORIGINAL
+		const c2pa = buildC2paDualBindingClaim({
+			title: firstPartyOrigin.originTitle,
+			format: 'video/mp4',
+			assetBytes: new TextEncoder().encode('first-party-studio-master'),
+			ocmeContentId: 'ocme_cnt_first_party_1',
+			createdAt: '2026-12-19T00:00:00.000Z',
+			originAttribution: firstPartyOrigin
+		});
+		expect(c2pa.claim['ocme:originAttribution']).toMatchObject({
+			licenseCode: 'OCME-STUDIO-ORIGINAL',
+			custodianRole: 'first_party_studio_custodian'
+		});
+		expect(c2pa.assertions[2].data.metadata.custodianRole).toBe('first_party_studio_custodian');
+
+		// Disallowed / unknown license codes and roles remain strictly rejected
+		for (const badCode of [
+			'CC-BY-NC-4.0',
+			'CC-BY-ND-4.0',
+			'CC-BY-SA-4.0',
+			'ARR',
+			'PROPRIETARY',
+			'OCME-STUDIO-UNKNOWN'
+		]) {
+			const res = validateOriginAttribution({
+				...firstPartyOrigin,
+				licenseCode: badCode
+			});
+			expect(res.ok).toBe(false);
+		}
+
+		for (const badRole of ['third_party_custodian', 'admin', '']) {
+			const res = validateOriginAttribution({
+				...firstPartyOrigin,
+				custodianRole: badRole
+			});
+			expect(res.ok).toBe(false);
+		}
+
+		// Private and non-HTTPS URLs remain rejected even for OCME-STUDIO-ORIGINAL
+		for (const badUrl of [
+			'http://ocmeregistry.com/licenses/ocme-studio-original',
+			'https://127.0.0.1/orig'
+		]) {
+			expect(validateOriginAttribution({ ...firstPartyOrigin, originUrl: badUrl }).ok).toBe(false);
+			expect(validateOriginAttribution({ ...firstPartyOrigin, licenseUrl: badUrl }).ok).toBe(false);
+		}
 	});
 
 	it('rejects non-commercial, no-derivatives, share-alike, and proprietary license codes', () => {

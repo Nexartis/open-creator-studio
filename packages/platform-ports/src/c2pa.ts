@@ -198,7 +198,7 @@ export interface C2paOriginAttribution {
 	licenseCode: string;
 	licenseUrl: string;
 	archiveIdentifier: string;
-	custodianRole?: 'archivist_custodian' | 'curated_remix_custodian';
+	custodianRole?: 'archivist_custodian' | 'curated_remix_custodian' | 'first_party_studio_custodian';
 	sourceStartMs?: number;
 	sourceEndMs?: number;
 	provenanceTier?: string;
@@ -222,7 +222,7 @@ export interface C2paIngredientAssertion {
 			licenseCode: string;
 			licenseUrl: string;
 			archiveIdentifier: string;
-			custodianRole: 'archivist_custodian' | 'curated_remix_custodian';
+			custodianRole: 'archivist_custodian' | 'curated_remix_custodian' | 'first_party_studio_custodian';
 			originYear?: number;
 			provenanceTier?: string;
 			sourceStartMs?: number;

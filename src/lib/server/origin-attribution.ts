@@ -12,12 +12,17 @@ export const ALLOWED_ORIGIN_LICENSE_CODES = [
 	'CC0-1.0',
 	'CC-BY-4.0',
 	'CC-BY-3.0',
-	'CC-BY-2.0'
+	'CC-BY-2.0',
+	'OCME-STUDIO-ORIGINAL'
 ] as const;
 
 export type OriginLicenseCode = (typeof ALLOWED_ORIGIN_LICENSE_CODES)[number];
 
-export const ORIGIN_CUSTODIAN_ROLES = ['archivist_custodian', 'curated_remix_custodian'] as const;
+export const ORIGIN_CUSTODIAN_ROLES = [
+	'archivist_custodian',
+	'curated_remix_custodian',
+	'first_party_studio_custodian'
+] as const;
 
 export type OriginCustodianRole = (typeof ORIGIN_CUSTODIAN_ROLES)[number];
 

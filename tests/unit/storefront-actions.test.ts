@@ -14,6 +14,7 @@ import {
 } from '$lib/server/agent-os/studio-actions';
 import { ensurePluginsBootstrapped, resetPluginManagerForTests } from '$lib/server/plugins/manager';
 import { resetStudioStoreSingleton } from '$lib/server/studio-store';
+import { canOfferApprovalBundle } from '$lib/studio/format';
 import { POST } from '../../src/routes/api/mcp/+server';
 
 const origin = 'https://cubicube.com';
@@ -43,6 +44,25 @@ const fork = {
 	expectedSameOwner: true,
 	clientOperationId: 'f598d47a-b267-4e70-b0bf-ccb54c7598bb'
 };
+const publish = 'cubicube_publish_owned_evolvable';
+const publication = {
+	controlPlaneUrl: origin,
+	domainId,
+	listingId,
+	submissionId: 'sub-1',
+	expectedRevision: revision,
+	expectedCommitSha: fork.expectedCommitSha,
+	policy: 'admin_owner_v1'
+};
+const published = {
+	ok: true,
+	domainId,
+	cubicubeId: listingId,
+	submissionId: publication.submissionId,
+	approvedCommitSha: publication.expectedCommitSha,
+	status: 'approved',
+	policy: publication.policy
+};
 const read = [
 	'cubicube_preview_evolvable_fork',
 	'cubicube_account_inventory',
@@ -54,6 +74,7 @@ const writes = [
 	{ name: prepare, args: destination },
 	{ name: 'cubicube_fork_evolvable', args: fork },
 	{ name: 'cubicube_submit_evolvable', args: listing },
+	{ name: publish, args: publication },
 	{ name: 'cubicube_store_request', args: decision },
 	{ name: 'cubicube_store_reply', args: reply }
 ];
@@ -111,7 +132,10 @@ describe('CubiCube Operator MCP', () => {
 			const tool = tools.find((t) => t.name === name)!;
 			expect(tool.annotations).toMatchObject({ readOnlyHint: read.includes(name), openWorldHint: true });
 			expect(tool.inputSchema.properties).toHaveProperty('controlPlaneUrl');
-			expect(tool.inputSchema.required ?? []).not.toContain('controlPlaneUrl');
+			if (name === publish) {
+				expect(tool.inputSchema.required).toEqual(expect.arrayContaining(Object.keys(publication)));
+				expect(tool.inputSchema.properties).toHaveProperty('_approvalPromptId');
+			} else expect(tool.inputSchema.required ?? []).not.toContain('controlPlaneUrl');
 			if (name === 'cubicube_account_inventory') expect(tool.inputSchema.required ?? []).toEqual([]);
 			if (name === 'cubicube_store_reply') {
 				expect(tool.inputSchema.required).toEqual(
@@ -136,6 +160,7 @@ describe('CubiCube Operator MCP', () => {
 			);
 			expect(available).toEqual(expect.arrayContaining(read));
 			expect(available).not.toContain('cubicube_store_reply');
+			expect(available).not.toContain(publish);
 		}
 		expect(
 			selectScopedToolsForTurn('Check my project', all, { station: 'editor' }).some(
@@ -564,6 +589,121 @@ describe('CubiCube Operator MCP', () => {
 		});
 		expect((await run(name, listing, await approve(name, listing))).error).toBe('cubicube_409_STALE_STARTER');
 		expect(net).toHaveBeenCalledTimes(4);
+	});
+
+	it('rejects missing publication pins, invalid targets and supplied authority before approval', async () => {
+		for (const field of Object.keys(publication)) {
+			expect((await run(publish, { ...publication, [field]: undefined })).blockedBy).toBe('validation_error');
+		}
+		for (const change of [
+			{ controlPlaneUrl: 'https://cubicube.com.invalid' },
+			{ domainId: '../admin' },
+			{ listingId: 'bad id' },
+			{ submissionId: '' },
+			{ expectedRevision: 'a'.repeat(63) },
+			{ expectedCommitSha: 'g'.repeat(40) },
+			{ expectedCommitSha: 'a'.repeat(39) },
+			{ policy: 'other' },
+			{ reviewerId: 'admin' },
+			{ agentToken: 'untrusted' },
+			{ priceUsdCents: 0 }
+		]) {
+			expect((await run(publish, { ...publication, ...change })).blockedBy).toBe('validation_error');
+		}
+		expect(getAgentOsHub().listPendingApprovals()).toEqual([]);
+		expect(net).not.toHaveBeenCalled();
+	});
+
+	it('binds one Co-Drive publication to the MCP session, exact submission and commit', async () => {
+		const hub = getAgentOsHub();
+		hub.setMode('codrive');
+		const init = async () =>
+			(await rpc('initialize', { protocolVersion: '2025-06-18' })).headers.get('mcp-session-id')!;
+		const session = await init();
+		const call = async (sessionId: string, args: object) =>
+			(await rpc('tools/call', { name: publish, arguments: args }, sessionId)).json();
+		expect(await call(session, publication)).toMatchObject({
+			result: { structuredContent: { blockedBy: 'approval_required' } }
+		});
+		const prompt = hub.listPendingApprovals()[0];
+		expect(prompt.argsPreview).toMatchObject(publication);
+		expect(canOfferApprovalBundle(prompt)).toBe(false);
+		hub.decideApproval(prompt.id, 'approved');
+		const confirmed = { ...publication, _approvalPromptId: prompt.id };
+		const invalid = { result: { structuredContent: { blockedBy: 'approval_invalid' } } };
+		expect(await call(await init(), confirmed)).toMatchObject(invalid);
+		for (const change of [
+			{ controlPlaneUrl: 'https://dev.cubicube.com' },
+			{ domainId: 'other-domain' },
+			{ listingId: 'other-listing' },
+			{ submissionId: 'other-submission' },
+			{ expectedRevision: 'd'.repeat(64) },
+			{ expectedCommitSha: 'e'.repeat(40) }
+		]) {
+			expect(await call(session, { ...confirmed, ...change })).toMatchObject(invalid);
+		}
+		expect(net).not.toHaveBeenCalled();
+		net.mockResolvedValueOnce(Response.json(published));
+		expect(await call(session, confirmed)).toMatchObject({
+			result: { isError: false, structuredContent: { data: published } }
+		});
+		expect(await call(session, confirmed)).toMatchObject(invalid);
+		expect(net).toHaveBeenCalledTimes(1);
+		const [url, options] = net.mock.calls[0];
+		expect(url).toBe(`${workspace}/evolvable/publish`);
+		expect(options).toMatchObject({ method: 'POST', redirect: 'error' });
+		const headers = new Headers(options?.headers);
+		expect(headers.get('authorization')).toBe('Bearer fixture-operator');
+		expect(headers.has('cookie')).toBe(false);
+		expect(JSON.parse(String(options?.body))).toEqual({
+			listingId,
+			submissionId: publication.submissionId,
+			expectedRevision: revision,
+			expectedCommitSha: publication.expectedCommitSha,
+			policy: publication.policy
+		});
+	});
+
+	it('rejects incomplete, mismatched and ambiguous publication receipts without replay', async () => {
+		const mismatches = [
+			{ ok: false },
+			{ domainId: 'other' },
+			{ cubicubeId: 'other' },
+			{ submissionId: 'other' },
+			{ approvedCommitSha: 'b'.repeat(40) },
+			{ status: 'pending' },
+			{ policy: 'other' },
+			{ hidden: 'unexpected detail' },
+			...Object.keys(published).map((key) => ({ [key]: undefined }))
+		];
+		for (const mismatch of mismatches) {
+			net.mockResolvedValueOnce(Response.json({ ...published, ...mismatch }));
+			const result = await run(publish, publication, await approve(publish, publication));
+			expect(result.ok).toBe(false);
+			expect(result.data).toBeUndefined();
+			expect(JSON.stringify(result)).not.toContain('unexpected detail');
+		}
+		expect(net).toHaveBeenCalledTimes(mismatches.length);
+	});
+
+	it('never refreshes or resends a publication after a refusal, stale revision or lost response', async () => {
+		vi.mocked(auth.resolveCubiRefreshToken).mockReturnValue('fixture-refresh');
+		net
+			.mockResolvedValueOnce(Response.json({ code: 'UNAUTHORIZED' }, { status: 401 }))
+			.mockResolvedValueOnce(Response.json({ code: 'ADMIN_REQUIRED' }, { status: 403 }))
+			.mockResolvedValueOnce(Response.json({ code: 'STALE_STARTER' }, { status: 409 }))
+			.mockRejectedValueOnce(new Error('connection lost'));
+		for (const error of [
+			'cubicube_401_UNAUTHORIZED',
+			'cubicube_403_ADMIN_REQUIRED',
+			'cubicube_409_STALE_STARTER',
+			'cubicube_0_unavailable'
+		]) {
+			const confirmation = await approve(publish, publication);
+			expect((await run(publish, publication, confirmation)).error).toBe(error);
+			expect((await run(publish, publication, confirmation)).blockedBy).toBe('approval_invalid');
+		}
+		expect(net.mock.calls.map(([url]) => url)).toEqual(Array(4).fill(`${workspace}/evolvable/publish`));
 	});
 
 	it('passes the listing cursor, chat history bound and decision to the matching endpoint', async () => {

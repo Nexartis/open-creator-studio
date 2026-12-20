@@ -13,7 +13,8 @@ export const STORE_TOOLS = [
 	'cubicube_store_summary',
 	'cubicube_preview_evolvable_fork',
 	'cubicube_fork_evolvable',
-	'cubicube_prepare_platform_subdomain'
+	'cubicube_prepare_platform_subdomain',
+	'cubicube_publish_owned_evolvable'
 ];
 const platformPath = '/api/subdomains/prepare-platform';
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,199}$/);
@@ -66,9 +67,15 @@ const inventory = z.object({
 	nextOffset: z.number().int().nonnegative().nullable()
 });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const commit = z.string().regex(/^[a-f0-9]{40}$/);
 
 export function registerStorefront(host: PluginHostContext, options: CubiClientRequestOptions) {
-	async function request(origin: z.infer<typeof plane>, path: string, body?: Record<string, unknown>) {
+	async function request(
+		origin: z.infer<typeof plane>,
+		path: string,
+		body?: Record<string, unknown>,
+		mode: 'refresh' | 'once' = 'refresh'
+	) {
 		const auth = host.getCubiAuth(origin);
 		if (!auth.token) throw new Error('cubicube_sign_in_required');
 		const res = await fetchControlPlaneJson(
@@ -76,7 +83,8 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 			body
 				? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
 				: { method: 'GET' },
-			auth,
+			// A publication confirmation authorizes one POST, even when the token expires.
+			mode === 'once' ? { ...auth, refreshToken: null, hasRefreshToken: false } : auth,
 			options.fetchImpl ?? fetch,
 			12000,
 			{ ...options, allowCookieFallback: false }
@@ -210,6 +218,37 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 			return row;
 		}
 	});
+	host.registerAction({
+		...confirm,
+		name: STORE_TOOLS[10],
+		description:
+			'Publish one pending free Evolvable owned by the signed-in platform admin. Review the submitted commit and current revision with cubicube_get_evolvable. Requires separate individual confirmation. After any uncertain result, read the listing before taking further action.',
+		schema: z.strictObject({
+			controlPlaneUrl: plane.unwrap(),
+			domainId: id,
+			listingId: id,
+			submissionId: id,
+			expectedRevision: digest,
+			expectedCommitSha: commit,
+			policy: z.literal('admin_owner_v1')
+		}),
+		run: async ({ controlPlaneUrl, domainId, ...body }) => {
+			const row = await request(controlPlaneUrl, `${route(domainId)}/evolvable/publish`, body, 'once');
+			const receipt = z
+				.strictObject({
+					ok: z.literal(true),
+					domainId: z.literal(domainId),
+					cubicubeId: z.literal(body.listingId),
+					submissionId: z.literal(body.submissionId),
+					approvedCommitSha: z.literal(body.expectedCommitSha),
+					status: z.literal('approved'),
+					policy: z.literal(body.policy)
+				})
+				.safeParse(row);
+			if (!receipt.success) throw new Error('cubicube_verify_publication_before_retry');
+			return receipt.data;
+		}
+	});
 	const messages = (domainId: string) => `${route(domainId)}/storefront/inbox`;
 	host.registerAction({
 		...read,
@@ -315,7 +354,6 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 		.string()
 		.max(253)
 		.regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
-	const commit = z.string().regex(/^[a-f0-9]{40}$/);
 	const selection = { controlPlaneUrl: plane, listingId: id, domainName: hostname };
 	host.registerAction({
 		...confirm,

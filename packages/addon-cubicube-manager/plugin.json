@@ -42,6 +42,7 @@
 			"cubicube_preview_evolvable_fork",
 			"cubicube_fork_evolvable",
 			"cubicube_prepare_platform_subdomain",
+			"cubicube_publish_owned_evolvable",
 			"cubicube_list_fleet",
 			"cubicube_hydrate_fleet",
 			"cubicube_connect_site",

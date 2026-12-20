@@ -180,7 +180,7 @@ describe(tool, () => {
 				publicShowcase: 'matched'
 			}
 		});
-		expect(net.mock.calls.every(([url]) => String(url).startsWith(siteUrl))).toBe(true);
+		expect(net.mock.calls.every(([url]) => new URL(String(url)).origin === siteUrl)).toBe(true);
 	});
 	it('keeps profile lookup in the selected environment even without a public work', async () => {
 		const { net } = fixture();

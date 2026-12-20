@@ -62,6 +62,7 @@ export interface CubiCubeProposalSummary {
 
 export interface CubiCubeDeploymentSummary {
 	deploymentId: string;
+	retryCount?: number;
 	domainName?: string;
 	domainId?: string;
 	status: string;

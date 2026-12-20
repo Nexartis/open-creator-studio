@@ -83,6 +83,7 @@ export const NON_BUNDLEABLE_ACTIONS = new Set([
 	'cubicube_store_request',
 	'cubicube_store_reply',
 	'cubicube_submit_evolvable',
+	'cubicube_publish_owned_evolvable',
 	'cubicube_purchase_domain',
 	'studio_install_connector',
 	'studio_dev_apply_patch',

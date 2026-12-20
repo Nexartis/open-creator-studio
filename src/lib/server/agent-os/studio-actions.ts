@@ -78,6 +78,11 @@ export interface StudioActionResult {
 }
 
 export const NON_BUNDLEABLE_ACTIONS = new Set([
+	'cubicube_prepare_platform_subdomain',
+	'cubicube_fork_evolvable',
+	'cubicube_store_request',
+	'cubicube_store_reply',
+	'cubicube_submit_evolvable',
 	'cubicube_purchase_domain',
 	'studio_install_connector',
 	'studio_dev_apply_patch',
@@ -131,7 +136,7 @@ export function buildRelatedScopeSuggestion(
 } | null {
 	if (isIndividualConfirmationForced(actionName, args)) return null;
 	const actionDef = getStudioAction(actionName);
-	if (!actionDef || !actionDef.mutates) return null;
+	if (!actionDef?.mutates) return null;
 
 	const domainId = typeof args.domainId === 'string' && args.domainId.trim() ? args.domainId.trim() : undefined;
 	const domainName =
@@ -1244,11 +1249,12 @@ export async function executeStudioAction(
 					ok: false,
 					actionName,
 					blockedBy: 'approval_required',
-					error:
-						'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
+					error: isIndividualConfirmationForced(actionName, validatedArgs)
+						? 'Individual approval required. Review this action in Studio Co-Drive and retry the same arguments with _approvalPromptId.'
+						: 'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
 					approvalPrompt: prompt,
 					retryWith: {
-						...validatedArgs,
+						...Object.fromEntries(Object.entries(validatedArgs).filter(([key]) => key !== 'agentToken')),
 						_approvalPromptId: prompt.id
 					}
 				};
@@ -1293,7 +1299,12 @@ export async function executeStudioAction(
 	if (def.spotlightTarget && consent.isGranted('live_telemetry_spotlight')) {
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
-	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: executionArgs });
+	const eventArgs = Object.fromEntries(
+		Object.entries(executionArgs).filter(
+			([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
+		)
+	);
+	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: eventArgs });
 
 	const maxTimeoutCeiling = Math.max(
 		30_000,

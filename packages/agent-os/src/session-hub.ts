@@ -82,10 +82,13 @@ export function buildOaeiReceipt(entry: BuildOaeiReceiptInput): OaeiReceipt {
 	}
 
 	if (entry.depth === 'L3') {
-		base.rawTrace = entry.rawTrace ?? {
-			input: entry.input,
-			output: entry.output
-		};
+		// Keep the verifiable digests but never mirror private tickets, inbox content or tokens into telemetry.
+		base.rawTrace = /^(?:cubi_code_|cubicube_)/.test(entry.actionName)
+			? { redacted: true }
+			: (entry.rawTrace ?? {
+					input: entry.input,
+					output: entry.output
+				});
 	}
 
 	return base;
@@ -1221,7 +1224,7 @@ export class AgentOsSessionHub {
 			actionName: input.actionName,
 			summary: input.summary,
 			argsDigest: sha256Digest(input.args),
-			argsPreview: input.args,
+			argsPreview: Object.fromEntries(Object.entries(input.args).filter(([key]) => key !== 'agentToken')),
 			riskLevel: input.riskLevel ?? 'medium',
 			source: input.source ?? 'ui',
 			...(input.agentId ? { agentId: input.agentId } : {}),

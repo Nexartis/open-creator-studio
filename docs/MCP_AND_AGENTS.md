@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 # MCP & AI Agent Co-Drive Guide
 
+[Run your CubiCube with a local agent](AGENT_CUBICUBES.md) covers sign-in, verified source, Pegasus previews, Creator v2, store submissions and customer replies.
+
 Open Creator Studio includes **MIT Agent-OS** (`@open-creator-studio/agent-os`) and a unified **Model Context Protocol (MCP) registry** defined once via Zod schemas (`defineAction`).
 
 CubiCube Manager's Dev tab shows the active build, candidate, reviewer and test services for an enrolled app. Co-Drive can inspect this state with `cubicube_get_dev_review`. Use the Dev tab to confirm a replacement, approve a build and separately request publication.
@@ -34,8 +36,8 @@ Manual stdio configuration example for any MCP client:
 {
   "mcpServers": {
     "open-creator-studio": {
-      "command": "pnpm",
-      "args": ["--dir", "/path/to/open-creator-studio", "run", "mcp"]
+      "command": "node",
+      "args": ["/path/to/open-creator-studio/scripts/run-mcp.mjs"]
     }
   }
 }
@@ -64,5 +66,5 @@ Every agent session operates under **Human Priority Law**:
 - **Projects, Scenes & Assets:** Project creation, scene sequencing, local asset generation, voice/music/stem pipelines (`ACE-Music V1 Flash`, `ACE-Step`, `Kokoro`, `Qwen3-TTS`, `Audio AI`), and take hearting.
 - **Timeline & Mastering (`OTIO` + FFmpeg):** Clip placement, beat-synced FX, EBU R128 mastering, Master QC, C2PA 2.4 claim inspection, and `.otio` import/export.
 - **Splits & OCME Publishing:** 10,000-bps split sheet calculation, federated OCME Remix Catalog search/import, Creator Cubi v2 uploads, multi-Showrunner batch dispatch, and Studio Sync (`studio_sync_*`).
-- **CubiCube Manager add-on (`21` tools):** Fleet hydration, stack inspection, archetype config, Pegasus deploy, Build Flow sessions, domain availability/purchase, HTTPS URL forwarding, and HITL-gated `cubi_code_rollback`.
+- **CubiCube Manager add-on** covers account inventory, store submissions, seller inbox, fleet hydration, stack inspection, archetype config, Pegasus deploy, Build Flow sessions, domain availability/purchase, HTTPS URL forwarding, and HITL-gated `cubi_code_rollback`.
 - **Self-Evolution (`studio_dev_*`):** Isolated git-worktree branches with mandatory `pnpm run validate` verification digest and MIT SPDX gating.

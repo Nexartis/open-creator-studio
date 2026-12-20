@@ -128,7 +128,7 @@ function isConnectionUnavailableError(err: unknown): boolean {
 export async function forwardStdioCallToDaemon(
 	toolName: string,
 	args: Record<string, unknown>,
-	options?: { baseUrl?: string | null; fetchImpl?: typeof fetch; timeoutMs?: number }
+	options?: { baseUrl?: string | null; fetchImpl?: typeof fetch; timeoutMs?: number; signal?: AbortSignal }
 ): Promise<{
 	forwarded: boolean;
 	isError?: boolean;
@@ -139,15 +139,22 @@ export async function forwardStdioCallToDaemon(
 	if (!baseUrl) return { forwarded: false };
 	const fetchFn = options?.fetchImpl ?? fetch;
 	const timeoutMs = options?.timeoutMs ?? 180_000;
+	const preview = toolName === 'cubi_code_push_preview';
+	let previewSent = false;
 
 	try {
+		options?.signal?.throwIfAborted();
 		const isCustomFetch = Boolean(options?.fetchImpl);
 		let sessionIdHeader = daemonSessionByOrigin.get(baseUrl) ?? (isCustomFetch ? STDIO_SESSION_ID : undefined);
 		if (!isCustomFetch && !sessionIdHeader) {
 			sessionIdHeader = (await ensureDaemonMcpSessionId(baseUrl, fetchFn, timeoutMs)) ?? undefined;
 		}
-		const sendCall = (sid?: string) =>
-			fetchFn(`${baseUrl}/api/mcp`, {
+		const sendCall = (sid?: string) => {
+			// Initialization is shared. A caller cancelled while waiting must not submit its preview.
+			options?.signal?.throwIfAborted();
+			const timeout = AbortSignal.timeout(timeoutMs);
+			previewSent = preview;
+			return fetchFn(`${baseUrl}/api/mcp`, {
 				method: 'POST',
 				headers: {
 					'content-type': 'application/json',
@@ -161,8 +168,9 @@ export async function forwardStdioCallToDaemon(
 					method: 'tools/call',
 					params: { name: toolName, arguments: args }
 				}),
-				signal: AbortSignal.timeout(timeoutMs)
+				signal: options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout
 			});
+		};
 
 		let res = await sendCall(sessionIdHeader);
 		let json = (await res.json().catch(() => null)) as {
@@ -174,8 +182,10 @@ export async function forwardStdioCallToDaemon(
 			};
 		} | null;
 
+		options?.signal?.throwIfAborted();
 		const shouldReinit =
 			!isCustomFetch &&
+			(!preview || json?.error?.data?.code === 'mcp_session_required') &&
 			(res.status === 400 ||
 				res.status === 404 ||
 				res.status === 410 ||
@@ -190,6 +200,10 @@ export async function forwardStdioCallToDaemon(
 			}
 		}
 
+		options?.signal?.throwIfAborted();
+		if (preview && res.ok && !json?.result && !json?.error) {
+			throw new Error('Preview response missing. Check cubi_code_status before retrying.');
+		}
 		if (!res.ok) {
 			const detail = await res.text().catch(() => '');
 			return {
@@ -231,7 +245,7 @@ export async function forwardStdioCallToDaemon(
 	} catch (err) {
 		// Only fall back to embedded hub when the loopback daemon is genuinely unreachable.
 		// Never double-execute a mutating tool on timeout after the daemon already accepted it!
-		if (isConnectionUnavailableError(err)) {
+		if (!previewSent && !options?.signal?.aborted && isConnectionUnavailableError(err)) {
 			return { forwarded: false };
 		}
 		return {
@@ -441,11 +455,13 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 			inputSchema: shape,
 			annotations: deriveMcpToolAnnotations(action)
 		},
-		async (args) => {
+		async (args, extra) => {
 			const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+			const signal = action.name === 'cubi_code_push_preview' ? extra.signal : undefined;
 
 			// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
 			const proxied = await forwardStdioCallToDaemon(action.name, rawArgs, {
+				signal,
 				timeoutMs: action.defaultTimeoutMs ?? (action.mutates ? 180_000 : 30_000)
 			});
 			if (proxied.forwarded && proxied.text !== undefined) {
@@ -465,6 +481,7 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 			delete cleanedArgs._approvalScopeId;
 
 			const res = await executeStudioAction(action.name, cleanedArgs, {
+				signal,
 				hub: stdioHub,
 				consent: stdioConsent,
 				approvalPromptId,

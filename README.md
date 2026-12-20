@@ -12,7 +12,7 @@
 
 **A free, MIT-licensed, local-first cross-platform desktop music & video studio for macOS (Apple Silicon), Linux / Omarchy (ARM64 & x86_64), and Windows 11.**
 
-Generate media locally with **$0 built-in engines and 15 open-weight AI models**, co-drive via **103-tool MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
+Generate media locally with **$0 built-in engines and 15 open-weight AI models**, co-drive via **MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
 [![MIT License](https://img.shields.io/badge/License-MIT-38bdf8?style=flat-square)](./LICENSE)
 [![Open Creator Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
@@ -74,8 +74,8 @@ Generate media locally with **$0 built-in engines and 15 open-weight AI models**
   - **Always-Ready `$0` Engines:** 16:9 keyframe generator (Sharp/SVG), Ken Burns BT.709 still-to-motion animator (FFmpeg), beat-locked stereo WAV synth, and local media importer.
   - **Auto-Detected Local AI Engines:** `ACE-Music V1 Flash`, `ACE-Step 1.5 Turbo`, `stable-diffusion.cpp` (`Z-Image-Turbo` / `FLUX` & `Wan2.2` / `Wan2.1`), `Stable Audio 3` (`sa3.cpp`), `TangoFlux`, `Kokoro-82M` ONNX TTS, `Qwen3-TTS`, `Dia-1.6B`, `FlashSR`, `RoFormer/HTDemucs`, `LAION-CLAP`, `ComfyUI`, `Ollama` / `llama.cpp`, and `ncnn-vulkan` (`rife` / `realesrgan`).
   - **Optional BYOK Cloud Video (`@open-creator-studio/media-generation`):** Animate keyframes via `fal` (`Kling 3 Pro`, `Veo 3.1 Fast`, `Wan 3`, `LTX 2.3 Pro`) with your API key stored in the OS Keyring and protected by a configurable daily spend-ceiling ledger.
-- **MIT Agent-OS & Unified 103-Tool MCP Registry (`pnpm run mcp` & `/api/mcp`):**
-  - One Zod-typed `defineAction` registry powers **103 MCP tools** (`89` built-in + `14` CubiCube Manager add-on) across both **Stdio MCP** and **Streamable HTTP `/api/mcp` (`2025-06-18`)**.
+- **MIT Agent-OS & Unified MCP Registry (`pnpm run mcp` & `/api/mcp`):**
+  - One Zod-typed `defineAction` registry powers **built-in and CubiCube Manager MCP tools** across both **Stdio MCP** and **Streamable HTTP `/api/mcp` (`2025-06-18`)**.
   - **Observe / Co-Drive / Autopilot** modes governed by **Human Priority Law**, single-use SHA-256 approvals (`alwaysConfirm`), and **1-click IDE connectors** for **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, and **Omarchy Agent OS** + 1-step BYOK key auto-detection.
 - **Multitrack NLE Timeline & OOM-Safe Mastering (`Alt+2` & `Alt+3`):**
   - Multi-bus timeline (`V1`, `A1`, `A2`, `A3`) with audio-first `xfade` alignment, beat-synced FX, `libplacebo` GLSL shaders, Linux systemd cgroup guards (`process-guard.ts`), **OpenTimelineIO (`.otio`)** interchange, and persistent SQLite Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
@@ -113,6 +113,8 @@ cd open-creator-studio-*-linux-*
 Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback `http://`) and saves `OPEN_CREATOR_STUDIO_CUBI_URL` into `~/.config/open-creator-studio/env` (`chmod 600`).
 
 ### Pairing with Creator Cubi v2
+
+[Run your CubiCube with a local agent](docs/AGENT_CUBICUBES.md) walks through verified source downloads, local edits, private Pegasus previews and the Evolvables Store.
 
 1. **1-Click AEAD Browser Pairing (Recommended):** Open `/workspace/studio` on your Creator Cubi v2 site and click **1-Click Pair Desktop Studio** (60-second single-use AES-256-GCM handoff; key stays in the URL `#fragment` and tokens are saved strictly in your OS Keyring).
 2. **In-App `Connect Cubi` & Sentinel Magic-Code Login:** Click **Connect Cubi** in the studio footer (or Station 5 `Alt+5`) for passwordless email sign-in and CubiCube fleet management.
@@ -169,7 +171,7 @@ pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
 ### Documentation Index
 
 - [**Getting Started Guide**](./docs/GETTING_STARTED.md) — First 5 minutes, Blank Canvas workflows, keyboard shortcuts
-- [**MCP & AI Agent Co-Drive**](./docs/MCP_AND_AGENTS.md) — 103-tool registry, Streamable HTTP vs stdio, Human Priority Law
+- [**MCP & AI Agent Co-Drive**](./docs/MCP_AND_AGENTS.md) — tool discovery, Streamable HTTP vs stdio, Human Priority Law
 - [**Plugins, Shaders & Skins**](./docs/PLUGINS_AND_THEMING.md) — `@open-creator-studio/plugin-sdk`, 7 registries, [`examples/`](./examples/)
 - [**Architecture Reference**](./ARCHITECTURE.md) — Mermaid system diagram, hexagonal packages, Drizzle SQLite & security model
 - [**AI Agent Playbook**](./AGENTS.md) — Contributor & agent rules enforced by CI

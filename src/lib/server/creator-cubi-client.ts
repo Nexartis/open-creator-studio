@@ -33,7 +33,7 @@ import {
 } from '@open-creator-studio/platform-ports';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
-import { isLoopbackHostname, isPrivateOrMetadataHostname } from '$lib/server/net-guard';
+import { assertSafeOutboundUrl, isLoopbackHostname, isPrivateOrMetadataHostname } from '$lib/server/net-guard';
 import { omarchyMediaSidecarPathFor } from '$lib/server/omarchy-media-sidecar';
 import {
 	type CanonicalOriginAttribution,
@@ -622,10 +622,12 @@ export function isTrustedCubiTokenOrigin(origin: string): boolean {
 	return TRUSTED_CANONICAL_CUBI_HOSTS.has(host);
 }
 
+const RIC_GATEWAYS = { dev: 'https://gateway-dev.theric.link', prod: 'https://gateway.theric.link' };
+
 export function resolveOcmeGatewayUrl(siteUrl: string, explicitGateway?: string): string {
 	if (explicitGateway?.trim()) return normalizeCubiOrigin(explicitGateway);
 	const isDev = /dev\.|\.cubicubes\.ai|localhost|127\.0\.0\.1/i.test(siteUrl);
-	return isDev ? 'https://gateway-dev.theric.link' : 'https://gateway.theric.link';
+	return isDev ? RIC_GATEWAYS.dev : RIC_GATEWAYS.prod;
 }
 
 function parseMcpToolResult(body: Record<string, unknown>): unknown {
@@ -1314,6 +1316,55 @@ export interface OcmeCreatorSearchHit {
 	did: string;
 }
 
+function readOcmeGateway(url: string, token: string, signal: AbortSignal) {
+	return fetch(url, {
+		redirect: 'error',
+		headers: { authorization: `Bearer ${token}` },
+		signal
+	});
+}
+
+// RIC v4.2 getProfile/getContent. Only this client handles the paired credential.
+// Never return these raw, owner-only responses to an agent.
+export async function readOcmeOwnerMetadata(
+	origin: string,
+	contentDid: string | null,
+	signal: AbortSignal
+): Promise<{
+	profile: Record<string, unknown> | null;
+	work: Record<string, unknown> | null;
+}> {
+	const target = resolveTrustedCubiSiteOrigin(origin);
+	const gateway = resolveOcmeGatewayUrl(origin);
+	if (
+		!target.ok ||
+		origin !== target.origin ||
+		!origin.startsWith('https://') ||
+		(contentDid !== null && !validateOcmeDid(contentDid).ok) ||
+		gateway !== RIC_GATEWAYS[resolveCubiPlane(origin)]
+	)
+		return { profile: null, work: null };
+	await assertSafeOutboundUrl(gateway, { resolveDns: true, allowOfflineDnsFailure: false });
+	signal.throwIfAborted();
+	const { token } = resolveCubiBearerToken(origin);
+	if (!token) return { profile: null, work: null };
+	async function read(url: string, bearer: string) {
+		try {
+			const res = await readOcmeGateway(url, bearer, signal);
+			if (!res.ok) return null;
+			const body = await res.json();
+			return body?.success === true && isPlainJsonObject(body.data) ? body.data : null;
+		} catch {
+			return null;
+		}
+	}
+	const [profile, work] = await Promise.all([
+		read(`${gateway}/api/profile`, token),
+		contentDid ? read(`${gateway}/api/content/${encodeURIComponent(contentDid)}`, token) : null
+	]);
+	return { profile, work };
+}
+
 export async function searchOcmeCreators(
 	siteUrl: string,
 	query: string,
@@ -1330,11 +1381,7 @@ export async function searchOcmeCreators(
 	const timer = setTimeout(() => ctrl.abort(), 8000);
 	try {
 		const url = `${gatewayUrl}/api/creators/search?q=${encodeURIComponent(q)}&limit=${Math.min(20, Math.max(1, limit))}`;
-		const res = await fetch(url, {
-			redirect: 'error',
-			headers: { authorization: `Bearer ${token}` },
-			signal: ctrl.signal
-		});
+		const res = await readOcmeGateway(url, token, ctrl.signal);
 		const body = (await res.json().catch(() => ({}))) as {
 			success?: boolean;
 			data?: OcmeCreatorSearchHit[];

@@ -18,6 +18,20 @@
 
 ---
 
+## Shipped Post-v0.4.0 (PRs #60–#72)
+
+- **Verified CubiCube Source Delivery, OCME Metadata Verification & Approved Starter Forks (`#72`):** Added verified source delivery (`cubicube_account_inventory`, Pegasus preview cancellation and release provenance), read-only `studio_verify_ocme_release` cross-checks, Evolvables storefront seller workflows (`cubicube_get_evolvable`, `cubicube_submit_evolvable`, `cubicube_store_*`), approved Creator v2 starter forks (`cubicube_prepare_platform_subdomain`, `cubicube_preview_evolvable_fork`, `cubicube_fork_evolvable`), `scripts/check-cubicube.mjs`, and `docs/AGENT_CUBICUBES.md` — expanding the unified MCP registry to `132` tools (`100` built-in + `32` CubiCube Manager add-on).
+- **First-Party Studio License Code (`#71`):** Added `OCME-STUDIO-ORIGINAL` license code and `first_party_studio_custodian` provenance support across origin attribution and C2PA exports.
+- **Bilingual Private App Builds & Shared Dev Review Controls (`#69`, `#70`):** Added bilingual private Dev setup guidance, shared review link controls, and `cubicube_get_dev_review` with interactive UI (`CubiCubeDevReview.svelte`) and E2E coverage.
+- **Owned Apex Domain Resolution for Build Flow (`#68`):** Resolved the owned apex `domainId` automatically before starting CubiCube Build Flow sessions.
+- **Cubi-Bridge Plane Isolation & MCP Session Hardening (`#65`):** Isolated `cubi-bridge` control/tenant planes, enforced fail-closed probes, and hardened Streamable HTTP/stdio MCP session semantics.
+- **Co-Drive DomainId-Authoritative Scope Matching & Origin Pinning (`#63`):** Allowed `domainId`-authoritative Co-Drive approval scope matching and pinned omitted `controlPlaneUrl` arguments on scoped control-plane actions to the bound scope origin.
+- **CubiCube DNS Record & Workspace Preview-Ticket MCP Tools (`#62`):** Added `cubicube_list_dns_records`, `cubicube_create_dns_record`, `cubicube_delete_dns_record`, and `cubi_code_preview_ticket` with strict validation and auth hardening.
+- **Media Intelligence, Archive Indexing & Modular Series Pipeline (`#61`):** Introduced `@open-creator-studio/media-intelligence`, local archive indexing/hybrid search (`studio_archive_*`), modular series assembly/batch publishing (`studio_series_*`), captions/OTIO improvements, and multi-ingredient C2PA provenance.
+- **Roadmap Sync & Dependency Hygiene (`#60`, `#64`, `#66`, `#67`):** Synced post-`v0.4.0` roadmap entries (`#60`), retired deprecated `kraken.helixpods.ai` from add-on `allowedDomains` (`#64`), updated `softprops/action-gh-release` to `3.0.6` (`#66`), and refreshed dev-tooling dependencies (`#67`).
+
+---
+
 ## Shipped Post-v0.4.0 (PRs #50–#59)
 
 - **Scoped Agent-OS Approvals & MCP Session Isolation (`#50`):** Decoupled post-approval TTLs, introduced bounded scoped approvals, and hardened MCP session isolation.

@@ -369,7 +369,7 @@ function buildControlPlaneCookieFallbackHeaders(auth: PluginCubiAuthContext): Re
 	};
 }
 
-async function fetchControlPlaneJson(
+export async function fetchControlPlaneJson(
 	url: string,
 	init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> },
 	auth: PluginCubiAuthContext,

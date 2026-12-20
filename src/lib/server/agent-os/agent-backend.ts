@@ -383,7 +383,7 @@ export function selectScopedToolsForTurn<T extends ScopedToolDescriptor>(
 	const wantsConnectors = /\b(mcp|connect|connector|claude|codex|cursor|windsurf|vscode|gemini)\b/i.test(lower);
 	const wantsRender = /\b(render|master|export|lufs|loudnorm|qc|ffmpeg|shader|timeline|clip|mix)\b/i.test(lower);
 	const wantsCubiCubes =
-		/\b(cubicube|cubicubes|cubi|stack|full[- ]?stack|fleet|hydrate|deploy|archetype|showrunner|broadcaster|template)\b/i.test(
+		/\b(cubicube|cubicubes|cubi|stack|full[- ]?stack|fleet|hydrate|deploy|archetype|showrunner|broadcaster|template|evolve?ables?|storefront|buyer fork|fork starter|platform subdomain|fork destination)\b/i.test(
 			lower
 		);
 

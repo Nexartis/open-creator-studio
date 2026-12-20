@@ -560,6 +560,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		const result = await executeStudioAction(toolName, cleanedArgs, {
+			signal: toolName === 'cubi_code_push_preview' ? request.signal : undefined,
 			approvalPromptId,
 			approvalScopeId,
 			approvalSource: 'mcp',

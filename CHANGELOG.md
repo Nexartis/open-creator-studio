@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Verified CubiCube Source Delivery, OCME Verification & Starter Forks (`#72`):** Added verified source delivery (`cubicube_account_inventory`, Pegasus preview cancellation and active-release provenance), read-only `studio_verify_ocme_release` metadata verification, Evolvables storefront seller tools (`cubicube_get_evolvable`, `cubicube_submit_evolvable`, `cubicube_store_summary`, `cubicube_store_inbox`, `cubicube_store_request`, `cubicube_store_reply`), approved Creator v2 starter fork tools (`cubicube_prepare_platform_subdomain`, `cubicube_preview_evolvable_fork`, `cubicube_fork_evolvable`), read-only diagnostic CLI (`scripts/check-cubicube.mjs`), and `docs/AGENT_CUBICUBES.md` — expanding the unified MCP registry to `132` tools (`100` built-in + `32` CubiCube Manager add-on).
+- **First-Party Studio License Code (`#71`):** Allowed `OCME-STUDIO-ORIGINAL` and `first_party_studio_custodian` in origin attribution and C2PA provenance validation.
+- **Bilingual Private App Builds & Shared Review Controls (`#69`, `#70`):** Added bilingual private Dev build setup guidance, shared review protections, `cubicube_get_dev_review`, `CubiCubeDevReview.svelte`, and Playwright E2E coverage.
+- **CubiCube DNS Record & Preview-Ticket MCP Tools (`#62`):** Added `cubicube_list_dns_records`, `cubicube_create_dns_record`, `cubicube_delete_dns_record`, and `cubi_code_preview_ticket` with strict validation and auth hardening.
+- **Media Intelligence, Archive Indexing & Modular Series Pipeline (`#61`):** Added `@open-creator-studio/media-intelligence`, local archive indexing/search (`studio_archive_*`), modular series creation/assembly/batch publishing (`studio_series_*`), captions/OTIO support, and multi-ingredient C2PA provenance.
+
+### Fixed & Security
+- **Owned Apex Domain Resolution (`#68`):** Resolved owned apex `domainId` before starting CubiCube Build Flow sessions.
+- **Cubi-Bridge Isolation & MCP Session Semantics (`#65`):** Isolated `cubi-bridge` planes, enforced fail-closed probes, and hardened MCP session lifecycle handling.
+- **Co-Drive DomainId Scope Matching & `controlPlaneUrl` Pinning (`#63`):** Enabled `domainId`-authoritative Co-Drive scope matching and pinned omitted `controlPlaneUrl` arguments on scoped control-plane actions to the authorized scope origin.
+
+### Maintenance & Docs
+- **Roadmap Sync, Allowed-Domains Cleanup & Dependency Updates (`#60`, `#64`, `#66`, `#67`):** Documented shipped post-`v0.4.0` changes in `ROADMAP.md` (`#60`), removed deprecated `kraken.helixpods.ai` from CubiCube Manager `allowedDomains` (`#64`), bumped `softprops/action-gh-release` to `3.0.6` (`#66`), and updated dev-tooling dependencies (`#67`).
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

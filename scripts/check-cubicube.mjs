@@ -2,16 +2,102 @@
 // SPDX-License-Identifier: MIT
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const controlPlaneUrl = 'https://cubicube.com';
+export const DEFAULT_CONTROL_PLANE_URL = 'https://cubicube.com';
+export const DEV_CONTROL_PLANE_URL = 'https://dev.cubicube.com';
+const ALLOWED_CONTROL_PLANES = new Set([DEFAULT_CONTROL_PLANE_URL, DEV_CONTROL_PLANE_URL]);
 const inventory = 'cubicube_account_inventory';
 const listing = 'cubicube_get_evolvable';
 const summary = 'cubicube_store_summary';
-const signIn = 'Sign in to cubicube.com in Studio and check the selected Operator account.';
 const update = 'Update Studio, enable CubiCube Manager and restart Studio.';
+const usage =
+	'Run node scripts/check-cubicube.mjs mysite.example [--summary] [--ocme] [--dev | --control-plane https://cubicube.com|https://dev.cubicube.com]';
 const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const id = /^[a-zA-Z0-9_-]{1,199}$/;
 
-export async function checkCubicube(client, host, withSummary, log = console.log, withOcme = false) {
+export function normalizeControlPlaneUrl(raw) {
+	if (typeof raw !== 'string' || !raw || /\s/.test(raw)) return null;
+	let parsed;
+	try {
+		parsed = new URL(raw);
+	} catch {
+		return null;
+	}
+	const trimmed = raw.endsWith('/') ? raw.slice(0, -1) : raw;
+	if (
+		parsed.protocol !== 'https:' ||
+		parsed.username ||
+		parsed.password ||
+		parsed.port ||
+		parsed.pathname !== '/' ||
+		parsed.search ||
+		parsed.hash ||
+		!ALLOWED_CONTROL_PLANES.has(parsed.origin) ||
+		trimmed.toLowerCase() !== parsed.origin
+	) {
+		return null;
+	}
+	return parsed.origin;
+}
+
+export function parseCheckCubicubeArgs(argv) {
+	let host = null;
+	let withSummary = false;
+	let withOcme = false;
+	let controlPlaneUrl = null;
+	let usedDevFlag = false;
+	let usedControlPlaneFlag = false;
+
+	for (let i = 0; i < argv.length; i += 1) {
+		const arg = argv[i];
+		if (arg === '--summary') {
+			if (withSummary) return null;
+			withSummary = true;
+		} else if (arg === '--ocme') {
+			if (withOcme) return null;
+			withOcme = true;
+		} else if (arg === '--dev') {
+			if (usedDevFlag || usedControlPlaneFlag) return null;
+			usedDevFlag = true;
+			controlPlaneUrl = DEV_CONTROL_PLANE_URL;
+		} else if (arg === '--control-plane' || arg.startsWith('--control-plane=')) {
+			if (usedControlPlaneFlag || usedDevFlag) return null;
+			usedControlPlaneFlag = true;
+			const rawUrl = arg === '--control-plane' ? argv[++i] : arg.slice('--control-plane='.length);
+			const normalized = normalizeControlPlaneUrl(rawUrl);
+			if (!normalized) return null;
+			controlPlaneUrl = normalized;
+		} else if (arg.startsWith('-')) {
+			return null;
+		} else {
+			if (host !== null) return null;
+			host = arg.toLowerCase();
+		}
+	}
+
+	if (!host || host.length > 253 || !hostname.test(host)) return null;
+	return {
+		host,
+		withSummary,
+		withOcme,
+		controlPlaneUrl: controlPlaneUrl ?? DEFAULT_CONTROL_PLANE_URL
+	};
+}
+
+export async function checkCubicube(
+	client,
+	host,
+	withSummary,
+	log = console.log,
+	withOcme = false,
+	rawControlPlaneUrl = DEFAULT_CONTROL_PLANE_URL
+) {
+	const controlPlaneUrl = normalizeControlPlaneUrl(rawControlPlaneUrl);
+	if (!controlPlaneUrl) {
+		log(`Control plane must be ${DEFAULT_CONTROL_PLANE_URL} or ${DEV_CONTROL_PLANE_URL}.`);
+		return 2;
+	}
+	const controlPlaneHost = new URL(controlPlaneUrl).host;
+	const signIn = `Sign in to ${controlPlaneHost} in Studio and check the selected Operator account.`;
 	const tools = new Map();
 	let cursor;
 	const cursors = new Set();
@@ -227,16 +313,10 @@ export async function checkCubicube(client, host, withSummary, log = console.log
 	return Number(incomplete);
 }
 
-async function main([raw, ...options]) {
-	const host = raw?.toLowerCase();
-	if (
-		!host ||
-		host.length > 253 ||
-		!hostname.test(host) ||
-		options.some((option) => option !== '--summary' && option !== '--ocme') ||
-		new Set(options).size !== options.length
-	) {
-		console.error('Run node scripts/check-cubicube.mjs mysite.example [--summary] [--ocme]');
+export async function main(argv, errorLog = console.error) {
+	const parsed = parseCheckCubicubeArgs(argv);
+	if (!parsed) {
+		errorLog(usage);
 		return 2;
 	}
 	const [{ Client }, { StdioClientTransport }] = await Promise.all([
@@ -255,10 +335,11 @@ async function main([raw, ...options]) {
 		);
 		return await checkCubicube(
 			client,
-			host,
-			options.includes('--summary'),
+			parsed.host,
+			parsed.withSummary,
 			console.log,
-			options.includes('--ocme')
+			parsed.withOcme,
+			parsed.controlPlaneUrl
 		);
 	} finally {
 		await client.close();

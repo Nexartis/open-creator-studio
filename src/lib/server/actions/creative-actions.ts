@@ -1630,8 +1630,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'cubi_code_pull',
+		defaultTimeoutMs: 120_000,
 		description:
-			'Pull sanitized editable CubiCube workspace files and _context/CUBI_AGENT_GUIDE.md locally (zero local git/node/wrangler required; auto-snapshots existing files).',
+			'Pull verified editable source and the agent guide. Defaults to active_release. Use promoted_preview only for historical recovery of a universal app without a release. auto may return an unapproved preview or scaffold.',
 		category: 'publish',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -1643,7 +1644,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional(),
 			workspaceDir: z.string().optional(),
 			mode: z.enum(['managed_core_cubi', 'universal_app']).optional(),
-			preferSource: z.enum(['auto', 'latest_manifest', 'github_branch']).optional()
+			preferSource: z.enum(['active_release', 'promoted_preview', 'auto', 'latest_manifest', 'github_branch']).optional()
 		}),
 		run: (args) => cubiCodePull(args)
 	}),
@@ -1675,6 +1676,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'cubi_code_push_preview',
+		defaultTimeoutMs: 300_000,
+		maxTimeoutMs: 600_000,
 		description:
 			'Upload deduplicated binary assets to R2 CAS and submit an isolated private preview build for a local CubiCube workspace.',
 		category: 'publish',
@@ -1689,7 +1692,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional(),
 			mode: z.enum(['managed_core_cubi', 'universal_app']).optional()
 		}),
-		run: (args) => cubiCodePushPreview(args)
+		run: (args, ctx) => cubiCodePushPreview({ ...args, signal: ctx.signal })
 	}),
 	defineAction({
 		name: 'cubi_code_preview_status',
@@ -1765,7 +1768,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			agentToken: z.string().optional(),
 			controlPlaneUrl: z.string().url().optional()
 		}),
-		run: (args) => cubiCodeStatus(args)
+		run: (args, ctx) => cubiCodeStatus({ ...args, signal: ctx.signal })
 	}),
 	defineAction({
 		name: 'cubi_code_rollback',

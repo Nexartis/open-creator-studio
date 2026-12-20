@@ -50,7 +50,7 @@ export interface StudioActionDefinition<T extends z.ZodTypeAny = z.ZodTypeAny>
 
 function deriveJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
 	try {
-		const raw = z.toJSONSchema(schema, { unrepresentable: 'any' }) as Record<string, unknown>;
+		const raw = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
 		const cleaned = { ...raw };
 		delete cleaned.$schema;
 		return cleaned;

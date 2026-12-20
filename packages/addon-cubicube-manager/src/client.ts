@@ -2496,6 +2496,12 @@ export async function pollCubiCubeDeployment(
 		ok: true,
 		deployment: {
 			deploymentId: String(res.data.deployment_id ?? id),
+			retryCount:
+				typeof res.data.retry_count === 'number' &&
+				Number.isSafeInteger(res.data.retry_count) &&
+				res.data.retry_count >= 0
+					? res.data.retry_count
+					: undefined,
 			domainName: typeof res.data.domain === 'string' ? res.data.domain : undefined,
 			status: String(res.data.status ?? 'unknown'),
 			workerUrl: typeof res.data.worker_url === 'string' ? res.data.worker_url : null,

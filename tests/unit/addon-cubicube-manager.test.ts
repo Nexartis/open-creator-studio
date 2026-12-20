@@ -1062,6 +1062,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 					JSON.stringify({
 						deployment_id: 'deploy-bc-1',
 						domain: 'eacctv.com',
+						retry_count: 0,
 						status: 'completed',
 						worker_url: 'https://eacctv.com'
 					}),
@@ -1211,6 +1212,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		});
 		expect(depStatus.ok).toBe(true);
 		expect(depStatus.deployment?.workerUrl).toBe('https://eacctv.com');
+		expect(depStatus.deployment?.retryCount).toBe(0);
 
 		// 4. Domain search + invalid domain rejection
 		const badSearch = await searchControlPlaneDomains(

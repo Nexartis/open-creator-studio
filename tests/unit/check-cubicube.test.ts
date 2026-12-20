@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: MIT
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { checkCubicube } from '../../scripts/check-cubicube.mjs';
+import {
+	checkCubicube,
+	DEFAULT_CONTROL_PLANE_URL,
+	DEV_CONTROL_PLANE_URL,
+	main as runCheckCubicubeCli,
+	normalizeControlPlaneUrl,
+	parseCheckCubicubeArgs
+} from '../../scripts/check-cubicube.mjs';
 
 const app = { domainId: 'domain-1', cubicubeId: 'app-1', domainName: 'site.example', status: 'active' };
 const inventory = 'cubicube_account_inventory';
-const origin = 'https://cubicube.com';
+const origin = DEFAULT_CONTROL_PLANE_URL;
 const email = 'operator@example.test';
+const scriptPath = fileURLToPath(new URL('../../scripts/check-cubicube.mjs', import.meta.url));
 
 function fixture(
 	options: {
@@ -16,8 +26,11 @@ function fixture(
 		held?: boolean;
 		qa?: boolean;
 		ocme?: boolean;
+		controlPlaneUrl?: string;
+		fleetControlPlaneUrl?: string;
 	} = {}
 ) {
+	const expectedOrigin = options.controlPlaneUrl ?? origin;
 	const target = {
 		...app,
 		domainName: options.qa ? 'test.cubicube-qa.link' : app.domainName,
@@ -26,7 +39,11 @@ function fixture(
 	const log: string[] = [];
 	const pages: string[] = [];
 	const reads: Record<string, unknown> = {
-		cubicube_list_fleet: { controlPlaneUrl: origin, authConfigured: true, authEmail: email },
+		cubicube_list_fleet: {
+			controlPlaneUrl: options.fleetControlPlaneUrl ?? expectedOrigin,
+			authConfigured: true,
+			authEmail: email
+		},
 		[inventory]: null,
 		cubi_code_status: {
 			...target,
@@ -96,7 +113,7 @@ function fixture(
 				expect(args).toEqual({ siteUrl, contentDid: 'private-work', expectedCreatorDid: 'private-creator' });
 			else if (name === 'studio_search_ocme_catalog')
 				expect(args).toEqual({ sites: [siteUrl], cubiSiteUrl: siteUrl, limit: 1 });
-			else if (name !== 'cubicube_list_fleet') expect(args.controlPlaneUrl).toBe(origin);
+			else if (name !== 'cubicube_list_fleet') expect(args.controlPlaneUrl).toBe(expectedOrigin);
 			let data = reads[name];
 			if (name === inventory) {
 				pages.push(`${args.source}-${args.offset}`);
@@ -116,7 +133,14 @@ function fixture(
 		}
 	};
 	const run = () =>
-		checkCubicube(client, target.domainName, true, (line: string) => log.push(line), options.ocme);
+		checkCubicube(
+			client,
+			target.domainName,
+			true,
+			(line: string) => log.push(line),
+			options.ocme,
+			options.controlPlaneUrl
+		);
 	return { run, log, pages, reads };
 }
 
@@ -186,5 +210,119 @@ describe('read-only CubiCube check', () => {
 		delete reads.cubi_code_status;
 		expect(await run()).toBe(1);
 		expect(pages).toEqual([]);
+	});
+
+	it('targets dev.cubicube.com when explicitly requested and enforces matching Studio session origin', async () => {
+		const okRun = fixture({ controlPlaneUrl: DEV_CONTROL_PLANE_URL });
+		expect(await okRun.run()).toBe(0);
+		expect(okRun.pages).toEqual(['inventory-0', 'inventory-50']);
+
+		const mismatch = fixture({
+			controlPlaneUrl: DEV_CONTROL_PLANE_URL,
+			fleetControlPlaneUrl: DEFAULT_CONTROL_PLANE_URL
+		});
+		expect(await mismatch.run()).toBe(1);
+		expect(mismatch.log.join('\n')).toContain('dev.cubicube.com');
+		expect(mismatch.pages).toEqual([]);
+	});
+
+	it('fails closed with exit code 2 when checkCubicube receives a non-allowlisted controlPlaneUrl', async () => {
+		let listed = false;
+		const log: string[] = [];
+		const client = {
+			listTools: () => {
+				listed = true;
+				return { tools: [] };
+			},
+			callTool: () => {
+				throw new Error('should not be called');
+			}
+		};
+		expect(
+			await checkCubicube(
+				client,
+				app.domainName,
+				false,
+				(line: string) => log.push(line),
+				false,
+				'https://evil.example'
+			)
+		).toBe(2);
+		expect(listed).toBe(false);
+		expect(log.join('\n')).toContain('https://cubicube.com');
+		expect(log.join('\n')).toContain('https://dev.cubicube.com');
+	});
+
+	it('parses --dev and allowlisted --control-plane flags strictly', () => {
+		expect(parseCheckCubicubeArgs(['Site.Example'])).toEqual({
+			host: 'site.example',
+			withSummary: false,
+			withOcme: false,
+			controlPlaneUrl: DEFAULT_CONTROL_PLANE_URL
+		});
+		expect(parseCheckCubicubeArgs(['site.example', '--dev', '--summary', '--ocme'])).toEqual({
+			host: 'site.example',
+			withSummary: true,
+			withOcme: true,
+			controlPlaneUrl: DEV_CONTROL_PLANE_URL
+		});
+		expect(parseCheckCubicubeArgs(['site.example', '--control-plane', 'https://dev.cubicube.com/'])).toEqual({
+			host: 'site.example',
+			withSummary: false,
+			withOcme: false,
+			controlPlaneUrl: DEV_CONTROL_PLANE_URL
+		});
+		expect(parseCheckCubicubeArgs(['--control-plane=HTTPS://CUBICUBE.COM', 'site.example'])).toEqual({
+			host: 'site.example',
+			withSummary: false,
+			withOcme: false,
+			controlPlaneUrl: DEFAULT_CONTROL_PLANE_URL
+		});
+	});
+
+	it.each([
+		'http://cubicube.com',
+		'http://dev.cubicube.com',
+		'https://staging.cubicube.com',
+		'https://cubicube.com.evil.example',
+		'https://dev.cubicubes.ai',
+		'https://cubicube.com/api',
+		'https://cubicube.com:443',
+		'https://cubicube.com:8443',
+		'https://cubicube.com?next=1',
+		'https://cubicube.com#frag',
+		'https://user@cubicube.com',
+		'https://127.0.0.1',
+		' https://cubicube.com ',
+		''
+	])('rejects disallowed control-plane origin %j', (disallowed) => {
+		expect(normalizeControlPlaneUrl(disallowed)).toBeNull();
+		expect(parseCheckCubicubeArgs(['site.example', '--control-plane', disallowed])).toBeNull();
+		expect(parseCheckCubicubeArgs(['site.example', `--control-plane=${disallowed}`])).toBeNull();
+	});
+
+	it.each([
+		['site.example', '--dev', '--control-plane', DEFAULT_CONTROL_PLANE_URL],
+		['site.example', '--dev', '--dev'],
+		['site.example', '--control-plane'],
+		['site.example', '--control-plane', DEFAULT_CONTROL_PLANE_URL, '--control-plane', DEV_CONTROL_PLANE_URL],
+		['site.example', '--control-plane', 'https://evil.example'],
+		['site.example', '--unknown'],
+		['--dev'],
+		['site.example', 'other.example']
+	])('fails closed with exit code 2 for invalid CLI args %j', async (...argv) => {
+		const errors: string[] = [];
+		expect(await runCheckCubicubeCli(argv, (line: string) => errors.push(line))).toBe(2);
+		expect(errors.join('\n')).toContain('--control-plane');
+	});
+
+	it('exits with code 2 from the CLI process on disallowed --control-plane origins', () => {
+		const res = spawnSync(
+			process.execPath,
+			[scriptPath, 'site.example', '--control-plane', 'https://evil.example'],
+			{ encoding: 'utf8' }
+		);
+		expect(res.status).toBe(2);
+		expect(res.stderr).toContain('--control-plane');
 	});
 });

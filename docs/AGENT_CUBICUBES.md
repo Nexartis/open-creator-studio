@@ -90,6 +90,13 @@ If the request times out, the receipt is incomplete or the revision is stale, re
 4. Save the deployment ID. Check `queued` and `maintenanceDeferred`. Track `cubicube_get_deployment_status({controlPlaneUrl, deploymentId})` through completion. After a timeout check the destination before retrying. If the listing changes, preview it again before approving.
 5. Check `cubi_code_status({controlPlaneUrl, domainId})` immediately after the first deployment. Compare `lineage.templateRepoRef` to the approved commit. Verify the fork's custom files, page, site identity and catalog on the new hostname. A result with `sameOwner: true` tests the seller's approved snapshot. A cross-account isolation test requires a different authorized buyer.
 
+### Recover a failed first deployment on your own fork
+
+1. Keep the original fork receipt. Check `cubicube_get_deployment_status({controlPlaneUrl, deploymentId})`. Inspect the failed phase and resolve the cause first. Stop if the job is running, deferred, partially successful, missing a retry count or already live. A timeout alone does not establish failure.
+2. Read `cubicube_get_evolvable` for the source domain and `cubi_code_status` for the destination. Confirm that the source is still free, public and approved at the exact Git commit in the fork receipt. The same operator must own both apps. The destination must have a single failed job, the original parent, matching `lineage.templateRepoRef`, no installed commit, no worker URL, and no workspace previews or releases.
+3. First run `cubicube_check_evolvable_fork_retry` without changing anything. If eligible, call `cubicube_retry_evolvable_fork` with the same arguments `{controlPlaneUrl, sourceDomainId, listingId, domainId, domainName, cubicubeId, deploymentId, expectedCommitSha, expectedRetryCount, clientOperationId}`. Use the destination IDs and hostname from the receipt. Copy its `approvedCommitSha` to `expectedCommitSha` and the current job's `retryCount` to `expectedRetryCount`. Supply a new UUID v4 for this retry. Review the exact request individually in Co-Drive.
+4. Track the same deployment ID and verify the completed fork as above. A retry receipt confirms queue acceptance only. After a timeout or an unexpected receipt, read status before doing anything else. Each attempt requires a new approval. The platform permits up to three owner retries. Never start a second fork or replace the destination to recover the original job.
+
 ## If the agent stops
 
 | Symptom | Next step |

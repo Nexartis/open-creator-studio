@@ -45,6 +45,19 @@ const fork = {
 	clientOperationId: 'f598d47a-b267-4e70-b0bf-ccb54c7598bb'
 };
 const publish = 'cubicube_publish_owned_evolvable';
+const retry = 'cubicube_retry_evolvable_fork';
+const retryArgs = {
+	controlPlaneUrl: origin,
+	sourceDomainId: 'source-1',
+	listingId,
+	domainId,
+	domainName: selection.domainName,
+	cubicubeId: 'copy-1',
+	deploymentId: 'deploy-55552222-ffff-4aaa-bbbb-cccccccccccc',
+	expectedCommitSha: fork.expectedCommitSha,
+	expectedRetryCount: 0,
+	clientOperationId: '55553333-ffff-4aaa-bbbb-cccccccccccc'
+};
 const publication = {
 	controlPlaneUrl: origin,
 	domainId,
@@ -64,6 +77,7 @@ const published = {
 	policy: publication.policy
 };
 const read = [
+	'cubicube_check_evolvable_fork_retry',
 	'cubicube_preview_evolvable_fork',
 	'cubicube_account_inventory',
 	'cubicube_get_evolvable',
@@ -73,12 +87,110 @@ const read = [
 const writes = [
 	{ name: prepare, args: destination },
 	{ name: 'cubicube_fork_evolvable', args: fork },
+	{ name: retry, args: retryArgs },
 	{ name: 'cubicube_submit_evolvable', args: listing },
 	{ name: publish, args: publication },
 	{ name: 'cubicube_store_request', args: decision },
 	{ name: 'cubicube_store_reply', args: reply }
 ];
 const net = vi.fn<typeof fetch>();
+const jobPath = `/api/deployments/${retryArgs.deploymentId}`;
+const retryPath = `${origin}${jobPath}/retry`;
+function mockFailedFork(override?: (records: ReturnType<typeof failedForkRecords>) => void) {
+	const records = failedForkRecords();
+	override?.(records);
+	net.mockImplementation(async (url) => {
+		switch (String(url).slice(origin.length)) {
+			case `/api/v1/workspace/${retryArgs.sourceDomainId}/evolvable`:
+				return Response.json(records.source);
+			case `/api/v1/workspace/${domainId}/status`:
+				return Response.json(records.target);
+			case `/api/cubicubes/${retryArgs.cubicubeId}/forkable`:
+				return Response.json({ success: true, base: records.base });
+			case '/api/voice/cubicubes?limit=100&offset=0':
+				return Response.json({ success: true, cubicubes: [records.owned] });
+			case `${jobPath}/status?phases=false&logs=false&artifacts=false`:
+				return Response.json(records.job);
+			case `${jobPath}/retry`:
+				return records.response();
+			default:
+				throw new Error('unexpected endpoint');
+		}
+	});
+}
+function failedForkRecords() {
+	const { sourceDomainId, cubicubeId, domainName, deploymentId, expectedCommitSha } = retryArgs;
+	const branchName = 'fork-example-test';
+	const creator = 'core-cubi-creator-v2';
+	const coreCubiId = 'creator-2';
+	return {
+		source: {
+			ok: true,
+			domainId: sourceDomainId,
+			cubicubeId: listingId,
+			coreCubiId,
+			deployedTemplate: creator,
+			commitSha: expectedCommitSha,
+			latestSubmission: { status: 'approved', commitSha: expectedCommitSha },
+			listing: {
+				storeStatus: 'approved',
+				priceUsdCents: null as number | null,
+				commerceStatus: 'none',
+				isEvolvable: true,
+				visibility: 'public',
+				approvedCommitSha: expectedCommitSha
+			}
+		},
+		target: {
+			ok: true,
+			domainId,
+			domainName,
+			domainStatus: 'pending',
+			mode: 'managed_core_cubi',
+			activeRelease: null,
+			workerUrl: null as string | null,
+			recentReleases: [] as object[],
+			recentPreviews: [] as object[],
+			lineage: {
+				ready: true,
+				coreCubiId,
+				cubicubeId,
+				templateRepoOwner: 'Nexartis',
+				templateRepoName: creator,
+				templateRepoRef: expectedCommitSha,
+				branchName,
+				baseCommitSha: null as string | null
+			}
+		},
+		base: {
+			id: cubicubeId,
+			domain: domainName,
+			branchName,
+			repoUrl: `Nexartis/${creator}`,
+			parentCubicubeId: listingId,
+			workerUrl: null,
+			priceUsdCents: null
+		},
+		owned: {
+			id: cubicubeId,
+			domainId,
+			domainName,
+			deploymentCount: 1,
+			lastDeployment: { id: deploymentId, status: 'failed' }
+		},
+		job: {
+			deployment_id: deploymentId,
+			domain: domainName,
+			branch_name: branchName,
+			status: 'failed',
+			deployment_status: 'failed',
+			retry_count: 0,
+			error_code: 'CUBE_INSTALL'
+		},
+		response: () =>
+			Response.json({ success: true, deploymentId, retryCount: 1, retriesRemaining: 2, message: 'omit' })
+	};
+}
 const caller = { agentId: 'mcp-storefront', approvalSource: 'mcp' as const };
 const run = (name: string, args: Record<string, unknown> = {}, approvalPromptId?: string) =>
 	executeStudioAction(name, args, { ...caller, approvalPromptId });
@@ -132,9 +244,13 @@ describe('CubiCube Operator MCP', () => {
 			const tool = tools.find((t) => t.name === name)!;
 			expect(tool.annotations).toMatchObject({ readOnlyHint: read.includes(name), openWorldHint: true });
 			expect(tool.inputSchema.properties).toHaveProperty('controlPlaneUrl');
-			if (name === publish) {
-				expect(tool.inputSchema.required).toEqual(expect.arrayContaining(Object.keys(publication)));
+			if (name === publish || name === retry) {
+				expect(tool.inputSchema.required).toEqual(
+					expect.arrayContaining(Object.keys(name === publish ? publication : retryArgs))
+				);
 				expect(tool.inputSchema.properties).toHaveProperty('_approvalPromptId');
+			} else if (name === 'cubicube_check_evolvable_fork_retry') {
+				expect(tool.inputSchema.required).toEqual(expect.arrayContaining(Object.keys(retryArgs)));
 			} else expect(tool.inputSchema.required ?? []).not.toContain('controlPlaneUrl');
 			if (name === 'cubicube_account_inventory') expect(tool.inputSchema.required ?? []).toEqual([]);
 			if (name === 'cubicube_store_reply') {
@@ -397,6 +513,177 @@ describe('CubiCube Operator MCP', () => {
 			expect(
 				selectScopedToolsForTurn(prompt, actions, { mode: 'observe' }).some((tool) => tool.name === prepare)
 			).toBe(false);
+		}
+	});
+
+	it('discovers a failed fork retry outside the station, and only accepts specific pinned targets', async () => {
+		const all = listAllStudioActions();
+		for (const prompt of ['Retry my fork', 'Check the failed fork']) {
+			expect(selectScopedToolsForTurn(prompt, all).some((tool) => tool.name === retry)).toBe(true);
+			expect(
+				selectScopedToolsForTurn(prompt, all, { mode: 'observe' }).some((tool) => tool.name === retry)
+			).toBe(false);
+		}
+		for (const change of [
+			...Object.keys(retryArgs).map((key) => ({ [key]: undefined })),
+			{ controlPlaneUrl: 'https://subscriber.cubicube.com' },
+			{ deploymentId: 'dep_ws_preview' },
+			{ domainId: '../another' },
+			{ domainName: 'https://my.cubicube.com' },
+			{ sourceDomainId: domainId },
+			{ expectedCommitSha: 'prod' },
+			{ cubicubeId: listingId },
+			{ clientOperationId: 'bad-id' },
+			{ expectedRetryCount: 3 },
+			{ expectedRetryCount: -1 },
+			{ expectedRetryCount: 1.5 },
+			{ force: true },
+			{ replace_confirmed: true },
+			{ agentToken: 'untrusted' }
+		])
+			expect((await run(retry, { ...retryArgs, ...change })).blockedBy).toBe('validation_error');
+		expect(getAgentOsHub().listPendingApprovals()).toEqual([]);
+		expect(net).not.toHaveBeenCalled();
+	});
+
+	it('preflights an existing fork without issuing a POST or prompting', async () => {
+		mockFailedFork();
+		const result = await run('cubicube_check_evolvable_fork_retry', retryArgs);
+		expect(result.ok).toBe(true);
+		expect(result.data).toMatchObject({ eligible: true, expectedRetryCount: 0 });
+		expect(net.mock.calls.length).toBeGreaterThan(0);
+		expect(net.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+		expect(getAgentOsHub().listPendingApprovals()).toEqual([]);
+	});
+
+	it('requeues only the same failed job on one Co-Drive approval, with no replacement or credentials in the payload', async () => {
+		mockFailedFork();
+		const hub = getAgentOsHub();
+		hub.setMode('codrive');
+		const init = async () =>
+			(await rpc('initialize', { protocolVersion: '2025-06-18' })).headers.get('mcp-session-id')!;
+		const call = async (session: string, args: object) =>
+			(await rpc('tools/call', { name: retry, arguments: args }, session)).json();
+		const session = await init();
+		expect(await call(session, retryArgs)).toMatchObject({
+			result: { structuredContent: { blockedBy: 'approval_required' } }
+		});
+		const prompt = hub.listPendingApprovals()[0];
+		expect(prompt.argsPreview).toMatchObject(retryArgs);
+		expect(canOfferApprovalBundle(prompt)).toBe(false);
+		hub.decideApproval(prompt.id, 'approved');
+		const approved = { ...retryArgs, _approvalPromptId: prompt.id };
+		const invalid = { result: { structuredContent: { blockedBy: 'approval_invalid' } } };
+		expect(await call(await init(), approved)).toMatchObject(invalid);
+		for (const change of [
+			{ controlPlaneUrl: 'https://dev.cubicube.com' },
+			{ sourceDomainId: 'other' },
+			{ listingId: 'other' },
+			{ domainName: 'other.example.test' },
+			{ domainId: 'other' },
+			{ cubicubeId: 'other' },
+			{ deploymentId: 'deploy-55552222-ffff-4aaa-bbbb-cccccccccccd' },
+			{ expectedRetryCount: 1 },
+			{ expectedCommitSha: 'a'.repeat(40) },
+			{ clientOperationId: fork.clientOperationId }
+		])
+			expect(await call(session, { ...approved, ...change })).toMatchObject(invalid);
+		expect(net).not.toHaveBeenCalled();
+		expect((await call(session, approved)).result.structuredContent.data).toEqual({
+			ok: true,
+			deploymentId: retryArgs.deploymentId,
+			domainId,
+			domainName: retryArgs.domainName,
+			listingId,
+			cubicubeId: retryArgs.cubicubeId,
+			approvedCommitSha: retryArgs.expectedCommitSha,
+			sameOwner: true,
+			retryCount: 1,
+			retriesRemaining: 2
+		});
+		expect(await call(session, approved)).toMatchObject(invalid);
+		expect(net).toHaveBeenCalledTimes(6);
+		for (const [url, options] of net.mock.calls) {
+			expect(new URL(String(url)).origin).toBe(origin);
+			const headers = new Headers(options?.headers);
+			expect(headers.get('authorization')).toBe('Bearer fixture-operator');
+			expect(headers.has('cookie')).toBe(false);
+			expect(options?.redirect).toBe('error');
+		}
+		const posts = net.mock.calls.filter(([, init]) => init?.method === 'POST');
+		expect(posts).toHaveLength(1);
+		expect(posts[0][0]).toBe(retryPath);
+		expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+			client_operation_id: retryArgs.clientOperationId
+		});
+	});
+
+	it('stops before POST on any mismatch between the owner, reviewed listing, fork, workspace or latest failure', async () => {
+		const changes: Array<(r: ReturnType<typeof failedForkRecords>) => void> = [
+			(r) => (r.source.domainId = 'other'),
+			(r) => (r.source.cubicubeId = 'other'),
+			(r) => (r.source.commitSha = 'a'.repeat(40)),
+			(r) => (r.source.latestSubmission.status = 'pending'),
+			(r) => (r.source.listing.storeStatus = 'rejected'),
+			(r) => (r.source.listing.approvedCommitSha = 'b'.repeat(40)),
+			(r) => (r.source.listing.priceUsdCents = 100),
+			(r) => (r.source.listing.commerceStatus = 'suspended'),
+			(r) => (r.source.listing.visibility = 'private'),
+			(r) => (r.target.lineage.coreCubiId = 'other'),
+			(r) => (r.target.lineage.cubicubeId = 'other'),
+			(r) => (r.target.lineage.templateRepoRef = 'prod'),
+			(r) => (r.target.lineage.baseCommitSha = 'c'.repeat(40)),
+			(r) => (r.target.domainName = 'other.example.test'),
+			(r) => r.target.recentReleases.push({}),
+			(r) => r.target.recentPreviews.push({}),
+			(r) => (r.target.workerUrl = 'https://previous.example.test'),
+			(r) => (r.base.parentCubicubeId = 'other'),
+			(r) => (r.base.branchName = 'prod'),
+			(r) => (r.owned.id = 'other'),
+			(r) => (r.owned.deploymentCount = 2),
+			(r) => (r.owned.lastDeployment.id = 'other'),
+			(r) => (r.job.deployment_id = 'other'),
+			(r) => (r.job.domain = 'other.example.test'),
+			(r) => (r.job.branch_name = 'prod'),
+			(r) => (r.job.status = 'completed'),
+			(r) => (r.job.deployment_status = 'in_progress'),
+			(r) => (r.job.retry_count = 1),
+			(r) => (r.job.error_code = 'INSUFFICIENT_BUILD_CREDITS')
+		];
+		for (const change of changes) {
+			mockFailedFork(change);
+			const result = await run(retry, retryArgs, await approve(retry, retryArgs));
+			expect(result.ok).toBe(false);
+			expect(result.data).toBeUndefined();
+		}
+		expect(net.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
+	});
+
+	it('never replays a retry after a lost connection, authorization error or mismatched receipt', async () => {
+		vi.mocked(auth.resolveCubiRefreshToken).mockReturnValue('fixture-refresh');
+		const receipt = {
+			success: true,
+			deploymentId: retryArgs.deploymentId,
+			retryCount: 1,
+			retriesRemaining: 2
+		};
+		for (const response of [
+			() => {
+				throw new Error('connection lost');
+			},
+			() => Response.json({ error: 'private details' }, { status: 401 }),
+			() => Response.json({ ...receipt, deploymentId: 'other' }),
+			() => Response.json({ ...receipt, retryCount: 2 }),
+			() => Response.json({ ...receipt, retriesRemaining: 1 }),
+			() => Response.json({ ...receipt, success: false })
+		]) {
+			net.mockClear();
+			mockFailedFork((r) => (r.response = response));
+			const approval = await approve(retry, retryArgs);
+			expect((await run(retry, retryArgs, approval)).error).toBe('cubicube_check_fork_deployment_status');
+			expect((await run(retry, retryArgs, approval)).blockedBy).toBe('approval_invalid');
+			expect(net).toHaveBeenCalledTimes(6);
+			expect(net.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
 		}
 	});
 

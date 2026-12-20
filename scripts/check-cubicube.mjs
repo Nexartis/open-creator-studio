@@ -28,7 +28,8 @@ export async function checkCubicube(client, host, withSummary, log = console.log
 	};
 	const required = ['cubicube_list_fleet', inventory, 'cubi_code_status'];
 	if (withSummary) required.push(summary);
-	if (withOcme) required.push('studio_cubi_probe', 'studio_search_ocme_catalog');
+	if (withOcme)
+		required.push('studio_cubi_probe', 'studio_search_ocme_catalog', 'studio_verify_ocme_release');
 	for (const name of required) {
 		if (tools.get(name) !== true) return fail(`Missing read-only action ${name}. ${update}`);
 	}
@@ -166,7 +167,55 @@ export async function checkCubicube(client, host, withSummary, log = console.log
 		} else if (!catalog.items?.length) {
 			incomplete = true;
 			log('The catalog responded without a usable sample. Verify a public work and its credits separately.');
-		} else log('A catalog item was returned. Verify its creator DID, rights and credits before release.');
+		} else if (
+			probe?.origin === siteUrl &&
+			probe.ready &&
+			probe.mcpDiscovery &&
+			probe.mcpAuthStatus === 'authenticated'
+		) {
+			const item = catalog.items[0];
+			const contentDid = item?.contentDid;
+			const expectedCreatorDid = item?.creator?.did;
+			if (
+				item?.sourceSite?.origin !== siteUrl ||
+				typeof contentDid !== 'string' ||
+				!contentDid ||
+				typeof expectedCreatorDid !== 'string' ||
+				!expectedCreatorDid ||
+				!/^[a-f0-9]{64}$/i.test(item?.fileHash ?? '')
+			) {
+				incomplete = true;
+				log('The sample lacks a site, work, creator or file identity. Review the public catalog metadata.');
+			} else {
+				const proof = await read('studio_verify_ocme_release', { siteUrl, contentDid, expectedCreatorDid });
+				const keys = [
+					'tenantRelease',
+					'publicShowcase',
+					'gatewayCreator',
+					'gatewayWork',
+					'tenantSplits',
+					'gatewaySplits',
+					'provenance'
+				];
+				if (
+					proof?.ok !== true ||
+					proof.scope !== 'metadata_only' ||
+					proof.origin !== siteUrl ||
+					proof.creatorDid !== expectedCreatorDid ||
+					proof.contentDid !== contentDid ||
+					proof.fileHash !== item.fileHash.toLowerCase() ||
+					keys.some((key) => proof.checks?.[key] !== 'matched')
+				) {
+					incomplete = true;
+					log(
+						'Could not confirm the same public work, owner, stored splits and provenance through the OCME gateway and Creator site.'
+					);
+				} else
+					log(
+						'A catalog item matched the public showcase, owner, Registry work, stored credits and provenance metadata. Media and usage rights require separate checks.'
+					);
+			}
+		}
 	}
 
 	if (withSummary) {

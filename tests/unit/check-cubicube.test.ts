@@ -55,7 +55,34 @@ function fixture(
 		reads.studio_search_ocme_catalog = {
 			succeededSites: [siteUrl],
 			failedSites: [],
-			items: [{ title: 'private fixture' }]
+			items: [
+				{
+					title: 'private fixture',
+					contentDid: 'private-work',
+					creator: { did: 'private-creator' },
+					fileHash: 'f'.repeat(64),
+					sourceSite: { origin: siteUrl }
+				}
+			]
+		};
+		reads.studio_verify_ocme_release = {
+			ok: true,
+			scope: 'metadata_only',
+			origin: siteUrl,
+			contentDid: 'private-work',
+			creatorDid: 'private-creator',
+			fileHash: 'f'.repeat(64),
+			checks: Object.fromEntries(
+				[
+					'tenantRelease',
+					'publicShowcase',
+					'gatewayCreator',
+					'gatewayWork',
+					'tenantSplits',
+					'gatewaySplits',
+					'provenance'
+				].map((key) => [key, 'matched'])
+			)
 		};
 	}
 	const client = {
@@ -65,6 +92,8 @@ function fixture(
 		callTool: ({ name, arguments: args }: { name: string; arguments: Record<string, unknown> }) => {
 			expect(Object.keys(reads)).toContain(name);
 			if (name === 'studio_cubi_probe') expect(args).toEqual({ siteUrl });
+			else if (name === 'studio_verify_ocme_release')
+				expect(args).toEqual({ siteUrl, contentDid: 'private-work', expectedCreatorDid: 'private-creator' });
 			else if (name === 'studio_search_ocme_catalog')
 				expect(args).toEqual({ sites: [siteUrl], cubiSiteUrl: siteUrl, limit: 1 });
 			else if (name !== 'cubicube_list_fleet') expect(args.controlPlaneUrl).toBe(origin);
@@ -110,6 +139,20 @@ describe('read-only CubiCube check', () => {
 		const { run, reads } = fixture({ ocme: true });
 		reads.studio_search_ocme_catalog = catalog;
 		expect(await run()).toBe(1);
+	});
+	it.each([
+		{ ok: false },
+		{ scope: 'unknown' },
+		{ fileHash: '0'.repeat(64) },
+		{ origin: 'https://other.example' },
+		{ creatorDid: 'changed' },
+		{ contentDid: 'changed' },
+		{ checks: {} }
+	])('requires a complete, matching OCME verification receipt for %o', async (patch) => {
+		const { run, reads, log } = fixture({ ocme: true });
+		Object.assign(reads.studio_verify_ocme_release as object, patch);
+		expect(await run()).toBe(1);
+		expect(log.join(' ')).not.toContain('private');
 	});
 	it('matches a hostname on a later page and prints only counts for that app', async () => {
 		const { run, pages, log } = fixture();

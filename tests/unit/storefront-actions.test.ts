@@ -33,13 +33,26 @@ const listing = {
 	description: 'A custom space for independent creators.',
 	category: 'portfolio'
 };
+const selection = { listingId, domainName: 'fork.example.test' };
+const prepare = 'cubicube_prepare_platform_subdomain';
+const destination = { controlPlaneUrl: origin, domainName: 'studio-fork.cubicube.com' };
+const fork = {
+	...selection,
+	domainId,
+	expectedCommitSha: 'c'.repeat(40),
+	expectedSameOwner: true,
+	clientOperationId: 'f598d47a-b267-4e70-b0bf-ccb54c7598bb'
+};
 const read = [
+	'cubicube_preview_evolvable_fork',
 	'cubicube_account_inventory',
 	'cubicube_get_evolvable',
 	'cubicube_store_inbox',
 	'cubicube_store_summary'
 ];
 const writes = [
+	{ name: prepare, args: destination },
+	{ name: 'cubicube_fork_evolvable', args: fork },
 	{ name: 'cubicube_submit_evolvable', args: listing },
 	{ name: 'cubicube_store_request', args: decision },
 	{ name: 'cubicube_store_reply', args: reply }
@@ -112,7 +125,12 @@ describe('CubiCube Operator MCP', () => {
 
 	it('finds seller tools from an Evolvables prompt outside the manager and keeps Observe read-only', () => {
 		const all = listAllStudioActions();
-		for (const prompt of ['Check my Evolvables', 'Check my Evolveables', 'Check my storefront']) {
+		for (const prompt of [
+			'Check my Evolvables',
+			'Check my Evolveables',
+			'Check my storefront',
+			'Test my buyer fork'
+		]) {
 			const available = selectScopedToolsForTurn(prompt, all, { station: 'editor', mode: 'observe' }).map(
 				(t) => t.name
 			);
@@ -346,6 +364,168 @@ describe('CubiCube Operator MCP', () => {
 			expect(net).not.toHaveBeenCalled();
 		}
 	);
+
+	it('discovers platform preparation in Agent OS and keeps it out of Observe', () => {
+		const actions = listAllStudioActions();
+		for (const prompt of ['Prepare a platform subdomain', 'Set up my fork destination']) {
+			expect(selectScopedToolsForTurn(prompt, actions).some((tool) => tool.name === prepare)).toBe(true);
+			expect(
+				selectScopedToolsForTurn(prompt, actions, { mode: 'observe' }).some((tool) => tool.name === prepare)
+			).toBe(false);
+		}
+	});
+
+	it.each([
+		{ ...destination, alreadyExists: false, suffix: 'cubicube.com' },
+		{
+			controlPlaneUrl: 'https://dev.cubicube.com',
+			domainName: 'studio-fork.cubicubes.ai',
+			alreadyExists: true,
+			suffix: 'cubicubes.ai'
+		}
+	])(
+		'prepares only the approved hostname on $controlPlaneUrl',
+		async ({ domainName, controlPlaneUrl, alreadyExists, suffix }) => {
+			const args = { domainName, controlPlaneUrl };
+			net.mockResolvedValueOnce(
+				Response.json({
+					success: true,
+					subdomainId: domainId,
+					domainName,
+					...(alreadyExists && { alreadyExists }),
+					extra: 'omit'
+				})
+			);
+			const approval = await approve(prepare, args);
+			expect((await run(prepare, { ...args, domainName: `other.${suffix}` }, approval)).blockedBy).toBe(
+				'approval_invalid'
+			);
+			expect((await run(prepare, args, approval)).data).toEqual({
+				ok: true,
+				...args,
+				domainId,
+				alreadyExists
+			});
+			expect((await run(prepare, args, approval)).blockedBy).toBe('approval_invalid');
+			expect(net).toHaveBeenCalledTimes(1);
+			const [url, init] = net.mock.calls[0];
+			expect(url).toBe(`${controlPlaneUrl}/api/subdomains/prepare-platform`);
+			expect(init).toMatchObject({
+				method: 'POST',
+				redirect: 'error',
+				headers: { authorization: 'Bearer fixture-operator' }
+			});
+			expect(JSON.parse(String(init?.body))).toEqual({
+				subdomainName: 'studio-fork',
+				platformDomain: suffix
+			});
+		}
+	);
+
+	it('rejects changed, nested and cross-environment destinations before any request', async () => {
+		for (const input of [
+			{ controlPlaneUrl: 'https://dev.cubicube.com' },
+			{ controlPlaneUrl: 'https://other.cubicube.com' },
+			{ domainName: 'studio-fork.cubicubes.ai' },
+			{ domainName: 'studio--fork.cubicube.com' },
+			{ domainName: 'nested.fork.cubicube.com' },
+			{ domainName: 'example.test' },
+			{ domainName: 'https://studio-fork.cubicube.com' },
+			{ replaceConfirmed: true }
+		])
+			expect((await run(prepare, { ...destination, ...input })).blockedBy).toBe('validation_error');
+		expect(net).not.toHaveBeenCalled();
+		expect(getAgentOsHub().listPendingApprovals()).toEqual([]);
+	});
+
+	it('verifies the prepared target and never retries with cookies', async () => {
+		net
+			.mockResolvedValueOnce(
+				Response.json({ success: true, subdomainId: domainId, domainName: 'other.cubicube.com' })
+			)
+			.mockResolvedValueOnce(Response.json({ success: false }, { status: 401 }));
+		for (const error of ['cubicube_verify_platform_subdomain_before_retry', 'cubicube_401_unavailable']) {
+			expect((await run(prepare, destination, await approve(prepare, destination))).error).toBe(error);
+		}
+		expect(net).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([false, true])(
+		'pins the reviewed public source on a new destination with sameOwner=%s',
+		async (sameOwner) => {
+			const info = { ok: true, ...selection, domainId, sameOwner, approvedCommitSha: fork.expectedCommitSha };
+			const receipt = {
+				...info,
+				deploymentId: 'dep-1',
+				cubicubeId: 'fork-1',
+				queued: true,
+				maintenanceDeferred: false
+			};
+			net
+				.mockResolvedValueOnce(Response.json({ ...info, title: 'Test', hidden: 'secret' }))
+				.mockResolvedValueOnce(Response.json(receipt));
+			const readback = await run('cubicube_preview_evolvable_fork', selection);
+			expect(readback.data).toEqual({ ...info, title: 'Test' });
+			const action = 'cubicube_fork_evolvable';
+			const inputs = { ...fork, expectedSameOwner: sameOwner };
+			const approval = await approve(action, inputs);
+			expect((await run(action, inputs, approval)).data).toEqual(receipt);
+			expect(net.mock.calls.map(([url]) => url)).toEqual([
+				`${origin}/api/v1/workspace/fork?listingId=${listingId}&domainName=${selection.domainName}`,
+				`${origin}/api/v1/workspace/fork`
+			]);
+			expect(JSON.parse(String(net.mock.calls[1][1]?.body))).toEqual(inputs);
+			expect((await run(action, inputs, approval)).ok).toBe(false);
+			expect(net).toHaveBeenCalledTimes(2);
+		}
+	);
+
+	it('rejects replacement, unpinned, malformed or ambiguous fork actions', async () => {
+		const name = 'cubicube_fork_evolvable';
+		for (const bad of [
+			{ replaceConfirmed: true },
+			{ domainName: 'https://site.example' },
+			{ expectedCommitSha: 'main' },
+			{ expectedSameOwner: undefined },
+			{ clientOperationId: '1234' },
+			{ priceUsdCents: 1 },
+			{ agentToken: 'untrusted' }
+		]) {
+			expect((await run(name, { ...fork, ...bad })).blockedBy).toBe('validation_error');
+		}
+		expect(net).not.toHaveBeenCalled();
+		const info = {
+			ok: true,
+			...selection,
+			domainId,
+			approvedCommitSha: fork.expectedCommitSha,
+			sameOwner: true
+		};
+		net.mockResolvedValueOnce(Response.json({ ...info, title: 'Example', domainName: 'different.example' }));
+		expect((await run('cubicube_preview_evolvable_fork', selection)).error).toBe(
+			'cubicube_invalid_fork_selection'
+		);
+		for (const change of [
+			{ approvedCommitSha: 'b'.repeat(40) },
+			{ sameOwner: false },
+			{ cubicubeId: listingId },
+			{ maintenanceDeferred: true }
+		]) {
+			net.mockResolvedValueOnce(
+				Response.json({
+					...info,
+					queued: true,
+					maintenanceDeferred: false,
+					cubicubeId: 'new-cubi',
+					deploymentId: 'dep-1',
+					...change
+				})
+			);
+			expect((await run(name, fork, await approve(name, fork))).error).toBe(
+				'cubicube_verify_fork_before_retry'
+			);
+		}
+	});
 
 	it('checks the listing domain, pins revision and sends only a free public submission for review', async () => {
 		const name = 'cubicube_submit_evolvable';

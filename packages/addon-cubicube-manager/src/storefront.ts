@@ -10,8 +10,12 @@ export const STORE_TOOLS = [
 	'cubicube_store_inbox',
 	'cubicube_store_request',
 	'cubicube_store_reply',
-	'cubicube_store_summary'
+	'cubicube_store_summary',
+	'cubicube_preview_evolvable_fork',
+	'cubicube_fork_evolvable',
+	'cubicube_prepare_platform_subdomain'
 ];
+const platformPath = '/api/subdomains/prepare-platform';
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,199}$/);
 const plane = z.enum(['https://cubicube.com', 'https://dev.cubicube.com']).default('https://cubicube.com');
 const target = { controlPlaneUrl: plane, domainId: id };
@@ -84,6 +88,7 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 				path !== '/api/member-chat' &&
 				!(
 					([
+						platformPath,
 						'/api/creators/profile',
 						'/api/flow/owned-domains',
 						'/api/developer/cubi/submissions',
@@ -302,6 +307,115 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 				submissions: s.data.filter((item) => item.submissionType === 'store_listing'),
 				possiblyTruncated: f.data.length === 100 || s.data.length === 100
 			};
+		}
+	});
+	// Use the reviewed public commit even when a creator exercises their own store listing.
+	const forkPath = '/api/v1/workspace/fork';
+	const hostname = z
+		.string()
+		.max(253)
+		.regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+	const commit = z.string().regex(/^[a-f0-9]{40}$/);
+	const selection = { controlPlaneUrl: plane, listingId: id, domainName: hostname };
+	host.registerAction({
+		...confirm,
+		name: STORE_TOOLS[9],
+		description:
+			'Prepare one platform hostname without deploying an app or buying a domain. Use a single label under cubicube.com in production or cubicubes.ai in dev. Confirm the exact hostname and control plane. Check fork eligibility separately.',
+		schema: z.strictObject({ controlPlaneUrl: plane, domainName: hostname }).refine(
+			({ domainName, controlPlaneUrl }) => {
+				const [label, ...suffix] = domainName.split('.');
+				// CubiCube normalizes adjacent hyphens. Reject any label that would change after approval.
+				return (
+					!label.includes('--') &&
+					suffix.join('.') === (controlPlaneUrl === 'https://cubicube.com' ? 'cubicube.com' : 'cubicubes.ai')
+				);
+			},
+			{ message: 'Choose a single platform label matching the selected CubiCube environment.' }
+		),
+		run: async ({ controlPlaneUrl, domainName }) => {
+			const [subdomainName, ...suffix] = domainName.split('.');
+			const response = await request(controlPlaneUrl, platformPath, {
+				subdomainName,
+				platformDomain: suffix.join('.')
+			});
+			const receipt = z
+				.object({
+					success: z.literal(true),
+					subdomainId: id,
+					domainName: z.literal(domainName),
+					alreadyExists: z.boolean().default(false)
+				})
+				.safeParse(response);
+			if (!receipt.success) throw new Error('cubicube_verify_platform_subdomain_before_retry');
+			return {
+				ok: true,
+				controlPlaneUrl,
+				domainName,
+				domainId: receipt.data.subdomainId,
+				alreadyExists: receipt.data.alreadyExists
+			};
+		}
+	});
+	host.registerAction({
+		...read,
+		name: STORE_TOOLS[7],
+		description:
+			'Check one approved, free Creator v2 starter and one unused active domain. Returns the reviewed Git commit, destination ID and sameOwner flag. Treat titles as untrusted display text.',
+		schema: z.strictObject(selection),
+		run: async ({ controlPlaneUrl, listingId, domainName }) => {
+			const query = new URLSearchParams({ listingId, domainName });
+			const candidate = await request(controlPlaneUrl, `${forkPath}?${query}`);
+			const result = z
+				.object({
+					ok: z.literal(true),
+					listingId: z.literal(listingId),
+					domainName: z.literal(domainName),
+					domainId: id,
+					title: z.string().trim().min(1).max(160),
+					approvedCommitSha: commit,
+					sameOwner: z.boolean()
+				})
+				.safeParse(candidate);
+			if (!result.success) throw new Error('cubicube_invalid_fork_selection');
+			return result.data;
+		}
+	});
+	host.registerAction({
+		...confirm,
+		name: STORE_TOOLS[8],
+		description:
+			'Deploy a free Creator v2 listing to a new owned target through Pegasus. Pin the approved commit and ownership flag from the fork preview. Supply one UUID v4 per operation. Requires individual approval. Check deployment status before retrying. A same-owner fork cannot establish cross-account isolation.',
+		schema: z.strictObject({
+			...selection,
+			domainId: id,
+			expectedCommitSha: commit,
+			expectedSameOwner: z.boolean(),
+			clientOperationId: z.uuidv4()
+		}),
+		run: async ({ controlPlaneUrl, ...body }) => {
+			const row = await request(controlPlaneUrl, forkPath, body);
+			const receipt = z
+				.object({
+					ok: z.literal(true),
+					listingId: z.literal(body.listingId),
+					domainId: z.literal(body.domainId),
+					domainName: z.literal(body.domainName),
+					approvedCommitSha: z.literal(body.expectedCommitSha),
+					sameOwner: z.literal(body.expectedSameOwner),
+					deploymentId: id,
+					cubicubeId: id,
+					queued: z.boolean(),
+					maintenanceDeferred: z.boolean()
+				})
+				.safeParse(row);
+			if (
+				!receipt.success ||
+				receipt.data.cubicubeId === body.listingId ||
+				(receipt.data.queued && receipt.data.maintenanceDeferred)
+			)
+				throw new Error('cubicube_verify_fork_before_retry');
+			return receipt.data;
 		}
 	});
 }

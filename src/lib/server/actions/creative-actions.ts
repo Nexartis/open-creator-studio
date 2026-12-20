@@ -55,6 +55,7 @@ import { runLayerReview } from '$lib/server/layer-review-service';
 import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { auditAndGcMediaRoot } from '$lib/server/media-gc';
 import { getStudioModelRegistryReport } from '$lib/server/model-registry';
+import { ocmeReleaseVerificationSchema, verifyOcmeRelease } from '$lib/server/ocme-release-verification';
 import {
 	importOcmeRemixAsset,
 	type OcmeRemixCatalogItem,
@@ -924,6 +925,17 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		riskLevel: 'low',
 		schema: z.object({ siteUrl: z.string().optional() }),
 		run: async (args) => probeCreatorCubiSite(args.siteUrl || getStudioStore().getLatestProjectCubiUrl())
+	}),
+	defineAction({
+		name: 'studio_verify_ocme_release',
+		description:
+			'Compare public Creator v2 release metadata, stored provenance and bound splits with authenticated RIC owner records. Supply a trusted HTTPS siteUrl and optionally contentDid and expectedCreatorDid. Defaults to the first eligible public owner release among 200 recent works. No media or cryptographic verification.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: ocmeReleaseVerificationSchema,
+		run: (args, ctx) => verifyOcmeRelease(args, ctx.signal)
 	}),
 	defineAction({
 		name: 'studio_cloud_snapshot',

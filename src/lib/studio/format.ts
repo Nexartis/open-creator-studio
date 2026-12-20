@@ -5,6 +5,8 @@ import type { ApprovalPrompt, ApprovalScopeTarget } from '@open-creator-studio/a
 
 export const NON_BUNDLEABLE_STUDIO_ACTIONS = new Set([
 	'cubicube_publish_owned_evolvable',
+	'cubicube_fork_evolvable',
+	'cubicube_retry_evolvable_fork',
 	'cubicube_purchase_domain',
 	'studio_install_connector',
 	'studio_dev_apply_patch',

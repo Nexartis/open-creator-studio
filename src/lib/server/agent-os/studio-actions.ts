@@ -80,6 +80,7 @@ export interface StudioActionResult {
 export const NON_BUNDLEABLE_ACTIONS = new Set([
 	'cubicube_prepare_platform_subdomain',
 	'cubicube_fork_evolvable',
+	'cubicube_retry_evolvable_fork',
 	'cubicube_store_request',
 	'cubicube_store_reply',
 	'cubicube_submit_evolvable',

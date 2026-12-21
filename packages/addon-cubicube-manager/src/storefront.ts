@@ -16,7 +16,8 @@ export const STORE_TOOLS = [
 	'cubicube_prepare_platform_subdomain',
 	'cubicube_publish_owned_evolvable',
 	'cubicube_retry_evolvable_fork',
-	'cubicube_check_evolvable_fork_retry'
+	'cubicube_check_evolvable_fork_retry',
+	'cubicube_get_creator_connect_registration'
 ];
 const platformPath = '/api/subdomains/prepare-platform';
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,199}$/);
@@ -74,6 +75,28 @@ const hostname = z
 	.string()
 	.max(253)
 	.regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+const timestamp = z.iso.datetime({ offset: true }).nullable();
+// Return only the owner diagnostic fields, even if the server adds details later.
+const connectRegistration = z
+	.object({
+		ok: z.literal(true),
+		domainId: id,
+		cubicubeId: id,
+		domainName: hostname,
+		deploymentId: id,
+		commitSha: commit,
+		registered: z.boolean(),
+		domainMatches: z.boolean().nullable(),
+		callbackMatches: z.boolean().nullable(),
+		registeredAt: timestamp,
+		rotatedAt: timestamp,
+		authenticatedAt: timestamp
+	})
+	.refine((row) =>
+		row.registered
+			? row.domainMatches !== null && row.callbackMatches !== null
+			: row.domainMatches === null && row.callbackMatches === null && row.authenticatedAt === null
+	);
 const retryFork = z
 	.strictObject({
 		controlPlaneUrl: plane.unwrap(),
@@ -266,8 +289,10 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 			origin + path,
 			body
 				? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
-				: { method: 'GET' },
-			// A publication confirmation authorizes one POST, even when the token expires.
+				: mode === 'once'
+					? { method: 'GET', credentials: 'omit', cache: 'no-store' }
+					: { method: 'GET' },
+			// A single-attempt action must never refresh and replay the request.
 			mode === 'once' ? { ...auth, refreshToken: null, hasRefreshToken: false } : auth,
 			options.fetchImpl ?? fetch,
 			12000,
@@ -290,6 +315,8 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 					res.data.success === true
 				))
 		) {
+			if (!body && mode === 'once')
+				throw new Error(`cubicube_${res.status}_connect_registration_unavailable`);
 			const code = res.data?.code ?? res.data?.error;
 			const reason = typeof code === 'string' && /^[a-zA-Z0-9_-]{1,90}$/.test(code) ? code : 'unavailable';
 			throw new Error(`cubicube_${res.status}_${reason}`);
@@ -355,6 +382,25 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 		}
 	});
 	const route = (domainId: string) => `/api/v1/workspace/${domainId}`;
+	host.registerAction({
+		...read,
+		name: STORE_TOOLS[13],
+		description:
+			'Read the Connect registration for one owned Creator site from its control plane. Match the app, domain, callback, deployment and commit. A null authenticatedAt means unknown. This does not attempt a payment or change registration.',
+		schema: z.strictObject({ controlPlaneUrl: plane.unwrap(), domainId: id }),
+		run: async ({ controlPlaneUrl, domainId }) => {
+			const raw = await request(
+				controlPlaneUrl,
+				`${route(domainId)}/connect-registration`,
+				undefined,
+				'once'
+			);
+			const parsed = connectRegistration.safeParse(raw);
+			if (!parsed.success || parsed.data.domainId !== domainId)
+				throw new Error('cubicube_invalid_connect_registration');
+			return parsed.data;
+		}
+	});
 	host.registerAction({
 		...read,
 		name: STORE_TOOLS[1],

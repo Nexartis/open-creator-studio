@@ -13,6 +13,7 @@ import {
 	type CopilotSkillPlugin,
 	discoverPluginManifests,
 	isAllowedPluginDomain,
+	isPrivateOrMetadataHostname,
 	type PluginActionSpec,
 	type PluginHostContext,
 	type PluginHttpHandler,
@@ -34,6 +35,7 @@ import {
 } from '$lib/server/agent-os/studio-actions';
 import {
 	listConfiguredTrustedCubiOrigins,
+	listTrustedPairedCubiOrigins,
 	resolveCubiBearerToken,
 	resolveCubiRefreshToken,
 	saveCubiBearerToken,
@@ -145,21 +147,45 @@ function normalizeContributes(manifest: PluginManifest): NonNullable<PluginManif
 	};
 }
 
+// Only exact production-style HTTPS origins recorded by Studio pairing are
+// eligible for site reads. A malformed entry must not affect other pairings.
+function isPairedSiteOrigin(raw: string): boolean {
+	try {
+		const url = new URL(raw);
+		return (
+			raw === url.origin &&
+			url.protocol === 'https:' &&
+			!url.port &&
+			!url.hostname.includes('--preview.') &&
+			!isPrivateOrMetadataHostname(url.hostname) &&
+			/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname)
+		);
+	} catch {
+		return false;
+	}
+}
+
 function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle): PluginHostContext {
 	const caps = new Set(manifest.capabilities);
 	const pluginId = manifest.id;
 	const allowedDomains = [...manifest.allowedDomains];
-	const configuredCubiSiteOrigins =
-		pluginId === CUBICUBE_MANAGER_PLUGIN.manifest.id && caps.has('network:domain')
-			? listConfiguredTrustedCubiOrigins().filter((origin) => {
-					if (!origin.startsWith('https://')) return false;
-					return !new URL(origin).hostname.includes('--preview.');
-				})
-			: [];
+	const canReadCubiSites = pluginId === CUBICUBE_MANAGER_PLUGIN.manifest.id && caps.has('network:domain');
+	const configuredCubiSiteOrigins = canReadCubiSites
+		? listConfiguredTrustedCubiOrigins().filter((origin) => {
+				if (!origin.startsWith('https://')) return false;
+				return !new URL(origin).hostname.includes('--preview.');
+			})
+		: [];
+	// The operator can pair a site while this plugin is already active.
+	const siteOrigins = () => {
+		if (!canReadCubiSites) return [];
+		const paired = listTrustedPairedCubiOrigins().filter(isPairedSiteOrigin);
+		return [...new Set([...configuredCubiSiteOrigins, ...paired])];
+	};
 	const matchesConfiguredCubiSite = (targetUrl: string) => {
 		try {
 			const target = new URL(targetUrl);
-			return !target.username && !target.password && configuredCubiSiteOrigins.includes(target.origin);
+			return !target.username && !target.password && siteOrigins().includes(target.origin);
 		} catch {
 			return false;
 		}
@@ -173,7 +199,8 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 			throw new Error(`plugin_capability_denied:${pluginId}:network:domain`);
 		}
 		const allowLoopback = options?.allowLoopback ?? true;
-		if (!options?.allowConfiguredCubiSite || !matchesConfiguredCubiSite(targetUrl)) {
+		const siteRead = options?.allowConfiguredCubiSite && matchesConfiguredCubiSite(targetUrl);
+		if (!siteRead) {
 			assertAllowedPluginDomain(targetUrl, allowedDomains, {
 				allowLoopback,
 				pluginId
@@ -181,6 +208,7 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 		}
 		return assertSafeOutboundUrl(targetUrl, {
 			allowLoopbackHttp: allowLoopback,
+			allowOfflineDnsFailure: siteRead ? false : undefined,
 			resolveDns: options?.resolveDns ?? process.env.VITEST !== 'true'
 		});
 	};
@@ -188,7 +216,9 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 	return {
 		pluginId,
 		allowedDomains,
-		configuredCubiSiteOrigins,
+		get configuredCubiSiteOrigins() {
+			return siteOrigins();
+		},
 		assertAllowedDomain,
 		fetchSafe: async (targetUrl, init, options) => {
 			const safeUrl = await assertAllowedDomain(targetUrl, options);
@@ -237,12 +267,11 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 			}
 		},
 		getCubiAuth: (siteUrl) => {
-			if (
-				!caps.has('network:domain') ||
-				(siteUrl?.trim() &&
-					!matchesConfiguredCubiSite(siteUrl) &&
-					!isAllowedPluginDomain(siteUrl, allowedDomains, { allowLoopback: true }))
-			) {
+			const customSite =
+				siteUrl?.trim() && !isAllowedPluginDomain(siteUrl, allowedDomains, { allowLoopback: true })
+					? siteUrl
+					: null;
+			if (!caps.has('network:domain') || (customSite && !matchesConfiguredCubiSite(customSite))) {
 				return {
 					token: null,
 					hasRefreshToken: false,
@@ -250,6 +279,16 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 				};
 			}
 			const resolved = resolveCubiBearerToken(siteUrl);
+			// A paired-only site may read through MCP, but cannot refresh the
+			// operator's account or persist a replacement session on a failed read.
+			if (customSite && !configuredCubiSiteOrigins.includes(new URL(customSite).origin)) {
+				return {
+					token: resolved.token,
+					email: resolved.status.email,
+					hasRefreshToken: false,
+					source: resolved.status.source
+				};
+			}
 			const refreshToken = resolveCubiRefreshToken(siteUrl);
 			return {
 				token: resolved.token,

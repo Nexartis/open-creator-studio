@@ -450,6 +450,7 @@ export function createCubiCubeManagerPlugin(options?: {
 				instructions: [
 					'You have the CubiCube Full-Stack Manager add-on active.',
 					'Check the Sentinel account and control plane with `cubicube_list_fleet`. This is a cache. Page through `cubicube_account_inventory` for owned sites and use `cubi_code_status` on the exact domain.',
+					'Check the owner record with `cubicube_get_creator_connect_registration` on the exact control plane and domain ID. Match the app, deployment and commit to the live workspace. Registration alone cannot prove that the deployed app authenticates. A null authenticatedAt means unknown.',
 					'Pull verified source with `cubi_code_pull` (active_release). Read the workspace guide. Keep managed changes inside customizablePages. Never substitute a draft or scaffold.',
 					'Use `cubi_code_validate`, then `cubi_code_push_preview` and `cubi_code_preview_status`. Review base, source tree and artifact digest before authorized promotion. Confirm the active release.',
 					'Use `cubicube_inspect_stack` on trusted connected sites. For a new managed site, check `cubicube_list_templates` before proposing `cubicube_deploy_stack`. Preserve the original application.',

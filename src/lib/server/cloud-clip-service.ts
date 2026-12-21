@@ -11,7 +11,7 @@
 //   and are registered as local video assets so they appear in the Assets tray.
 
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import {
@@ -24,9 +24,14 @@ import {
 	type SpendLedger,
 	submitWithSpendGuard
 } from '@open-creator-studio/media-generation';
-import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from '$lib/server/keyring';
 import { assertSafeOutboundUrl } from '$lib/server/net-guard';
+import {
+	commitPartFileAtomic,
+	isEnospcError,
+	safeUnlink,
+	streamResponseToPartFile
+} from '$lib/server/stream-media-fs';
 import { getStudioStore, resolveMediaRoot, resolveStudioDataDir } from '$lib/server/studio-store';
 import type { LocalAssetRecord } from '$lib/studio/types';
 
@@ -35,7 +40,6 @@ const KEYRING_ACCOUNT = 'personal-key';
 const CEILING_META_KEY = 'cloud_clip_daily_ceiling_usd_v1';
 const DEFAULT_CEILING_USD = 25;
 const MAX_START_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_OUTPUT_BYTES = 500 * 1024 * 1024;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_JOB_MS = 20 * 60_000;
 
@@ -778,32 +782,6 @@ async function downloadResult(job: InternalJob, key: string, startAssetId: strin
 		touch(job, { status: 'failed', error: `Video download failed (${media.status}).` });
 		return;
 	}
-	const declared = Number(media.headers.get('content-length') ?? '0');
-	if (Number.isFinite(declared) && declared > MAX_OUTPUT_BYTES) {
-		touch(job, { status: 'failed', error: 'Generated video is larger than 500 MB.' });
-		return;
-	}
-	const reader = media.body.getReader();
-	const chunks: Buffer[] = [];
-	let total = 0;
-	while (true) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (value) {
-			total += value.byteLength;
-			if (total > MAX_OUTPUT_BYTES) {
-				await reader.cancel().catch(() => {});
-				touch(job, { status: 'failed', error: 'Generated video is larger than 500 MB.' });
-				return;
-			}
-			chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-		}
-	}
-	const bytes = Buffer.concat(chunks, total);
-	if (bytes.length === 0) {
-		touch(job, { status: 'failed', error: 'Downloaded video was empty.' });
-		return;
-	}
 
 	const store = getStudioStore();
 	const project = store.getProject(job.projectId);
@@ -811,12 +789,34 @@ async function downloadResult(job: InternalJob, key: string, startAssetId: strin
 		touch(job, { status: 'failed', error: 'Project was removed before the clip finished.' });
 		return;
 	}
-	const sha256 = createHash('sha256').update(bytes).digest('hex');
 	const destDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'cloud-clips');
 	mkdirSync(destDir, { recursive: true });
+
+	let streamed: { partPath: string; byteSize: number; sha256: string };
+	try {
+		streamed = await streamResponseToPartFile(media, {
+			destDir,
+			partPrefix: `${sanitizeSlug(job.prompt)}-${job.modelId}`
+		});
+	} catch (err) {
+		touch(job, {
+			status: 'failed',
+			error: isEnospcError(err)
+				? 'Insufficient disk space to save generated video.'
+				: `Video download failed: ${err instanceof Error ? err.message : String(err)}`
+		});
+		return;
+	}
+	if (streamed.byteSize === 0) {
+		safeUnlink(streamed.partPath);
+		touch(job, { status: 'failed', error: 'Downloaded video was empty.' });
+		return;
+	}
+
+	const sha256 = streamed.sha256;
 	const ext = extname(new URL(finalUrl).pathname).toLowerCase() === '.webm' ? '.webm' : '.mp4';
 	const outputPath = join(destDir, `${sanitizeSlug(job.prompt)}-${job.modelId}-${sha256.slice(0, 10)}${ext}`);
-	writeFileAtomic(outputPath, bytes);
+	commitPartFileAtomic(streamed.partPath, outputPath);
 
 	const asset: LocalAssetRecord = {
 		id: `asset-cloud-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,

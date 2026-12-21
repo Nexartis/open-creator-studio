@@ -29,7 +29,7 @@ cpSync(join(REPO, 'build'), join(OUT, 'build'), { recursive: true });
 renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
 writeFileSync(
 	join(OUT, 'build', 'index.js'),
-	"process.env.BODY_SIZE_LIMIT ??= '32M';\nawait import('./server.js');\n"
+	"process.env.BODY_SIZE_LIMIT ??= 'Infinity';\nawait import('./server.js');\n"
 );
 const linuxShellSrc = join(REPO, 'scripts', 'studio-linux-shell.mjs');
 if (existsSync(linuxShellSrc)) {

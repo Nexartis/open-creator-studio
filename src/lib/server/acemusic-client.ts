@@ -35,6 +35,11 @@ import {
 	withGpuLock
 } from '$lib/server/process-guard';
 import { runSubprocess } from '$lib/server/process-runner';
+import {
+	commitPartFileAtomic,
+	safeUnlink,
+	streamResponseToPartFile
+} from '$lib/server/stream-media-fs';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import type { LocalAssetRecord } from '$lib/studio/types';
 
@@ -44,7 +49,6 @@ const WAKE_TIMEOUT_MS = 180_000;
 const GENERATION_TIMEOUT_MS = 600_000;
 const MAX_CONFIG_JSON_BYTES = 64 * 1024;
 const MAX_ABC_SCORE_BYTES = 2 * 1024 * 1024;
-const MAX_WAV_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_EVENT_DRAIN_PAGES = 64;
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -573,7 +577,7 @@ async function runViaLoopbackService(
 	}
 
 	const wavUrl = new URL(`/api/sessions/${encodeURIComponent(sessionId)}/wav`, safeBase);
-	const wavTimeout = AbortSignal.timeout(30_000);
+	const wavTimeout = AbortSignal.timeout(300_000);
 	const wavSignal = params.signal ? AbortSignal.any([params.signal, wavTimeout]) : wavTimeout;
 	const wavRes = await fetch(wavUrl.toString(), {
 		redirect: 'error',
@@ -582,23 +586,23 @@ async function runViaLoopbackService(
 	if (!wavRes.ok) {
 		throw new Error(`acemusic_wav_download_failed:${wavRes.status}`);
 	}
-	const contentLen = Number.parseInt(wavRes.headers.get('content-length') ?? '', 10);
-	if (Number.isFinite(contentLen) && contentLen > MAX_WAV_DOWNLOAD_BYTES) {
-		throw new Error('acemusic_wav_too_large');
-	}
-	const wavBuf = Buffer.from(await wavRes.arrayBuffer());
-	if (wavBuf.byteLength > MAX_WAV_DOWNLOAD_BYTES) {
-		throw new Error('acemusic_wav_too_large');
-	}
+	const streamed = await streamResponseToPartFile(wavRes, {
+		destDir: runDir,
+		partPrefix: 'generated-wav',
+		headerPrefixBytes: 44,
+		signal: wavSignal
+	});
 	if (
-		wavBuf.byteLength < 44 ||
-		wavBuf.subarray(0, 4).toString('ascii') !== 'RIFF' ||
-		wavBuf.subarray(8, 12).toString('ascii') !== 'WAVE'
+		streamed.byteSize < 44 ||
+		streamed.headerPrefix.byteLength < 12 ||
+		streamed.headerPrefix.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+		streamed.headerPrefix.subarray(8, 12).toString('ascii') !== 'WAVE'
 	) {
+		safeUnlink(streamed.partPath);
 		throw new Error('acemusic_wav_invalid_header');
 	}
 	const rawWavPath = join(runDir, 'generated.wav');
-	writeFileSync(rawWavPath, wavBuf);
+	commitPartFileAtomic(streamed.partPath, rawWavPath);
 
 	return { rawWavPath, sessionId, seed, plan, abcText };
 }

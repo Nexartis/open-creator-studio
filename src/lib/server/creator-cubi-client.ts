@@ -7,10 +7,11 @@
 // - Executes native direct-to-R2 multipart OCME uploads (RIC Gateway v4.2 contract) + rendition attach
 
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
 	closeSync,
 	constants,
+	createReadStream,
 	existsSync,
 	fstatSync,
 	lstatSync,
@@ -25,6 +26,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
 import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
 import {
 	buildC2paDualBindingClaim,
@@ -1649,9 +1651,13 @@ export async function uploadRenditionToCreatorCubi(options: {
 		return { ok: false, status: 403, response: { error: 'media_root_escape_refused' } };
 	}
 
-	const bytes = readFileSync(resolvedPath);
+	const fileStat = statSync(resolvedPath);
+	if (!fileStat.isFile() || fileStat.size <= 0) {
+		return { ok: false, status: 400, response: { error: 'invalid_rendition_file' } };
+	}
+
 	const computedHash =
-		options.fileHash?.trim().toLowerCase() || createHash('sha256').update(bytes).digest('hex');
+		options.fileHash?.trim().toLowerCase() || (await streamSha256File(resolvedPath));
 
 	const params = new URLSearchParams({
 		zone: 'shared_rendition',
@@ -1662,14 +1668,18 @@ export async function uploadRenditionToCreatorCubi(options: {
 	});
 
 	const fetchImpl = options.fetchImpl ?? fetch;
+	const fileStream = Readable.toWeb(createReadStream(resolvedPath)) as unknown as BodyInit;
 	const res = await fetchImpl(`${origin}/api/workspace/renditions?${params.toString()}`, {
 		method: 'PUT',
 		redirect: 'error',
 		headers: {
 			authorization: `Bearer ${token}`,
-			'content-type': 'application/octet-stream'
+			'content-type': 'application/octet-stream',
+			'content-length': String(fileStat.size)
 		},
-		body: bytes
+		body: fileStream,
+		// Required by Node/Undici fetch when streaming a ReadableStream request body
+		...({ duplex: 'half' } as Record<string, unknown>)
 	});
 
 	let parsed: Record<string, unknown>;
@@ -1715,6 +1725,87 @@ function unwrapGatewayData(payload: unknown): Record<string, unknown> {
 	return {};
 }
 
+const OCME_MIB = 1024 * 1024;
+const OCME_GIB = 1024 * OCME_MIB;
+const OCME_R2_MAX_PARTS = 10_000;
+const OCME_R2_MIN_PART_BYTES = 5 * OCME_MIB;
+const OCME_R2_MAX_PART_BYTES = 5 * OCME_GIB;
+const OCME_MAX_SSL_RELIABLE_CHUNK_BYTES = 25 * OCME_MIB;
+const OCME_MIN_CHUNK_TIMEOUT_MS = 5 * 60_000;
+const OCME_MAX_CHUNK_TIMEOUT_MS = 30 * 60_000;
+const OCME_SLOW_UPLOAD_FLOOR_BPS = 64 * 1024;
+const OCME_PRESIGNED_URL_REFRESH_SAFETY_MS = 6900 * 1000;
+const OCME_PRESIGNED_URL_BATCH_SIZE = 100;
+const OCME_MAX_CHUNK_RETRIES = 4;
+const OCME_DEFAULT_RETRY_BASE_MS = 500;
+const OCME_MAX_RETRY_DELAY_MS = 30_000;
+
+/**
+ * Dynamic multipart chunk planner aligned with RIC Gateway SSL-aware sizing:
+ * scales up to 25 MiB (and grows if needed to stay within R2's 10,000-part limit).
+ */
+export function planOcmeMultipartChunkSize(fileSize: number): number {
+	if (!Number.isFinite(fileSize) || fileSize <= 0) return OCME_R2_MIN_PART_BYTES;
+	if (fileSize <= OCME_MAX_SSL_RELIABLE_CHUNK_BYTES) return fileSize;
+	if (fileSize <= 200 * OCME_MIB) return 10 * OCME_MIB;
+	if (fileSize <= OCME_GIB) return 15 * OCME_MIB;
+	const minRequired = Math.ceil(fileSize / OCME_R2_MAX_PARTS);
+	if (minRequired <= OCME_MAX_SSL_RELIABLE_CHUNK_BYTES) {
+		return OCME_MAX_SSL_RELIABLE_CHUNK_BYTES;
+	}
+	const alignedMiB = Math.ceil(minRequired / OCME_MIB) * OCME_MIB;
+	return Math.min(alignedMiB, OCME_R2_MAX_PART_BYTES);
+}
+
+/**
+ * Scale per-chunk upload timeout between 5 and 30 minutes based on chunk size.
+ */
+export function computeOcmeChunkTimeoutMs(chunkSizeBytes: number): number {
+	const safeSize = Math.max(1, Number.isFinite(chunkSizeBytes) ? chunkSizeBytes : OCME_R2_MIN_PART_BYTES);
+	const transferMs = (safeSize / OCME_SLOW_UPLOAD_FLOOR_BPS) * 1000;
+	const withBuffer = Math.ceil(transferMs + 60_000);
+	return Math.min(Math.max(withBuffer, OCME_MIN_CHUNK_TIMEOUT_MS), OCME_MAX_CHUNK_TIMEOUT_MS);
+}
+
+export function parsePresignedUploadUrlMap(
+	presignedUrls: unknown,
+	options?: { totalChunks?: number; requestedParts?: number[]; startPart?: number }
+): Map<number, string> {
+	const out = new Map<number, string>();
+	if (!Array.isArray(presignedUrls)) return out;
+	const totalChunks = options?.totalChunks ?? 0;
+	const requestedParts = options?.requestedParts;
+	const startPart = options?.startPart;
+	for (let idx = 0; idx < presignedUrls.length; idx++) {
+		const entry = presignedUrls[idx];
+		if (typeof entry === 'string') {
+			const trimmed = entry.trim();
+			if (!trimmed) continue;
+			let partNumber = idx + 1;
+			if (typeof startPart === 'number' && Number.isInteger(startPart) && startPart > 0) {
+				partNumber = startPart + idx;
+			} else if (
+				requestedParts &&
+				presignedUrls.length === requestedParts.length &&
+				(totalChunks <= 0 || presignedUrls.length !== totalChunks)
+			) {
+				partNumber = requestedParts[idx];
+			}
+			if (Number.isInteger(partNumber) && partNumber > 0) {
+				out.set(partNumber, trimmed);
+			}
+		} else if (entry && typeof entry === 'object') {
+			const rec = entry as { partNumber?: unknown; url?: unknown };
+			const pn = Number(rec.partNumber);
+			const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+			if (Number.isInteger(pn) && pn > 0 && url) {
+				out.set(pn, url);
+			}
+		}
+	}
+	return out;
+}
+
 export function normalizePresignedUploadParts(
 	presignedUrls: unknown,
 	totalChunks: number
@@ -1723,6 +1814,13 @@ export function normalizePresignedUploadParts(
 		return Array.from({ length: Math.max(0, totalChunks) }, (_, idx) => ({
 			partNumber: idx + 1,
 			url: null
+		}));
+	}
+	const mapped = parsePresignedUploadUrlMap(presignedUrls, { totalChunks });
+	if (totalChunks > 0 && mapped.size > 0) {
+		return Array.from({ length: totalChunks }, (_, idx) => ({
+			partNumber: idx + 1,
+			url: mapped.get(idx + 1) ?? null
 		}));
 	}
 	return presignedUrls.map((entry, idx) => {
@@ -1738,6 +1836,30 @@ export function normalizePresignedUploadParts(
 		}
 		return { partNumber: idx + 1, url: null };
 	});
+}
+
+function isRetryableChunkHttpStatus(status: number): boolean {
+	return status === 403 || status === 408 || status === 429 || status >= 500;
+}
+
+function computeChunkRetryDelayMs(
+	attempt: number,
+	baseDelayMs: number,
+	retryAfterHeader?: string | null
+): number {
+	if (retryAfterHeader) {
+		const trimmed = retryAfterHeader.trim();
+		if (/^\d+$/.test(trimmed)) {
+			const sec = Number.parseInt(trimmed, 10);
+			if (sec > 0) return Math.min(sec * 1000, OCME_MAX_RETRY_DELAY_MS);
+		}
+	}
+	return Math.min(baseDelayMs * 2 ** Math.min(attempt, 10), OCME_MAX_RETRY_DELAY_MS);
+}
+
+async function delayMs(ms: number): Promise<void> {
+	if (ms <= 0) return;
+	await new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
 function extractShowrunnerFromSiteDid(siteDid: string): {
@@ -4087,6 +4209,9 @@ export async function uploadAndPublishToOcme(options: {
 	fetchImpl?: typeof fetch;
 	pollDelayMs?: number;
 	maxPollAttempts?: number;
+	retryBaseDelayMs?: number;
+	presignedUrlRefreshSafetyMs?: number;
+	nowMs?: () => number;
 }): Promise<{
 	ok: boolean;
 	contentDid?: string;
@@ -4361,9 +4486,27 @@ export async function uploadAndPublishToOcme(options: {
 			storageKey = String(initData.storageKey ?? initData.key ?? '');
 
 			if (uploadId !== 'existing') {
-				const chunkSize = Number(initData.chunkSize ?? initData.partSize ?? 8 * 1024 * 1024);
+				const rawChunkSize = Number(initData.chunkSize ?? initData.partSize ?? 0);
+				const chunkSize =
+					Number.isFinite(rawChunkSize) && rawChunkSize > 0
+						? rawChunkSize
+						: planOcmeMultipartChunkSize(fileSize);
 				const totalChunks = Number(initData.totalChunks ?? Math.max(1, Math.ceil(fileSize / chunkSize)));
-				const normalizedParts = normalizePresignedUploadParts(initData.presignedUrls, totalChunks);
+				const chunkTimeoutMs = computeOcmeChunkTimeoutMs(chunkSize);
+				const nowFn = options.nowMs ?? Date.now;
+				const retryBaseDelayMs = options.retryBaseDelayMs ?? OCME_DEFAULT_RETRY_BASE_MS;
+				const refreshSafetyMs =
+					options.presignedUrlRefreshSafetyMs ?? OCME_PRESIGNED_URL_REFRESH_SAFETY_MS;
+
+				const initFetchedAt = nowFn();
+				const urlMap = parsePresignedUploadUrlMap(initData.presignedUrls, { totalChunks });
+				const urlFetchedAtMs = new Map<number, number>();
+				for (const pn of urlMap.keys()) {
+					urlFetchedAtMs.set(pn, initFetchedAt);
+				}
+				const hasMoreUrls = Boolean(initData.hasMoreUrls);
+				const directPresignedMode = hasMoreUrls || urlMap.size > 0;
+
 				const completedMap = new Map<number, { partNumber: number; etag: string }>();
 				if (Array.isArray(initData.completedParts)) {
 					for (const cp of initData.completedParts as Array<{ partNumber?: unknown; etag?: unknown }>) {
@@ -4376,82 +4519,256 @@ export async function uploadAndPublishToOcme(options: {
 					}
 				}
 
-				// 3. Direct-to-R2 presigned PUT chunks (NO Authorization header!) or /api/upload/chunk fallback
+				const gatewayOrigin = new URL(gateway).origin;
+				const validateSafePartUrl = (
+					rawUrl: string,
+					partNumber: number
+				): { ok: true; url: string } | { ok: false; error: string } => {
+					let parsedPartUrl: URL;
+					try {
+						parsedPartUrl = new URL(rawUrl);
+					} catch {
+						return { ok: false, error: `r2_chunk_${partNumber}_invalid_url` };
+					}
+					const hasCredentials = Boolean(parsedPartUrl.username || parsedPartUrl.password);
+					const isSafePartUrl =
+						!hasCredentials &&
+						((parsedPartUrl.protocol === 'https:' &&
+							!isPrivateOrMetadataHostname(parsedPartUrl.hostname)) ||
+							(parsedPartUrl.protocol === 'http:' &&
+								parsedPartUrl.origin === gatewayOrigin &&
+								isLoopbackHostname(parsedPartUrl.hostname)));
+					if (!isSafePartUrl) {
+						return { ok: false, error: `r2_chunk_${partNumber}_unsafe_url` };
+					}
+					return { ok: true, url: parsedPartUrl.toString() };
+				};
+
+				const fetchPresignedBatch = async (
+					partNumbers: number[]
+				): Promise<{ ok: true } | { ok: false; error: string }> => {
+					if (partNumbers.length === 0) return { ok: true };
+					const requestBatch = (endpoint: string, payload: Record<string, unknown>) =>
+						fetchImpl(`${gateway}${endpoint}`, {
+							method: 'POST',
+							redirect: 'error',
+							headers: {
+								'content-type': 'application/json',
+								authorization: `Bearer ${token}`
+							},
+							body: JSON.stringify(payload)
+						});
+					const primaryPayload = {
+						uploadId,
+						storageKey,
+						partNumbers,
+						startPart: partNumbers[0],
+						endPart: partNumbers[partNumbers.length - 1],
+						totalChunks
+					};
+					let res = await requestBatch('/api/upload/urls', primaryPayload);
+					if (res.status === 401 && (await refreshOnUnauthorized())) {
+						res = await requestBatch('/api/upload/urls', primaryPayload);
+					}
+					if (res.status === 404 || res.status === 405) {
+						const legacyPayload = {
+							uploadId,
+							storageKey,
+							totalChunks,
+							remainingParts: partNumbers
+						};
+						res = await requestBatch('/api/upload/refresh-urls', legacyPayload);
+						if (res.status === 401 && (await refreshOnUnauthorized())) {
+							res = await requestBatch('/api/upload/refresh-urls', legacyPayload);
+						}
+					}
+					const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+					const data = unwrapGatewayData(body);
+					if (!res.ok || body.success === false) {
+						return {
+							ok: false,
+							error:
+								(typeof body.error === 'string' && body.error) ||
+								`upload_urls_http_${res.status}`
+						};
+					}
+					const rawUrls = data.presignedUrls ?? data.urls;
+					const startPart =
+						typeof data.startPart === 'number' && Number.isInteger(data.startPart)
+							? data.startPart
+							: undefined;
+					const parsed = parsePresignedUploadUrlMap(rawUrls, {
+						totalChunks,
+						requestedParts: partNumbers,
+						startPart
+					});
+					const refreshedAt = nowFn();
+					for (const [pn, u] of parsed.entries()) {
+						urlMap.set(pn, u);
+						urlFetchedAtMs.set(pn, refreshedAt);
+					}
+					return { ok: true };
+				};
+
+				// 3. Direct-to-R2 presigned PUT chunks (NO Authorization header!) with windowed URL batching + retries,
+				//    or legacy /api/upload/chunk proxy ONLY when init returned zero presigned URLs and hasMoreUrls=false.
 				const fd = openSync(filePath, 'r');
 				try {
-					for (const part of normalizedParts) {
-						const existingPart = completedMap.get(part.partNumber);
+					for (let partNumber = 1; partNumber <= totalChunks; partNumber++) {
+						const existingPart = completedMap.get(partNumber);
 						if (existingPart) {
 							uploadedParts.push(existingPart);
 							continue;
 						}
-						const offset = (part.partNumber - 1) * chunkSize;
+						const offset = (partNumber - 1) * chunkSize;
 						const len = Math.min(chunkSize, fileSize - offset);
 						if (len <= 0) continue;
 						const buf = Buffer.alloc(len);
 						readSync(fd, buf, 0, len, offset);
 
-						if (part.url) {
-							let parsedPartUrl: URL;
-							try {
-								parsedPartUrl = new URL(part.url);
-							} catch {
-								return { ok: false, error: `r2_chunk_${part.partNumber}_invalid_url` };
+						if (directPresignedMode) {
+							let forceRefresh = false;
+							let partEtag = '';
+							let lastError = '';
+
+							for (let attempt = 0; attempt <= OCME_MAX_CHUNK_RETRIES; attempt++) {
+								const fetchedAt = urlFetchedAtMs.get(partNumber) ?? 0;
+								const isStale = fetchedAt > 0 && nowFn() - fetchedAt >= refreshSafetyMs;
+								if (forceRefresh || !urlMap.has(partNumber) || isStale) {
+									forceRefresh = false;
+									const batch: number[] = [];
+									for (
+										let p = partNumber;
+										p <= totalChunks && batch.length < OCME_PRESIGNED_URL_BATCH_SIZE;
+										p++
+									) {
+										if (!completedMap.has(p)) {
+											batch.push(p);
+										}
+									}
+									const batchRes = await fetchPresignedBatch(batch);
+									if (!batchRes.ok) {
+										return { ok: false, error: batchRes.error };
+									}
+								}
+
+								const rawPartUrl = urlMap.get(partNumber);
+								if (!rawPartUrl) {
+									return { ok: false, error: `r2_chunk_${partNumber}_missing_presigned_url` };
+								}
+								const checkedUrl = validateSafePartUrl(rawPartUrl, partNumber);
+								if (!checkedUrl.ok) {
+									return { ok: false, error: checkedUrl.error };
+								}
+
+								try {
+									const putRes = await fetchImpl(checkedUrl.url, {
+										method: 'PUT',
+										redirect: 'error',
+										body: buf,
+										signal: AbortSignal.timeout(chunkTimeoutMs)
+									});
+									if (!putRes.ok) {
+										lastError = `r2_chunk_${partNumber}_http_${putRes.status}`;
+										if (isRetryableChunkHttpStatus(putRes.status) && attempt < OCME_MAX_CHUNK_RETRIES) {
+											if (putRes.status === 403) forceRefresh = true;
+											await delayMs(
+												computeChunkRetryDelayMs(
+													attempt,
+													retryBaseDelayMs,
+													putRes.headers.get('retry-after')
+												)
+											);
+											continue;
+										}
+										return { ok: false, error: lastError };
+									}
+									const etag = (putRes.headers.get('etag') || '').replace(/"/g, '').trim();
+									if (!etag) {
+										lastError = `r2_chunk_${partNumber}_missing_etag`;
+										if (attempt < OCME_MAX_CHUNK_RETRIES) {
+											await delayMs(computeChunkRetryDelayMs(attempt, retryBaseDelayMs));
+											continue;
+										}
+										return { ok: false, error: lastError };
+									}
+									partEtag = etag;
+									break;
+								} catch (err) {
+									lastError = `r2_chunk_${partNumber}_network_error:${err instanceof Error ? err.message : String(err)}`;
+									if (attempt < OCME_MAX_CHUNK_RETRIES) {
+										await delayMs(computeChunkRetryDelayMs(attempt, retryBaseDelayMs));
+										continue;
+									}
+									return { ok: false, error: lastError };
+								}
 							}
-							const gatewayOrigin = new URL(gateway).origin;
-							const hasCredentials = Boolean(parsedPartUrl.username || parsedPartUrl.password);
-							const isSafePartUrl =
-								!hasCredentials &&
-								((parsedPartUrl.protocol === 'https:' &&
-									!isPrivateOrMetadataHostname(parsedPartUrl.hostname)) ||
-									(parsedPartUrl.protocol === 'http:' &&
-										parsedPartUrl.origin === gatewayOrigin &&
-										isLoopbackHostname(parsedPartUrl.hostname)));
-							if (!isSafePartUrl) {
-								return { ok: false, error: `r2_chunk_${part.partNumber}_unsafe_url` };
+							if (!partEtag) {
+								return { ok: false, error: lastError || `r2_chunk_${partNumber}_failed` };
 							}
-							const putRes = await fetchImpl(parsedPartUrl.toString(), {
-								method: 'PUT',
-								redirect: 'error',
-								body: buf,
-								signal: AbortSignal.timeout(120_000)
-							});
-							if (!putRes.ok) {
-								return { ok: false, error: `r2_chunk_${part.partNumber}_http_${putRes.status}` };
-							}
-							const etag = (putRes.headers.get('etag') || '').replace(/"/g, '').trim();
-							if (!etag) return { ok: false, error: `r2_chunk_${part.partNumber}_missing_etag` };
-							uploadedParts.push({ partNumber: part.partNumber, etag });
+							uploadedParts.push({ partNumber, etag: partEtag });
 						} else {
 							const query = new URLSearchParams({
 								uploadId,
 								storageKey,
-								partNumber: String(part.partNumber)
+								partNumber: String(partNumber)
 							});
-							const chunkRes = await fetchImpl(`${gateway}/api/upload/chunk?${query.toString()}`, {
-								method: 'POST',
-								redirect: 'error',
-								headers: {
-									'content-type': 'application/octet-stream',
-									authorization: `Bearer ${token}`
-								},
-								body: buf
-							});
-							const chunkBody = (await chunkRes.json().catch(() => ({}))) as Record<string, unknown>;
-							const chunkData = unwrapGatewayData(chunkBody);
-							if (!chunkRes.ok || chunkBody.success === false) {
-								return {
-									ok: false,
-									error:
-										(typeof chunkBody.error === 'string' && chunkBody.error) ||
-										`proxied_chunk_${part.partNumber}_http_${chunkRes.status}`
-								};
+							let partEtag = '';
+							let lastError = '';
+							for (let attempt = 0; attempt <= OCME_MAX_CHUNK_RETRIES; attempt++) {
+								try {
+									const chunkRes = await fetchImpl(`${gateway}/api/upload/chunk?${query.toString()}`, {
+										method: 'POST',
+										redirect: 'error',
+										headers: {
+											'content-type': 'application/octet-stream',
+											authorization: `Bearer ${token}`
+										},
+										body: buf,
+										signal: AbortSignal.timeout(chunkTimeoutMs)
+									});
+									const chunkBody = (await chunkRes.json().catch(() => ({}))) as Record<
+										string,
+										unknown
+									>;
+									const chunkData = unwrapGatewayData(chunkBody);
+									if (!chunkRes.ok || chunkBody.success === false) {
+										lastError =
+											(typeof chunkBody.error === 'string' && chunkBody.error) ||
+											`proxied_chunk_${partNumber}_http_${chunkRes.status}`;
+										if (
+											isRetryableChunkHttpStatus(chunkRes.status) &&
+											attempt < OCME_MAX_CHUNK_RETRIES
+										) {
+											await delayMs(
+												computeChunkRetryDelayMs(
+													attempt,
+													retryBaseDelayMs,
+													chunkRes.headers.get('retry-after')
+												)
+											);
+											continue;
+										}
+										return { ok: false, error: lastError };
+									}
+									const etag = String(chunkData.etag ?? '')
+										.replace(/"/g, '')
+										.trim();
+									if (!etag) {
+										return { ok: false, error: `proxied_chunk_${partNumber}_missing_etag` };
+									}
+									partEtag = etag;
+									break;
+								} catch (err) {
+									lastError = `proxied_chunk_${partNumber}_network_error:${err instanceof Error ? err.message : String(err)}`;
+									if (attempt < OCME_MAX_CHUNK_RETRIES) {
+										await delayMs(computeChunkRetryDelayMs(attempt, retryBaseDelayMs));
+										continue;
+									}
+									return { ok: false, error: lastError };
+								}
 							}
-							const etag = String(chunkData.etag ?? '')
-								.replace(/"/g, '')
-								.trim();
-							if (!etag) return { ok: false, error: `proxied_chunk_${part.partNumber}_missing_etag` };
-							uploadedParts.push({ partNumber: part.partNumber, etag });
+							uploadedParts.push({ partNumber, etag: partEtag });
 						}
 					}
 				} finally {

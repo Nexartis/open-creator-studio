@@ -10,6 +10,7 @@ import {
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
 import { assertSafeOutboundUrl } from './net-guard';
+import { sampleUrl } from './cloud-sandbox';
 import { resolveMediaRoot } from './studio-store';
 
 const MAX_DOWNLOAD_REDIRECTS = 5;
@@ -86,7 +87,7 @@ export async function importClip(source: string | Response, slug: string, jobId:
 	const { response, finalUrl } =
 		typeof source === 'string'
 			? await fetchWithSafeRedirects(source)
-			: { response: source, finalUrl: 'https://sample.invalid/offline.mp4' };
+			: { response: source, finalUrl: sampleUrl };
 	const max = 500 * 1024 * 1024;
 	const body = response.body;
 	if (!response.ok || !body) throw Error('invalid_response');

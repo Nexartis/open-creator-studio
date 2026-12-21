@@ -5,7 +5,7 @@
 
 ## Try it without a key
 
-From the repository root with dependencies installed, FFmpeg with libx264 and ffprobe available, run `pnpm run demo:cloud`. This starts a disposable copy of Studio on loopback. Open the address printed by the launcher, normally [127.0.0.1:5195](http://127.0.0.1:5195). Use sample content only. The launcher creates a new database, configuration and media library each time and attempts to remove them on normal exit. Stop it with Ctrl+C. The simulation covers the cloud video workflow. Other Studio tools are outside its scope.
+From the repository root with dependencies installed, FFmpeg with libvpx-vp9 and ffprobe available, run `pnpm run demo:cloud`. This starts a disposable copy of Studio on loopback. Open the address printed by the launcher, normally [127.0.0.1:5195](http://127.0.0.1:5195). Use sample content only. The launcher creates a new database, configuration and media library each time and attempts to remove them on normal exit. Stop it with Ctrl+C. The simulation covers the cloud video workflow. Other Studio tools are outside its scope.
 
 1. Choose **Generate Media → Cloud video → Media providers → Check Vivix demo access**. You can also start in **Model Lab**. Select **Vivix W1.2 · Demo** if more than one model is available.
 2. Enter a prompt such as “A lighthouse at sunset”. Leave the default five seconds, 16:9 and 720p. **Review generation** shows an example $0.025 and approximately 8.333 W credits. Back out and try 1080p to see the estimate double. There is no image selector for this operation.

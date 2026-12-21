@@ -2,6 +2,7 @@
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -64,33 +65,52 @@ export async function falFixture(url: string, init?: RequestInit) {
 	return Response.json(url.endsWith('/status') ? { status: 'COMPLETED' } : { video: { url: sampleUrl } });
 }
 
-export const sampleUrl = 'https://sample.invalid/offline.mp4';
+export const sampleUrl = 'https://sample.invalid/offline.webm';
 // Only local FFmpeg input, independent of the prompt, attachment, and any remote URL.
 export async function sampleVideo(url: string, seconds: number) {
-	if (!cloudSandbox() || url !== sampleUrl || !Number.isInteger(seconds) || seconds < 1 || seconds > 30)
+	const root = process.env.OPEN_CREATOR_CLOUD_SANDBOX;
+	if (
+		!root ||
+		!cloudSandbox() ||
+		url !== sampleUrl ||
+		!Number.isInteger(seconds) ||
+		seconds < 1 ||
+		seconds > 30
+	)
 		throw Error('invalid_sample');
-	const { stdout } = await promisify(execFile)(
-		process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg',
-		[
-			'-v',
-			'error',
-			'-f',
-			'lavfi',
-			'-i',
-			'testsrc2=size=480x270:rate=15',
-			'-t',
-			String(seconds),
-			'-c:v',
-			'libx264',
-			'-preset',
-			'veryfast',
-			'-movflags',
-			'frag_keyframe+empty_moov',
-			'-f',
-			'mp4',
-			'pipe:1'
-		],
-		{ encoding: 'buffer', timeout: 30000, maxBuffer: 8 * 1024 * 1024 }
-	);
-	return new Response(new Uint8Array(stdout), { headers: { 'content-type': 'video/mp4' } });
+	// Chromium builds without H.264 need WebM. A seekable output lets FFmpeg finalize
+	// duration metadata before the same validation and import used for provider videos.
+	const dir = await mkdtemp(join(root, 'sample-'));
+	const path = join(dir, 'test.webm');
+	try {
+		await promisify(execFile)(
+			process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg',
+			[
+				'-v',
+				'error',
+				'-nostdin',
+				'-f',
+				'lavfi',
+				'-i',
+				'testsrc2=size=480x270:rate=15',
+				'-t',
+				String(seconds),
+				'-c:v',
+				'libvpx-vp9',
+				'-deadline',
+				'realtime',
+				'-cpu-used',
+				'6',
+				'-b:v',
+				'550k',
+				'-fs',
+				String(8 * 1024 * 1024),
+				path
+			],
+			{ timeout: 30000 }
+		);
+		return new Response(new Uint8Array(await readFile(path)), { headers: { 'content-type': 'video/webm' } });
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 }

@@ -8,6 +8,13 @@ const mockState = vi.hoisted(() => ({
 	toolboxFiles: new Set<string>()
 }));
 
+// Model file tests should not launch dozens of PATH lookups or contact local services.
+vi.mock('node:child_process', async (importOriginal) => ({
+	...(await importOriginal<typeof import('node:child_process')>()),
+	spawnSync: () => ({ status: 1, stdout: '' })
+}));
+vi.mock('$lib/server/acemusic-client', () => ({ probeAceMusic: async () => ({ ready: false }) }));
+
 vi.mock('$lib/server/model-registry', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/server/model-registry')>();
 	return {
@@ -132,7 +139,7 @@ describe('probeOpenToolbox full weight-tuple hardening', () => {
 		mockState.models.set('sd/ae.safetensors', 20_000_000);
 		mockState.toolboxFiles.add(SD_CLI_REL);
 
-		// /mock/toolbox/... does not exist on disk, so existsSync filters it unless sd-cli is on PATH
+		// /mock/toolbox/... does not exist on disk, so existsSync filters it and PATH lookup is stubbed
 		const result = await probeOpenToolbox();
 		const cap = result.capabilities.find((c) => c.id === 'sd-zimage');
 		expect(cap?.modelsReady).toBe(true);

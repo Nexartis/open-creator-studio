@@ -77,9 +77,17 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 		);
 		expect(fromCompactStrings.get(3)).toBe('https://r2.example/p3');
 		expect(fromCompactStrings.get(4)).toBe('https://r2.example/p4');
+
+		const fromSparseFullArray = parsePresignedUploadUrlMap(
+			['', '', 'https://r2.example/p3', 'https://r2.example/p4'],
+			{ totalChunks: 4, requestedParts: [3, 4] }
+		);
+		expect(fromSparseFullArray.size).toBe(2);
+		expect(fromSparseFullArray.get(3)).toBe('https://r2.example/p3');
+		expect(fromSparseFullArray.get(4)).toBe('https://r2.example/p4');
 	});
 
-	it('fetches windowed presigned URL batches via POST /api/upload/urls, refreshes on TTL/403, and retries transient errors', async () => {
+	it('fetches windowed presigned URL batches directly via POST /api/upload/refresh-urls, refreshes on TTL/403, and retries transient errors', async () => {
 		const dir = makeTempDir('ocs-windowed-upload-');
 		const mediaPath = join(dir, 'master.mp4');
 		writeFileSync(mediaPath, Buffer.alloc(300, 0x41));
@@ -88,7 +96,7 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 		process.env.OPEN_CREATOR_MEDIA_ROOTS = dir;
 		try {
 			let clockMs = 1_000_000;
-			let urlsCalls = 0;
+			let refreshUrlsCalls = 0;
 			const putAttempts = new Map<number, number>();
 			const putUrls: string[] = [];
 
@@ -111,16 +119,30 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 					});
 				}
 				if (url.endsWith('/api/upload/urls')) {
-					urlsCalls++;
-					const body = JSON.parse(String(init?.body ?? '{}')) as { partNumbers: number[] };
+					throw new Error('Must NOT probe nonexistent /api/upload/urls endpoint');
+				}
+				if (url.endsWith('/api/upload/refresh-urls')) {
+					refreshUrlsCalls++;
+					const body = JSON.parse(String(init?.body ?? '{}')) as {
+						uploadId: string;
+						storageKey: string;
+						totalChunks: number;
+						remainingParts: number[];
+					};
+					expect(body.uploadId).toBe('upl_windowed');
+					expect(body.storageKey).toBe('creators/test/master.mp4');
+					expect(body.totalChunks).toBe(3);
+					expect(body.remainingParts.length).toBeGreaterThan(0);
+					const sparseUrls = Array.from({ length: body.totalChunks }, (_, idx) => {
+						const pn = idx + 1;
+						return body.remainingParts.includes(pn)
+							? `https://r2.example.com/part-${pn}-v${refreshUrlsCalls + 1}`
+							: '';
+					});
 					return Response.json({
 						success: true,
 						data: {
-							presignedUrls: body.partNumbers.map((pn) => ({
-								partNumber: pn,
-								url: `https://r2.example.com/part-${pn}-v${urlsCalls + 1}`
-							})),
-							hasMoreUrls: false
+							presignedUrls: sparseUrls
 						}
 					});
 				}
@@ -184,7 +206,7 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 			expect(putAttempts.get(2)).toBe(2); // 403 (refresh) + 200
 			expect(putAttempts.get(3)).toBe(1); // proactively refreshed on TTL jump
 			// Batch fetch for parts 2..3 + 403 refresh for part 2..3 + TTL proactive refresh for part 3
-			expect(urlsCalls).toBe(3);
+			expect(refreshUrlsCalls).toBe(3);
 			expect(putUrls.at(-1)).toBe('https://r2.example.com/part-3-v4');
 		} finally {
 			if (prevRoots === undefined) delete process.env.OPEN_CREATOR_MEDIA_ROOTS;

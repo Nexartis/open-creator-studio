@@ -4548,8 +4548,14 @@ export async function uploadAndPublishToOcme(options: {
 					partNumbers: number[]
 				): Promise<{ ok: true } | { ok: false; error: string }> => {
 					if (partNumbers.length === 0) return { ok: true };
-					const requestBatch = (endpoint: string, payload: Record<string, unknown>) =>
-						fetchImpl(`${gateway}${endpoint}`, {
+					const payload = {
+						uploadId,
+						storageKey,
+						totalChunks,
+						remainingParts: partNumbers
+					};
+					const requestBatch = () =>
+						fetchImpl(`${gateway}/api/upload/refresh-urls`, {
 							method: 'POST',
 							redirect: 'error',
 							headers: {
@@ -4558,29 +4564,9 @@ export async function uploadAndPublishToOcme(options: {
 							},
 							body: JSON.stringify(payload)
 						});
-					const primaryPayload = {
-						uploadId,
-						storageKey,
-						partNumbers,
-						startPart: partNumbers[0],
-						endPart: partNumbers[partNumbers.length - 1],
-						totalChunks
-					};
-					let res = await requestBatch('/api/upload/urls', primaryPayload);
+					let res = await requestBatch();
 					if (res.status === 401 && (await refreshOnUnauthorized())) {
-						res = await requestBatch('/api/upload/urls', primaryPayload);
-					}
-					if (res.status === 404 || res.status === 405) {
-						const legacyPayload = {
-							uploadId,
-							storageKey,
-							totalChunks,
-							remainingParts: partNumbers
-						};
-						res = await requestBatch('/api/upload/refresh-urls', legacyPayload);
-						if (res.status === 401 && (await refreshOnUnauthorized())) {
-							res = await requestBatch('/api/upload/refresh-urls', legacyPayload);
-						}
+						res = await requestBatch();
 					}
 					const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
 					const data = unwrapGatewayData(body);
@@ -4589,7 +4575,7 @@ export async function uploadAndPublishToOcme(options: {
 							ok: false,
 							error:
 								(typeof body.error === 'string' && body.error) ||
-								`upload_urls_http_${res.status}`
+								`upload_refresh_urls_http_${res.status}`
 						};
 					}
 					const rawUrls = data.presignedUrls ?? data.urls;

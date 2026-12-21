@@ -40,6 +40,16 @@ import {
 	uploadAndPublishToOcme,
 	validateOcmeDid
 } from '$lib/server/creator-cubi-client';
+import { checkCreatorConnect, creatorConnectCheckSchema } from '$lib/server/creator-connect-check';
+import {
+	creatorHomepageSchema,
+	checkOwnedCreatorFork,
+	creatorForkSchema,
+	pairOwnedCreatorFork,
+	pairCreatorSchema,
+	pairOwnedCreatorSite,
+	verifyCreatorHomepage
+} from '$lib/server/creator-homepage';
 import {
 	cubiCodePreviewStatus,
 	cubiCodePreviewTicket,
@@ -929,7 +939,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_verify_ocme_release',
 		description:
-			'Compare public Creator v2 release metadata, stored provenance and bound splits with authenticated RIC owner records. Supply a trusted HTTPS siteUrl and optionally contentDid and expectedCreatorDid. Defaults to the first eligible public owner release among 200 recent works. No media or cryptographic verification.',
+			'Compare public Creator v2 release metadata, stored provenance and bound splits with authenticated RIC owner records. Supply a trusted HTTPS siteUrl and optionally contentDid and expectedCreatorDid. Defaults to the first eligible public owner release among 200 recent works. Set includeTenantEvidence for aggregate counts from the authenticated owner list, site configuration readiness, recent provenance count and two read-only split validation examples. No media or cryptographic verification.',
 		category: 'publish',
 		mutates: false,
 		authorityTier: 'observe',
@@ -1656,7 +1666,9 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional(),
 			workspaceDir: z.string().optional(),
 			mode: z.enum(['managed_core_cubi', 'universal_app']).optional(),
-			preferSource: z.enum(['active_release', 'promoted_preview', 'auto', 'latest_manifest', 'github_branch']).optional()
+			preferSource: z
+				.enum(['active_release', 'promoted_preview', 'auto', 'latest_manifest', 'github_branch'])
+				.optional()
 		}),
 		run: (args) => cubiCodePull(args)
 	}),
@@ -1766,6 +1778,76 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional()
 		}),
 		run: (args) => cubiCodePromotePreview(args)
+	}),
+	defineAction({
+		name: 'studio_check_creator_connect',
+		description:
+			'Refresh the current Connect health snapshot on a paired Creator v2 site using an owner GET. Returns only live broker evidence and summary status. Cannot change payment settings, link accounts or make purchases.',
+		category: 'cubicubes',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 18000,
+		maxTimeoutMs: 18000,
+		schema: creatorConnectCheckSchema,
+		run: (args, ctx) => checkCreatorConnect(args, ctx.signal)
+	}),
+	defineAction({
+		name: 'studio_check_owned_creator_fork',
+		description:
+			'Check the first completed Creator v2 fork, parent and writeback before pairing. Leaves Studio trust unchanged.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		defaultTimeoutMs: 15000,
+		maxTimeoutMs: 15000,
+		schema: creatorForkSchema,
+		run: (args, ctx) => checkOwnedCreatorFork(args, ctx.signal)
+	}),
+	defineAction({
+		name: 'studio_pair_owned_creator_fork',
+		description:
+			'Remember only the verified production origin of a first Creator v2 fork for authenticated Studio requests. Confirms the owner, parent, completed Pegasus job and writeback. Trust persists across releases.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 15000,
+		maxTimeoutMs: 15000,
+		schema: creatorForkSchema,
+		run: (args, ctx) => pairOwnedCreatorFork(args, ctx.signal)
+	}),
+	defineAction({
+		name: 'studio_pair_owned_creator_site',
+		description:
+			'Remember one exact HTTPS origin for future authenticated Studio requests. Requires individual operator approval, a matching active production Creator v2 deployment, and anonymous health and MCP discovery. Trust persists across releases.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 15_000,
+		maxTimeoutMs: 15_000,
+		schema: pairCreatorSchema,
+		run: (args, ctx) => pairOwnedCreatorSite(args, ctx.signal)
+	}),
+	defineAction({
+		name: 'cubi_code_verify_homepage',
+		description:
+			'Check up to six public UTF-8 literals in the HTML served at the exact homepage of an owned production Creator v2 deployment. No JavaScript runs. Returns match flags, byte count and HTML digest only.',
+		category: 'publish',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		defaultTimeoutMs: 15_000,
+		maxTimeoutMs: 15_000,
+		schema: creatorHomepageSchema,
+		run: (args, ctx) => verifyCreatorHomepage(args, ctx.signal)
 	}),
 	defineAction({
 		name: 'cubi_code_status',

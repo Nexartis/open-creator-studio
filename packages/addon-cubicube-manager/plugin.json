@@ -45,6 +45,7 @@
 			"cubicube_publish_owned_evolvable",
 			"cubicube_retry_evolvable_fork",
 			"cubicube_check_evolvable_fork_retry",
+			"cubicube_get_creator_connect_registration",
 			"cubicube_list_fleet",
 			"cubicube_hydrate_fleet",
 			"cubicube_connect_site",

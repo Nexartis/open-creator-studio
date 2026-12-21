@@ -362,3 +362,82 @@ async function checkAndPair(
 		return { ok: false, code: signal.aborted ? 'cancelled' : 'pairing_checks_failed' };
 	}
 }
+
+export const reservedSubdomainSchema = z.strictObject({
+	domainName: hostname.refine((value) => !value.endsWith('.cubicube.com') && !value.startsWith('www.')),
+	permission: z.literal('Refresh DNS and certificate validation and activate this unused hostname if ready'),
+	controlPlaneUrl: z.literal(plane),
+	domainId: creatorHomepageSchema.shape.domainId
+});
+
+// Only the platform can validate or activate a custom hostname. Recheck the
+// authenticated child inventory immediately before the single refresh.
+export async function verifyReservedSubdomain(
+	input: z.infer<typeof reservedSubdomainSchema>,
+	caller?: AbortSignal
+) {
+	const deadline = AbortSignal.timeout(27_000);
+	const signal = caller ? AbortSignal.any([deadline, caller]) : deadline;
+	let dispatched = false;
+	try {
+		signal.throwIfAborted();
+		const { domainId, domainName } = reservedSubdomainSchema.parse(input);
+		const token = resolveCubiBearerToken(plane).token;
+		if (!token) return { ok: false, code: 'authentication_required' };
+		const request = async (path: 'subdomains' | 'verify') => {
+			const url = await assertSafeOutboundUrl(
+				`${plane}/api/domains/${encodeURIComponent(domainId)}/${path}`,
+				dns
+			);
+			signal.throwIfAborted();
+			dispatched = path === 'verify';
+			const res = await fetch(url.href, {
+				method: dispatched ? 'POST' : 'GET',
+				headers: { authorization: `Bearer ${token}` },
+				redirect: 'error',
+				credentials: 'omit',
+				cache: 'no-store',
+				signal
+			});
+			return JSON.parse((await boundedBody(res, url, 'application/json', signal)).toString());
+		};
+		const inventory = await request('subdomains');
+		const matches = Array.isArray(inventory?.subdomains)
+			? inventory.subdomains.filter(
+					(row: Record<string, unknown>) => row?.id === domainId || row?.domainName === domainName
+				)
+			: [];
+		const child = matches[0];
+		if (
+			inventory?.success !== true ||
+			inventory.isSubdomain !== true ||
+			!inventory.parentDomainId ||
+			inventory.parentDomainId === domainId ||
+			inventory.parentDomainName !== domainName.slice(domainName.indexOf('.') + 1) ||
+			matches.length !== 1 ||
+			child.id !== domainId ||
+			child.domainName !== domainName ||
+			child.cubicubeId !== null ||
+			child.workerUrl !== null ||
+			// Preparation reserves this script name before any worker is installed.
+			child.workerScriptName !== domainName.replaceAll('.', '-') ||
+			!['pending', 'propagating'].includes(child.status)
+		)
+			return { ok: false, code: 'not_an_unused_reservation' };
+		const result = await request('verify');
+		if (
+			result?.success !== true ||
+			result.domainId !== domainId ||
+			result.domainName !== domainName ||
+			!['active', 'propagating', 'pending'].includes(result.status)
+		)
+			return { ok: false, code: 'refresh_not_confirmed' };
+		const validated =
+			result.isValidated === true &&
+			result.status === 'active' &&
+			result.cloudflare?.hostnameStatus === 'active';
+		return { ok: true, domainName, validated, certificateActive: result.cloudflare?.sslStatus === 'active' };
+	} catch {
+		return { ok: false, code: dispatched ? 'refresh_not_confirmed' : 'inventory_check_failed' };
+	}
+}

@@ -11,7 +11,7 @@ Open a composition and select a clip or highlight a time range. These commands r
 | `show generators` | Checks built-in tools, local model files, ACE-Music loopback status and cloud presets without submitting a job. |
 | `mute selected audio` or `unmute selected audio` | Proposes one change to the attached audio clip. Check the project, revision, clip and new state in Co-Drive. Approve to apply, or reject to keep the current mix. |
 
-An edit requires local write consent and individual approval. If the timeline changes while a proposal is waiting, refresh the selection and propose the change again. A successful batch adds one undo step, clears the previous master reference and asks the editor to reload. Render again to hear or see the changed cut in a finished master.
+An edit requires local write consent and individual approval. If the timeline changes while a proposal is waiting, refresh the selection and propose the change again. A successful batch adds one undo step, clears the previous master reference and asks the editor to reload. Use **Live Cut** to preview the edits. Render again for the finished master. If an earlier render finishes after an edit, Studio keeps its receipt for comparison and leaves the newer cut in the monitor.
 
 ## MCP and tool-capable chat
 

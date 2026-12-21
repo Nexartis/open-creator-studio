@@ -3,6 +3,7 @@
 	import { onMount, untrack } from 'svelte';
 	import type {AgentOsSnapshot} from '@open-creator-studio/agent-os/types';
 	import type {EditorNotebook,TimeAnchor} from '$lib/studio/editor-notes';
+	import LiveAudioClip from './LiveAudioClip.svelte';
 	import SongComposer from './SongComposer.svelte';
 	import ShotStrip from './ShotStrip.svelte';
 	import EditorCompanion from './EditorCompanion.svelte';
@@ -82,18 +83,16 @@
 
 	let otioFileInput = $state<HTMLInputElement | undefined>(undefined);
 
-	let monitorVideoPath = $derived(timeline?.lastMasterPath ?? fallbackVideoPath ?? null);
-	let monitorMode = $state<'auto' | 'live' | 'master'>('auto');
-	let effectiveMonitorMode = $derived<'live' | 'master'>(
-		monitorMode === 'live'
-			? 'live'
-			: monitorMode === 'master' && monitorVideoPath
-				? 'master'
-				: monitorVideoPath
-					? 'master'
-					: 'live'
-	);
-
+	let hasPicture = $derived(!!timeline?.videoClips.length);
+	let hasSound = $derived(!!timeline?.audioClips.length);
+	let monitorVideoPath = $derived(timeline?.lastMasterPath ?? (hasPicture || hasSound ? null : fallbackVideoPath));
+	let monitorMode = $state<'live' | 'master'>('master');
+	let effectiveMonitorMode = $derived(monitorVideoPath ? monitorMode : 'live');
+	let audioContext = $state.raw<AudioContext>();
+	let playbackError = $state('');
+	function reportAudioError() {
+		playbackError = 'An audio clip could not play. Check its source in Assets and try Play again.';
+	}
 	let selectedVideoId = $state<string | null>(null);
 	let selectedAudioId = $state<string | null>(null);
 	let playheadSec = $state(0);
@@ -133,6 +132,14 @@
 		} catch {
 			// Ignore storage errors
 		}
+		const onVisibility = () => {
+			if (document.hidden && effectiveMonitorMode === 'live') pauseAndSeek();
+		};
+		document.addEventListener('visibilitychange', onVisibility);
+		return () => {
+			document.removeEventListener('visibilitychange', onVisibility);
+			void audioContext?.close().catch(() => {});
+		};
 	});
 
 	function setMonitorHeight(next: number) {
@@ -195,7 +202,18 @@
 
 	let selectedVideo = $derived(effectiveVideoClips.find((c) => c.id === selectedVideoId) ?? null);
 	let selectedAudio = $derived(effectiveAudioClips.find((c) => c.id === selectedAudioId) ?? null);
-	let hasPreviewableMedia = $derived(Boolean(monitorVideoPath || effectiveVideoClips.length > 0));
+	let hasPreviewableMedia = $derived(Boolean(monitorVideoPath || hasPicture || hasSound));
+	// Only stream clips that are playing or about to enter the mix.
+	let audition = $derived(isPlaying && effectiveMonitorMode === 'live'
+		? effectiveAudioClips.filter((clip) => !clip.muted && clip.startSeconds <= playheadSec + 1 &&
+			playheadSec < clip.startSeconds + clip.durationSeconds)
+		: []);
+
+	$effect(() => {
+		// Stop the previous source before switching from a master to an edited cut.
+		const source = effectiveMonitorMode === 'master' ? monitorVideoPath : hasPreviewableMedia;
+		if (!source || untrack(() => isPlaying)) untrack(() => pauseAndSeek());
+	});
 
 	$effect(() => {
 		if (timeline && !selectedVideoId && !selectedAudioId && timeline.videoClips.length > 0) {
@@ -210,7 +228,7 @@
 		let lastTs = performance.now();
 
 		const tick = (now: number) => {
-			const dt = Math.min(0.25, Math.max(0, (now - lastTs) / 1000));
+			const dt = Math.max(0, (now - lastTs) / 1000);
 			lastTs = now;
 			const nextSec = playheadSec + dt;
 			if (nextSec >= totalDuration) {
@@ -218,7 +236,7 @@
 				isPlaying = false;
 				return;
 			}
-			playheadSec = Number(nextSec.toFixed(2));
+			playheadSec = nextSec;
 			rafId = requestAnimationFrame(tick);
 		};
 
@@ -435,12 +453,27 @@
 		if (!hasPreviewableMedia) return;
 		if (effectiveMonitorMode === 'master') {
 			if (!videoEl) return;
-			if (videoEl.paused) void videoEl.play();
+			if (videoEl.paused) {
+				playbackError = '';
+				void videoEl.play().catch(() => { playbackError = 'Unable to play the master. Try Live Cut.'; });
+			}
 			else videoEl.pause();
 			return;
 		}
 		if (playheadSec >= totalDuration - 0.05) {
 			playheadSec = 0;
+		}
+		if (!isPlaying) {
+			playbackError = '';
+			if (hasSound && window.AudioContext) {
+				try {
+					audioContext ??= new AudioContext();
+					void audioContext.resume().catch(reportAudioError);
+				} catch {
+					// Standard media playback still works when Web Audio is unavailable.
+					audioContext = undefined;
+				}
+			}
 		}
 		isPlaying = !isPlaying;
 	}
@@ -602,9 +635,13 @@
 	tabindex="0"
 	onkeydown={handleWorkbenchKeydown}
 >
+	{#each audition as clip (JSON.stringify([clip.id, clip.sourcePath]))}
+		<LiveAudioClip {clip} position={playheadSec} context={audioContext} onFault={reportAudioError} />
+	{/each}
+	{#if playbackError}<p role="alert" class="studio-alert studio-alert-danger">{playbackError}</p>{/if}
 	<div class="collab-room" class:compact={!expanded} style:--collab-height={monitorHeight+16+'px'}>
 	<!-- Dual-Mode Monitor: Live Cut Pre-Master Scrubber + Assembled Master Monitor -->
-	{#if hasPreviewableMedia}
+	{#if hasPicture || monitorVideoPath}
 		<div class="relative flex min-w-0 flex-col items-center justify-center px-1 pt-2 pb-1">
 			<div
 				class="relative aspect-video w-full overflow-hidden rounded-[5px] border border-[var(--border-subtle)] bg-black"
@@ -616,6 +653,9 @@
 						controls
 						playsinline
 						preload="metadata"
+						onloadedmetadata={(event) => {
+							event.currentTarget.currentTime = Math.min(playheadSec, event.currentTarget.duration);
+						}}
 						ontimeupdate={() => {
 							if (videoEl) playheadSec = Number(videoEl.currentTime.toFixed(2));
 						}}
@@ -638,6 +678,9 @@
 					{:else}
 						<video
 							bind:this={liveVideoEl}
+							onloadedmetadata={(event) => {
+								event.currentTarget.currentTime = Math.min(activeVideoFrame?.sourceTimeSec ?? 0, event.currentTarget.duration);
+							}}
 							muted
 							playsinline
 							preload="auto"
@@ -709,8 +752,8 @@
 					<path d={`M ${20+i*5} ${38-amplitude} v ${2*amplitude}`} stroke={i>23?'#91dddf':'#b2a4ff'} stroke-linecap="round" stroke-width="2.7"/>
 				{/each}
 			</svg>
-			<strong>{timeline?.audioClips.length ? 'Add a visual to your mix' : 'Start a new cut'}</strong>
-			<span>Sketch a storyboard with Collab, or bring in your first shot.</span>
+			<strong>{hasSound ? 'Audio preview' : 'Start a new cut'}</strong>
+			<span>{hasSound ? 'Press Play to hear the mix. Add a visual to render a video.' : 'Sketch a storyboard with Collab, or bring in your first shot.'}</span>
 			<button type="button" class="studio-btn" onclick={onOpenLab}>Bring in media</button>
 		</div>
 	{/if}

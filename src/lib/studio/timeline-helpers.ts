@@ -212,3 +212,13 @@ export function computeWaveformPeaksFromSamples(
 		return Number(Math.max(0.08, Math.min(1, norm)).toFixed(3));
 	});
 }
+
+// Match the renderer's linear clip fades before bus processing and mastering.
+export function previewGain(clip: StudioTimeline['audioClips'][number], offset: number): number {
+	if (clip.muted || offset < 0 || offset >= clip.durationSeconds) return 0;
+	const fadeIn = Math.min(3, clip.fadeInSeconds ?? 0.03);
+	const fadeOut = Math.min(3, clip.fadeOutSeconds ?? 0.1);
+	const attack = fadeIn > 0 ? Math.min(1, offset / fadeIn) : 1;
+	const release = fadeOut > 0 ? Math.min(1, (clip.durationSeconds - offset) / fadeOut) : 1;
+	return Math.pow(10, clip.gainDb / 20) * attack * release;
+}

@@ -5,11 +5,11 @@ In Home, choose a project and **Create song**. In the Collab editor, click the m
 
 1. Pick **ACE-Music V1 Flash**. The readiness check looks for an existing local service or the command-line program and model files. The first generation may need to load several gigabytes into memory.
 2. Choose **Instrumental** or **With vocals**. For vocals, add your own words and section labels such as `[Chorus]`. Use a short caption for genre, rhythm, instruments, arrangement and voice.
-3. Set the length and tempo. **Fit cut** rounds up to whole seconds for supported lengths. For example, six bars in 4/4 at 96 BPM last 15 seconds. Tempo and length guide the model. Check the actual downbeat by ear.
+3. Set the length and tempo. **Fit cut** rounds up to whole seconds for supported lengths. Move the playhead into the cut to use **Fit remaining** from that position to the end. For example, six bars in 4/4 at 96 BPM last 15 seconds. Tempo and length guide the model. Check the actual downbeat by ear.
 4. Click **Generate song**. Leave Studio running. The progress panel can close while the job runs. Reopen it from the music note in the same editor. If you switched projects, find the completed take in the original project's Assets before submitting again.
-5. Preview the audio. Move the playhead to your intended starting point and check the displayed time. **Add to A1** inserts a clip. Existing music is preserved and plays alongside the new clip. To compare arrangements, mute the existing music or work on a copy. Render a new master after editing.
+5. Preview the audio. Move the playhead to your intended starting point and check the displayed time. **Add to A1** inserts a clip. Existing music is preserved and plays alongside the new clip. To compare arrangements, mute the existing music or work on a copy. Press **Play** in **Live Cut** to audition the mix, even before adding pictures. You can hear trims, gain, mutes and fades. Render a new master to check final loudness and picture.
 
-**Model Lab → Song studio** also exposes key, seed, whole-song rendering and ABC notation. The **AethrMusik** option uses a separate cloud account. A quote sends the description and any lyrics to that provider. Switching engines clears the quote. Local generation never falls back to a paid provider.
+**Model Lab → Song studio** also exposes key, seed, whole-song rendering and ABC notation. The **AethrMusik** option uses a separate cloud account. A quote sends the description and any lyrics to that provider. Review the quoted credit cost before approving. Changing the inputs or key clears the quote. If submission is unconfirmed, check your provider account before requesting another take. Local generation never falls back to a paid provider.
 
 ## Install ACE-Music V1 Flash
 

@@ -149,6 +149,14 @@ test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timelin
 		await openStationViaPalette(page, 'Timeline & Visuals');
 		await expect(page.getByTestId('nle-timeline-editor')).toBeVisible();
 		await expect(page.getByTestId('video-clip-inspector')).toBeVisible();
+		// The server may have committed a change before the UI receives the new revision.
+		// Delay acknowledgements so rendering has to wait for all the inspector edits.
+		await page.route('**/api/timeline', async (route) => {
+			if (route.request().method() !== 'PUT') return route.continue();
+			const response = await route.fetch();
+			await new Promise((resolve) => setTimeout(resolve, 180));
+			await route.fulfill({ response });
+		});
 		await page
 			.getByTestId('video-clip-inspector')
 			.getByPlaceholder(/Optional title or lyric/i)

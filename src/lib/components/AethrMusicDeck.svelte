@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { getSongSession } from '$lib/studio/song-session';
 	import { mediaUrl } from '$lib/studio/format';
 	import type { CreatorProject, LocalAssetRecord, OpenToolboxStatus, StudioScene } from '$lib/studio/types';
 
@@ -17,7 +18,10 @@
 		onToast: (msg: string) => void;
 	} = $props();
 
-	let aethrStatus = $state<Record<string, any> | null>(null);
+	let aethrStatus = $state<{ configured: boolean; store: string } | null>(null);
+	let checkingStatus = $state(false);
+	let cloudError = $state('');
+
 	let aethrKeyInput = $state('');
 	let keyPanelOpen = $state(false);
 	let savingKey = $state(false);
@@ -25,17 +29,16 @@
 	let engine = $state<'flash' | 'step' | 'cloud'>('flash');
 	let localTake = $state<LocalAssetRecord | null>(null);
 	let aethrModel = $state('MusicGen v6');
+	let coverArt = $derived(engine === 'cloud' && aethrModel === 'seedream-5-5');
 	let musicPrompt = $state('');
 	let lyrics = $state('');
 	let instrumental = $state(false);
 
 	let quoting = $state(false);
-	let quoteResult = $state<Record<string, any> | null>(null);
-	let submitting = $state(false);
-	let activeJobId = $state<string | null>(null);
-	let polling = $state(false);
-	let generatingAce = $state(false);
-	let generatingAceMusic = $state(false);
+	let quoteResult = $state<{ id: string; credits: number } | null>(null);
+	const session = getSongSession();
+	let activeJob = $derived(session.job);
+	let generating = $state(false);
 	let aceMusicAbc = $state(false);
 	let aceMusicWholeSong = $state(false);
 	let songDurationSec = $state(60);
@@ -45,17 +48,32 @@
 	let aceStepVariant = $state('');
 
 	let working = $derived(
-		generatingAce || generatingAceMusic || quoting || submitting || polling || savingKey
+		generating || quoting || session.submitting || session.polling || savingKey || checkingStatus
 	);
 	let quoteContext = $state('');
 	let requestContext = $derived(
 		JSON.stringify([activeProject.id, activeScene.id, aethrModel, musicPrompt, instrumental, lyrics])
+	);
+	$effect(() => {
+		if (quoteContext && quoteContext !== requestContext) {
+			quoteContext = '';
+			quoteResult = null;
+		}
+	});
+	let canQuote = $derived(
+		engine === 'cloud' &&
+			!working &&
+			!keyPanelOpen &&
+			!activeJob &&
+			!!aethrStatus?.configured &&
+			!!musicPrompt.trim()
 	);
 	function choose(next: 'flash' | 'step' | 'cloud') {
 		if (working || next === engine) return;
 		aethrKeyInput = '';
 		keyPanelOpen = false;
 		quoteResult = null;
+		cloudError = '';
 		localTake = null;
 		engine = next;
 		if (engine === 'step') songDurationSec = Math.min(songDurationSec, 240);
@@ -70,193 +88,216 @@
 		const sid = activeScene?.id ?? null;
 		if (sid && sid !== seededSceneId) {
 			seededSceneId = sid;
-			if (activeScene?.audioPrompt) {
-				musicPrompt = activeScene.audioPrompt;
-			}
-			if (activeScene?.bpm) {
-				songBpm = activeScene.bpm;
-			}
+			musicPrompt = activeScene.audioPrompt || '';
+			songBpm = activeScene.bpm || '';
+			songKeyscale = '';
+			songSeed = '';
+			lyrics = '';
+			instrumental = false;
+			aethrKeyInput = '';
+			keyPanelOpen = false;
+			localTake = null;
+			quoteResult = null;
+			quoteContext = '';
 		}
 	});
 
+	async function aethr(body?: Record<string, unknown>) {
+		const response = await fetch('/api/aethr', {
+			method: body ? 'POST' : 'GET',
+			headers: body ? { 'content-type': 'application/json' } : undefined,
+			body: body ? JSON.stringify(body) : undefined,
+			cache: 'no-store',
+			redirect: 'error',
+			signal: AbortSignal.timeout(body?.action === 'poll_ingest' ? 180000 : 60000)
+		});
+		const data = await response.json();
+		if (!response.ok || data.ok !== true) throw new Error('aethr_request_failed');
+		return data;
+	}
+
 	async function loadAethrStatus() {
+		checkingStatus = true;
 		try {
-			aethrStatus = await fetch('/api/aethr').then((r) => r.json());
+			aethrStatus = await aethr();
+			keyPanelOpen = !aethrStatus?.configured;
 		} catch {
 			aethrStatus = null;
+			cloudError = 'Could not check the connection. Reopen AethrMusik to retry.';
+		} finally {
+			checkingStatus = false;
 		}
 	}
 
 	async function saveKey() {
-		if (!aethrKeyInput.trim()) return;
+		if (!aethrKeyInput.trim() || working || activeJob) return;
 		savingKey = true;
+		quoteResult = null;
+		cloudError = '';
 		try {
-			const res = await fetch('/api/aethr', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'save_key', token: aethrKeyInput })
-			}).then((r) => r.json());
+			const res = await aethr({ action: 'save_key', token: aethrKeyInput.trim() });
+			if (res.configured !== true) throw new Error('key_not_confirmed');
 			aethrStatus = res;
-			aethrKeyInput = '';
 			keyPanelOpen = false;
-			onToast(res.ok ? `AethrMusik connected (${res.store})` : `Key save failed: ${res.error}`);
+			onToast('AethrMusik key saved.');
+		} catch {
+			aethrStatus = null;
+			cloudError = 'Could not confirm the key was saved. Check your system keyring and try again.';
 		} finally {
+			aethrKeyInput = '';
 			savingKey = false;
 		}
 	}
 
 	async function requestQuote() {
+		if (!canQuote) return;
 		quoting = true;
 		quoteContext = requestContext;
 		quoteResult = null;
+		cloudError = '';
 		try {
-			const res = await fetch('/api/aethr', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'quote',
-					model: aethrModel,
-					prompt: musicPrompt.trim() || activeScene.audioPrompt,
-					lyrics: instrumental ? undefined : lyrics.trim() || undefined,
-					instrumental
-				})
-			}).then((r) => r.json());
-			quoteResult = res;
-			onToast(res.ok ? 'AethrMusik credit quote ready (zero spend).' : `Quote failed: ${res.error}`);
+			const { quote } = await aethr({
+				action: 'quote',
+				model: aethrModel,
+				prompt: musicPrompt.trim(),
+				lyrics: instrumental || coverArt ? undefined : lyrics.trim() || undefined,
+				instrumental: coverArt ? undefined : instrumental
+			});
+			if (quoteContext !== requestContext) return;
+			const id = quote?.quote_id || quote?.id;
+			const cost = quote?.credits;
+			const credits = typeof cost === 'string' && /^\d+(?:\.\d+)?$/.test(cost.trim()) ? Number(cost) : cost;
+			if (typeof id !== 'string' || !id.trim() || !Number.isFinite(credits) || credits < 0) {
+				cloudError = 'Could not verify the quote and credit cost. Request a new quote.';
+				return;
+			}
+			quoteResult = { id: id.trim(), credits };
+		} catch {
+			cloudError = 'Could not get a quote. Check your connection and AethrMusik key.';
 		} finally {
 			quoting = false;
 		}
 	}
 
 	async function approveAndGenerate() {
-		const quoteId = quoteResult?.quote?.quote_id || quoteResult?.quote?.id;
-		if (!quoteId || submitting || activeJobId || requestContext !== quoteContext) {
-			onToast('Request a credit quote first.');
-			return;
-		}
-		submitting = true;
+		if (!canQuote || !quoteResult || requestContext !== quoteContext) return;
+		const target = {
+			projectId: activeProject.id,
+			sceneId: activeScene.id,
+			title: activeScene.title,
+			prompt: musicPrompt.trim()
+		};
+		const quoteId = quoteResult.id;
+		// A transport failure can follow a charge. Never reuse a submitted quote.
+		quoteResult = null;
+		session.unconfirmed = false;
+		session.submitting = true;
 		try {
-			const res = await fetch('/api/aethr', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'generate', quoteId })
-			}).then((r) => r.json());
-			if (res.ok && res.jobId) {
-				activeJobId = res.jobId;
-				quoteResult = null;
-				onToast(`AethrMusik job started (${res.jobId}) — click Check & Download when ready.`);
-			} else {
-				onToast(`Generation failed: ${res.error}`);
-			}
+			const { jobId } = await aethr({ action: 'generate', quoteId });
+			if (typeof jobId !== 'string' || !jobId.trim()) throw new Error('missing_job');
+			session.job = { ...target, id: jobId.trim() };
+		} catch {
+			session.unconfirmed = true;
 		} finally {
-			submitting = false;
+			session.submitting = false;
 		}
 	}
 
 	async function pollAndIngest() {
-		if (!activeJobId) return;
-		polling = true;
+		const job = activeJob;
+		if (!job || working || job.projectId !== activeProject.id) return;
+		session.polling = true;
+		cloudError = '';
 		try {
-			const res = await fetch('/api/aethr', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'poll_ingest',
-					jobId: activeJobId,
-					projectId: activeProject.id,
-					sceneId: activeScene.id,
-					prompt: musicPrompt.trim() || activeScene.title
-				})
-			}).then((r) => r.json());
-			if (res.ok && res.asset) {
-				onAssetCreated(res.asset);
-				activeJobId = null;
-				quoteResult = null;
-				onToast(`Downloaded AethrMusik ${res.asset.kind} into Take Bin!`);
-			} else if (res.ok) {
-				onToast(`AethrMusik job status: ${res.status} — try checking again in a few seconds.`);
+			const { asset, status } = await aethr({
+				action: 'poll_ingest',
+				jobId: job.id,
+				projectId: job.projectId,
+				sceneId: job.sceneId,
+				prompt: job.prompt
+			});
+			if (asset) {
+				if (asset.projectId !== job.projectId || asset.sceneId !== job.sceneId)
+					throw new Error('wrong_destination');
+				onAssetCreated(asset);
+				session.job = null;
+				onToast('Saved the AethrMusik take to Assets.');
+			} else if (['failed', 'cancelled', 'canceled', 'expired'].includes(status)) {
+				session.job = null;
+				cloudError = 'The job ended without a take. Check AethrMusik before generating again.';
 			} else {
-				onToast(`Poll error: ${res.error}`);
+				onToast('Still processing. Check again in a few seconds.');
 			}
+		} catch {
+			cloudError = 'Could not confirm the download. Check the job again before generating another take.';
 		} finally {
-			polling = false;
+			session.polling = false;
 		}
 	}
 
-	function parseOptionalNonNegInt(raw: number | '' | null | undefined): number | undefined {
-		if (raw === '' || raw === null || raw === undefined || String(raw).trim() === '') {
-			return undefined;
-		}
-		const parsed = Number(raw);
-		return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
-	}
+	let minBpm = $derived(engine === 'step' ? 60 : 40);
+	let maxBpm = $derived(engine === 'step' ? 200 : 260);
+	let tempo = $derived(songBpm || songBpm === 0 ? songBpm : engine === 'step' ? activeScene.bpm : undefined);
+	let badTempo = $derived(
+		tempo !== undefined && (!Number.isInteger(tempo) || tempo < minBpm || tempo > maxBpm)
+	);
+	let badSeed = $derived(
+		songSeed !== '' &&
+			songSeed != null &&
+			(!Number.isInteger(songSeed) || songSeed < 0 || songSeed > 2147483647)
+	);
+	let localValid = $derived(!!musicPrompt.trim() && !badTempo && !badSeed);
 
-	async function runAceStepSong() {
-		generatingAce = true;
+	async function runLocalSong() {
+		if (working || !localValid || engine === 'cloud') return;
+		const step = engine === 'step';
+		if (!(step ? aceReady : aceMusicReady)) return;
+		const action = step ? 'acestep' : 'acemusic';
+		const projectId = activeProject.id;
+		const sceneId = activeScene.id;
+		generating = true;
+		localTake = null;
 		try {
-			const parsedBpm = Number(songBpm);
-			const res = await fetch('/api/toolbox', {
+			const response = await fetch('/api/toolbox', {
 				method: 'POST',
+				redirect: 'error',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
-					action: 'acestep',
-					projectId: activeProject.id,
-					sceneId: activeScene.id,
-					caption: musicPrompt.trim() || activeScene.audioPrompt,
+					action,
+					projectId,
+					sceneId,
+					caption: musicPrompt.trim(),
 					lyrics: instrumental ? '' : lyrics.trim(),
-					bpm: Number.isFinite(parsedBpm) && parsedBpm >= 40 ? parsedBpm : activeScene.bpm,
-					durationSeconds: Math.max(10, Math.min(240, Number(songDurationSec) || 45)),
+					bpm: tempo,
 					keyscale: songKeyscale.trim() || undefined,
-					variant: aceStepVariant || undefined,
-					seed: parseOptionalNonNegInt(songSeed)
+					durationSeconds: songDurationSec,
+					seed: songSeed === '' ? undefined : songSeed,
+					...(step
+						? { variant: aceStepVariant || undefined }
+						: { abc: aceMusicAbc, wholeSong: aceMusicWholeSong })
 				})
-			}).then((r) => r.json());
-			if (res.ok && res.asset) {
-				localTake = res.asset;
-				onAssetCreated(res.asset);
-				onToast(`Synthesized ${res.asset.durationSeconds}s full song via local ACE-Step 1.5!`);
-			} else {
-				onToast(`ACE-Step note: ${res.error}`);
-			}
-		} catch (error) {
-			onToast(`ACE-Step error: ${error instanceof Error ? error.message : String(error)}`);
+			});
+			const { ok, asset } = await response.json();
+			if (
+				!response.ok ||
+				!ok ||
+				!asset?.id ||
+				!asset.outputPath ||
+				asset.kind !== 'audio' ||
+				!asset.engine?.startsWith(action + '-') ||
+				asset.projectId !== projectId ||
+				asset.sceneId !== sceneId ||
+				!Number.isFinite(asset.durationSeconds) ||
+				asset.durationSeconds <= 0
+			)
+				throw new Error('unconfirmed_take');
+			onAssetCreated(asset);
+			if (activeProject.id === projectId && activeScene.id === sceneId) localTake = asset;
+			onToast('Local song saved to Assets.');
+		} catch {
+			onToast('Could not confirm a completed take. Check Assets and your local engine before retrying.');
 		} finally {
-			generatingAce = false;
-		}
-	}
-
-	async function runAceMusicSong() {
-		generatingAceMusic = true;
-		try {
-			const parsedBpm = Number(songBpm);
-			const res = await fetch('/api/toolbox', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'acemusic',
-					projectId: activeProject.id,
-					sceneId: activeScene.id,
-					caption: musicPrompt.trim() || activeScene.audioPrompt,
-					lyrics: instrumental ? '' : lyrics.trim(),
-					bpm: Number.isFinite(parsedBpm) && parsedBpm >= 40 ? parsedBpm : undefined,
-					keyscale: songKeyscale.trim() || undefined,
-					durationSeconds: Math.max(10, Math.min(600, Number(songDurationSec) || 60)),
-					seed: parseOptionalNonNegInt(songSeed),
-					abc: aceMusicAbc,
-					wholeSong: aceMusicWholeSong
-				})
-			}).then((r) => r.json());
-			if (res.ok && res.asset) {
-				localTake = res.asset;
-				onAssetCreated(res.asset);
-				onToast(`Synthesized ${res.asset.durationSeconds}s full song via local ACE-Music V1 Flash!`);
-			} else {
-				onToast(`ACE-Music note: ${res.error}`);
-			}
-		} catch (error) {
-			onToast(`ACE-Music error: ${error instanceof Error ? error.message : String(error)}`);
-		} finally {
-			generatingAceMusic = false;
+			generating = false;
 		}
 	}
 </script>
@@ -272,13 +313,18 @@
 		<div class="flex items-center gap-2">
 			{#if engine === 'cloud'}
 				<span class="studio-pill {aethrStatus?.configured ? 'studio-pill-ready' : 'studio-pill-warn'}">
-					{aethrStatus?.configured
-						? `AethrMusik Connected (${aethrStatus.store})`
-						: 'AethrMusik Key Optional'}
+					{checkingStatus
+						? 'Checking key…'
+						: aethrStatus?.configured
+							? `AethrMusik Connected (${aethrStatus.store})`
+							: 'AethrMusik Key Optional'}
 				</span>
 				<button
 					type="button"
+					disabled={working || !!activeJob || collapsed}
+					aria-expanded={keyPanelOpen}
 					onclick={() => {
+						quoteResult = null;
 						aethrKeyInput = '';
 						keyPanelOpen = !keyPanelOpen;
 					}}
@@ -290,7 +336,11 @@
 			<button
 				type="button"
 				aria-expanded={!collapsed}
-				onclick={() => (collapsed = !collapsed)}
+				onclick={() => {
+					collapsed = !collapsed;
+					keyPanelOpen = false;
+					aethrKeyInput = '';
+				}}
 				class="studio-btn studio-btn-sm"
 			>
 				{collapsed ? 'Expand' : 'Collapse'}
@@ -301,7 +351,7 @@
 	{#if !collapsed}
 		<div class="space-y-3 p-3.5">
 			<div class="engines" role="group" aria-label="Song engine">
-				{#each [{ id: 'flash' as const, name: 'ACE-Music V1 Flash', state: aceMusicReady ? 'Available' : 'Setup required' }, { id: 'step' as const, name: 'ACE-Step 1.5', state: aceReady ? 'Available' : 'Setup required' }, { id: 'cloud' as const, name: 'AethrMusik', state: activeJobId ? 'Check track' : 'Quote first' }] as item}
+				{#each [{ id: 'flash' as const, name: 'ACE-Music V1 Flash', state: aceMusicReady ? 'Available' : 'Setup required' }, { id: 'step' as const, name: 'ACE-Step 1.5', state: aceReady ? 'Available' : 'Setup required' }, { id: 'cloud' as const, name: 'AethrMusik', state: activeJob ? 'Check track' : 'Quote first' }] as item}
 					<button
 						type="button"
 						aria-pressed={engine === item.id}
@@ -319,7 +369,13 @@
 				)}
 				<div class="route" role="status">
 					{#if capability?.ready}
-						<span>Local · {capability.backend} · No API key or credits</span>
+						<span
+							>Local · {capability.backend} · No API key or credits{['cold', 'warming'].includes(
+								capability.serviceState ?? ''
+							)
+								? ' · Warm-up may take several minutes'
+								: ''}</span
+						>
 					{:else if engine === 'flash'}
 						<span
 							>{capability?.binaryReady && !capability.modelsReady
@@ -340,7 +396,7 @@
 					A quote sends the prompt and lyrics to AethrMusik. Review the credit cost before generating.
 				</div>
 			{/if}
-			{#if engine === 'cloud' && (keyPanelOpen || !aethrStatus?.configured)}
+			{#if engine === 'cloud' && !checkingStatus && !activeJob && keyPanelOpen}
 				<div
 					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-inspector)] p-3 space-y-2"
 				>
@@ -361,6 +417,7 @@
 						<input
 							type="password"
 							aria-label="AethrMusik API key"
+							disabled={working}
 							autocomplete="off"
 							bind:value={aethrKeyInput}
 							data-testid="aethr-key-input"
@@ -369,7 +426,7 @@
 						/>
 						<button
 							type="button"
-							disabled={savingKey || !aethrKeyInput.trim()}
+							disabled={working || !aethrKeyInput.trim()}
 							onclick={saveKey}
 							class="studio-btn studio-btn-primary"
 						>
@@ -385,6 +442,7 @@
 						>Song Style, Tempo &amp; Arrangement Prompt</span
 					>
 					<textarea
+						maxlength="2000"
 						bind:value={musicPrompt}
 						rows="3"
 						placeholder="Minimalist organic house, 120 BPM, D minor. Warm analog sub-bass, crisp percussion, lush atmospheric pads…"
@@ -396,8 +454,9 @@
 						>Full Song Lyrics (Optional — [Verse], [Chorus])</span
 					>
 					<textarea
+						maxlength="8000"
 						bind:value={lyrics}
-						disabled={instrumental}
+						disabled={instrumental || coverArt}
 						rows="3"
 						placeholder="[Verse 1]&#10;Own your signal in the midnight glow…&#10;[Chorus]&#10;Build what lasts, broadcast everywhere…"
 						class="studio-input mt-1 resize-none font-mono disabled:opacity-45"
@@ -429,8 +488,8 @@
 						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Tempo (BPM)</span>
 						<input
 							type="number"
-							min="40"
-							max="260"
+							min={minBpm}
+							max={maxBpm}
 							bind:value={songBpm}
 							placeholder={String(activeScene.bpm)}
 							class="studio-input mt-1 font-mono"
@@ -440,6 +499,7 @@
 						<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Key / Scale</span>
 						<input
 							type="text"
+							maxlength="64"
 							bind:value={songKeyscale}
 							placeholder="Auto / D minor"
 							class="studio-input mt-1 font-mono"
@@ -488,7 +548,7 @@
 							<option value="seedream-5-5">AethrMusik · Seedream 5.5 (Cover Art)</option>
 						</select>{/if}
 					<label class="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] cursor-pointer">
-						<input type="checkbox" bind:checked={instrumental} />
+						<input type="checkbox" disabled={coverArt} bind:checked={instrumental} />
 						<span>Instrumental</span>
 					</label>
 					{#if engine === 'flash'}<label
@@ -511,45 +571,43 @@
 					{#if engine === 'cloud'}
 						<button
 							type="button"
-							disabled={working || !!activeJobId || !aethrStatus?.configured}
+							disabled={!canQuote}
 							onclick={requestQuote}
 							class="studio-btn studio-btn-accent"
 						>
 							{quoting ? 'Quoting…' : '1. Get AethrMusik Quote ($0)'}
 						</button>
-						{#if quoteContext === requestContext && quoteResult?.ok && (quoteResult?.quote?.quote_id || quoteResult?.quote?.id)}
+						{#if quoteContext === requestContext && quoteResult}
 							<button
 								type="button"
-								disabled={submitting}
+								disabled={!canQuote}
 								onclick={approveAndGenerate}
 								class="studio-btn studio-btn-primary"
 							>
-								{submitting
-									? 'Submitting…'
-									: `2. Approve & Generate (${quoteResult.quote.credits ?? '?'} cr)`}
+								2. Approve &amp; Generate ({quoteResult.credits} cr)
 							</button>
 						{/if}
-						{#if activeJobId}
+						{#if activeJob?.projectId === activeProject.id}
 							<button
 								type="button"
-								disabled={polling}
+								disabled={working}
 								onclick={pollAndIngest}
 								class="studio-btn studio-btn-primary"
 							>
-								{polling ? 'Checking…' : '3. Check & Download Track'}
+								{session.polling ? 'Checking…' : '3. Check & Download'}
 							</button>
 						{/if}
 					{:else if engine === 'step'}
 						<button
 							type="button"
-							disabled={working || !aceReady}
-							onclick={runAceStepSong}
+							disabled={working || !aceReady || !localValid}
+							onclick={runLocalSong}
 							class="studio-btn"
 							title={aceReady
 								? 'Generate song locally on GPU via ACE-Step 1.5 ($0)'
 								: 'Install acestep.cpp + GGUF weights to enable local full-song synth'}
 						>
-							{generatingAce
+							{generating
 								? 'Synthesizing Song…'
 								: aceReady
 									? `Local ACE-Step ${Math.min(240, Number(songDurationSec) || 45)}s ($0)`
@@ -558,14 +616,14 @@
 					{:else}
 						<button
 							type="button"
-							disabled={working || !aceMusicReady}
-							onclick={runAceMusicSong}
+							disabled={working || !aceMusicReady || !localValid}
+							onclick={runLocalSong}
 							class="studio-btn studio-btn-primary"
 							title={aceMusicReady
 								? 'Generate 48 kHz song locally via ACE-Music V1 Flash ($0)'
 								: 'Start `acemusic service start` (127.0.0.1:23765) or install acemusic CLI & weights'}
 						>
-							{generatingAceMusic
+							{generating
 								? 'Synthesizing Flash…'
 								: aceMusicReady
 									? `Local ACE-Music Flash ${Number(songDurationSec) || 60}s ($0)`
@@ -574,6 +632,15 @@
 					{/if}
 				</div>
 			</div>
+			{#if !musicPrompt.trim()}
+				<p role="status" class="route">Enter a prompt to continue.</p>
+			{:else if engine !== 'cloud' && badTempo}
+				<p role="status" class="route">Use a whole tempo from {minBpm} to {maxBpm} BPM.</p>
+			{:else if engine !== 'cloud' && badSeed}
+				<p role="status" class="route">
+					Use a whole seed from 0 to 2147483647 or clear it for a random take.
+				</p>
+			{/if}
 			{#if localTake && localTake.sceneId === activeScene.id && localTake.projectId === activeProject.id}
 				<div class="route">
 					<span>Saved to Assets · {localTake.durationSeconds.toFixed(1)}s</span>
@@ -582,13 +649,29 @@
 					>
 				</div>
 			{/if}
-			{#if engine === 'cloud' && quoteResult && quoteContext === requestContext}
-				<pre
-					class="overflow-x-auto rounded-[5px] border border-[var(--border-subtle)] bg-black/55 p-2.5 font-mono text-[10px] text-[var(--ink-muted)]">{JSON.stringify(
-						quoteResult,
-						null,
-						2
-					)}</pre>
+			{#if engine === 'cloud'}
+				{#if cloudError}<p role="alert" class="route">{cloudError}</p>{/if}
+				{#if session.unconfirmed}
+					<p role="alert" class="route">
+						Submission unconfirmed. Check AethrMusik for a charge or an existing job before requesting another
+						quote.
+					</p>
+				{/if}
+				{#if session.submitting}
+					<p role="status" class="route">Submitting to AethrMusik…</p>
+				{:else if activeJob}
+					<p role="status" class="route">
+						{#if activeJob.projectId === activeProject.id}
+							AethrMusik job for {activeJob.title}. Check for your take here before closing Studio.
+						{:else}
+							Return to the original project to check your AethrMusik job.
+						{/if}
+					</p>
+				{:else if quoteResult && quoteContext === requestContext}
+					<p role="status" class="route">
+						{aethrModel} · {activeScene.title} · {quoteResult.credits} credits on approval
+					</p>
+				{/if}
 			{/if}
 		</div>
 	{/if}

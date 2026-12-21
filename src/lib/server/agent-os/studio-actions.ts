@@ -1148,6 +1148,13 @@ function persistReceiptBestEffort(receipt: OaeiReceipt): void {
 	}
 }
 
+const singleTimelineWrites = new Set([
+	'studio_add_timeline_clip',
+	'studio_update_timeline_clip',
+	'studio_remove_timeline_clip',
+	'studio_set_timeline_settings'
+]);
+
 export async function executeStudioAction(
 	actionName: string,
 	rawArgs: Record<string, unknown>,
@@ -1250,6 +1257,18 @@ export async function executeStudioAction(
 		};
 	}
 
+	// Legacy MCP callers can omit expectedRevision. Freeze the revision at
+	// proposal time and restore it on retries before validating the argument hash.
+	if (singleTimelineWrites.has(actionName) && validatedArgs.expectedRevision === undefined) {
+		const approved = options?.approvalPromptId ? hub.getApproval(options.approvalPromptId) : null;
+		if (approved && approved.actionName === actionName && approved.argsPreview.projectId === validatedArgs.projectId) {
+			validatedArgs.expectedRevision = approved.argsPreview.expectedRevision;
+		} else if (!options?.approvalPromptId) {
+			const projectId = String(validatedArgs.projectId);
+			validatedArgs.expectedRevision = getStudioStore().getTimeline(projectId, { initialize: false }).revision;
+		}
+	}
+
 	// 5. Scoped approval grant OR single-use argument-bound approval gate (`operator_confirm`)
 	const needsApproval =
 		def.mutates && (mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
@@ -1302,6 +1321,9 @@ export async function executeStudioAction(
 			}
 			if (!options?.approvalPromptId) {
 				let summary = `${def.name}: ${def.description}`;
+				if (singleTimelineWrites.has(actionName)) {
+					summary += ` Project ${validatedArgs.projectId} · revision ${validatedArgs.expectedRevision}.`;
+				}
 				if (actionName === 'studio_apply_timeline_edits') {
 					const batch = editSchema.parse(validatedArgs);
 					summary =
@@ -1466,14 +1488,9 @@ export async function executeStudioAction(
 			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
 		}
 		if (
-			[
-				'studio_apply_timeline_edits',
-				'studio_add_timeline_clip',
-				'studio_update_timeline_clip',
-				'studio_remove_timeline_clip',
-				'studio_set_timeline_settings',
-				'studio_render_timeline'
-			].includes(actionName)
+			singleTimelineWrites.has(actionName) ||
+			actionName === 'studio_apply_timeline_edits' ||
+			actionName === 'studio_render_timeline'
 		) {
 			hub.emitUiCommand('studio.timelineChanged', { projectId: executionArgs.projectId });
 		}

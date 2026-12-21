@@ -175,6 +175,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}
 			case 'acestep': {
 				const asset = await generateAceStepSong({
+					signal: request.signal,
 					projectId: body.projectId,
 					sceneId: body.sceneId,
 					caption: body.caption ?? body.prompt ?? 'Minimalist organic house anthem',

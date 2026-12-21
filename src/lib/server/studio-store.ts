@@ -790,12 +790,13 @@ class OpenCreatorStore {
 	}
 
 	/**
-	 * Safely patches ONLY `lastMasterPath` onto the latest persisted timeline revision so
-	 * multi-minute FFmpeg renders never overwrite concurrent user edits.
+	 * Keep the receipt for a render that finished after an edit, but never promote
+	 * that outdated render to the monitor of a newer cut.
 	 */
-	patchTimelineLastMasterPath(projectId: string, lastMasterPath: string | null): StudioTimeline {
+	patchTimelineLastMasterPath(projectId: string, lastMasterPath: string | null, renderedRevision: number): StudioTimeline {
 		return this.runTransaction(() => {
 			const latest = this.getTimeline(projectId);
+			if (latest.revision !== renderedRevision) return latest;
 			return this.saveTimeline(
 				{ ...latest, lastMasterPath },
 				{ expectedRevision: latest.revision }

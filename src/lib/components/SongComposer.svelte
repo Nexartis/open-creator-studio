@@ -53,6 +53,11 @@
 	let bpm = $state<number | undefined>();
 	let song = $state<LocalAssetRecord>();
 	let error = $state('');
+	let warming = $derived(ready && ['cold', 'warming'].includes(capability?.serviceState ?? ''));
+	let previewState = $state<'loading' | 'ready' | 'failed'>('loading');
+	let remaining = $derived(Math.max(0, duration - placement));
+	let fits = $derived(remaining >= 10 && remaining <= selected.max);
+	let end = $derived(placement + (song?.durationSeconds ?? seconds ?? 0));
 	let elapsed = $state(0);
 	let disposed = false;
 	let seededScene = $state('');
@@ -103,7 +108,7 @@
 		}
 		if (idea && !song && songState !== 'running') {
 			prompt = idea;
-			if (duration >= 10 && duration <= selected.max) seconds = Math.ceil(duration);
+			if (fits) seconds = Math.ceil(remaining);
 		}
 		dialog.showModal();
 		if (songState !== 'running' && !song) void check();
@@ -142,6 +147,8 @@
 		const sceneId = activeScene.id;
 		const action = selected.action;
 		const start = Date.now();
+		modelChosen = true;
+		previewState = 'loading';
 		songState = 'running';
 		error = '';
 		elapsed = 0;
@@ -202,7 +209,7 @@
 	}
 
 	function add() {
-		if (!song || !sameScene || added || disposed) return;
+		if (!song || !sameScene || previewState !== 'ready' || added || disposed) return;
 		player?.pause();
 		onAdd(song);
 		dialog.close();
@@ -241,7 +248,7 @@
 					/>
 				{/each}
 			</svg>
-			<strong>{selected.name} · {vocals ? 'Vocals' : 'Instrumental'} · {bpm} BPM</strong>
+			<strong>{selected.name} · {vocals ? 'Vocals requested' : 'Instrumental'} · {bpm} BPM</strong>
 			{#if song}
 				<p>{song.durationSeconds.toFixed(1)}s · Saved in Assets</p>
 				{#if sameScene}
@@ -251,7 +258,25 @@
 						controls
 						preload="metadata"
 						aria-label="Preview local song"
+						onerror={() => (previewState = 'failed')}
+						onloadedmetadata={() => (previewState = 'ready')}
 					></audio>
+					{#if previewState === 'failed'}
+						<p role="alert">Could not play this take. Check the file in Assets before adding it.</p>
+						<button
+							type="button"
+							onclick={() => {
+								previewState = 'loading';
+								player?.load();
+							}}>Retry preview</button
+						>
+					{:else if previewState === 'loading'}
+						<p role="status">Loading the audio preview…</p>
+					{:else if !added && end > duration}
+						<p role="status">
+							Adding this take at {timeLabel(placement)} will extend the timeline to {timeLabel(end)}.
+						</p>
+					{/if}
 					{#if overlap && !added}
 						<p role="status">
 							Music already plays here. Adding this take will mix both tracks. You can keep it in Assets
@@ -277,7 +302,12 @@
 						void check();
 					}}>New take</button
 				>
-				<button type="button" class="primary" disabled={!sameScene || added} onclick={add}>
+				<button
+					type="button"
+					class="primary"
+					disabled={!sameScene || previewState !== 'ready' || added}
+					onclick={add}
+				>
 					{added ? 'Already on timeline' : 'Add to A1 · ' + timeLabel(placement)}
 				</button>
 			{:else}
@@ -302,11 +332,23 @@
 					{/each}
 				</select>
 				<span role="status" class:ready
-					>{checking ? 'Checking…' : ready ? '● Ready' : !checked ? 'Check failed' : 'Setup needed'}</span
+					>{checking
+						? 'Checking…'
+						: warming
+							? 'Warm-up required'
+							: ready
+								? '● Ready'
+								: !checked
+									? 'Check failed'
+									: 'Setup needed'}</span
 				>
 				<button type="button" disabled={checking} onclick={check}>Recheck</button>
 			</div>
-			{#if !checking && !ready}
+			{#if warming}
+				<p role="status">
+					The local model will warm up before your song starts. This can take several minutes.
+				</p>
+			{:else if !checking && !ready}
 				<div class="setup">
 					{#if !checked}
 						<p>Could not check local models. Recheck when Studio is connected.</p>
@@ -376,15 +418,22 @@
 						required
 					/>
 				</label>
-				<button
-					type="button"
-					disabled={duration < 10 || duration > selected.max}
-					onclick={() => (seconds = Math.ceil(duration))}>Fit cut · {Math.ceil(duration)}s</button
+				<button type="button" disabled={!fits} onclick={() => (seconds = Math.ceil(remaining))}
+					>{placement > 0 ? 'Fit remaining' : 'Fit cut'} · {Math.ceil(remaining)}s</button
 				>
 			</div>
 			{#if !seconds || !Number.isInteger(seconds) || seconds < 10 || seconds > selected.max || !bpm || !Number.isInteger(bpm) || bpm < selected.minBpm || bpm > selected.maxBpm}
 				<p role="status">
 					Use whole numbers from 10 to {selected.max} seconds and {selected.minBpm} to {selected.maxBpm} BPM.
+				</p>
+			{/if}
+			{#if !prompt.trim()}
+				<p role="status">Describe the sound you want in the song prompt.</p>
+			{:else if vocals && (!lyrics.trim() || lyrics.trim().toLowerCase() === '[instrumental]')}
+				<p role="status">Add lyrics for vocals or choose Instrumental.</p>
+			{:else if end > duration && valid}
+				<p role="status">
+					At {timeLabel(placement)}, this length extends the cut by {(end - duration).toFixed(1)}s.
 				</p>
 			{/if}
 			{#if seededScene && seededScene !== activeScene.id}<p role="alert">

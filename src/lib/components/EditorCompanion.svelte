@@ -205,7 +205,9 @@
 			...(latest && note.clipId ? { clipId: note.clipId } : {})
 		});
 		reviewOnly = true;
-		draft = 'Suggest edits for this note without making changes.\n' + note.text;
+		const reference = latest ? '' : 'Earlier cut (revision ' + note.timelineRevision +
+			'). The timing may have changed. Check the current cut before suggesting edits.\n';
+		draft = 'Suggest edits for this note without making changes.\n' + reference + note.text;
 		void reveal('chat');
 	}
 	function saveNote() {

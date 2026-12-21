@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { setSongSession, type SongSession } from '$lib/studio/song-session';
 	import BlankCanvasSidebar, {
 		type ActiveTaskItem,
 		type AgentControlState,
@@ -225,6 +226,10 @@
 	let creatingProject = $state(false);
 
 	// Scene & Open Model Lab state
+	const songSession = $state<SongSession>({
+		submitting: false, polling: false, unconfirmed: false, job: null
+	});
+	setSongSession(songSession);
 	let editCaption = $state('');
 	let editBpm = $state(118);
 	let genPrompt = $state('Obsidian broadcast stage, dramatic rim light, kinetic geometric horizon');
@@ -1024,6 +1029,10 @@
 	// The project rail can switch while a previous fetch, render or undo is in flight.
 	function adoptTimeline(next: StudioTimeline) {
 		if (next.projectId !== selectedProjectId) return;
+		if (pendingCuts.has(next.projectId)) {
+			if (timeline?.projectId !== next.projectId) timeline = pendingDrafts.get(next.projectId) ?? next;
+			return;
+		}
 		if (timeline?.projectId === next.projectId && (next.revision ?? 0) < (timeline.revision ?? 0)) return;
 		timeline = next;
 	}
@@ -1342,36 +1351,55 @@
 		}
 	}
 
+	// A second edit can arrive before the first PUT finishes. Chain only this
+	// project's own saves, never rebase a draft onto a concurrent MCP edit.
+	const pendingCuts = new Map<string, Promise<StudioTimeline | null>>();
+	const pendingDrafts = new Map<string, StudioTimeline>();
+
+	async function editsSaved(id: string) {
+		while (pendingCuts.has(id)) {
+			if (!(await pendingCuts.get(id))) return false;
+		}
+		return selectedProjectId === id;
+	}
+
 	async function saveTimeline(next: StudioTimeline) {
 		const previous = timeline;
+		if (!previous || next.projectId !== previous.projectId) return false;
+		const id = next.projectId;
+		const pending = pendingCuts.get(id);
+		next = { ...next, lastMasterPath: null };
 		timeline = next;
-		try {
-			const res = await fetch('/api/timeline', {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					timeline: next,
-					expectedRevision: previous?.revision
-				})
-			});
-			const data = (await res.json().catch(() => ({}))) as {
-				ok?: boolean;
-				timeline?: StudioTimeline;
-				error?: string;
-				message?: string;
-			};
-			if (timeline?.projectId !== next.projectId || (timeline?.revision ?? 0) > (previous?.revision ?? 0)) return;
-			if (res.ok && data.ok && data.timeline) {
-				adoptTimeline(data.timeline);
-			} else {
-				timeline = previous;
-				showToast(`Timeline save failed: ${data.message || data.error || `HTTP ${res.status}`}`);
+		pendingDrafts.set(id, next);
+		const save = (async () => {
+			const base = pending ? await pending : previous;
+			if (!base) return null;
+			try {
+				const res = await fetch('/api/timeline', {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ timeline: next, expectedRevision: base.revision })
+				});
+				const data = await res.json();
+				if (res.ok && data.ok && data.timeline?.projectId === id) return data.timeline as StudioTimeline;
+				throw new Error(data.message || 'Refresh the cut before retrying.');
+			} catch (error) {
+				if (timeline?.projectId === id) {
+					if ((timeline.revision ?? 0) <= (base.revision ?? 0)) timeline = base;
+					await refreshEditorCut(id);
+					showToast(error instanceof Error ? `Timeline save failed: ${error.message}` : 'Unable to save timeline changes.');
+				}
+				return null;
 			}
-		} catch {
-			if (timeline?.projectId !== next.projectId || (timeline?.revision ?? 0) > (previous?.revision ?? 0)) return;
-			timeline = previous;
-			showToast('Unable to save timeline changes.');
+		})();
+		pendingCuts.set(id, save);
+		const saved = await save;
+		if (pendingCuts.get(id) === save) {
+			pendingCuts.delete(id);
+			pendingDrafts.delete(id);
+			if (saved) adoptTimeline(saved);
 		}
+		return !!saved;
 	}
 
 	async function addAssetToTimeline(asset: LocalAssetRecord, busOverride?: 'music' | 'voice' | 'sfx') {
@@ -1414,28 +1442,34 @@
 			};
 			next = { ...timeline, audioClips: [...timeline.audioClips, clip] };
 		}
-		await saveTimeline(next);
-		showToast(`Added "${asset.engine}" take to Timeline`);
+		if (await saveTimeline(next)) showToast(`Added "${asset.engine}" take to Timeline`);
 	}
 
 	async function renderTimelineMaster(tl: StudioTimeline) {
 		renderingTimeline = true;
 		renderError = null;
 		try {
+			const pending = pendingCuts.get(tl.projectId);
+			const cut = pending ? await pending : tl;
+			if (!cut || cut.projectId !== selectedProjectId) return;
 			const res = await fetch('/api/timeline', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ projectId: tl.projectId, timeline: tl })
+				body: JSON.stringify({ projectId: tl.projectId, expectedRevision: cut.revision })
 			}).then((r) => r.json());
 			if (!res.ok) {
-				renderError = res.error ?? 'timeline_render_failed';
+				renderError = res.message ?? res.error ?? 'timeline_render_failed';
 			} else {
 				adoptTimeline(res.timeline);
 				showToast(
-					`Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · ${tl.targetLufs} LUFS)`
+					res.timeline.lastMasterPath !== res.receipt.outputPath
+						? 'Earlier cut rendered. Your latest edits are still in Live Cut.'
+						: `Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · ${tl.targetLufs} LUFS)`
 				);
 				await loadAll();
 			}
+		} catch {
+			renderError = 'Unable to confirm the render. Check the project before trying again.';
 		} finally {
 			renderingTimeline = false;
 		}
@@ -1647,7 +1681,7 @@
 	}
 
 	async function undoTimeline() {
-		if (!activeProject) return;
+		if (!activeProject || !(await editsSaved(activeProject.id))) return;
 		try {
 			const res = await fetch('/api/timeline/undo', {
 				method: 'POST',
@@ -1667,7 +1701,7 @@
 	}
 
 	async function redoTimeline() {
-		if (!activeProject) return;
+		if (!activeProject || !(await editsSaved(activeProject.id))) return;
 		try {
 			const res = await fetch('/api/timeline/redo', {
 				method: 'POST',
@@ -1687,7 +1721,7 @@
 	}
 
 	async function exportTimelineOtio() {
-		if (!activeProject) return;
+		if (!activeProject || !(await editsSaved(activeProject.id))) return;
 		try {
 			const res = await fetch(`/api/timeline/otio?projectId=${encodeURIComponent(activeProject.id)}`);
 			const data = (await res.json().catch(() => ({}))) as {
@@ -1719,7 +1753,7 @@
 		const projectId = activeProject.id;
 		try {
 			const text = await file.text();
-			if (projectId !== selectedProjectId) return;
+			if (!(await editsSaved(projectId))) return;
 			const parsed = JSON.parse(text) as Record<string, unknown>;
 			const res = await fetch('/api/timeline/otio', {
 				method: 'POST',

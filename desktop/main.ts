@@ -355,6 +355,7 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 				method: req.method,
 				headers,
 				body: hasBody ? req.body : undefined,
+				signal: req.signal,
 				redirect: 'manual'
 			});
 			const outHeaders = new Headers(res.headers);

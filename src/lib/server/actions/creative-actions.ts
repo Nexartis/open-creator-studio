@@ -97,7 +97,27 @@ import {
 	validateExplicitOcmeAllocations
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+import type { StudioTimeline } from '$lib/studio/types';
 import { SYNC_STUDIO_ACTIONS } from './sync-actions';
+
+// Keep the single-clip MCP tools on the same revision and history rules as batch edits.
+function commitTimelineChange(previous: StudioTimeline, revision: number | undefined, next: StudioTimeline) {
+	const store = getStudioStore();
+	return store.runTransaction(() => {
+		const saved = store.saveTimeline({ ...next, lastMasterPath: null }, {
+			expectedRevision: revision ?? previous.revision
+		});
+		store.appendProjectEvent({
+			projectId: saved.projectId,
+			entityKind: 'timeline',
+			action: 'update',
+			revision: saved.revision!,
+			payload: saved,
+			inverse: previous
+		});
+		return saved;
+	});
+}
 
 function ocmeDidSchema(fieldName: string) {
 	return z
@@ -469,8 +489,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
-			caption: z.string().min(1),
-			lyrics: z.string().optional(),
+			caption: z.string().trim().min(1).max(2000),
+			lyrics: z.string().max(8000).optional(),
 			bpm: z.number().min(60).max(200).optional(),
 			durationSeconds: z.number().min(10).max(240).optional(),
 			keyscale: z.string().max(64).optional(),
@@ -479,7 +499,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			steps: z.number().int().min(4).max(50).optional(),
 			seed: z.number().int().min(-1).max(2_147_483_647).optional()
 		}),
-		run: async (args) => ({ asset: await generateAceStepSong(args) })
+		run: async (args, ctx) => ({ asset: await generateAceStepSong({ ...args, signal: ctx.signal }) })
 	}),
 	defineAction({
 		name: 'studio_generate_song_acemusic',
@@ -551,6 +571,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			track: z.enum(['video', 'audio']),
 			assetId: z.string().optional(),
 			sourcePath: z.string().optional(),
@@ -602,7 +623,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 					transitionIn: args.transitionIn ?? (timeline.videoClips.length === 0 ? 'cut' : 'fade'),
 					caption: args.caption ?? ''
 				};
-				const saved = store.saveTimeline({
+				const saved = commitTimelineChange(timeline, args.expectedRevision, {
 					...timeline,
 					videoClips: [...timeline.videoClips, clip]
 				});
@@ -631,7 +652,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				gainDb: args.gainDb ?? 0,
 				muted: args.muted ?? false
 			};
-			const saved = store.saveTimeline({
+			const saved = commitTimelineChange(timeline, args.expectedRevision, {
 				...timeline,
 				audioClips: [...timeline.audioClips, clip]
 			});
@@ -648,6 +669,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			clipId: z.string().min(1),
 			label: z.string().max(160).optional(),
 			startSeconds: z.number().min(0).max(86_400).optional(),
@@ -691,7 +713,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				return next;
 			});
 			if (!updatedClip) throw new Error(`timeline_clip_not_found:${args.clipId}`);
-			const saved = store.saveTimeline({ ...timeline, videoClips, audioClips });
+			const saved = commitTimelineChange(timeline, args.expectedRevision, { ...timeline, videoClips, audioClips });
 			return { clip: updatedClip, timeline: saved };
 		}
 	}),
@@ -705,6 +727,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			clipId: z.string().min(1)
 		}),
 		run: (args) => {
@@ -719,7 +742,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			) {
 				throw new Error(`timeline_clip_not_found:${args.clipId}`);
 			}
-			const saved = store.saveTimeline({
+			const saved = commitTimelineChange(timeline, args.expectedRevision, {
 				...timeline,
 				videoClips: nextVideo,
 				audioClips: nextAudio
@@ -737,6 +760,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			shaderPreset: z.string().max(120).nullable().optional(),
 			targetLufs: z.number().min(-36).max(-3).optional(),
 			width: z.number().int().min(320).max(3840).optional(),
@@ -748,7 +772,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			const store = getStudioStore();
 			if (!store.getProject(args.projectId)) throw new Error(`project_not_found:${args.projectId}`);
 			const timeline = store.getTimeline(args.projectId);
-			const saved = store.saveTimeline({
+			const saved = commitTimelineChange(timeline, args.expectedRevision, {
 				...timeline,
 				...(args.shaderPreset !== undefined ? { shaderPreset: args.shaderPreset } : {}),
 				...(args.targetLufs !== undefined ? { targetLufs: args.targetLufs } : {}),

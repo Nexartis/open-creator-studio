@@ -40,6 +40,7 @@ import {
 	streamSha256File,
 	withGpuLock
 } from '$lib/server/process-guard';
+import { songWorkerEnvironment } from './song-worker';
 import { runSubprocess } from '$lib/server/process-runner';
 import { commitPartFileAtomic, safeUnlink, streamResponseToPartFile } from '$lib/server/stream-media-fs';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
@@ -141,7 +142,11 @@ export function resolveAceMusicServiceUrl(): string {
 
 function whichBinary(name: string): string | null {
 	const locator = process.platform === 'win32' ? 'where.exe' : 'which';
-	const res = spawnSync(locator, [name], { encoding: 'utf8', timeout: 1_200 });
+	const res = spawnSync(locator, [name], {
+		env: songWorkerEnvironment(process.env),
+		encoding: 'utf8',
+		timeout: 1_200
+	});
 	if (res.status !== 0 || !res.stdout.trim()) return null;
 	return (
 		res.stdout
@@ -366,7 +371,7 @@ function probeDurationSeconds(filePath: string): number {
 			'default=noprint_wrappers=1:nokey=1',
 			filePath
 		],
-		{ encoding: 'utf8', timeout: 4_000 }
+		{ env: songWorkerEnvironment(process.env), encoding: 'utf8', timeout: 4_000 }
 	);
 	if (res.status === 0) {
 		const val = Number.parseFloat((res.stdout || '').trim());
@@ -527,79 +532,93 @@ async function runViaLoopbackService(
 
 	const deadline = Date.now() + GENERATION_TIMEOUT_MS;
 	let terminalStatus = '';
-	while (Date.now() < deadline) {
-		const prevSeq = seq;
-		let page: {
-			status: number;
-			data: { events?: Array<Record<string, unknown>>; status?: string; error?: string } | null;
-		};
-		try {
-			page = await fetchLoopbackJson<{
-				events?: Array<Record<string, unknown>>;
-				status?: string;
-				error?: string;
-			}>(
-				safeBase,
-				`/api/sessions/${encodeURIComponent(sessionId)}/events?since=${seq}`,
-				undefined,
-				5_000,
-				params.signal
-			);
-			consecutiveTransportErrors = 0;
-		} catch (err) {
-			if (params.signal?.aborted) throw new Error('acemusic_generation_aborted');
-			consecutiveTransportErrors += 1;
-			if (consecutiveTransportErrors >= 3) {
-				throw err instanceof Error ? err : new Error('acemusic_events_poll_failed');
-			}
-			await sleep(500, params.signal);
-			continue;
-		}
-
-		if (page.status >= 400) {
-			throw new Error(page.data?.error || `acemusic_events_http_${page.status}`);
-		}
-
-		const events = page.data?.events ?? [];
-		for (const ev of events) {
-			if (typeof ev.seq === 'number' && ev.seq > seq) {
-				seq = ev.seq;
-			}
-			if (ev.event === 'status' && typeof ev.seed === 'number' && ev.seed >= 0) {
-				seed = ev.seed;
-			} else if (ev.event === 'metadata' && ev.metadata && typeof ev.metadata === 'object') {
-				plan = ev.metadata as Record<string, unknown>;
-			} else if (ev.event === 'abc_final' && typeof ev.text === 'string') {
-				abcText = ev.text;
-			} else if (ev.event === 'abc' && typeof ev.text === 'string') {
-				if (!abcText || ev.text.length >= abcText.length) {
-					abcText = ev.text;
+	try {
+		while (Date.now() < deadline) {
+			const prevSeq = seq;
+			let page: {
+				status: number;
+				data: { events?: Array<Record<string, unknown>>; status?: string; error?: string } | null;
+			};
+			try {
+				page = await fetchLoopbackJson<{
+					events?: Array<Record<string, unknown>>;
+					status?: string;
+					error?: string;
+				}>(
+					safeBase,
+					`/api/sessions/${encodeURIComponent(sessionId)}/events?since=${seq}`,
+					undefined,
+					5_000,
+					params.signal
+				);
+				consecutiveTransportErrors = 0;
+			} catch (err) {
+				if (params.signal?.aborted) throw new Error('acemusic_generation_aborted');
+				consecutiveTransportErrors += 1;
+				if (consecutiveTransportErrors >= 3) {
+					throw err instanceof Error ? err : new Error('acemusic_events_poll_failed');
 				}
-			} else if (ev.event === 'error' && typeof ev.message === 'string') {
-				lastError = ev.message;
-			}
-		}
-
-		const status = page.data?.status ?? '';
-		const isTerminal =
-			status === 'complete' ||
-			status === 'stopped' ||
-			status === 'paused' ||
-			status === 'failed' ||
-			status === 'error';
-		if (isTerminal) {
-			if (events.length > 0 && seq > prevSeq && drainPages < MAX_EVENT_DRAIN_PAGES) {
-				drainPages += 1;
+				await sleep(500, params.signal);
 				continue;
 			}
-			terminalStatus = status;
-			break;
-		}
-		await sleep(seq > prevSeq && events.length >= 128 ? 25 : 500, params.signal);
-	}
 
-	if (!terminalStatus) {
-		throw new Error('acemusic_generation_timeout');
+			if (page.status >= 400) {
+				throw new Error(page.data?.error || `acemusic_events_http_${page.status}`);
+			}
+
+			const events = page.data?.events ?? [];
+			for (const ev of events) {
+				if (typeof ev.seq === 'number' && ev.seq > seq) {
+					seq = ev.seq;
+				}
+				if (ev.event === 'status' && typeof ev.seed === 'number' && ev.seed >= 0) {
+					seed = ev.seed;
+				} else if (ev.event === 'metadata' && ev.metadata && typeof ev.metadata === 'object') {
+					plan = ev.metadata as Record<string, unknown>;
+				} else if (ev.event === 'abc_final' && typeof ev.text === 'string') {
+					abcText = ev.text;
+				} else if (ev.event === 'abc' && typeof ev.text === 'string') {
+					if (!abcText || ev.text.length >= abcText.length) {
+						abcText = ev.text;
+					}
+				} else if (ev.event === 'error' && typeof ev.message === 'string') {
+					lastError = ev.message;
+				}
+			}
+
+			const status = page.data?.status ?? '';
+			const isTerminal =
+				status === 'complete' ||
+				status === 'stopped' ||
+				status === 'paused' ||
+				status === 'failed' ||
+				status === 'error';
+			if (isTerminal) {
+				if (events.length > 0 && seq > prevSeq && drainPages < MAX_EVENT_DRAIN_PAGES) {
+					drainPages += 1;
+					continue;
+				}
+				terminalStatus = status;
+				break;
+			}
+			await sleep(seq > prevSeq && events.length >= 128 ? 25 : 500, params.signal);
+		}
+
+		if (!terminalStatus) {
+			throw new Error('acemusic_generation_timeout');
+		}
+	} catch (error) {
+		// Cancel only the session created for this request. Never stop the
+		// resident service or interrupt another operator's job.
+		if (params.signal?.aborted || Date.now() >= deadline) {
+			await fetchLoopbackJson(
+				safeBase,
+				`/api/sessions/${encodeURIComponent(sessionId)}/stop`,
+				{ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+				2_000
+			).catch(() => undefined);
+		}
+		throw error;
 	}
 	if (terminalStatus !== 'complete') {
 		throw new Error(lastError || `acemusic_generation_${terminalStatus}`);
@@ -636,35 +655,10 @@ async function runViaLoopbackService(
 	return { rawWavPath, sessionId, seed, plan, abcText };
 }
 
-// A local worker (and any resident service it launches) should not inherit
-// Studio's gateway token, publishing credentials or cloud media API keys.
 export function aceMusicEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	const names = [
-		'HOME',
-		'USER',
-		'LOGNAME',
-		'PATH',
-		'TMPDIR',
-		'TMP',
-		'TEMP',
-		'LANG',
-		'LC_ALL',
-		'XDG_DATA_HOME',
-		'XDG_CONFIG_HOME',
-		'XDG_CACHE_HOME',
-		'XDG_RUNTIME_DIR',
-		'USERPROFILE',
-		'APPDATA',
-		'LOCALAPPDATA',
-		'SystemRoot',
-		'PATHEXT',
-		'COMSPEC',
-		'CUDA_VISIBLE_DEVICES',
-		'LD_LIBRARY_PATH',
-		'ACEMUSIC_PYTHON',
-		'ACEMUSIC_LOW_VRAM'
-	];
-	const child = Object.fromEntries(names.filter((n) => env[n]).map((n) => [n, env[n]]));
+	const child = songWorkerEnvironment(env);
+	if (env.ACEMUSIC_PYTHON) child.ACEMUSIC_PYTHON = env.ACEMUSIC_PYTHON;
+	if (env.ACEMUSIC_LOW_VRAM) child.ACEMUSIC_LOW_VRAM = env.ACEMUSIC_LOW_VRAM;
 	if (env.ACEMUSIC_HOST?.trim()) {
 		child.ACEMUSIC_HOST = assertSafeLocalServiceUrl(env.ACEMUSIC_HOST.trim(), 'acemusic').origin;
 	}
@@ -672,6 +666,7 @@ export function aceMusicEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 export async function generateAceMusicSong(options: AceMusicGenerateOptions): Promise<LocalAssetRecord> {
+	if (options.signal?.aborted) throw new Error('acemusic_generation_aborted');
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
@@ -698,6 +693,7 @@ export async function generateAceMusicSong(options: AceMusicGenerateOptions): Pr
 	}
 
 	const probe = await probeAceMusic();
+	if (options.signal?.aborted) throw new Error('acemusic_generation_aborted');
 	const runtime = aceMusicRuntime(probe);
 	const useLoopback = runtime.service && !safeCoverPath;
 	const canUseCli = runtime.cli;
@@ -710,7 +706,7 @@ export async function generateAceMusicSong(options: AceMusicGenerateOptions): Pr
 
 	const outDir = join(resolveMediaRoot(), 'projects', safeSlug, 'assets', 'audio');
 	mkdirSync(outDir, { recursive: true });
-	const assetFileBase = `${safeSceneId}-acemusic-flash-${randomUUID().slice(0, 8)}`;
+	const assetFileBase = `${safeSceneId}-acemusic-flash-${randomUUID()}`;
 	const outWav = join(outDir, `${assetFileBase}.wav`);
 	const outAbc = join(outDir, `${assetFileBase}.abc`);
 	const runDir = mkdtempSync(join(tmpdir(), 'ocs-acemusic-'));
@@ -839,51 +835,60 @@ export async function generateAceMusicSong(options: AceMusicGenerateOptions): Pr
 					'2',
 					outWav
 				],
-				{ timeoutMs: 120_000, signal: options.signal, memoryCap: defaultFfmpegMemoryCap() }
+				{
+					timeoutMs: 120_000,
+					env: songWorkerEnvironment(process.env),
+					signal: options.signal,
+					memoryCap: defaultFfmpegMemoryCap()
+				}
 			);
 			if (ffRes.code !== 0) {
 				throw new Error(`ffmpeg_exit_${ffRes.code}: ${(ffRes.stderr || ffRes.stdout).trim().slice(-400)}`);
 			}
 		});
+		let scorePath: string | undefined;
+		if (abcText && abcText.trim().length > 0) {
+			writeFileSync(outAbc, abcText, 'utf8');
+			scorePath = outAbc;
+		}
+
+		const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
+		const asset: LocalAssetRecord = {
+			id: randomUUID(),
+			projectId: project.id,
+			sceneId: safeSceneId,
+			engine: 'acemusic-v1-flash',
+			kind: 'audio',
+			prompt: caption,
+			outputPath: outWav,
+			sha256: await streamSha256File(outWav),
+			durationSeconds: probeDurationSeconds(outWav) || duration,
+			elapsedSeconds,
+			hearted: false,
+			meta: {
+				bpm: plan?.bpm ?? bpm,
+				keyscale: plan?.keyscale ?? keyscale,
+				seed: resolvedSeed,
+				abc,
+				wholeSong,
+				sessionId,
+				backend: backendUsed,
+				lmBackend: probe.lmBackend,
+				flashPrecision: probe.flashPrecision,
+				scorePath,
+				plan,
+				hasLyrics: !isInstrumental
+			},
+			createdAt: new Date().toISOString()
+		};
+		if (options.signal?.aborted) throw new Error('acemusic_generation_aborted');
+		store.saveLocalAsset(asset);
+		return asset;
+	} catch (err) {
+		safeUnlink(outAbc);
+		safeUnlink(outWav);
+		throw err;
 	} finally {
 		rmSync(runDir, { recursive: true, force: true });
 	}
-
-	let scorePath: string | undefined;
-	if (abcText && abcText.trim().length > 0) {
-		writeFileSync(outAbc, abcText, 'utf8');
-		scorePath = outAbc;
-	}
-
-	const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
-	const asset: LocalAssetRecord = {
-		id: randomUUID(),
-		projectId: project.id,
-		sceneId: safeSceneId,
-		engine: 'acemusic-v1-flash',
-		kind: 'audio',
-		prompt: caption,
-		outputPath: outWav,
-		sha256: await streamSha256File(outWav),
-		durationSeconds: probeDurationSeconds(outWav) || duration,
-		elapsedSeconds,
-		hearted: false,
-		meta: {
-			bpm: plan?.bpm ?? bpm,
-			keyscale: plan?.keyscale ?? keyscale,
-			seed: resolvedSeed,
-			abc,
-			wholeSong,
-			sessionId,
-			backend: backendUsed,
-			lmBackend: probe.lmBackend,
-			flashPrecision: probe.flashPrecision,
-			scorePath,
-			plan,
-			hasLyrics: !isInstrumental
-		},
-		createdAt: new Date().toISOString()
-	};
-	store.saveLocalAsset(asset);
-	return asset;
 }

@@ -35,6 +35,9 @@ import {
 	resolveModelsRoots,
 	resolveToolboxRoots
 } from '$lib/server/model-registry';
+import { runSubprocess, type RunSubprocessOptions } from './process-runner';
+import { songWorkerEnvironment } from './song-worker';
+import { safeUnlink } from './stream-media-fs';
 import { probeSystemSpeech } from './system-speech';
 import { probeAceMusic } from '$lib/server/acemusic-client';
 import { assertSafeLocalServiceUrl, escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
@@ -165,7 +168,7 @@ function probeDurationSeconds(filePath: string): number {
 	const res = spawnSync(
 		ffprobePath,
 		['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
-		{ encoding: 'utf8', timeout: 4000 }
+		{ encoding: 'utf8', env: songWorkerEnvironment(process.env), timeout: 4000 }
 	);
 	if (res.status === 0) {
 		const val = Number.parseFloat((res.stdout || '').trim());
@@ -326,6 +329,7 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 		},
 		{
 			id: 'acemusic-flash',
+			serviceState: flash.service ? aceMusic.readiness : null,
 			name: 'ACE-Music V1 Flash (Looped Qwen3.5 2B + 2B DiT)',
 			category: 'audio',
 			license: 'Apache-2.0 / ACE Music Community',
@@ -1050,11 +1054,14 @@ export async function generateAceStepSong(options: {
 	variant?: 'xl-turbo' | 'xl-sft' | 'xl-base' | 'turbo' | 'sft' | 'base';
 	steps?: number;
 	seed?: number;
+	signal?: AbortSignal;
 }): Promise<LocalAssetRecord> {
+	options.signal?.throwIfAborted();
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
+	if (!project.scenes.some((scene) => scene.id === options.sceneId)) throw new Error('scene_not_found');
 	const aceLmBin = findInToolbox(join('acestep', 'ace-lm'));
 	const aceSynthBin = findInToolbox(join('acestep', 'ace-synth'));
 	const aceDir = aceSynthBin ? dirname(aceSynthBin) : join(resolveToolboxRoot(), 'acestep');
@@ -1071,62 +1078,73 @@ export async function generateAceStepSong(options: {
 	const bpm = Math.max(60, Math.min(200, Math.round(options.bpm ?? 124)));
 	const steps = Math.max(4, Math.min(50, Math.round(options.steps ?? chosenDit.defaultSteps)));
 	const seed = options.seed ?? Math.floor(Math.random() * 1_000_000);
-	const outDir = ensureAssetDir(project.slug, 'audio');
-	const outWav = join(outDir, `${safeSceneId}-acestep-${randomUUID().slice(0, 8)}.wav`);
+	const outDir = ensureAssetDir(assertSafePathSegment(project.slug, 'projectSlug'), 'audio');
+	const outWav = join(outDir, `${safeSceneId}-acestep-${randomUUID()}.wav`);
 	const runDir = mkdtempSync(join(tmpdir(), 'ocs-acestep-'));
 
-	const isInstrumental = !options.lyrics?.trim() || options.lyrics.trim() === '[Instrumental]';
-	const reqPath = join(runDir, 'request.json');
-	writeFileSync(
-		reqPath,
-		JSON.stringify(
-			{
-				lm_model: lmModel,
-				synth_model: chosenDit.file,
-				caption: options.caption,
-				lyrics: options.lyrics?.trim() || '[Instrumental]',
-				duration,
-				bpm,
-				keyscale: options.keyscale?.trim() || 'C minor',
-				timesignature: '4',
-				vocal_language: isInstrumental ? 'unknown' : options.vocalLanguage?.trim() || 'en',
-				inference_steps: steps,
-				guidance_scale: chosenDit.key.includes('turbo') ? 1.0 : 4.5,
-				shift: 3.0,
-				seed,
-				output_format: 'wav24'
-			},
-			null,
-			2
-		),
-		'utf8'
-	);
-
-	const env: NodeJS.ProcessEnv = {
-		...process.env,
-		LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH ? `${aceDir}:${process.env.LD_LIBRARY_PATH}` : aceDir
+	const worker = async (cmd: string, args: string[], config: RunSubprocessOptions) => {
+		options.signal?.throwIfAborted();
+		const result = await runSubprocess(cmd, args, {
+			env: songWorkerEnvironment(process.env),
+			...config,
+			signal: options.signal
+		});
+		if (result.code !== 0) throw new Error(`acestep_worker_exit_${result.code ?? result.signal}`);
 	};
-	const deviceFlags =
-		process.platform === 'linux' ? ['--device', 'Vulkan0', '--no-fa', '--clamp-fp16'] : [];
-
 	const t0 = performance.now();
 	try {
+		const isInstrumental = !options.lyrics?.trim() || options.lyrics.trim() === '[Instrumental]';
+		const reqPath = join(runDir, 'request.json');
+		writeFileSync(
+			reqPath,
+			JSON.stringify(
+				{
+					lm_model: lmModel,
+					synth_model: chosenDit.file,
+					caption: options.caption,
+					lyrics: options.lyrics?.trim() || '[Instrumental]',
+					duration,
+					bpm,
+					keyscale: options.keyscale?.trim() || 'C minor',
+					timesignature: '4',
+					vocal_language: isInstrumental ? 'unknown' : options.vocalLanguage?.trim() || 'en',
+					inference_steps: steps,
+					guidance_scale: chosenDit.key.includes('turbo') ? 1.0 : 4.5,
+					shift: 3.0,
+					seed,
+					output_format: 'wav24'
+				},
+				null,
+				2
+			),
+			'utf8'
+		);
+
+		const env: NodeJS.ProcessEnv = {
+			...songWorkerEnvironment(process.env),
+			LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH ? `${aceDir}:${process.env.LD_LIBRARY_PATH}` : aceDir
+		};
+		const deviceFlags =
+			process.platform === 'linux' ? ['--device', 'Vulkan0', '--no-fa', '--clamp-fp16'] : [];
+
 		await withGpuLock(async () => {
 			let synthReqPath = reqPath;
 			if (!isInstrumental) {
-				await runCommand(
-					aceLmBin,
-					['--models', aceModelsDir, '--request', reqPath, ...deviceFlags],
-					{ cwd: runDir, env, timeoutMs: 360_000, memoryCap: defaultGpuWorkerMemoryCap() }
-				);
+				await worker(aceLmBin, ['--models', aceModelsDir, '--request', reqPath, ...deviceFlags], {
+					cwd: runDir,
+					env,
+					timeoutMs: 360_000,
+					memoryCap: defaultGpuWorkerMemoryCap()
+				});
 				const enrichedPath = join(runDir, 'request0.json');
 				if (existsSync(enrichedPath)) synthReqPath = enrichedPath;
 			}
-			await runCommand(
-				aceSynthBin,
-				['--models', aceModelsDir, '--request', synthReqPath, ...deviceFlags],
-				{ cwd: runDir, env, timeoutMs: 360_000, memoryCap: defaultGpuWorkerMemoryCap() }
-			);
+			await worker(aceSynthBin, ['--models', aceModelsDir, '--request', synthReqPath, ...deviceFlags], {
+				cwd: runDir,
+				env,
+				timeoutMs: 360_000,
+				memoryCap: defaultGpuWorkerMemoryCap()
+			});
 		});
 
 		const generated = readdirSync(runDir)
@@ -1135,7 +1153,7 @@ export async function generateAceStepSong(options: {
 		if (!generated) throw new Error('acestep_synth_did_not_emit_audio');
 
 		const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
-		await runCommand(
+		await worker(
 			ffmpegPath,
 			[
 				'-nostdin',
@@ -1155,35 +1173,38 @@ export async function generateAceStepSong(options: {
 			],
 			{ timeoutMs: 120_000, memoryCap: defaultFfmpegMemoryCap() }
 		);
+		const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
+		const asset: LocalAssetRecord = {
+			id: randomUUID(),
+			projectId: project.id,
+			sceneId: options.sceneId,
+			engine: `acestep-1.5-${chosenDit.key}`,
+			kind: 'audio',
+			prompt: options.caption,
+			outputPath: outWav,
+			sha256: await streamSha256File(outWav),
+			durationSeconds: probeDurationSeconds(outWav) || duration,
+			elapsedSeconds,
+			hearted: false,
+			meta: {
+				bpm,
+				steps,
+				seed,
+				ditModel: chosenDit.file,
+				lmModel,
+				hasLyrics: !isInstrumental
+			},
+			createdAt: new Date().toISOString()
+		};
+		options.signal?.throwIfAborted();
+		store.saveLocalAsset(asset);
+		return asset;
+	} catch (err) {
+		safeUnlink(outWav);
+		throw err;
 	} finally {
 		rmSync(runDir, { recursive: true, force: true });
 	}
-
-	const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
-	const asset: LocalAssetRecord = {
-		id: randomUUID(),
-		projectId: project.id,
-		sceneId: options.sceneId,
-		engine: `acestep-1.5-${chosenDit.key}`,
-		kind: 'audio',
-		prompt: options.caption,
-		outputPath: outWav,
-		sha256: await streamSha256File(outWav),
-		durationSeconds: probeDurationSeconds(outWav) || duration,
-		elapsedSeconds,
-		hearted: false,
-		meta: {
-			bpm,
-			steps,
-			seed,
-			ditModel: chosenDit.file,
-			lmModel,
-			hasLyrics: !isInstrumental
-		},
-		createdAt: new Date().toISOString()
-	};
-	store.saveLocalAsset(asset);
-	return asset;
 }
 
 /**

@@ -3,6 +3,7 @@
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
 	import AssetTakeBin from '$lib/components/AssetTakeBin.svelte';
 	import AethrMusicDeck from '$lib/components/AethrMusicDeck.svelte';
+	import SystemSpeechPanel from './SystemSpeechPanel.svelte';
 	import CloudVideoPanel from '$lib/components/CloudVideoPanel.svelte';
 	import OcmeRemixSearchPanel from '$lib/components/OcmeRemixSearchPanel.svelte';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
@@ -78,6 +79,7 @@
 		onApplyPalette: (preset: PalettePreset) => Promise<void>;
 	} = $props();
 
+	const speech = $derived(toolbox?.capabilities.find((cap) => cap.id === 'macos-say'));
 	let readinessCollapsed = $state(false);
 	let registryCollapsed = $state(true);
 	let registryModality = $state<string>('all');
@@ -92,9 +94,7 @@
 			: curatedModels.filter((m) =>
 					registryModality === 'post'
 						? ['stems', 'upscale-audio', 'enhance-video', 'audio-qa', 'llm'].includes(m.modality)
-						: registryModality === 'voice'
-							? m.modality === 'voice' || m.modality === 'dialogue'
-							: m.modality === registryModality
+						: m.modality === registryModality
 				)
 	);
 
@@ -112,7 +112,7 @@
 <div class="space-y-4">
 	<StationHeader
 		title="Station 1 · Open Model Lab & Media Ingest"
-		subtitle="Run open-source local models (sd.cpp, Wan2.2, ACE-Step, SA3, Kokoro, ComfyUI, Ollama), pull cleared OCME remix stems, or run built-in FFmpeg/Sharp generators."
+		subtitle="Start with a local song, generate images, voice and motion, or connect a cloud provider. Check each engine before you generate."
 	>
 		{#snippet actions()}
 			<button
@@ -180,6 +180,7 @@
 
 	<!-- Full-Song Music Deck (AethrMusik MCP + Local ACE-Step 1.5) -->
 	{#if activeProject}
+		{#key activeProject.id}
 		<AethrMusicDeck
 			{activeProject}
 			{activeScene}
@@ -187,6 +188,7 @@
 			{onAssetCreated}
 			{onToast}
 		/>
+		{/key}
 	{/if}
 
 	<!-- Cloud Video (creator's own fal key, @open-creator-studio/media-generation package) -->
@@ -267,6 +269,12 @@
 		</div>
 	</div>
 
+	{#if activeProject && activeScene && speech}
+		{#key activeScene.id}
+			<SystemSpeechPanel projectId={activeProject.id} sceneId={activeScene.id} capability={speech} {onAssetCreated} />
+		{/key}
+	{/if}
+
 	<!-- Asset Take Bin -->
 	<AssetTakeBin
 		assets={projectAssets}
@@ -337,10 +345,10 @@
 						<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-2.5">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<div class="text-[11px] font-semibold text-[var(--ink-bright)]">
-									Model &amp; Plugin Registry ({toolbox.modelRegistry.readyCurated}/{toolbox.modelRegistry.totalCurated} Curated · {declarativeEngines.length} engines.d)
+									Local model catalog ({toolbox.modelRegistry.readyCurated}/{toolbox.modelRegistry.totalCurated} detected · {declarativeEngines.length} engines.d)
 								</div>
 								<div class="flex flex-wrap items-center gap-1.5">
-									{#each ['all', 'music', 'video', 'image', 'voice', 'sfx', 'post'] as mod (mod)}
+									{#each ['all', 'music', 'video', 'image', 'voice', 'dialogue', 'sfx', 'post'] as mod (mod)}
 										<button
 											type="button"
 											onclick={() => {
@@ -369,7 +377,7 @@
 											<div class="flex items-center justify-between gap-1.5">
 												<span class="text-[10px] font-semibold text-[var(--ink-bright)]">{model.name}</span>
 												<span class="studio-pill {model.ready ? 'studio-pill-ready' : ''}">
-													{model.ready ? 'WARM' : 'COLD'}
+													{!model.mcpTool ? 'Catalog only' : model.ready ? 'Detected' : model.runtime === 'http-loopback' ? 'Check service' : 'Setup needed'}
 												</span>
 											</div>
 											<div class="mt-1 font-mono text-[9px] text-[var(--ink-label)]">
@@ -381,13 +389,26 @@
 													<span class="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[8px] text-[var(--ink-muted)]">{c}</span>
 												{/each}
 											</div>
+											<details class="mt-2 text-[11px] leading-relaxed text-[var(--ink-label)]">
+												<summary class="cursor-pointer text-[var(--ink-bright)]">{model.ready ? 'Engine details' : 'What’s needed'}</summary>
+												<p class="mt-1">{model.notes}</p>
+												{#if !model.mcpTool}
+													<p>There is no registered Collab tool for this model.</p>
+												{:else if model.runtime === 'http-loopback'}
+													<p>Check the local service or command-line runtime using Refresh Probe.</p>
+												{:else}
+													<p>Runtime {model.binaryReady ? 'detected' : 'missing'} · Model files {model.modelsReady ? 'detected' : 'missing'}</p>
+												{/if}
+												{#if !model.ready && model.installHint}<p class="break-words">{model.installHint}</p>{/if}
+												<p>License · {model.license}</p>
+											</details>
 										</div>
 									{/each}
 									{#each declarativeEngines as eng (eng.manifest.id)}
 										<div class="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-2">
 											<div class="flex items-center justify-between gap-1.5">
 												<span class="text-[10px] font-semibold text-[var(--ink-bright)]">{eng.manifest.displayName} (engines.d)</span>
-												<span class="studio-pill {eng.ready ? 'studio-pill-ready' : ''}">{eng.ready ? 'WARM' : 'COLD'}</span>
+												<span class="studio-pill {eng.ready ? 'studio-pill-ready' : ''}">{eng.ready ? 'Detected' : 'Setup needed'}</span>
 											</div>
 											<div class="mt-1 font-mono text-[9px] text-[var(--ink-label)]">
 												{eng.manifest.category} · {eng.manifest.transport.type} · {eng.manifest.parameters.length} params

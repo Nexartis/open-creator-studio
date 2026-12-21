@@ -15,6 +15,7 @@
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
 	import StationModelLab from '$lib/components/StationModelLab.svelte';
+	import CompareCuts from '$lib/components/CompareCuts.svelte';
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
@@ -238,6 +239,7 @@
 	// Render & Timeline state
 	let renderingProof = $state(false);
 	let renderingTimeline = $state(false);
+	let workbench = $state<{ openSong: () => void; pauseAndSeek: (seconds?: number) => number }>();
 	let renderError = $state<string | null>(null);
 	let statusToast = $state<string | null>(null);
 	let peaksPreview = $state<number[]>([]);
@@ -597,6 +599,10 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.timelineChanged') {
+			if (args.projectId === selectedProjectId) void refreshEditorCut(selectedProjectId);
+			return;
+		}
 		if (command === 'studio.pluginsChanged') {
 			void loadPlugins();
 			return;
@@ -982,6 +988,13 @@
 		}
 	}
 
+	// The project rail can switch while a previous fetch, render or undo is in flight.
+	function adoptTimeline(next: StudioTimeline) {
+		if (next.projectId !== selectedProjectId) return;
+		if (timeline?.projectId === next.projectId && (next.revision ?? 0) < (timeline.revision ?? 0)) return;
+		timeline = next;
+	}
+
 	async function loadAll() {
 		try {
 			const [hRes, pRes, tRes, aRes] = await Promise.all([
@@ -1002,11 +1015,12 @@
 				projects.find((p) => p.id === selectedProjectId)?.id ??
 				projects[0]?.id ??
 				'proj-creator-launch';
+			if (timeline?.projectId !== pid) timeline = null;
 			selectedProjectId = pid;
 			const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(pid)}`).then((r) =>
 				r.json()
 			);
-			if (tlRes.ok) timeline = tlRes.timeline;
+			if (tlRes.ok && tlRes.timeline) adoptTimeline(tlRes.timeline);
 
 			syncInputsFromSelection();
 		} finally {
@@ -1015,11 +1029,12 @@
 	}
 
 	async function switchProject(projectId: string) {
+		if (timeline?.projectId !== projectId) timeline = null;
 		selectedProjectId = projectId;
 		const proj = projects.find((p) => p.id === projectId);
 		if (proj?.scenes[0]) selectedSceneId = proj.scenes[0].id;
 		const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(projectId)}`).then((r) => r.json());
-		if (tlRes.ok) timeline = tlRes.timeline;
+		if (tlRes.ok && tlRes.timeline) adoptTimeline(tlRes.timeline);
 		syncInputsFromSelection();
 	}
 
@@ -1277,6 +1292,22 @@
 		}
 	}
 
+	// MCP saves arrive over SSE. Do not roll back newer revisions or switch projects on a late response.
+	async function refreshEditorCut(id: string) {
+		try {
+			const res = await fetch('/api/timeline?projectId=' + encodeURIComponent(id), { cache: 'no-store' });
+			const { timeline: next } = (await res.json()) as { timeline?: StudioTimeline };
+			if (!res.ok || next?.projectId !== id) throw Error();
+			if (selectedProjectId !== id || timeline?.projectId !== id) return;
+			if ((next.revision ?? 0) > (timeline.revision ?? 0)) {
+				timeline = next;
+				showToast('Timeline updated by Co-Drive.');
+			}
+		} catch {
+			if (selectedProjectId === id) showToast('Unable to refresh the cut. Reopen the project to see changes.');
+		}
+	}
+
 	async function saveTimeline(next: StudioTimeline) {
 		const previous = timeline;
 		timeline = next;
@@ -1295,20 +1326,22 @@
 				error?: string;
 				message?: string;
 			};
+			if (timeline?.projectId !== next.projectId || (timeline?.revision ?? 0) > (previous?.revision ?? 0)) return;
 			if (res.ok && data.ok && data.timeline) {
-				timeline = data.timeline;
+				adoptTimeline(data.timeline);
 			} else {
 				timeline = previous;
 				showToast(`Timeline save failed: ${data.message || data.error || `HTTP ${res.status}`}`);
 			}
 		} catch {
+			if (timeline?.projectId !== next.projectId || (timeline?.revision ?? 0) > (previous?.revision ?? 0)) return;
 			timeline = previous;
 			showToast('Unable to save timeline changes.');
 		}
 	}
 
 	async function addAssetToTimeline(asset: LocalAssetRecord, busOverride?: 'music' | 'voice' | 'sfx') {
-		if (!timeline) return;
+		if (!timeline || timeline.projectId !== asset.projectId) return;
 		let next: StudioTimeline;
 		if (asset.kind === 'video' || asset.kind === 'image') {
 			const clip = {
@@ -1363,7 +1396,7 @@
 			if (!res.ok) {
 				renderError = res.error ?? 'timeline_render_failed';
 			} else {
-				timeline = res.timeline;
+				adoptTimeline(res.timeline);
 				showToast(
 					`Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · ${tl.targetLufs} LUFS)`
 				);
@@ -1512,6 +1545,7 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		if (e.target instanceof Element && e.target.closest('dialog[open]')) return;
 		const typing = isTypingTarget(e.target);
 
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1588,7 +1622,7 @@
 			});
 			const data = await res.json();
 			if (res.ok && data.timeline) {
-				timeline = data.timeline;
+				adoptTimeline(data.timeline);
 				showToast('Undid timeline change');
 			} else if (data.message) {
 				showToast(data.message);
@@ -1608,7 +1642,7 @@
 			});
 			const data = await res.json();
 			if (res.ok && data.timeline) {
-				timeline = data.timeline;
+				adoptTimeline(data.timeline);
 				showToast('Redid timeline change');
 			} else if (data.message) {
 				showToast(data.message);
@@ -1648,8 +1682,10 @@
 
 	async function importTimelineOtio(file: File) {
 		if (!activeProject) return;
+		const projectId = activeProject.id;
 		try {
 			const text = await file.text();
+			if (projectId !== selectedProjectId) return;
 			const parsed = JSON.parse(text) as Record<string, unknown>;
 			const res = await fetch('/api/timeline/otio', {
 				method: 'POST',
@@ -1666,7 +1702,7 @@
 				showToast(`OTIO import failed: ${data.message || data.error || `HTTP ${res.status}`}`);
 				return;
 			}
-			timeline = data.timeline;
+			adoptTimeline(data.timeline);
 			showToast(`Imported OpenTimelineIO cut from ${file.name}`);
 		} catch (err) {
 			showToast(`Invalid .otio JSON: ${err instanceof Error ? err.message : String(err)}`);
@@ -1784,7 +1820,23 @@
 		}
 	}
 
+	let songRequested = $state<string | null>(null);
+	$effect(() => {
+		if (!songRequested) return;
+		if (viewMode !== 'tool' || activeStation !== 'editor' || activeProject?.id !== songRequested) {
+			songRequested = null;
+		} else if (workbench && timeline?.projectId === songRequested) {
+			songRequested = null;
+			untrack(() => workbench?.openSong());
+		}
+	});
+
 	function openTool(toolId: string) {
+		if (toolId === 'create-song') {
+			if (!activeProject) return openTool('projects');
+			songRequested = activeProject.id;
+			toolId = 'editor';
+		}
 		if (!revealedToolIds.includes(toolId)) {
 			const next = [...revealedToolIds, toolId];
 			revealedToolIds = next;
@@ -1845,6 +1897,11 @@
 		return clean.length > 48 ? `${clean.slice(0, 48).trimEnd()}…` : clean;
 	}
 
+	// Project conversation stays in the editor and operator log, never copied into a workflow.
+	function workflowHistory(snapshot: AgentOsSnapshot | null) {
+		return (snapshot?.messages ?? []).filter((message) => !message.projectId && !message.reviewOnly).slice(-40);
+	}
+
 	function mergeThreadMessages(existing: CoDriveMessage[], incoming: CoDriveMessage[]): CoDriveMessage[] {
 		const map = new Map<string, CoDriveMessage>();
 		for (const m of existing) map.set(m.id, m);
@@ -1902,7 +1959,7 @@
 			};
 			if (data.snapshot) {
 				agentSnapshot = data.snapshot;
-				const snapMsgs = (data.snapshot.messages ?? []).slice(-40);
+				const snapMsgs = workflowHistory(data.snapshot);
 				if (snapMsgs.length > 0) {
 					workflows = workflows.map((w) => {
 						if (w.id !== targetId) return w;
@@ -2100,14 +2157,14 @@
 
 	$effect(() => {
 		const targetId = activeWorkflowId;
-		const snapMsgs = agentSnapshot?.messages ?? [];
+		const snapMsgs = workflowHistory(agentSnapshot);
 		if (!targetId || snapMsgs.length === 0) return;
 		untrack(() => {
 			const current = workflows.find((w) => w.id === targetId);
 			if (!current) return;
 			const merged = mergeThreadMessages(
 				current.messages.filter((m) => !m.id.startsWith('local_')),
-				snapMsgs.slice(-40)
+				snapMsgs
 			);
 			if (merged.length !== current.messages.length) {
 				workflows = workflows.map((w) =>
@@ -2532,7 +2589,8 @@
 				onOpenTool={openTool}
 				onNewWorkflow={() => void startNewWorkflow()}
 				onRefreshAssets={refreshCloudAssets}
-                activeProjectId={activeProject?.id ?? null}
+				activeProjectId={activeProject?.id ?? null}
+				activeProjectTitle={activeProject?.title ?? null}
 				activeSceneId={activeScene?.id ?? null}
 				onAssetGenerated={(asset) => {
 					assets = [asset, ...assets];
@@ -2637,15 +2695,19 @@
 					<div class="space-y-4">
 						<StationHeader
 							title="Station 2 · Timeline & Visual Editor"
-							subtitle="Beat-locked live stage, multitrack NLE assembly, and $0 local BT.709 H.264 MP4 + .m4a + peaks.json renderer."
+							subtitle={`Collab · ${activeProject.title} · ${timeline?.bpm ?? activeScene.bpm} BPM · ${timeline?.fps ?? 30} fps`}
 						>
 							{#snippet actions()}
+								<CompareCuts {receipts} {projects} projectId={activeProject.id} onPosition={(seconds) => {
+									document.querySelectorAll<HTMLMediaElement>('main video, main audio').forEach((media)=>media.pause());
+									return workbench?.pauseAndSeek(seconds) ?? 0;
+								}} />
 								<button
 									type="button"
 									onclick={() => (activeStation = 'lab')}
 									class="studio-btn"
 								>
-									← Open Model Lab
+									Model Lab
 								</button>
 								<button
 									type="button"
@@ -2654,7 +2716,7 @@
 									onclick={triggerProofRender}
 									class="studio-btn"
 								>
-									{renderingProof ? 'Rendering 5s BT.709 Proof…' : 'Render 5s BT.709 Proof + Audio Proxy ($0)'}
+									{renderingProof ? 'Rendering…' : 'Render 5s proof'}
 								</button>
 							{/snippet}
 						</StationHeader>
@@ -2667,7 +2729,24 @@
 
 						<!-- Multitrack NLE Video & Audio Editor (Primary Above-the-Fold Surface) -->
 						<div data-oaei-target="timeline-workbench">
+							{#key timeline?.projectId}
 							<TimelineWorkbench
+								bind:this={workbench}
+								{activeScene}
+								onAssetCreated={(asset) => {
+									assets = [asset, ...assets.filter((a) => a.id !== asset.id)];
+								}}
+								projectName={activeProject.title}
+								snapshot={agentSnapshot}
+								backend={agentBackendLabel}
+								connected={agentStreamConnected}
+								onConnect={() => (connectAgentOpen = true)}
+								onSnapshot={(value) => (agentSnapshot = value)}
+								onOpenLab={() => openTool('lab')}
+								onReview={() => {
+									focusMode = false;
+									coDriveOpen = true;
+								}}
 								{timeline}
 								assets={projectAssets}
 								fallbackVideoPath={latestVideoPath}
@@ -2679,6 +2758,7 @@
 								onExportOtio={exportTimelineOtio}
 								onImportOtio={importTimelineOtio}
 							/>
+							{/key}
 						</div>
 
 						<!-- Keyboard Screening Room & Packet-Exact Layer Review -->

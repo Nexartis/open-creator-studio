@@ -7,6 +7,7 @@ export type KeyringStoreKind =
 
 export type AgentProviderId =
 	| 'local-offline'
+	| 'nexartis-gateway'
 	| 'ollama'
 	| 'openrouter'
 	| 'anthropic'

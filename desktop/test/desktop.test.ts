@@ -8,6 +8,7 @@ import {
 	resolveDataDir,
 	WINDOW_CONFIG
 } from '../main.ts';
+import { desktopGatewayProfile } from '../src/gateway-profile.ts';
 import { probeHttpOrigin, STUDIO_SERVICE_ID } from '../src/attach.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -191,4 +192,23 @@ Deno.test('gateway handler preserves Content-Length on HTTP 206 Range and stream
 		controller.abort();
 		await upstream.finished;
 	}
+});
+
+Deno.test('desktop gateway profile never mixes a bearer and destination across sources', () => {
+	const file = {
+		GEN_AI_GATEWAY_URL: 'https://gateway.example.test',
+		GEN_AI_GATEWAY_ID: 'studio',
+		GEN_AI_GATEWAY_MODEL: '@cf/test/example',
+		GEN_AI_TENANT_ID: 'tenant',
+		GEN_AI_API_TOKEN: 'fixture-only',
+		UNRELATED: 'ignored'
+	};
+	const fromFile = desktopGatewayProfile(() => undefined, file);
+	assert(Object.keys(fromFile).length === 5 && !('UNRELATED' in fromFile), 'profile allowlist');
+	for (const field of Object.keys(fromFile)) {
+		const mixed = desktopGatewayProfile((key) => key === field ? 'override' : undefined, file);
+		assert(Object.keys(mixed).length === 0, 'partial process profile must prevent fallback');
+	}
+	const env = desktopGatewayProfile((key) => fromFile[key], { GEN_AI_GATEWAY_URL: 'https://other.example.test' });
+	assert(env.GEN_AI_GATEWAY_URL === file.GEN_AI_GATEWAY_URL, 'all fields must come from the process');
 });

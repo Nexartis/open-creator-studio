@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: MIT
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	truncateSync,
+	writeFileSync
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+	aceMusicEnvironment,
+	hasValidAceMusicModelsDir,
 	buildCliCaption,
 	generateAceMusicSong,
 	probeAceMusic,
@@ -81,6 +91,60 @@ afterEach(async () => {
 });
 
 describe('ACE-Music V1 Flash integration', () => {
+	it('keeps credentials out of child processes and rejects remote service routing', async () => {
+		expect(aceMusicEnvironment({ HOME: '/tmp', GEN_AI_API_TOKEN: 'excluded', OTHER: 'omit' })).toEqual({
+			HOME: '/tmp'
+		});
+		process.env.ACEMUSIC_HOST = 'https://example.org';
+		expect(() => aceMusicEnvironment(process.env)).toThrow();
+		expect((await probeAceMusic()).ready).toBe(false);
+	});
+
+	it('checks the whole local inference chain before advertising a CLI song engine', () => {
+		const root = mkdtempSync(join(tmpdir(), 'ocs-song-probe-'));
+		cleanupDirs.push(root);
+		const file = (name: string, size = 16) => {
+			const path = join(root, name);
+			mkdirSync(join(path, '..'), { recursive: true });
+			writeFileSync(path, '');
+			truncateSync(path, size);
+		};
+		file('gguf/test.gguf', 2_000_000);
+		expect(hasValidAceMusicModelsDir(root, 'darwin')).toBe(false);
+		file('dit/weights.safetensors', 1_000_000_000);
+		file('decoder/weights.safetensors', 100_000_000);
+		for (const name of [
+			'dit/config.json',
+			'decoder/config.json',
+			'dit/tokenizer/tokenizer.json',
+			'lm-mlx-4bit/config.json',
+			'lm-mlx-4bit/tokenizer.json'
+		])
+			file(name);
+		file('lm-mlx-4bit/model.safetensors', 500_000_000);
+		expect(hasValidAceMusicModelsDir(root, 'darwin')).toBe(false);
+		file('lm-mlx-4bit/loop/weights.safetensors', 1_000_000);
+		expect(hasValidAceMusicModelsDir(root, 'darwin')).toBe(true);
+		expect(hasValidAceMusicModelsDir(root, 'linux')).toBe(false);
+	});
+
+	it('does not silently switch engines when another local model is resident', async () => {
+		let state: Record<string, string> = { readiness: 'ready', model: 'yue2' };
+		const server = createServer((req, res) => {
+			res.end(JSON.stringify(req.url === '/api/identity' ? { service: 'acemusic' } : state));
+		});
+		cleanupServers.push(server);
+		await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+		const addr = server.address();
+		if (!addr || typeof addr === 'string') throw new Error('test_listener_unavailable');
+		process.env.ACEMUSIC_HOST = `http://127.0.0.1:${addr.port}`;
+		expect(await probeAceMusic()).toMatchObject({ ready: false, error: 'acemusic_flash_not_selected' });
+		state = {};
+		expect((await probeAceMusic()).ready).toBe(false);
+		state = { readiness: 'cold', model: 'flash' };
+		expect((await probeAceMusic()).ready).toBe(true);
+	});
+
 	it('rejects non-loopback ACEMUSIC_HOST overrides and reads active service.json', () => {
 		process.env.ACEMUSIC_HOST = 'https://evil.example:23765';
 		expect(() => resolveAceMusicServiceUrl()).toThrow(/non_loopback_refused/);

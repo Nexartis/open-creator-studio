@@ -67,7 +67,7 @@ if command -v deno >/dev/null 2>&1 && deno desktop --help >/dev/null 2>&1; then
     cd "${REPO_ROOT}/desktop"
     deno desktop --backend webview --no-check \
       -o "${APP_BUNDLE%.app}" \
-      --allow-net --allow-read --allow-write --allow-env --allow-run main.ts
+      --allow-net --allow-read --allow-write --allow-env --allow-run --allow-sys=uid main.ts
   )
   # Deno emits an entire WebView bundle. Keep its runtime, principal class and launcher.
   EXECUTABLE="$(plutil -extract CFBundleExecutable raw -o - "${PLIST_PATH}")"

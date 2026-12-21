@@ -25,14 +25,17 @@ import {
 } from '@open-creator-studio/desktop-shell';
 import { listLinkedFolders, resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import {
+	aceMusicRuntime,
 	findInModels,
 	findInToolbox,
 	findModelsSubdir,
+	resolveAceStepWeights,
 	isLowVramHost,
 	readHostAvailableMemoryGb,
 	resolveModelsRoots,
 	resolveToolboxRoots
 } from '$lib/server/model-registry';
+import { probeSystemSpeech } from './system-speech';
 import { probeAceMusic } from '$lib/server/acemusic-client';
 import { assertSafeLocalServiceUrl, escapeXml, sanitizeHexColor } from '$lib/server/net-guard';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
@@ -230,9 +233,7 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 	const aceLmBin = findInToolbox(join('acestep', 'ace-lm')) ?? join(toolboxRoot, 'acestep', 'ace-lm');
 	const aceSynthBin = findInToolbox(join('acestep', 'ace-synth')) ?? join(toolboxRoot, 'acestep', 'ace-synth');
 	const aceBinOk = existsSync(aceLmBin) && existsSync(aceSynthBin);
-	const aceModelsOk =
-		Boolean(findInModels(join('acestep', 'acestep-v15-xl-turbo-Q8_0.gguf'), 100_000_000)) ||
-		Boolean(findInModels(join('acestep', 'acestep-v15-turbo-Q8_0.gguf'), 100_000_000));
+	const aceModelsOk = Boolean(resolveAceStepWeights());
 
 	const kokoroPython =
 		findInToolbox(join('kokoro', '.venv', 'bin', 'python')) ??
@@ -251,8 +252,11 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 		probeLoopbackJson(`${comfyUrl}/system_stats`),
 		probeAceMusic()
 	]);
+	const flash = aceMusicRuntime(aceMusic);
 	const ollamaModels = Array.isArray(ollamaTags?.models) ? ollamaTags.models.length : 0;
 
+	const ffprobeBin =
+		process.platform === 'darwin' ? process.env.OPEN_CREATOR_FFPROBE_PATH?.trim() || whichBin('ffprobe') : null;
 	const capabilities: OpenToolCapability[] = [
 		{
 			id: 'builtin-still-motion',
@@ -315,9 +319,9 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 			binaryReady: aceBinOk,
 			modelsReady: aceModelsOk,
 			backend: process.platform === 'darwin' ? 'GGML Metal' : 'GGML Vulkan',
-			notes: aceModelsOk
+			notes: aceBinOk && aceModelsOk
 				? 'Local 48 kHz stereo song & vocal generator ready.'
-				: 'Install acestep.cpp binaries & acestep-v15-turbo-Q8_0.gguf.',
+				: 'Install ace-lm, ace-synth, the VAE, Qwen3 embedding, 5Hz LM and a v15 DiT variant.',
 			installHint: 'Build acestep.cpp with Metal (macOS) or Vulkan (Linux).'
 		},
 		{
@@ -325,17 +329,17 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 			name: 'ACE-Music V1 Flash (Looped Qwen3.5 2B + 2B DiT)',
 			category: 'audio',
 			license: 'Apache-2.0 / ACE Music Community',
-			ready: aceMusic.ready,
-			binaryReady: aceMusic.serviceRunning || aceMusic.binaryReady,
-			modelsReady: aceMusic.serviceRunning ? aceMusic.readiness !== 'failed' : aceMusic.modelsReady,
-			backend: aceMusic.serviceRunning
+			ready: flash.ready,
+			binaryReady: flash.binaryReady,
+			modelsReady: flash.modelsReady,
+			backend: flash.service
 				? `Loopback HTTP (${aceMusic.serviceUrl}${aceMusic.lmBackend ? ` · ${aceMusic.lmBackend}` : ''})`
 				: process.platform === 'darwin'
 					? 'MLX / Metal / CLI'
 					: 'PyTorch / vLLM / C++ CLI',
-			notes: aceMusic.serviceRunning
+			notes: flash.service
 				? `Service ${aceMusic.readiness ?? 'ready'} at ${aceMusic.serviceUrl} (48 kHz stereo up to 10 min, ABC score, 30 languages).`
-				: aceMusic.ready
+				: flash.cli
 					? 'Local acemusic CLI & weights ready for 48 kHz full-song generation.'
 					: aceMusic.error
 						? `ACE-Music URL error: ${aceMusic.error}`
@@ -356,6 +360,14 @@ export async function probeOpenToolbox(): Promise<OpenToolboxStatus> {
 				: 'Add sa3-generate and Q8_0 GGUF weights to OPEN_CREATOR_MODELS_ROOT/sa3.',
 			installHint: 'Place sa3-generate under toolbox/sa3 or on PATH.'
 		},
+		...(process.platform === 'darwin'
+			? [
+					await probeSystemSpeech(
+						Boolean(ffmpegBin && existsSync(ffmpegBin)),
+						Boolean(ffprobeBin && existsSync(ffprobeBin))
+					)
+				]
+			: []),
 		{
 			id: 'kokoro',
 			name: 'Kokoro-82M TTS Voice (ONNX)',
@@ -1046,35 +1058,13 @@ export async function generateAceStepSong(options: {
 	const aceLmBin = findInToolbox(join('acestep', 'ace-lm'));
 	const aceSynthBin = findInToolbox(join('acestep', 'ace-synth'));
 	const aceDir = aceSynthBin ? dirname(aceSynthBin) : join(resolveToolboxRoot(), 'acestep');
-	const aceModelsDir =
-		findModelsSubdir('acestep', 'vae-BF16.gguf', 50_000_000) ??
-		join(resolveModelsRoot(), 'acestep');
-
-	const variantOrder: Array<{ key: string; file: string; defaultSteps: number }> = [
-		{ key: 'xl-turbo', file: 'acestep-v15-xl-turbo-Q8_0.gguf', defaultSteps: 8 },
-		{ key: 'xl-sft', file: 'acestep-v15-xl-sft-Q8_0.gguf', defaultSteps: 28 },
-		{ key: 'xl-base', file: 'acestep-v15-xl-base-Q8_0.gguf', defaultSteps: 28 },
-		{ key: 'turbo', file: 'acestep-v15-turbo-Q8_0.gguf', defaultSteps: 8 },
-		{ key: 'sft', file: 'acestep-v15-sft-Q8_0.gguf', defaultSteps: 28 },
-		{ key: 'base', file: 'acestep-v15-base-Q8_0.gguf', defaultSteps: 28 }
-	];
-	const preferred = options.variant
-		? variantOrder.find((v) => v.key === options.variant)
-		: undefined;
-	const chosenDit =
-		(preferred && hasFile(join(aceModelsDir, preferred.file), 100_000_000) ? preferred : null) ??
-		variantOrder.find((v) => hasFile(join(aceModelsDir, v.file), 100_000_000)) ??
-		null;
-	const lmModel =
-		['acestep-5Hz-lm-4B-Q8_0.gguf', 'acestep-5Hz-lm-1.7B-Q8_0.gguf', 'acestep-5Hz-lm-0.6B-Q8_0.gguf'].find(
-			(f) => hasFile(join(aceModelsDir, f), 50_000_000)
-		) ?? '';
-
-	if (!aceLmBin || !aceSynthBin || !chosenDit || !lmModel) {
+	const weights = resolveAceStepWeights(options.variant);
+	if (!aceLmBin || !aceSynthBin || !weights) {
 		throw new Error(
 			'acestep_not_installed: install acestep.cpp binaries & GGUF weights, or use AethrMusik / built-in synth.'
 		);
 	}
+	const { dir: aceModelsDir, chosenDit, lmModel } = weights;
 
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const duration = Math.max(10, Math.min(240, Math.round(options.durationSeconds ?? 30)));

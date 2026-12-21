@@ -12,7 +12,7 @@
 
 **A free, MIT-licensed, local-first cross-platform desktop music & video studio for macOS (Apple Silicon), Linux / Omarchy (ARM64 & x86_64), and Windows 11.**
 
-Generate media locally with **$0 built-in engines and 15 open-weight AI models**, co-drive via **MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
+Start with **free built-in engines and a catalog of optional local models**, co-drive via **MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
 [![MIT License](https://img.shields.io/badge/License-MIT-38bdf8?style=flat-square)](./LICENSE)
 [![Open Creator Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
@@ -171,6 +171,9 @@ pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
 ### Documentation Index
 
 - [**Getting Started Guide**](./docs/GETTING_STARTED.md) — First 5 minutes, Blank Canvas workflows, keyboard shortcuts
+- [**Create a song locally**](./docs/collab/local-songs.md) — set up Flash, audition an instrumental or vocal and add the take to your edit
+- [**Collab commands and permissions**](./docs/collab/agent-capabilities.md) — editor chat, local models and agent controls
+- [**Collab editor and roadmap**](./docs/collab/roadmap.md) — sketch a storyboard, annotate a range, compare finished cuts and connect an assistant
 - [**MCP & AI Agent Co-Drive**](./docs/MCP_AND_AGENTS.md) — tool discovery, Streamable HTTP vs stdio, Human Priority Law
 - [**Plugins, Shaders & Skins**](./docs/PLUGINS_AND_THEMING.md) — `@open-creator-studio/plugin-sdk`, 7 registries, [`examples/`](./examples/)
 - [**Architecture Reference**](./ARCHITECTURE.md) — Mermaid system diagram, hexagonal packages, Drizzle SQLite & security model

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import StudioLaunch from './StudioLaunch.svelte';
 	import CloudVideoPanel from './CloudVideoPanel.svelte';
 	import type {
 		ActiveTurnState,
@@ -32,6 +33,32 @@
 	}
 
 	const WORKFLOW_PRESETS: WorkflowPreset[] = [
+		{
+			id: 'auto-edit-cut',
+			title: 'Stitch & Edit a Video',
+			category: 'Editor',
+			description:
+				'Combine your clips, images, and music into a finished video ready to publish.',
+			revealTools: ['editor', 'audio'],
+			primaryAction: 'open-tool',
+			primaryActionLabel: 'Open Timeline',
+			primaryToolId: 'editor',
+			starterPrompt:
+				'Inspect my local video and audio assets, suggest a director preset, and build a beat-locked auto-edit cut on the timeline.'
+		},
+		{
+			id: 'generate-new-media',
+			title: 'Generate Media',
+			category: 'Create',
+			description:
+				'Generate images, animated clips, or audio using local models or your cloud account.',
+			revealTools: ['lab'],
+			primaryAction: 'open-tool',
+			primaryActionLabel: 'Open Model Lab',
+			primaryToolId: 'lab',
+			starterPrompt:
+				'Check which local generators and AethrMusik tools are ready, and help me generate new audio or visuals into my local Assets.'
+		},
 		{
 			id: 'upload-videos-showrunner',
 			title: 'Upload Videos',
@@ -68,32 +95,6 @@
 			primaryToolId: 'publish',
 			starterPrompt:
 				'Fetch my existing OCME collections and releases along with all active Showrunners, and let me pick which album, playlist, or releases to publish to which Showrunner channels.'
-		},
-		{
-			id: 'auto-edit-cut',
-			title: 'Stitch & Edit a Video',
-			category: 'Editor',
-			description:
-				'Combine your clips, images, and music into a finished video ready to publish.',
-			revealTools: ['editor', 'audio'],
-			primaryAction: 'open-tool',
-			primaryActionLabel: 'Open Timeline',
-			primaryToolId: 'editor',
-			starterPrompt:
-				'Inspect my local video and audio assets, suggest a director preset, and build a beat-locked auto-edit cut on the timeline.'
-		},
-		{
-			id: 'generate-new-media',
-			title: 'Generate Media',
-			category: 'Create',
-			description:
-				'Generate images, animated clips, or audio using local models or your cloud account.',
-			revealTools: ['lab'],
-			primaryAction: 'open-tool',
-			primaryActionLabel: 'Open Model Lab',
-			primaryToolId: 'lab',
-			starterPrompt:
-				'Check which local generators and AethrMusik tools are ready, and help me generate new audio or visuals into my local Assets.'
 		},
 		{
 			id: 'customize-cubicube',
@@ -159,6 +160,7 @@
 		onNewWorkflow,
 		onRefreshAssets,
 		activeProjectId = null,
+		activeProjectTitle = null,
 		activeSceneId = null,
 		onAssetGenerated
 	}: {
@@ -212,6 +214,7 @@
 		onNewWorkflow?: () => void;
 		onRefreshAssets: () => Promise<void>;
 		activeProjectId?: string | null;
+		activeProjectTitle?: string | null;
 		activeSceneId?: string | null;
 		onAssetGenerated?: (asset: LocalAssetRecord) => void;
 	} = $props();
@@ -452,6 +455,7 @@
 	let activePreset = $derived<WorkflowPreset | null>(
 		activePresetId ? (WORKFLOW_PRESETS.find((p) => p.id === activePresetId) ?? null) : null
 	);
+	let showLaunch = $derived(isEmptyCanvas && !activePreset && !customPromptOpen);
 	let showPromptComposer = $derived(
 		customPromptOpen ||
 			activePresetId === 'customize-cubicube' ||
@@ -1474,7 +1478,7 @@
 		<div class="pointer-events-none absolute inset-4 z-30 flex flex-col items-center justify-center border border-dashed border-white bg-[#060606]/95 px-6 text-center">
 			<p class="bc-caption text-white">Drop files or a folder into this workflow</p>
 			<p class="mt-2 text-[13px] text-[#737373]">
-				Videos, audio tracks, and images stay strictly local until you explicitly publish to OCME.
+				Import videos, audio and images into the active project on this computer.
 			</p>
 		</div>
 	{/if}
@@ -1568,26 +1572,21 @@
 	<!-- Centered Single-Column Editorial Chat Canvas -->
 	<main bind:this={scrollContainer} class="min-h-0 flex-1 overflow-y-auto px-6">
 		<div
-			class="mx-auto w-full max-w-[720px] {isEmptyCanvas
-				? 'pt-12 pb-20 sm:pt-20 sm:pb-24'
-				: 'pt-12 pb-16 sm:pt-20'}"
+			class="mx-auto w-full {showLaunch
+				? 'max-w-[1150px] pt-2 pb-10'
+				: 'max-w-[720px] pt-12 pb-20 sm:pt-20'}"
 		>
 			{#if isEmptyCanvas}
-				<!-- Blank Canvas Opening State -->
-				<header class="space-y-5">
-					<p class="bc-caption">Open Creator Studio · Workflow</p>
-					<h1 class="bc-display" data-testid="blank-canvas-headline">Open Creator Studio</h1>
-					<hr class="bc-hairline" />
-					<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
-						{#if activePreset}
-							{activePreset.description}
-						{:else if customPromptOpen}
-							Tell your agent what you want to create, edit, master, or publish.
-						{:else}
-							What would you like to do?
-						{/if}
-					</p>
-				</header>
+				{#if !showLaunch}
+					<header class="space-y-5">
+						<p class="bc-caption">Open Creator Studio · Workflow</p>
+						<h1 class="bc-display" data-testid="blank-canvas-headline">Open Creator Studio</h1>
+						<hr class="bc-hairline" />
+						<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
+							{activePreset?.description ?? 'Tell your agent what you want to create, edit, master, or publish.'}
+						</p>
+					</header>
+				{/if}
 
 				{#if notice}
 					<div
@@ -1605,55 +1604,21 @@
 					</div>
 				{/if}
 
-				{#if !activePreset && !customPromptOpen}
-					<!-- Common Workflows Grid (Immediate First View) -->
-					<section aria-label="Common workflows" class="mt-8">
-						<div
-							data-testid="workflow-presets-grid"
-							class="grid grid-cols-1 gap-px border border-[#1e1e1e] bg-[#1e1e1e] sm:grid-cols-2"
-						>
-							{#each WORKFLOW_PRESETS as preset (preset.id)}
-								<button
-									type="button"
-									data-testid="preset-{preset.id}"
-									onclick={() => selectPreset(preset)}
-									class="group flex flex-col justify-between gap-3 bg-[#0e0e0e] p-5 text-left transition-colors hover:bg-[#131313]"
-								>
-									<div class="space-y-2">
-										<div class="flex items-center justify-between gap-2">
-											<span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#737373]">
-												{preset.category}
-											</span>
-											<span class="font-mono text-[10px] text-[#525252] transition-colors group-hover:text-white">
-												→
-											</span>
-										</div>
-										<h2 class="font-[var(--font-display)] text-[17px] font-medium tracking-[-0.02em] text-white">
-											{preset.title}
-										</h2>
-										<p class="text-[13px] leading-relaxed text-[#8c8c8c]">
-											{preset.description}
-										</p>
-									</div>
-								</button>
-							{/each}
-						</div>
-
-						<!-- Quiet Escape Hatch for Freeform Agent Prompts -->
-						<div class="mt-5 flex items-center justify-end border-t border-[#181818] pt-4">
-							<button
-								type="button"
-								data-testid="open-custom-prompt-btn"
-								onclick={() => {
-									customPromptOpen = true;
-									queueMicrotask(() => promptTextareaEl?.focus());
-								}}
-								class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
-							>
-								Ask Agent →
-							</button>
-						</div>
-					</section>
+				{#if showLaunch}
+					<StudioLaunch
+						presets={WORKFLOW_PRESETS}
+						projectTitle={activeProjectTitle}
+						importing={importingFiles}
+						onEditor={() => onOpenTool('editor')}
+						onSong={() => onOpenTool('create-song')}
+						onProjects={() => onOpenTool('projects')}
+						onImport={() => multiFileInputEl?.click()}
+						onAsk={() => {
+							customPromptOpen = true;
+							queueMicrotask(() => promptTextareaEl?.focus());
+						}}
+						onPreset={selectPreset}
+					/>
 				{:else}
 					<!-- Selected Workflow / Custom Prompt Interface -->
 					<div class="mt-8 space-y-5">

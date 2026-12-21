@@ -12,7 +12,8 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
+	accessSync,
+	constants,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -26,7 +27,12 @@ import {
 	assertSafePathSegment,
 	resolveMediaRoots
 } from '@open-creator-studio/desktop-shell';
-import { findInToolbox, findModelsSubdir, hasFileMinBytes } from '$lib/server/model-registry';
+import {
+	aceMusicRuntime,
+	findInToolbox,
+	findModelsSubdir,
+	hasFileMinBytes
+} from '$lib/server/model-registry';
 import { assertSafeLocalServiceUrl } from '$lib/server/net-guard';
 import {
 	defaultFfmpegMemoryCap,
@@ -35,11 +41,7 @@ import {
 	withGpuLock
 } from '$lib/server/process-guard';
 import { runSubprocess } from '$lib/server/process-runner';
-import {
-	commitPartFileAtomic,
-	safeUnlink,
-	streamResponseToPartFile
-} from '$lib/server/stream-media-fs';
+import { commitPartFileAtomic, safeUnlink, streamResponseToPartFile } from '$lib/server/stream-media-fs';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import type { LocalAssetRecord } from '$lib/studio/types';
 
@@ -156,26 +158,47 @@ export function findAceMusicBinary(): string | null {
 		join(homedir(), '.local', 'bin', exe),
 		whichBinary(exe)
 	];
-	return candidates.find((p): p is string => Boolean(p && existsSync(p))) ?? null;
+	return (
+		candidates.find((p): p is string => {
+			if (!p || !isAbsolute(p)) return false;
+			try {
+				accessSync(p, constants.X_OK);
+				return statSync(p).isFile();
+			} catch {
+				return false;
+			}
+		}) ?? null
+	);
 }
 
-function hasValidAceMusicModelsDir(dir: string): boolean {
-	if (!existsSync(dir)) return false;
-	const hasPythonWeights =
-		hasFileMinBytes(join(dir, 'dit', 'weights.safetensors'), 10_000_000) &&
-		hasFileMinBytes(join(dir, 'decoder', 'weights.safetensors'), 5_000_000);
-	if (hasPythonWeights) return true;
-
-	const ggufDir = join(dir, 'gguf');
-	if (!existsSync(ggufDir)) return false;
-	try {
-		return readdirSync(ggufDir).some((entry) => {
-			if (!entry.endsWith('.gguf')) return false;
-			return statSync(join(ggufDir, entry)).size >= 1_000_000;
-		});
-	} catch {
+// The CLI starts several models together. A partial DiT, a lone GGUF or a
+// language model for a different architecture cannot produce a Flash song.
+// Alternative runtimes can report their readiness via the loopback service.
+export function hasValidAceMusicModelsDir(
+	dir: string,
+	platform: NodeJS.Platform = process.platform
+): boolean {
+	const has = (path: string, minBytes = 1) => hasFileMinBytes(join(dir, path), minBytes);
+	if (
+		!has('dit/weights.safetensors', 1_000_000_000) ||
+		!has('decoder/weights.safetensors', 100_000_000) ||
+		!has('dit/config.json') ||
+		!has('decoder/config.json') ||
+		!has('dit/tokenizer/tokenizer.json')
+	) {
 		return false;
 	}
+	const variants =
+		platform === 'darwin'
+			? ['lm-mlx-4bit', 'lm-mlx-8bit', 'lm']
+			: ['lm', 'lm-fp8', 'lm-int4', 'lm-int8', 'lm-mxfp8'];
+	return variants.some(
+		(lm) =>
+			has(lm + '/model.safetensors', 500_000_000) &&
+			has(lm + '/loop/weights.safetensors', 1_000_000) &&
+			has(lm + '/config.json') &&
+			has(lm + '/tokenizer.json')
+	);
 }
 
 export function findAceMusicModelsDir(): string | null {
@@ -250,12 +273,13 @@ export async function probeAceMusic(): Promise<AceMusicProbeStatus> {
 			modelsDir,
 			binaryReady,
 			modelsReady,
-			ready: binaryReady && modelsReady,
+			ready: false,
 			error: message
 		};
 	}
 
 	let serviceRunning = false;
+	let incompatible = false;
 	let version: string | null = null;
 	let readiness: string | null = null;
 	let lmBackend: string | null = null;
@@ -272,12 +296,14 @@ export async function probeAceMusic(): Promise<AceMusicProbeStatus> {
 			version = typeof identity.data.version === 'string' ? identity.data.version : null;
 
 			const info = await fetchLoopbackJson<{
+				model?: string;
 				readiness?: string;
 				lm_backend?: string;
 				flash_precision?: string;
 				audio_backend?: string;
 			}>(serviceUrl, '/api/info');
 			if (info.status === 200 && info.data) {
+				incompatible = info.data.model !== undefined && info.data.model !== 'flash';
 				readiness = typeof info.data.readiness === 'string' ? info.data.readiness : null;
 				lmBackend = typeof info.data.lm_backend === 'string' ? info.data.lm_backend : null;
 				flashPrecision = typeof info.data.flash_precision === 'string' ? info.data.flash_precision : null;
@@ -285,11 +311,13 @@ export async function probeAceMusic(): Promise<AceMusicProbeStatus> {
 			}
 		}
 	} catch {
-		serviceRunning = false;
+		// If identity succeeded but the model state could not be verified, never
+		// fall through to a CLI that could reuse that incompatible service.
 	}
 
-	const serviceReady = serviceRunning && readiness !== 'failed';
-	const ready = serviceReady || (binaryReady && modelsReady);
+	const ready = serviceRunning
+		? !incompatible && ['ready', 'cold', 'warming'].includes(readiness ?? '')
+		: binaryReady && modelsReady;
 
 	return {
 		serviceUrl,
@@ -303,7 +331,8 @@ export async function probeAceMusic(): Promise<AceMusicProbeStatus> {
 		modelsDir,
 		binaryReady,
 		modelsReady,
-		ready
+		ready,
+		...(incompatible ? { error: 'acemusic_flash_not_selected' } : {})
 	};
 }
 
@@ -607,11 +636,47 @@ async function runViaLoopbackService(
 	return { rawWavPath, sessionId, seed, plan, abcText };
 }
 
+// A local worker (and any resident service it launches) should not inherit
+// Studio's gateway token, publishing credentials or cloud media API keys.
+export function aceMusicEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const names = [
+		'HOME',
+		'USER',
+		'LOGNAME',
+		'PATH',
+		'TMPDIR',
+		'TMP',
+		'TEMP',
+		'LANG',
+		'LC_ALL',
+		'XDG_DATA_HOME',
+		'XDG_CONFIG_HOME',
+		'XDG_CACHE_HOME',
+		'XDG_RUNTIME_DIR',
+		'USERPROFILE',
+		'APPDATA',
+		'LOCALAPPDATA',
+		'SystemRoot',
+		'PATHEXT',
+		'COMSPEC',
+		'CUDA_VISIBLE_DEVICES',
+		'LD_LIBRARY_PATH',
+		'ACEMUSIC_PYTHON',
+		'ACEMUSIC_LOW_VRAM'
+	];
+	const child = Object.fromEntries(names.filter((n) => env[n]).map((n) => [n, env[n]]));
+	if (env.ACEMUSIC_HOST?.trim()) {
+		child.ACEMUSIC_HOST = assertSafeLocalServiceUrl(env.ACEMUSIC_HOST.trim(), 'acemusic').origin;
+	}
+	return child;
+}
+
 export async function generateAceMusicSong(options: AceMusicGenerateOptions): Promise<LocalAssetRecord> {
 	const store = getStudioStore();
 	const project = store.getProject(options.projectId);
 	if (!project) throw new Error(`project_not_found:${options.projectId}`);
 
+	if (!project.scenes.some((scene) => scene.id === options.sceneId)) throw new Error('scene_not_found');
 	const safeSceneId = assertSafePathSegment(options.sceneId, 'sceneId');
 	const safeSlug = assertSafePathSegment(project.slug, 'projectSlug');
 	const duration = Math.max(10, Math.min(600, Math.round(options.durationSeconds ?? 60)));
@@ -633,8 +698,10 @@ export async function generateAceMusicSong(options: AceMusicGenerateOptions): Pr
 	}
 
 	const probe = await probeAceMusic();
-	const useLoopback = probe.serviceRunning && probe.readiness !== 'failed' && !safeCoverPath;
-	const canUseCli = Boolean(probe.binaryPath && (probe.modelsReady || probe.serviceRunning));
+	const runtime = aceMusicRuntime(probe);
+	const useLoopback = runtime.service && !safeCoverPath;
+	const canUseCli = runtime.cli;
+	if (probe.serviceRunning && !probe.ready) throw new Error(probe.error ?? 'acemusic_service_unavailable');
 	if (!useLoopback && !canUseCli) {
 		throw new Error(
 			'acemusic_not_installed: start acemusic service on 127.0.0.1:23765 or install acemusic CLI & weights.'
@@ -710,6 +777,7 @@ export async function generateAceMusicSong(options: AceMusicGenerateOptions): Pr
 
 				const cliRes = await runSubprocess(probe.binaryPath, cliArgs, {
 					cwd: runDir,
+					env: aceMusicEnvironment(process.env),
 					timeoutMs: GENERATION_TIMEOUT_MS,
 					signal: options.signal,
 					memoryCap: defaultGpuWorkerMemoryCap()

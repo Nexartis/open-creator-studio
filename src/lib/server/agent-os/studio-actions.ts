@@ -4,6 +4,15 @@
 // Enforces Observe Mode, Human Priority Law (`wheelHeldByOperator`), consent gates,
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
+import {
+	inspectSchema,
+	inspectTimeline,
+	editSchema,
+	applyTimelineEdits,
+	sketchSchema,
+	sketchStoryboard
+} from './editor';
+import { mediaCapabilities } from './editor-commands';
 import { draftSchema, quoteCloudClip } from '../cloud-clip-service';
 import { createHash } from 'node:crypto';
 import {
@@ -79,6 +88,7 @@ export interface StudioActionResult {
 }
 
 export const NON_BUNDLEABLE_ACTIONS = new Set([
+	'studio_apply_timeline_edits',
 	'studio_pair_owned_creator_site',
 	'studio_pair_owned_creator_fork',
 	'studio_generate_cloud_clip',
@@ -285,6 +295,52 @@ export function buildRelatedScopeSuggestion(
 
 const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
+		name: 'studio_get_timeline',
+		description:
+			'Inspect the current timeline revision, timing, clips and mix. Optionally filter a range or paginate. Omits source paths and private notes.',
+		category: 'timeline',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: inspectSchema,
+		run: inspectTimeline
+	}),
+	defineAction({
+		name: 'studio_sketch_storyboard',
+		description:
+			'Sketch a beat-aligned storyboard from a short idea and project BPM, optionally within a selected range. Returns a draft only. No generated assets, uploads or writes.',
+		category: 'timeline',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: sketchSchema,
+		run: sketchStoryboard
+	}),
+	defineAction({
+		name: 'studio_media_capabilities',
+		description:
+			'Find built-in, local model and cloud options for images, video, songs, music, effects, dialogue and voice. Reports file detection and next checks without testing credentials or sending media.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.strictObject({}),
+		run: mediaCapabilities
+	}),
+	defineAction({
+		name: 'studio_apply_timeline_edits',
+		description:
+			'Apply up to 12 clip adjustments as one undoable change after individual review. Inspect the timeline first and supply its expectedRevision. Use gain, mute and fades for audio, or captions, transitions and FX for video.',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		alwaysConfirm: true,
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: editSchema,
+		run: applyTimelineEdits
+	}),
+	defineAction({
 		name: 'studio_list_projects',
 		description: 'List local Open Creator Studio projects, scenes, and revisions.',
 		category: 'project',
@@ -411,7 +467,9 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 					const p = evt.payload ?? {};
 					const promptObj = p.prompt as { id?: string; actionName?: string; status?: string } | undefined;
 					const scopeObj = p.scope as { id?: string; label?: string; status?: string } | undefined;
-					const choiceObj = p.choice as { id?: string; status?: string; selectedOptionId?: string } | undefined;
+					const choiceObj = p.choice as
+						| { id?: string; status?: string; selectedOptionId?: string }
+						| undefined;
 					return {
 						type: evt.type,
 						seq: evt.seq,
@@ -1244,6 +1302,17 @@ export async function executeStudioAction(
 			}
 			if (!options?.approvalPromptId) {
 				let summary = `${def.name}: ${def.description}`;
+				if (actionName === 'studio_apply_timeline_edits') {
+					const batch = editSchema.parse(validatedArgs);
+					summary =
+						'Review ' +
+						batch.edits.length +
+						' clip adjustments in ' +
+						batch.projectId +
+						' at revision ' +
+						batch.expectedRevision +
+						'. One undo step. Render again after editing.';
+				}
 				if (actionName === 'studio_generate_cloud_clip') {
 					const { reviewId: _old, ...args } = validatedArgs;
 					const draft = draftSchema.parse(args);
@@ -1393,6 +1462,17 @@ export async function executeStudioAction(
 
 	try {
 		const data = await runWithGuards();
+		if (
+			[
+				'studio_apply_timeline_edits',
+				'studio_add_timeline_clip',
+				'studio_update_timeline_clip',
+				'studio_remove_timeline_clip',
+				'studio_set_timeline_settings'
+			].includes(actionName)
+		) {
+			hub.emitUiCommand('studio.timelineChanged', { projectId: executionArgs.projectId });
+		}
 		const durationMs = performance.now() - t0;
 		const receipt = hub.recordReceipt({
 			actionName,

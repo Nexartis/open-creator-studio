@@ -2,6 +2,7 @@
 // Open Creator Studio — Native Cross-Platform Desktop Shell (macOS Apple Silicon + Linux Omarchy ARM64/x86_64)
 // Uses Deno.serve loopback gateway + Deno.BrowserWindow.navigate so `deno desktop --backend webview`
 // always attaches cleanly with zero "Server not ready" / Connection refused states.
+import { desktopGatewayProfile } from './src/gateway-profile.ts';
 import { dirname, join } from 'node:path';
 import { probeHttpOrigin } from './src/attach.ts';
 
@@ -171,6 +172,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 					'env'
 				);
 	const fileEnv: Record<string, string> = {};
+	let ownerOnlyProfile = false;
 	try {
 		const stat = Deno.lstatSync(envFilePath);
 		if (stat.isFile && !stat.isSymlink) {
@@ -186,6 +188,9 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 				}
 				fileEnv[match[1]] = val;
 			}
+			// If a custom launcher omits sys=uid, only the managed profile stays disabled.
+			ownerOnlyProfile = Deno.build.os !== 'windows' && stat.uid === Deno.uid() &&
+				stat.mode !== null && (stat.mode & 0o077) === 0;
 		}
 	} catch {
 		// env file optional
@@ -250,6 +255,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		const val = Deno.env.get(key) ?? fileEnv[key];
 		if (val) childEnv[key] = val;
 	}
+	Object.assign(childEnv, desktopGatewayProfile((name) => Deno.env.get(name), ownerOnlyProfile ? fileEnv : {}));
 	const cubiUrl = Deno.env.get('OPEN_CREATOR_STUDIO_CUBI_URL')?.trim() || fileEnv.OPEN_CREATOR_STUDIO_CUBI_URL;
 	if (cubiUrl) {
 		childEnv.OPEN_CREATOR_STUDIO_CUBI_URL = cubiUrl;

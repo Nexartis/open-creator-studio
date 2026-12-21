@@ -6,6 +6,8 @@
 // 4. Runs single-flight multi-step native tool-calling loops with cache-prefix-stable prompts,
 //    compacted tool results, normalized chat history, and AbortController cancellation.
 
+import { checkedSelection, selectedAudio, type EditorContext } from '$lib/server/agent-os/editor';
+import { editorCommand } from '$lib/server/agent-os/editor-commands';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
@@ -112,11 +114,106 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	const scrubbedMessage = scrubSecrets(message);
+	// A note can contain quoted commands. It cannot change modes, drive UI or call tools.
+	const reviewOnly =
+		body.reviewOnly === true ||
+		scrubbedMessage.startsWith('Suggest edits for this note without making changes.');
+	let editor: EditorContext | undefined;
+	const addTurnMessage = (entry: Parameters<typeof hub.addMessage>[0]) =>
+		hub.addMessage({
+			...entry,
+			...(editor ? { projectId: editor.projectId } : {}),
+			...(reviewOnly ? { reviewOnly: true } : {})
+		});
+	if (body.editorContext !== undefined) {
+		try {
+			editor = checkedSelection(body.editorContext) ?? undefined;
+		} catch {
+			editor = undefined;
+		}
+		if (!editor) return json({ ok: false, error: 'editor_context_stale' }, { status: 409 });
+		const mute = /^(un)?mute selected audio[.!]?$/i.exec(scrubbedMessage);
+		if (!reviewOnly && mute) {
+			addTurnMessage({ role: 'operator', text: scrubbedMessage });
+			const clip = selectedAudio(editor);
+			const muted = !mute[1];
+			const action = muted ? 'Mute' : 'Unmute';
+			const proposal =
+				clip && clip.muted !== muted
+					? await executeStudioAction(
+							'studio_apply_timeline_edits',
+							{
+								projectId: editor.projectId,
+								expectedRevision: editor.revision,
+								edits: [{ clipId: clip.id, muted }]
+							},
+							{ hub, consent, approvalSource: 'ui', agentId: 'studio-codrive' }
+						)
+					: null;
+			const pendingApproval = proposal?.approvalPrompt;
+			let text = 'Attach an audio clip before asking me to change its mute state.';
+			if (clip) {
+				text = pendingApproval
+					? action + ' “' + clip.label + '”? Review the pending change in Co-Drive.'
+					: clip.muted === muted
+						? 'The selected clip already has that mute state.'
+						: proposal?.blockedBy === 'consent_required'
+							? 'Enable safe local writes in Co-Drive before requesting edits.'
+							: proposal?.blockedBy === 'observe_mode'
+								? 'Switch out of Observe mode before requesting edits.'
+								: 'The edit was blocked. Check Co-Drive controls.';
+			}
+			const reply = addTurnMessage({
+				role: 'agent',
+				text: scrubSecrets(text),
+				receiptId: proposal?.receipt?.id
+			});
+			return json({
+				ok: true,
+				routed: pendingApproval ? 'editor_approval' : 'local_deterministic',
+				message: reply,
+				pendingApproval,
+				snapshot: hub.getSnapshot()
+			});
+		}
+		const command = reviewOnly ? null : editorCommand(scrubbedMessage, editor);
+		if (command) {
+			addTurnMessage({ role: 'operator', text: scrubbedMessage });
+			const result = await executeStudioAction(command.name, command.args, {
+				hub,
+				consent,
+				approvalSource: 'ui',
+				agentId: 'studio-codrive'
+			});
+			const reply = addTurnMessage({
+				role: 'agent',
+				text: result.ok
+					? scrubSecrets(command.format(result.data))
+					: 'Could not complete this request. Check your selected range and try again.',
+				receiptId: result.receipt?.id
+			});
+			return json({
+				ok: result.ok,
+				routed: 'local_deterministic',
+				message: reply,
+				receipt: result.receipt,
+				snapshot: hub.getSnapshot()
+			});
+		}
+	}
 
 	// 1. Deterministic local router first (instant <1ms, never blocked by turn mutex)
 	const local = routeLocalDeterministicCommand(scrubbedMessage);
-	if (local.matched) {
-		hub.addMessage({ role: 'operator', text: scrubbedMessage });
+	if (
+		!reviewOnly &&
+		local.matched &&
+		(local.intent !== 'set_mode' ||
+			!editor ||
+			/^(?:(?:observe|co-?drive|autopilot) mode|mode (?:observe|co-?drive|autopilot))$/i.test(
+				scrubbedMessage
+			))
+	) {
+		addTurnMessage({ role: 'operator', text: scrubbedMessage });
 		const t0 = performance.now();
 		if (local.intent === 'take_wheel') {
 			hub.takeTheWheel(String(local.args.reason ?? 'operator_command'));
@@ -126,7 +223,7 @@ export const POST: RequestHandler = async (event) => {
 			hub.setMode(local.args.mode as AutonomyMode);
 		} else if (local.uiCommand) {
 			if (hub.isWheelHeldByOperator()) {
-				const msg = hub.addMessage({
+				const msg = addTurnMessage({
 					role: 'agent',
 					text: 'You currently hold the wheel. Click Resume Co-Drive to let me drive UI commands.'
 				});
@@ -143,7 +240,7 @@ export const POST: RequestHandler = async (event) => {
 			output: local.args,
 			durationMs: performance.now() - t0
 		});
-		const replyMsg = hub.addMessage({
+		const replyMsg = addTurnMessage({
 			role: 'agent',
 			text: local.reply,
 			receiptId: receipt.id
@@ -180,11 +277,11 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	const { turn, signal } = turnStart;
-	hub.addMessage({ role: 'operator', text: scrubbedMessage });
+	addTurnMessage({ role: 'operator', text: scrubbedMessage });
 
 	try {
 		// 2. Scoped OS Agent (`agy acp`) if explicitly requested
-		if (body.useOsAcp === true) {
+		if (!reviewOnly && body.useOsAcp === true) {
 			hub.updateTurn(turn.turnId, { phase: 'thinking', detail: 'Consulting scoped OS agent (ACP)...' });
 			hub.updatePresence({ status: 'thinking', message: 'Consulting scoped OS agent (ACP)...' });
 			const acpRes = await runScopedAgyAcpTurn(
@@ -197,7 +294,7 @@ export const POST: RequestHandler = async (event) => {
 			);
 			hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
 			if (acpRes.aborted || signal.aborted) {
-				const replyMsg = hub.addMessage({
+				const replyMsg = addTurnMessage({
 					role: 'system',
 					text: 'Co-Drive turn stopped by operator.'
 				});
@@ -210,13 +307,13 @@ export const POST: RequestHandler = async (event) => {
 				});
 			}
 			if (!acpRes.ok) {
-				const replyMsg = hub.addMessage({
+				const replyMsg = addTurnMessage({
 					role: 'system',
 					text: `OS ACP bridge unavailable (${acpRes.error}).`
 				});
 				return json({ ok: false, error: acpRes.error, message: replyMsg, snapshot: hub.getSnapshot() });
 			}
-			const replyMsg = hub.addMessage({
+			const replyMsg = addTurnMessage({
 				role: 'agent',
 				text: scrubSecrets(acpRes.reply || 'ACP completed.')
 			});
@@ -227,10 +324,12 @@ export const POST: RequestHandler = async (event) => {
 		const station =
 			typeof body.station === 'string' ? body.station : hub.getSnapshot().telemetry.station;
 		const resolveScoped = () =>
-			selectScopedToolsForTurn(scrubbedMessage, listAllStudioActions(), {
-				mode: hub.getMode(),
-				station: hub.getSnapshot().telemetry.station || station
-			});
+			reviewOnly
+				? []
+				: selectScopedToolsForTurn(scrubbedMessage, listAllStudioActions(), {
+						mode: hub.getMode(),
+						station: editor ? 'editor' : hub.getSnapshot().telemetry.station || station
+					});
 
 		const scopedTools = resolveScoped();
 		const lowerMsg = scrubbedMessage.toLowerCase();
@@ -244,14 +343,20 @@ export const POST: RequestHandler = async (event) => {
 			mode: hub.getMode(),
 			scopedTools,
 			activeSkills,
-			studioContext: collectStudioLiveContext(hub)
+			studioContext: collectStudioLiveContext(hub, editor)
 		});
 
-		const history = normalizeChatHistory(hub.getSnapshot().messages, 14);
+		const history = normalizeChatHistory(
+			hub
+				.getSnapshot()
+				.messages.filter((entry) => entry.projectId === editor?.projectId && !entry.reviewOnly),
+			14
+		);
 		hub.updatePresence({ status: 'thinking', message: 'Thinking...' });
 
 		const llm = await runAgenticCoDriveTurn({
 			prompt: scrubbedMessage,
+			editorRange: editor,
 			systemPrompt: builtPrompt,
 			history,
 			tools: scopedTools.map((t) => ({
@@ -266,6 +371,13 @@ export const POST: RequestHandler = async (event) => {
 					jsonSchema: t.jsonSchema
 				})),
 			executeTool: async (toolName, toolArgs) => {
+				const definition = resolveScoped().find((d) => d.name === toolName);
+				if (!definition) return { ok: false, actionName: toolName, error: 'tool_outside_active_scope' };
+				if (editor && Object.hasOwn(definition.jsonSchema.properties ?? {}, 'projectId')) {
+					if (toolArgs.projectId !== undefined && toolArgs.projectId !== editor.projectId)
+						return { ok: false, actionName: toolName, error: 'select_the_target_project_first' };
+					toolArgs = { ...toolArgs, projectId: editor.projectId };
+				}
 				const step = hub.recordTurnStepStart(turn.turnId, toolName);
 				const t0 = performance.now();
 				const res = await executeStudioAction(toolName, toolArgs, {
@@ -321,7 +433,7 @@ export const POST: RequestHandler = async (event) => {
 		hub.updatePresence({ status: 'idle', message: 'Co-Drive ready' });
 
 		if (llm.aborted) {
-			const replyMsg = hub.addMessage({
+			const replyMsg = addTurnMessage({
 				role: 'system',
 				text: 'Co-Drive turn stopped by operator.'
 			});
@@ -339,7 +451,7 @@ export const POST: RequestHandler = async (event) => {
 			: `Provider ${llm.provider} failed (${llm.error ?? 'unknown_error'}). You can still use offline commands like "open timeline" or "skin analog-tape".`;
 
 		const lastReceiptId = [...llm.toolTraces].reverse().find((t) => t.receiptId)?.receiptId;
-		const replyMsg = hub.addMessage({
+		const replyMsg = addTurnMessage({
 			role: 'agent',
 			text: replyText,
 			...(lastReceiptId ? { receiptId: lastReceiptId } : {}),

@@ -30,6 +30,7 @@
 	let consent = $state<ConsentState | null>(null);
 
 	let selectedProvider = $state<AgentProviderId>('local-offline');
+	let gateway = $derived(selectedProvider === 'nexartis-gateway');
 	let modelInput = $state('local-router-v1');
 	let ollamaUrlInput = $state('http://127.0.0.1:11434');
 	let apiKeyInput = $state('');
@@ -126,7 +127,10 @@
 	}
 
 	$effect(() => {
-		if (open) {
+		if (!open) {
+			apiKeyInput = '';
+			discoveredModels = [];
+		} else {
 			void loadAll();
 			queueMicrotask(() => dialogEl?.focus());
 		}
@@ -254,14 +258,14 @@
 				provider: selectedProvider,
 				model: modelInput,
 				ollamaBaseUrl: ollamaUrlInput,
-				apiKey: apiKeyInput.trim() || undefined
+				apiKey: gateway ? undefined : apiKeyInput.trim() || undefined
 			})
 		});
 		const d = (await res.json()) as { ok?: boolean; error?: string; backend?: AgentBackendPublicStatus };
 		if (d.backend) backend = d.backend;
 		apiKeyInput = '';
 		statusNotice = d.ok
-			? `Saved ${selectedProvider} (${modelInput}). Key stored securely in OS Keyring.`
+			? `Saved ${selectedProviderMeta?.label ?? selectedProvider} · ${d.backend?.model ?? modelInput}.`
 			: `Backend update failed: ${d.error ?? 'unknown_error'}`;
 	}
 
@@ -270,7 +274,7 @@
 		testResult = null;
 		statusNotice = null;
 		try {
-			if (apiKeyInput.trim()) {
+			if (!gateway && apiKeyInput.trim()) {
 				await fetch('/api/local/agent-os/backend', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
@@ -427,11 +431,24 @@
 					</div>
 				{:else if activeTab === 'backend'}
 					<div class="flex flex-col gap-6">
-						<!-- Step 1: Paste Key -> Auto-Detect & Fetch Live Models -->
+						{#if gateway}
+						<section data-testid="gateway-setup" class="space-y-2 rounded-xl border border-teal-400/25 bg-teal-400/5 p-4 text-sm leading-relaxed text-zinc-300">
+							<h3 class="font-semibold text-teal-200">Nexartis AI Gateway · {selectedProviderMeta?.configured ? 'Profile loaded' : 'Setup required'}</h3>
+							<p>Use your team’s managed model for chat. The gateway receives your message and edit timing. Media files stay on this computer. Tool execution through this connection is unavailable.</p>
+							{#if selectedProviderMeta?.configured}
+								<p>Test Connection checks the gateway capabilities without sending a prompt.</p>
+							{:else}
+								<details><summary class="cursor-pointer text-white">How to connect</summary>
+									<p class="mt-2">Ask your administrator to set all five values together in the Studio server environment and restart Studio. Keep the API token out of chat.</p>
+									<code class="mt-2 block break-words text-xs">GEN_AI_GATEWAY_URL · GEN_AI_GATEWAY_MODEL · GEN_AI_GATEWAY_ID · GEN_AI_TENANT_ID · GEN_AI_API_TOKEN</code>
+								</details>
+							{/if}
+						</section>
+						{:else}
 						<div class="space-y-3 border border-[#1e1e1e] bg-[#060606] p-5">
 							<div class="flex items-center justify-between gap-2">
-								<span class="bc-caption text-white">1 · Paste Your API Key</span>
-								<span class="font-mono text-[10px] text-[#525252]">Stored in OS Keyring</span>
+								<span class="bc-caption text-white">Use your own provider key</span>
+								<span class="font-mono text-[10px] text-[#525252]">Optional</span>
 							</div>
 							<p class="text-[13px] leading-relaxed text-[#9a9a9a]">
 								Paste an API key from Claude, Google Gemini, OpenAI, OpenRouter, xAI, Groq, or Fireworks —
@@ -493,16 +510,20 @@
 							{/if}
 						</div>
 
-						<!-- Step 2: Confirm Provider & Model -->
+						{/if}
 						<div class="space-y-4">
-							<span class="bc-caption text-white">2 · Confirm Provider &amp; Model</span>
+							<span class="bc-caption text-white">Choose your AI connection</span>
 
 							<label class="flex flex-col gap-1.5 text-[12px] text-[#9a9a9a]">
-								<span class="bc-caption">Provider ({backend?.providers.length ?? 12} modes)</span>
+								<span class="bc-caption">Provider ({backend?.providers.length ?? 13} modes)</span>
 								<select
 									data-testid="backend-provider-select"
-									bind:value={selectedProvider}
-									onchange={() => {
+									value={selectedProvider}
+									disabled={discoveringModels || testingConnection}
+									onchange={(event) => {
+										selectedProvider = event.currentTarget.value as AgentProviderId;
+										apiKeyInput = '';
+										statusNotice = null;
 										const match = backend?.providers.find((p) => p.id === selectedProvider);
 										if (match) modelInput = match.defaultModel;
 										discoveredModels = [];
@@ -551,9 +572,10 @@
 
 							<div class="space-y-2">
 								<label class="flex flex-col gap-1.5">
-									<span class="bc-caption">Model ID (select above or type any ID)</span>
+									<span class="bc-caption">{gateway ? 'Model set by your team' : 'Model ID (select above or type any ID)'}</span>
 									<input
 										data-testid="backend-model-input"
+										readonly={gateway}
 										bind:value={modelInput}
 										list="provider-model-presets"
 										type="text"
@@ -638,7 +660,7 @@
 							<button
 								type="button"
 								data-testid="test-connection-btn"
-								disabled={testingConnection}
+								disabled={testingConnection || discoveringModels || (gateway && !selectedProviderMeta?.configured)}
 								onclick={testConnection}
 								class="bc-pill-ghost py-2 text-[12px]"
 							>
@@ -646,6 +668,7 @@
 							</button>
 							<button
 								type="button"
+								disabled={testingConnection || discoveringModels || (gateway && !selectedProviderMeta?.configured)}
 								onclick={saveBackend}
 								class="bc-pill-cta py-2 text-[12px]"
 							>

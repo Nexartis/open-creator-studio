@@ -695,7 +695,7 @@ class OpenCreatorStore {
 		return res.changes > 0;
 	}
 
-	getTimeline(projectId: string): StudioTimeline {
+	getTimeline(projectId: string, options?: { initialize?: boolean }): StudioTimeline {
 		const row = this.drizzleDb
 			.select()
 			.from(schema.timelines)
@@ -721,7 +721,7 @@ class OpenCreatorStore {
 			updatedAt: new Date().toISOString()
 		};
 		// Never create orphan timeline rows for nonexistent projects on GET.
-		if (project) {
+		if (project && options?.initialize !== false) {
 			this.saveTimeline(fresh);
 		}
 		return fresh;

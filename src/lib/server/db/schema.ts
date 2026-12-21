@@ -416,3 +416,86 @@ export const episodeClipUsages = sqliteTable(
 		index('idx_episode_clip_usages_source').on(t.archiveSourceId)
 	]
 );
+
+// Cloud secrets remain in the OS vault. Public tasks never contain provider handles.
+export const mediaConnections = sqliteTable('media_connections', {
+	provider: text('provider').primaryKey(),
+	enabled: integer('enabled', { mode: 'boolean' }).notNull(),
+	account: text('account').notNull(),
+	source: text('source').notNull(),
+	revision: integer('revision').notNull(),
+	updatedAt: text('updated_at').notNull()
+});
+
+export const mediaReviews = sqliteTable(
+	'media_reviews',
+	{
+		id: text('id').primaryKey(),
+		digest: text('digest').notNull(),
+		expiresAt: integer('expires_at').notNull()
+	},
+	(t) => [index('media_reviews_expiry').on(t.expiresAt)]
+);
+
+export const mediaGenerations = sqliteTable(
+	'media_generations',
+	{
+		jobId: text('job_id')
+			.primaryKey()
+			.references(() => studioJobs.id),
+		reviewId: text('review_id').notNull().unique(),
+		digest: text('digest').notNull(),
+		provider: text('provider').notNull(),
+		modelId: text('model_id').notNull(),
+		credentialBinding: text('credential_binding').notNull(),
+		projectId: text('project_id').notNull(),
+		sceneId: text('scene_id'),
+		prompt: text('prompt').notNull(),
+		startAssetId: text('start_asset_id'),
+		duration: integer('duration').notNull(),
+		estimateMicros: integer('estimate_micros').notNull(),
+		remoteId: text('remote_id'),
+		remotePath: text('remote_path'),
+		stage: text('stage').notNull(),
+		error: text('error'),
+		nextPoll: integer('next_poll').notNull(),
+		lease: text('lease'),
+		deadline: integer('deadline').notNull(),
+		revision: integer('revision').notNull().default(0),
+		createdAt: text('created_at').notNull()
+	},
+	(t) => [
+		uniqueIndex('media_remote').on(t.provider, t.remoteId),
+		index('media_due').on(t.stage, t.nextPoll),
+		index('media_project').on(t.projectId, t.createdAt)
+	]
+);
+
+export const mediaBudgetEntries = sqliteTable(
+	'media_budget_entries',
+	{
+		id: text('id').primaryKey(),
+		jobId: text('job_id')
+			.unique()
+			.references(() => mediaGenerations.jobId),
+		day: text('day').notNull(),
+		provider: text('provider').notNull(),
+		estimateMicros: integer('estimate_micros').notNull(),
+		confirmedMicros: integer('confirmed_micros'),
+		state: text('state').notNull()
+	},
+	(t) => [index('media_budget_day').on(t.day, t.state)]
+);
+
+export const mediaOutputs = sqliteTable(
+	'media_outputs',
+	{
+		jobId: text('job_id')
+			.notNull()
+			.references(() => mediaGenerations.jobId),
+		outputIndex: integer('output_index').notNull(),
+		assetId: text('asset_id').notNull().unique(),
+		sha256: text('sha256').notNull()
+	},
+	(t) => [primaryKey({ columns: [t.jobId, t.outputIndex] })]
+);

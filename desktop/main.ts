@@ -222,6 +222,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		'CUBICUBE_AGENT_TOKEN',
 		'OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP',
 		'OPEN_CREATOR_DISABLE_OS_KEYRING',
+		'OPEN_CREATOR_VIVIX_READS',
 		'USERPROFILE',
 		'APPDATA',
 		'LOCALAPPDATA',

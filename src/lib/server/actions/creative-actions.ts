@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
-import { CLIP_MODELS } from '@open-creator-studio/media-generation';
+import { catalog } from '$lib/server/cloud-sandbox';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { z } from 'zod';
 import { generateAceMusicSong, probeAceMusic } from '$lib/server/acemusic-client';
@@ -18,7 +18,7 @@ import {
 	separateAudioStems,
 	upscaleAudioFlashSr
 } from '$lib/server/audio-ai-suite';
-import { submitCloudClip } from '$lib/server/cloud-clip-service';
+import { draftSchema, submitCloudClip } from '$lib/server/cloud-clip-service';
 import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
 import {
 	bindReleaseToCubiCollection,
@@ -299,13 +299,13 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_list_models',
 		description:
-			'List supported open-weight and generation models from @open-creator-studio/media-generation.',
+			'List cloud video operations, input modes, settings and status. Live operations may incur charges. Simulation runs locally. Planned operations are unavailable.',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({}),
-		run: () => ({ models: CLIP_MODELS })
+		run: () => ({ models: catalog() })
 	}),
 	defineAction({
 		name: 'studio_list_shaders',
@@ -1927,26 +1927,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_generate_cloud_clip',
 		description:
-			"Animate a project keyframe image into a cloud AI video clip via fal (Kling 3 Pro, Veo 3.1 Fast, Wan 3, LTX 2.3 Pro) using the creator's own fal key from the OS keychain. Costs real money (estimate returned), enforces the daily spend cap, and the finished clip lands in the project Assets automatically.",
+			'Propose one studio_list_models operation with status live (paid) or simulation (offline). Specify projectId, modelId, prompt, durationSeconds, aspect and resolution. Include the chosen startAssetId for image-to-video only. After individual approval retry with the exact retryWith payload.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
-		schema: z.object({
-			projectId: z.string().min(1),
-			sceneId: z.string().optional(),
-			modelId: z.enum(['kling-3-pro', 'veo-3-1-fast', 'wan-3', 'ltx-2-3-pro']),
-			prompt: z.string().min(1).max(2000),
-			startAssetId: z.string().min(1),
-			durationSeconds: z.number().int().min(2).max(30).optional(),
-			aspect: z.enum(['16:9', '9:16', '1:1']).optional(),
-			resolution: z.string().optional()
-		}),
-		run: async (args) => {
-			const res = await submitCloudClip(args);
-			if (!res.ok) throw new Error(res.error ?? 'cloud_clip_submit_failed');
-			return res;
+		schema: draftSchema.extend({ reviewId: z.uuid().optional() }),
+		run: async ({ reviewId, ...args }) => {
+			if (!reviewId) throw Error('review_required');
+			const result = await submitCloudClip(args, reviewId);
+			if (!result.ok) throw Error(result.error);
+			return result;
 		}
 	}),
 	defineAction({

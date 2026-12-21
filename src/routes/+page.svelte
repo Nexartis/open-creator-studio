@@ -70,6 +70,16 @@
 	let activeStation = $state<StationId>('editor');
 	let viewMode = $state<'workflow' | 'tool'>('workflow');
 	let projectsDrawerOpen = $state(false);
+	let focusedAsset = $state('');
+	async function viewCloudAsset(id: string) {
+		const data = await fetch('/api/assets?assetId=' + encodeURIComponent(id)).then((r) => r.json());
+		const asset: LocalAssetRecord | undefined = data.assets?.find((a: LocalAssetRecord) => a.id === id);
+		if (!asset) return showToast('This clip is no longer in Assets.');
+		if (selectedProjectId !== asset.projectId) await switchProject(asset.projectId);
+		assets = [asset, ...assets.filter((a) => a.id !== id)];
+		focusedAsset = id;
+		assetsTrayOpen = true;
+	}
 	let assetsTrayOpen = $state(false);
 	let workflows = $state<WorkflowThread[]>([]);
 	let activeWorkflowId = $state<string | null>(null);
@@ -262,9 +272,18 @@
 		detail: string;
 	} | null>(null);
 	let backgroundStudioJobs = $state<
-		Array<{ id: string; kind?: string; status?: string; progressPct?: number; detail?: string; title?: string }>
+		Array<{
+			id: string;
+			projectId?: string;
+			payload?: { stage?: string; label?: string };
+			result?: { assetId?: string };
+			kind?: string;
+			status?: string;
+			progressPct?: number;
+			detail?: string;
+			title?: string;
+		}>
 	>([]);
-
 	function syncPersistedPegasusBuildFromStorage() {
 		if (typeof window === 'undefined') return;
 		try {
@@ -292,11 +311,23 @@
 		}
 	}
 
+	async function refreshCloudAssets() {
+		const data = await fetch('/api/assets').then((r) => r.json());
+		if (data.ok) assets = data.assets;
+	}
 	async function refreshBackgroundJobs() {
 		try {
 			const res = await fetch('/api/jobs?limit=10').then((r) => r.json());
 			if (res?.ok && Array.isArray(res.jobs)) {
-				backgroundStudioJobs = res.jobs as typeof backgroundStudioJobs;
+				const next = res.jobs as typeof backgroundStudioJobs;
+				const completed = next.some(
+					(j) =>
+						j.kind === 'cloud_generation' &&
+						j.result?.assetId &&
+						!backgroundStudioJobs.some((old) => old.result?.assetId === j.result?.assetId)
+				);
+				backgroundStudioJobs = next;
+				if (completed) await refreshCloudAssets();
 			}
 		} catch {
 			// non-fatal
@@ -308,9 +339,16 @@
 		syncPersistedPegasusBuildFromStorage();
 		void refreshBackgroundJobs();
 		const onBuildUpdate = () => syncPersistedPegasusBuildFromStorage();
+		const view = (event: Event) => void viewCloudAsset((event as CustomEvent<string>).detail);
+		window.addEventListener('ocs:view-asset', view);
+		window.addEventListener('ocs:cloud-updated', refreshBackgroundJobs);
+		window.addEventListener('focus', refreshBackgroundJobs);
 		window.addEventListener('ocs:pegasus-build-updated', onBuildUpdate);
 		window.addEventListener('storage', onBuildUpdate);
 		return () => {
+			window.removeEventListener('ocs:view-asset', view);
+			window.removeEventListener('ocs:cloud-updated', refreshBackgroundJobs);
+			window.removeEventListener('focus', refreshBackgroundJobs);
 			window.removeEventListener('ocs:pegasus-build-updated', onBuildUpdate);
 			window.removeEventListener('storage', onBuildUpdate);
 		};
@@ -318,11 +356,9 @@
 
 	$effect(() => {
 		const hasActiveJob = backgroundStudioJobs.some((j) => j.status === 'queued' || j.status === 'running');
-		if (!hasActiveJob) return;
-		const timer = setInterval(() => void refreshBackgroundJobs(), 4000);
+		const timer = setInterval(() => void refreshBackgroundJobs(), hasActiveJob ? 4000 : 15000);
 		return () => clearInterval(timer);
 	});
-
 	function humanizeSidebarAction(actionName: string): string {
 		const map: Record<string, string> = {
 			studio_ocme_upload_publish: 'Upload & Register on OCME',
@@ -401,12 +437,33 @@
 			});
 		}
 		for (const job of backgroundStudioJobs) {
+			if (job.kind === 'cloud_generation') {
+				const stage = job.payload?.stage;
+				const attention = stage === 'paused' || stage === 'submission_unknown';
+				const title = projects.find((p) => p.id === job.projectId)?.title;
+				items.push({
+					id: 'job:' + job.id,
+					title: job.payload?.label ?? 'Cloud video',
+					stage:
+						(title ? title + ' · ' : '') +
+						(attention ? 'Needs attention' : job.result?.assetId ? 'Ready in Assets' : (stage ?? 'Queued')),
+					status: attention
+						? 'decision'
+						: job.result?.assetId
+							? 'completed'
+							: job.status === 'failed'
+								? 'failed'
+								: 'running',
+					kind: 'job'
+				});
+				continue;
+			}
 			if (job.status === 'queued' || job.status === 'running') {
 				const pct = typeof job.progressPct === 'number' ? ` · ${Math.round(job.progressPct)}%` : '';
 				items.push({
 					id: `job:${job.id}`,
-					title: job.title || humanizeSidebarAction(job.kind || 'Background Job'),
-					stage: `${job.detail || job.status}${pct}`,
+					title: job.payload?.label || job.title || humanizeSidebarAction(job.kind || 'Background Job'),
+					stage: `${job.payload?.stage || job.detail || job.status}${pct}`,
 					status: 'running',
 					kind: 'job',
 					origin: 'you'
@@ -500,6 +557,16 @@
 	);
 
 	function handleOpenActiveTask(_task: ActiveTaskItem) {
+		const job = backgroundStudioJobs.find((j) => 'job:' + j.id === _task.id);
+		if (job?.kind === 'cloud_generation' && job.projectId) {
+			if (job.result?.assetId) {
+				void viewCloudAsset(job.result.assetId);
+				return;
+			}
+			if (selectedProjectId !== job.projectId) void switchProject(job.projectId);
+			openTool('lab');
+			return;
+		}
 		viewMode = 'workflow';
 		projectsDrawerOpen = false;
 		if (isCompactViewport) setLeftRailOpen(false);
@@ -2464,7 +2531,8 @@
 				onRevealTools={revealTools}
 				onOpenTool={openTool}
 				onNewWorkflow={() => void startNewWorkflow()}
-				activeProjectId={activeProject?.id ?? null}
+				onRefreshAssets={refreshCloudAssets}
+                activeProjectId={activeProject?.id ?? null}
 				activeSceneId={activeScene?.id ?? null}
 				onAssetGenerated={(asset) => {
 					assets = [asset, ...assets];
@@ -2808,7 +2876,9 @@
 		{/if}
 
 		<!-- Collapsible Right-Side Assets Tray -->
-		<BlankCanvasAssetsTray
+		{#key focusedAsset}
+        <BlankCanvasAssetsTray
+            {focusedAsset}
 			open={assetsTrayOpen}
 			isDrawer={isCompactViewport}
 			assets={projectAssets}
@@ -2818,7 +2888,7 @@
 			importing={importingFiles}
 			{importProgress}
 			{animatingAssetId}
-			onClose={() => (assetsTrayOpen = false)}
+			onClose={() => {assetsTrayOpen=false;focusedAsset='';}}
 			onImportFiles={importLocalFiles}
 			onScanAssets={scanProjectAssets}
 			onToggleHeart={toggleAssetHeart}
@@ -2831,5 +2901,6 @@
 			onOpenTool={openTool}
 			onOpenConnectSite={() => (connectSiteOpen = true)}
 		/>
+        {/key}
 	</div>
 </div>

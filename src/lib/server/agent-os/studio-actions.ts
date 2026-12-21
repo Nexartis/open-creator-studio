@@ -4,6 +4,7 @@
 // Enforces Observe Mode, Human Priority Law (`wheelHeldByOperator`), consent gates,
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
+import { draftSchema, quoteCloudClip } from '../cloud-clip-service';
 import { createHash } from 'node:crypto';
 import {
 	hasAnyScopeTargetField,
@@ -80,6 +81,7 @@ export interface StudioActionResult {
 export const NON_BUNDLEABLE_ACTIONS = new Set([
 	'studio_pair_owned_creator_site',
 	'studio_pair_owned_creator_fork',
+	'studio_generate_cloud_clip',
 	'cubicube_prepare_platform_subdomain',
 	'cubicube_fork_evolvable',
 	'cubicube_retry_evolvable_fork',
@@ -1241,9 +1243,33 @@ export async function executeStudioAction(
 				};
 			}
 			if (!options?.approvalPromptId) {
+				let summary = `${def.name}: ${def.description}`;
+				if (actionName === 'studio_generate_cloud_clip') {
+					const { reviewId: _old, ...args } = validatedArgs;
+					const draft = draftSchema.parse(args);
+					let quote: ReturnType<typeof quoteCloudClip>;
+					try {
+						quote = quoteCloudClip(draft);
+					} catch {
+						return {
+							ok: false,
+							actionName,
+							blockedBy: 'validation_error',
+							error: 'Cloud storage unavailable. Check settings.'
+						};
+					}
+					if (!quote.ok) return { ok: false, actionName, blockedBy: 'validation_error', error: quote.error };
+					validatedArgs.reviewId = quote.reviewId;
+					const target = quote.source === 'simulation'
+						? 'Offline demo · no transfer or charge'
+						: `Send to ${quote.provider} (${quote.source})`;
+					const credits = quote.estimatedW === undefined ? '' : ` · ~${quote.estimatedW.toFixed(3)} demo W credits`;
+					summary = `${target} · ${quote.file ? quote.file + ' and ' : ''}prompt · ${quote.model} · ${draft.durationSeconds}s · ${draft.aspect} · ${draft.resolution} · est. $${quote.estimatedUsd}${credits} · $${quote.remainingUsd} left · ${quote.project} · ${draft.prompt}`;
+				}
 				const prompt = hub.requestApproval({
 					actionName,
-					summary: `${def.name}: ${def.description}`,
+					summary,
+					...(actionName === 'studio_generate_cloud_clip' ? { ttlMs: 300000 } : {}),
 					args: validatedArgs,
 					riskLevel: def.riskLevel,
 					source: options?.approvalSource ?? 'ui',
@@ -1253,9 +1279,12 @@ export async function executeStudioAction(
 					ok: false,
 					actionName,
 					blockedBy: 'approval_required',
-					error: isIndividualConfirmationForced(actionName, validatedArgs)
-						? 'Individual approval required. Review this action in Studio Co-Drive and retry the same arguments with _approvalPromptId.'
-						: 'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
+					error:
+						actionName === 'studio_generate_cloud_clip'
+							? 'Review the quote in Studio, then pass retryWith including reviewId and _approvalPromptId within five minutes.'
+							: isIndividualConfirmationForced(actionName, validatedArgs)
+								? 'Individual approval required. Review this action in Studio Co-Drive and retry the same arguments with _approvalPromptId.'
+								: 'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
 					approvalPrompt: prompt,
 					retryWith: {
 						...Object.fromEntries(Object.entries(validatedArgs).filter(([key]) => key !== 'agentToken')),
@@ -1303,11 +1332,14 @@ export async function executeStudioAction(
 	if (def.spotlightTarget && consent.isGranted('live_telemetry_spotlight')) {
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
-	const eventArgs = Object.fromEntries(
-		Object.entries(executionArgs).filter(
-			([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
-		)
-	);
+	const eventArgs =
+		actionName === 'studio_generate_cloud_clip'
+			? { redacted: true }
+			: Object.fromEntries(
+					Object.entries(executionArgs).filter(
+						([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
+					)
+				);
 	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: eventArgs });
 
 	const maxTimeoutCeiling = Math.max(

@@ -190,7 +190,9 @@
 	{/if}
 
 	<!-- Cloud Video (creator's own fal key, @open-creator-studio/media-generation package) -->
-	<CloudVideoPanel {activeProject} {activeScene} {projectAssets} {onToast} {onReloadAll} />
+	{#key activeProject?.id}
+ <CloudVideoPanel projectId={activeProject?.id??null} sceneId={activeScene?.id??null} {projectAssets} {onReloadAll} />
+ {/key}
 
 	<!-- Visual & Beat Loop Generator Bar -->
 	<div class="studio-panel" data-oaei-target="model-lab-generator">

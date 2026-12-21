@@ -9,6 +9,12 @@ CubiCube Manager's Dev tab shows the active build, candidate, reviewer and test 
 
 ---
 
+## Cloud video
+
+Choose an operation returned by `studio_list_models`. Live operations may incur charges. Simulation operations in the [offline sandbox](./cloud-media/phase-3.md) create sample videos locally. Supply `startAssetId` only for image-to-video. Every proposal requires individual approval and the exact returned `retryWith` parameters.
+
+For cloud video, follow the [media provider setup and approval guide](./cloud-media/implementation.md). Keep media keys out of Agent Settings. [Vivix read-only checks](./cloud-media/phase-4.md) and key management are local operator controls. Agents cannot enable Vivix generation. A paid request requires a five-minute, individual approval and the returned review ID.
+
 ## 1. Two Transports, One Tool Registry
 
 | Transport | Endpoint / Command | Best For |

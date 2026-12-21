@@ -162,7 +162,7 @@ export async function streamResponseToPartFile(
 
 	const prefix = (options.partPrefix ?? 'download').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
 	const partPath = join(options.destDir, `.${prefix}-${process.pid}-${randomUUID().slice(0, 8)}.part`);
-	const ws = createWriteStream(partPath, { flags: 'wx' });
+	const ws = createWriteStream(partPath, { flags: 'wx', mode: 0o600 });
 	const hash = createHash('sha256');
 	const headerChunks: Buffer[] = [];
 	let headerCollected = 0;

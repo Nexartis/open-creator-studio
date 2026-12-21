@@ -7,6 +7,14 @@
 
 ---
 
+## In development · Cloud media with your own API keys
+
+[Product roadmap and advisor reviews](./docs/cloud-media/README.md) · [Technical design](./docs/cloud-media/architecture.md) · [Offline walkthrough](./docs/cloud-media/prototype.html)
+
+The [shared generation foundation](./docs/cloud-media/implementation.md) and [Phase 3 offline integration](./docs/cloud-media/phase-3.md) cover fal image-to-video and Vivix W1.2 text-to-video. [Phase 4](./docs/cloud-media/phase-4.md) adds opt-in, read-only Vivix model and W balance checks using OS credential storage. The first real workspace check and a separate paid pilot decision remain outstanding.
+
+---
+
 ## 1. Shipped Foundations (`v0.1.0` – `v0.2.2`)
 
 - **Transactional Local Core:** 15-table Drizzle ORM + SQLite WAL persistence with pre-migrate backups, optimistic CAS revisions, bounded `studioJobRunner` concurrency lanes (`gpu=1`, `ffmpeg=2`), cross-process `runtime_locks`, and orphan media GC.

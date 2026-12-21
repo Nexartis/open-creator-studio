@@ -576,11 +576,12 @@ class OpenCreatorStore {
 		};
 	}
 
-	listLocalAssets(
-		projectId?: string,
-		sceneId?: string,
-		options?: ListPaginationOptions
-	): LocalAssetRecord[] {
+	getLocalAsset(id: string): LocalAssetRecord | null {
+		const row = this.drizzleDb.select().from(schema.localAssets).where(eq(schema.localAssets.id, id)).get();
+		return row ? this.mapAssetRow(row) : null;
+	}
+
+	listLocalAssets(projectId?: string, sceneId?: string, options?: ListPaginationOptions): LocalAssetRecord[] {
 		const limit = Math.max(1, Math.min(2000, options?.limit ?? 500));
 		const offset = Math.max(0, options?.offset ?? 0);
 		const rows =

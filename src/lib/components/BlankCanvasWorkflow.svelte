@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import CloudVideoPanel from './CloudVideoPanel.svelte';
 	import type {
 		ActiveTurnState,
 		AgentOsSnapshot,
@@ -86,7 +87,7 @@
 			title: 'Generate Media',
 			category: 'Create',
 			description:
-				'Generate images, animated clips, or audio using local AI models or your fal.ai key.',
+				'Generate images, animated clips, or audio using local models or your cloud account.',
 			revealTools: ['lab'],
 			primaryAction: 'open-tool',
 			primaryActionLabel: 'Open Model Lab',
@@ -156,6 +157,7 @@
 		onRevealTools,
 		onOpenTool,
 		onNewWorkflow,
+		onRefreshAssets,
 		activeProjectId = null,
 		activeSceneId = null,
 		onAssetGenerated
@@ -208,6 +210,7 @@
 		onRevealTools: (toolIds: string[]) => void;
 		onOpenTool: (toolId: string) => void;
 		onNewWorkflow?: () => void;
+		onRefreshAssets: () => Promise<void>;
 		activeProjectId?: string | null;
 		activeSceneId?: string | null;
 		onAssetGenerated?: (asset: LocalAssetRecord) => void;
@@ -333,19 +336,7 @@
 		clipCount: number;
 	} | null>(null);
 
-	type DirectGenKind = 'fal-video' | 'image' | 'audio' | 'video';
-	interface GenFalModelOption {
-		id: string;
-		label: string;
-		endpoint: string;
-		customEndpoint?: boolean;
-		supportsAudio?: boolean;
-		durations: number[];
-		aspects: string[];
-		resolutions: string[];
-		notes?: string;
-		estUsd5s?: number;
-	}
+	type DirectGenKind = 'cloud' | 'image' | 'audio' | 'video';
 	let directGenKind = $state<DirectGenKind>('image');
 	let directGenRunning = $state(false);
 	let directGenError = $state<string | null>(null);
@@ -353,23 +344,6 @@
 	let genReadinessLoaded = $state(false);
 	let genLocalReadyCount = $state(0);
 	let genLocalReadyNames = $state<string[]>([]);
-	let genFalConfigured = $state(false);
-	let genFalModelCount = $state(0);
-	let genFalModels = $state<GenFalModelOption[]>([]);
-	let genFalModelId = $state('kling-3-pro');
-	let genFalCustomEndpoint = $state('');
-	let genFalStartAssetId = $state('');
-	let genFalDuration = $state(5);
-	let genFalAspect = $state('16:9');
-	let genFalResolution = $state('720p');
-	let genFalActiveJob = $state<{ id: string; status: string; modelLabel: string; error?: string } | null>(null);
-	let genFalKeyDraft = $state('');
-	let genFalSaving = $state(false);
-	let genFalMessage = $state<string | null>(null);
-	let genImageAssets = $derived(localAssets.filter((a) => a.kind === 'image'));
-	let selectedGenFalModel = $derived(
-		genFalModels.find((m) => m.id === genFalModelId) ?? genFalModels[0] ?? null
-	);
 	let connectedMcpClients = $state<string[]>([]);
 	let copiedHandoffPrompt = $state(false);
 
@@ -1153,10 +1127,7 @@
 
 	async function loadGenReadiness() {
 		try {
-			const [tbRes, ccRes] = await Promise.all([
-				fetch('/api/toolbox').then((r) => r.json()).catch(() => null),
-				fetch('/api/cloud-clips').then((r) => r.json()).catch(() => null)
-			]);
+			const tbRes = await fetch('/api/toolbox').then((r) => r.json()).catch(() => null);
 			const readyNames: string[] = [];
 			const tools = Array.isArray(tbRes?.toolbox?.tools)
 				? (tbRes.toolbox.tools as Array<{ id?: string; name?: string; installed?: boolean; modelsReady?: boolean }>)
@@ -1168,117 +1139,9 @@
 			}
 			genLocalReadyNames = readyNames;
 			genLocalReadyCount = readyNames.length;
-			genFalConfigured = Boolean(
-				ccRes?.key?.configured ?? ccRes?.keyConfigured ?? ccRes?.hasKey ?? ccRes?.configured
-			);
-			const models = Array.isArray(ccRes?.models) ? (ccRes.models as GenFalModelOption[]) : [];
-			genFalModels = models;
-			genFalModelCount = models.length;
-			if (genFalConfigured && models.length > 0) {
-				if (!models.some((m) => m.id === genFalModelId)) {
-					genFalModelId = models[0].id;
-				}
-				const currentModel = models.find((m) => m.id === genFalModelId) ?? models[0];
-				if (currentModel) {
-					if (!currentModel.durations.includes(genFalDuration)) {
-						genFalDuration = currentModel.durations[0] ?? 5;
-					}
-					if (!currentModel.aspects.includes(genFalAspect)) {
-						genFalAspect = currentModel.aspects[0] ?? '16:9';
-					}
-					if (!currentModel.resolutions.includes(genFalResolution)) {
-						genFalResolution = currentModel.resolutions[0] ?? '720p';
-					}
-				}
-				if (!genFalStartAssetId && genImageAssets.length > 0) {
-					genFalStartAssetId = genImageAssets[0].id;
-				}
-				if (directGenKind === 'image') {
-					directGenKind = 'fal-video';
-				}
-			}
 			genReadinessLoaded = true;
 		} catch {
 			genReadinessLoaded = true;
-		}
-	}
-
-	async function saveInlineFalKey() {
-		const key = genFalKeyDraft.trim();
-		if (!key || genFalSaving) return;
-		genFalSaving = true;
-		genFalMessage = null;
-		try {
-			const res = await fetch('/api/cloud-clips', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'save_key', key })
-			}).then((r) => r.json());
-			if (res?.ok) {
-				genFalKeyDraft = '';
-				genFalConfigured = true;
-				genFalMessage = 'fal.ai key saved to OS Keychain — Cloud Video & Image-to-Video ready.';
-				void loadGenReadiness();
-			} else {
-				genFalMessage = String(res?.error || 'Could not save fal.ai key.');
-			}
-		} catch (err) {
-			genFalMessage = err instanceof Error ? err.message : 'Failed to save key.';
-		} finally {
-			genFalSaving = false;
-		}
-	}
-
-	async function pollFalClipUntilDone(jobId: string, projectId: string, modelLabel: string) {
-		for (let attempt = 0; attempt < 120; attempt++) {
-			await new Promise((resolve) => setTimeout(resolve, 3000));
-			try {
-				const data = await fetch(`/api/cloud-clips?projectId=${encodeURIComponent(projectId)}`).then((r) =>
-					r.json()
-				);
-				const jobs = Array.isArray(data?.jobs)
-					? (data.jobs as Array<{ id: string; status: string; assetId?: string; outputPath?: string; error?: string }>)
-					: [];
-				const job = jobs.find((j) => j.id === jobId);
-				if (!job) continue;
-				genFalActiveJob = {
-					id: job.id,
-					status: job.status,
-					modelLabel,
-					error: job.error
-				};
-				if (job.status === 'succeeded' || job.status === 'completed') {
-					if (job.outputPath) {
-						const asset: LocalAssetRecord = {
-							id: job.assetId || `fal-${job.id}`,
-							projectId,
-							sceneId: activeSceneId || 'sc-01-music-video',
-							kind: 'video',
-							engine: genFalModelId,
-							prompt: `${modelLabel} · fal.ai`,
-							outputPath: job.outputPath,
-							sha256: '',
-							durationSeconds: genFalDuration,
-							elapsedSeconds: 0,
-							createdAt: new Date().toISOString(),
-							hearted: false,
-							meta: { provider: 'fal', modelId: genFalModelId }
-						};
-						directGenResults = [asset, ...directGenResults];
-						onAssetGenerated?.(asset);
-					}
-					if (!assetsTrayOpen) {
-						onToggleAssetsTray();
-					}
-					return;
-				}
-				if (job.status === 'failed' || job.status === 'cancelled') {
-					directGenError = job.error || 'fal.ai clip generation failed.';
-					return;
-				}
-			} catch {
-				// transient poll error; keep retrying
-			}
 		}
 	}
 
@@ -1287,62 +1150,6 @@
 		directGenRunning = true;
 		directGenError = null;
 		const projectId = activeProjectId || 'proj-creator-launch';
-
-		if (directGenKind === 'fal-video') {
-			if (!genFalConfigured) {
-				directGenError = 'Connect your fal.ai key first to generate cloud video clips.';
-				directGenRunning = false;
-				return;
-			}
-			const startAssetId = genFalStartAssetId || genImageAssets[0]?.id || '';
-			if (!startAssetId) {
-				directGenError = 'Import or generate a start keyframe image first, then select it below.';
-				directGenRunning = false;
-				return;
-			}
-			const modelLabel = selectedGenFalModel?.label ?? genFalModelId;
-			try {
-				const res = await fetch('/api/cloud-clips', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						action: 'submit',
-						projectId,
-						...(activeSceneId ? { sceneId: activeSceneId } : {}),
-						modelId: genFalModelId,
-						...(selectedGenFalModel?.customEndpoint && genFalCustomEndpoint.trim()
-							? { customFalEndpoint: genFalCustomEndpoint.trim() }
-							: {}),
-						prompt: userPrompt,
-						startAssetId,
-						durationSeconds: genFalDuration,
-						aspect: genFalAspect,
-						resolution: genFalResolution
-					})
-				}).then((r) => r.json());
-				if (res?.ok && res.job?.id) {
-					genFalActiveJob = {
-						id: String(res.job.id),
-						status: String(res.job.status || 'queued'),
-						modelLabel
-					};
-					if (!assetsTrayOpen) {
-						onToggleAssetsTray();
-					}
-					void pollFalClipUntilDone(String(res.job.id), projectId, modelLabel);
-				} else {
-					directGenError =
-						res?.error === 'operator_nonce_required'
-							? 'Studio session refreshed — reload the page once (⌘R) and click Generate again.'
-							: res?.error || 'Could not submit fal.ai video clip.';
-				}
-			} catch (err) {
-				directGenError = err instanceof Error ? err.message : 'fal.ai submission failed.';
-			} finally {
-				directGenRunning = false;
-			}
-			return;
-		}
 
 		const action =
 			directGenKind === 'audio'
@@ -1393,6 +1200,7 @@
 			return;
 		}
 		if (isGeneratePreset) {
+			if (directGenKind === 'cloud') return;
 			draft = '';
 			await runDirectLocalGeneration(text);
 			return;
@@ -1402,6 +1210,7 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
+		if (isGeneratePreset && directGenKind === 'cloud') return;
 		if (event.key === 'Enter' && !event.shiftKey) {
 			event.preventDefault();
 			void submitDraft();
@@ -1449,6 +1258,7 @@
 			selectedAutoCutAudioId = firstAudio ? firstAudio.id : null;
 		} else if (preset.id === 'customize-cubicube' || preset.id === 'generate-new-media') {
 			if (preset.id === 'generate-new-media') {
+				directGenKind = 'image';
 				void loadGenReadiness();
 			}
 			queueMicrotask(() => promptTextareaEl?.focus());
@@ -1577,10 +1387,6 @@
 		studio_bulk_port_folder: {
 			title: 'Bulk Upload Folder to OCME',
 			body: 'Upload and register all media files from your selected folder onto OCME Cloud.'
-		},
-		studio_generate_cloud_clip: {
-			title: 'Generate Cloud Video',
-			body: 'Generate a video clip using your connected cloud video provider key.'
 		},
 		studio_usb_apply: {
 			title: 'Export to USB Drive',
@@ -1880,14 +1686,15 @@
 								<div class="border border-[#222222] bg-[#0e0e0e] transition-colors focus-within:border-white">
 									<textarea
 										bind:this={promptTextareaEl}
+										maxlength={isGeneratePreset&&directGenKind==='cloud'?2000:undefined}
 										bind:value={draft}
 										onkeydown={handleKeydown}
 										rows={3}
 										placeholder={activePreset?.id === 'customize-cubicube'
 											? `Describe what you want changed on ${cubiDomain || 'your CubiCube'} (e.g. headline, colors, layout)…`
 											: isGeneratePreset
-												? directGenKind === 'fal-video'
-													? 'Describe the motion you want fal.ai to animate (e.g. slow push-in, rain on windows, neon reflections)…'
+												? directGenKind === 'cloud'
+													? 'Describe the shot you want to generate (e.g. slow push-in, rain on windows, neon reflections)…'
 													: `Describe the ${directGenKind === 'audio' ? 'audio loop' : directGenKind === 'video' ? 'motion clip' : 'image'} you want to generate locally…`
 												: 'Tell your agent what you want to create, edit, or publish…'}
 										aria-label="Workflow prompt"
@@ -1915,11 +1722,12 @@
 												+ Open Folder
 											</button>
 											<span class="hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#525252] sm:inline">
-												Local Only · Not Published
+												{isGeneratePreset&&directGenKind==='cloud'?'Review generation':'Local files · not published'}
 											</span>
 										</div>
 										<button
 											type="submit"
+											hidden={isGeneratePreset && directGenKind==='cloud'}
 											disabled={sending || directGenRunning || !draft.trim()}
 											data-testid="workflow-send-btn"
 											class="bc-pill-cta py-1.5 text-[12px]"
@@ -1956,7 +1764,7 @@
 											{:else if isAutoCutPreset}
 												Pick local video clips (or images) and an optional soundtrack to stitch and master into a BT.709 MP4 right here (no AI key needed).
 											{:else if isGeneratePreset}
-												Choose a format, describe what you want above, and press Enter — generated takes preview right here and save into Assets (no AI key needed).
+												Local generation stays on this computer. Review the cloud provider and inputs before generating.
 											{:else}
 												Open the dedicated workspace below, or add local files to get started.
 											{/if}
@@ -2293,94 +2101,18 @@
 								{#if isGeneratePreset}
 									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">
 										{#if genReadinessLoaded}
-											{#if genLocalReadyCount === 0 && !genFalConfigured}
-												<div
-													data-testid="gen-setup-chooser"
-													class="space-y-3 border border-[#262626] bg-[#060606] p-3.5"
-												>
-													<div class="flex flex-wrap items-center justify-between gap-2">
-														<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-amber-300">
-															Choose How to Generate AI Media
-														</span>
-														<span class="font-mono text-[9px] uppercase text-[#737373]">
-															Fallback: Built-in procedural graphics
-														</span>
-													</div>
-													<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-														<div class="flex flex-col justify-between gap-2.5 border border-[#1e1e1e] bg-[#0e0e0e] p-3">
-															<div class="space-y-1">
-																<p class="font-mono text-[10px] uppercase tracking-[0.08em] text-white">
-																	1. Free Local AI Models
-																</p>
-																<p class="text-[11px] leading-relaxed text-[#9a9a9a]">
-																	Run privately on your computer (sd.cpp, Wan2.2, ACE-Music, Kokoro). No local weights installed yet.
-																</p>
-															</div>
-															<button
-																type="button"
-																onclick={() => onOpenTool('lab')}
-																class="bc-pill-ghost w-fit py-1 text-[10px]"
-															>
-																Set Up Local Models →
-															</button>
-														</div>
-														<div class="flex flex-col justify-between gap-2.5 border border-[#1e1e1e] bg-[#0e0e0e] p-3">
-															<div class="space-y-1">
-																<p class="font-mono text-[10px] uppercase tracking-[0.08em] text-white">
-																	2. Connect fal.ai Key (No GPU)
-																</p>
-																<p class="text-[11px] leading-relaxed text-[#9a9a9a]">
-																	Access {genFalModelCount > 0 ? `${genFalModelCount} cloud video & image-to-video models` : 'cloud video & image-to-video models'} via your own key (stored in OS Keychain).
-																</p>
-															</div>
-															<div class="flex items-center gap-1.5">
-																<input
-																	type="password"
-																	bind:value={genFalKeyDraft}
-																	placeholder="Paste fal.ai key…"
-																	aria-label="fal.ai API key"
-																	class="bc-no-ring min-w-0 flex-1 border border-[#262626] bg-[#060606] px-2.5 py-1 text-[11px] text-white placeholder-[#525252] focus:border-white"
-																/>
-																<button
-																	type="button"
-																	disabled={genFalSaving || !genFalKeyDraft.trim()}
-																	onclick={() => void saveInlineFalKey()}
-																	class="bc-pill-cta shrink-0 py-1 text-[10px] disabled:opacity-40"
-																>
-																	{genFalSaving ? 'Saving…' : 'Save'}
-																</button>
-															</div>
-														</div>
-													</div>
-													{#if genFalMessage}
-														<p class="font-mono text-[10px] text-[#4ade80]">{genFalMessage}</p>
-													{/if}
-												</div>
-											{:else}
-												<div class="flex flex-wrap items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 font-mono text-[10px]">
-													<span class="flex items-center gap-2 text-[#4ade80]">
-														<span class="h-1.5 w-1.5 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
-														{genLocalReadyCount > 0 ? `Local AI Ready (${genLocalReadyNames.slice(0, 3).join(', ')})` : ''}
-														{genLocalReadyCount > 0 && genFalConfigured ? ' · ' : ''}
-														{genFalConfigured ? `fal.ai Connected${genFalModelCount > 0 ? ` (${genFalModelCount} models)` : ''}` : ''}
-													</span>
-													<button
-														type="button"
-														onclick={() => onOpenTool('lab')}
-														class="uppercase text-[#737373] hover:text-white"
-													>
-														Model Lab →
-													</button>
-												</div>
+											<div class="flex items-center justify-between text-xs text-[#aaa]">
+												<span>{genLocalReadyCount?'Local AI ready · '+genLocalReadyNames.slice(0,3).join(', '):'Local tools · built-in graphics available'}</span>
+												<button type="button" onclick={()=>onOpenTool('lab')}>Model Lab →</button>
+											</div>
 											{/if}
-										{/if}
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<div class="flex flex-wrap items-center gap-1.5">
+											<div class="flex flex-wrap items-center justify-between gap-2">
+												<div class="flex flex-wrap items-center gap-1.5">
 												{#each [
-													...(genFalConfigured ? [{ id: 'fal-video', label: 'fal.ai Video' }] : []),
 													{ id: 'image', label: 'Image (16:9)' },
 													{ id: 'audio', label: 'Audio Loop (5s)' },
-													{ id: 'video', label: 'Motion Clip' }
+													{ id: 'video', label: 'Motion Clip' },
+													{ id: 'cloud', label: 'Cloud video' }
 												] as opt (opt.id)}
 													<button
 														type="button"
@@ -2395,130 +2127,16 @@
 											</div>
 											{#if directGenRunning}
 												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
-													{directGenKind === 'fal-video' ? 'Submitting to fal.ai…' : 'Generating locally…'}
+													Generating locally…
 												</span>
 											{/if}
 										</div>
 
-										{#if directGenKind === 'fal-video' && genFalConfigured}
-											<div
-												data-testid="direct-fal-model-picker"
-												class="space-y-3 border border-[#1e1e1e] bg-[#060606] p-3.5"
-											>
-												<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-													<label class="flex flex-col gap-1">
-														<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-															Choose fal.ai Model
-														</span>
-														<select
-															bind:value={genFalModelId}
-															onchange={() => {
-																const m = genFalModels.find((x) => x.id === genFalModelId);
-																if (m) {
-																	if (!m.durations.includes(genFalDuration)) genFalDuration = m.durations[0] ?? 5;
-																	if (!m.aspects.includes(genFalAspect)) genFalAspect = m.aspects[0] ?? '16:9';
-																	if (!m.resolutions.includes(genFalResolution)) genFalResolution = m.resolutions[0] ?? '720p';
-																}
-															}}
-															class="bc-no-ring border border-[#262626] bg-[#0e0e0e] px-2.5 py-1.5 text-[11px] text-white focus:border-white"
-														>
-															{#each genFalModels as m (m.id)}
-																<option value={m.id}>
-																	{m.label}{m.supportsAudio ? ' · audio' : ''}
-																</option>
-															{/each}
-														</select>
-													</label>
-													<label class="flex flex-col gap-1">
-														<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-															Start Keyframe Image
-														</span>
-														<select
-															bind:value={genFalStartAssetId}
-															class="bc-no-ring border border-[#262626] bg-[#0e0e0e] px-2.5 py-1.5 text-[11px] text-white focus:border-white"
-														>
-															{#if genImageAssets.length === 0}
-																<option value="">No images in Assets yet</option>
-															{:else}
-																{#each genImageAssets as img (img.id)}
-																	<option value={img.id}>{assetDisplayName(img)}</option>
-																{/each}
-															{/if}
-														</select>
-													</label>
-												</div>
-
-												{#if selectedGenFalModel?.customEndpoint}
-													<label class="flex flex-col gap-1">
-														<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-															Custom fal.ai Endpoint Path
-														</span>
-														<input
-															type="text"
-															bind:value={genFalCustomEndpoint}
-															placeholder="e.g. fal-ai/kling-video/v2.6/pro/image-to-video"
-															class="bc-no-ring border border-[#262626] bg-[#0e0e0e] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder-[#525252] focus:border-white"
-														/>
-													</label>
-												{/if}
-
-												<div class="grid grid-cols-3 gap-2">
-													<label class="flex flex-col gap-1">
-														<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-															Length
-														</span>
-														<select
-															bind:value={genFalDuration}
-															class="bc-no-ring border border-[#262626] bg-[#0e0e0e] px-2 py-1 text-[11px] text-white focus:border-white"
-														>
-															{#each selectedGenFalModel?.durations ?? [5, 10] as d (d)}
-																<option value={d}>{d}s</option>
-															{/each}
-														</select>
-													</label>
-													<label class="flex flex-col gap-1">
-														<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-															Shape
-														</span>
-														<select
-															bind:value={genFalAspect}
-															class="bc-no-ring border border-[#262626] bg-[#0e0e0e] px-2 py-1 text-[11px] text-white focus:border-white"
-														>
-															{#each selectedGenFalModel?.aspects ?? ['16:9', '9:16', '1:1', '21:9', '7:3', '4:3', '3:4', '3:2', '2:3', '4:5'] as a (a)}
-																<option value={a}>{a}</option>
-															{/each}
-														</select>
-													</label>
-													<label class="flex flex-col gap-1">
-														<span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
-															Quality
-														</span>
-														<select
-															bind:value={genFalResolution}
-															class="bc-no-ring border border-[#262626] bg-[#0e0e0e] px-2 py-1 text-[11px] text-white focus:border-white"
-														>
-															{#each selectedGenFalModel?.resolutions ?? ['720p', '1080p'] as r (r)}
-																<option value={r}>{r}</option>
-															{/each}
-														</select>
-													</label>
-												</div>
-
-												{#if genFalActiveJob}
-													<div class="flex items-center justify-between gap-2 border border-[#262626] bg-[#0e0e0e] px-3 py-2 font-mono text-[10px]">
-														<span class="text-[#4ade80]">
-															● {genFalActiveJob.modelLabel} · {genFalActiveJob.status.toUpperCase()}
-														</span>
-														<span class="text-[#737373]">
-															{genFalActiveJob.status === 'succeeded' || genFalActiveJob.status === 'completed'
-																? 'Saved in Assets →'
-																: 'Finished clip will open in Assets →'}
-														</span>
-													</div>
-												{/if}
-											</div>
+										 {#if directGenKind==='cloud'}
+										{#key activeProjectId}
+											<CloudVideoPanel projectId={activeProjectId} sceneId={activeSceneId} projectAssets={localAssets} inline bind:prompt={draft} onReloadAll={onRefreshAssets}/>
+										{/key}
 										{/if}
-
 										{#if directGenError}
 											<div class="border border-amber-500/40 bg-[#060606] px-3.5 py-2.5 font-mono text-[11px] text-amber-200">
 												{directGenError}

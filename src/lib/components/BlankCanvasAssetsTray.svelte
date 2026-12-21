@@ -20,7 +20,7 @@
 	let {
 		open = false,
 		isDrawer = false,
-		assets = [],
+		assets = [],focusedAsset='',
 		cubiSiteUrl = null,
 		cubiDomain = null,
 		authConfigured = false,
@@ -39,7 +39,7 @@
 	}: {
 		open?: boolean;
 		isDrawer?: boolean;
-		assets?: LocalAssetRecord[];
+		assets?: LocalAssetRecord[]; focusedAsset?:string;
 		cubiSiteUrl?: string | null;
 		cubiDomain?: string | null;
 		authConfigured?: boolean;
@@ -647,7 +647,7 @@
 						</p>
 						<p class="mt-2 text-[12px] leading-relaxed text-[#737373]">
 							{assets.length === 0
-								? 'Drop videos, audio tracks, or images here — everything stays local until you publish.'
+								? 'Drop videos, audio tracks, or images here — files are saved locally. Cloud generation sends approved inputs. Publishing is separate.'
 								: 'Try clearing your filter or search.'}
 						</p>
 					</div>
@@ -656,8 +656,8 @@
 						{#each filteredAssets as asset (`${asset.id}:${asset.sha256}`)}
 							{@const extBadge = fileExtBadge(asset.outputPath, asset.kind)}
 							{@const dur = formatDuration(asset.durationSeconds)}
-							<article class="border border-[#1e1e1e] bg-[#060606]">
-								<!-- Media Preview -->
+							<article class="border border-[#1e1e1e] bg-[#060606]" class:ring-2={focusedAsset===asset.id}>
+                                <!-- Media Preview -->
 								<div class="border-b border-[#181818]">
 									{#if asset.kind === 'video'}
 										<video

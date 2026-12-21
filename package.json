@@ -50,6 +50,7 @@
 		"db:generate": "drizzle-kit generate",
 		"test:unit": "vitest run",
 		"test:e2e": "playwright test",
+		"demo:cloud": "pnpm run desktop:runtime && node scripts/e2e-webserver.mjs",
 		"test:desktop": "deno check --config desktop/deno.json desktop/main.ts && deno test --config desktop/deno.json --allow-all desktop/test/desktop.test.ts",
 		"audit:oss": "node scripts/audit-open-source.mjs",
 		"qa:native": "node scripts/qa-native-desktop.mjs",

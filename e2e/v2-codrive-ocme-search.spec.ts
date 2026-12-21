@@ -68,7 +68,7 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 
 		await page.getByTestId('footer-connect-site-btn').click();
 		await expect(page.getByTestId('connect-site-modal')).toBeVisible();
-		await page.getByRole('button', { name: 'Done' }).click();
+		await page.getByTestId('connect-site-modal').getByRole('button', { name: 'Done', exact: true }).click();
 		await expect(page.getByTestId('connect-site-modal')).toHaveCount(0);
 
 		expect(consoleErrors).toEqual([]);

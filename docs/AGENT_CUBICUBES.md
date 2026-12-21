@@ -55,7 +55,11 @@ A pull stages files separately. Refreshing a matching directory moves its previo
 
 Review the exact hostname, changes, preview ID, SHA-256 artifact digest and recovery plan. When authorized, call `cubi_code_promote_preview({domainId, previewId, artifactSha256})`. Follow Studio’s approval prompt. A queued job only confirms dispatch. Read `cubi_code_status` until the new active release points to the reviewed preview and digest. Verify the serving site and managed Git commit. Pause if any evidence disagrees.
 
+For a promoted Creator v2 site, match the active release to the approved commit and artifact digest. Use `cubi_code_verify_homepage({controlPlaneUrl, domainId, expectedHostname, expectedLiterals})` with one to six public text markers. The check compares the public HTML and deployment. It does not execute the page in a browser. To remember the exact origin, use `studio_pair_owned_creator_site` with `siteUrl`, `controlPlaneUrl`, `domainId`, `expectedCommitSha`, `artifactSha256` and the permission statement shown by the schema. Confirm the exact site in Co-Drive. A first fork without a managed release uses [the fork process](#pair-a-completed-creator-v2-fork).
+
 For Creator v2, check the public showcase and the owner view separately. Use `cubicube_inspect_stack({siteUrl})` and `studio_cubi_probe({siteUrl})` on a trusted, connected origin. Check `studio_search_ocme_catalog({sites: [siteUrl], cubiSiteUrl: siteUrl, limit: 1})` separately. A successful health check can coexist with a missing catalog. Verify Sentinel, Database, CubiSync, creator identity, MCP discovery and the OCME remix catalog. Check a public work's DID, provenance and credited splits against the Registry. Confirm private releases stay private and an empty catalog still works. Keep music, media and license decisions separate from a template release.
+
+For an empty starter, run `studio_verify_ocme_release({siteUrl, expectedCreatorDid, includeTenantEvidence: true})`. The work check reports `ok: false` and `no_eligible_public_work` when no public work exists. Confirm the Registry creator matches and `tenantEvidence.inventory` is consistent, empty and below the limit. Check that balanced allocations pass and underallocation fails. If the owner inventory is unavailable, an empty public catalog alone cannot establish that the starter is empty.
 
 For one owner release, use `studio_verify_ocme_release({siteUrl, contentDid, expectedCreatorDid})` with a trusted HTTPS origin. The check looks through up to 200 recent public releases and compares the work DID and file hash, public showcase, owner profile, stored allocations and provenance metadata. Require the payload's own `ok` and all seven `checks` to match. A successful tool call can still report incomplete checks. The action does not download media, validate cryptographic signatures or grant rights. Check private draft visibility separately.
 
@@ -89,6 +93,22 @@ If the request times out, the receipt is incomplete or the revision is stale, re
 3. Call `cubicube_fork_evolvable` with the same `controlPlaneUrl`, `listingId`, `domainName` and `domainId`. Copy `approvedCommitSha` to `expectedCommitSha` and `sameOwner` to `expectedSameOwner`. Generate a UUID v4 for `clientOperationId` and approve this deployment separately.
 4. Save the deployment ID. Check `queued` and `maintenanceDeferred`. Track `cubicube_get_deployment_status({controlPlaneUrl, deploymentId})` through completion. After a timeout check the destination before retrying. If the listing changes, preview it again before approving.
 5. Check `cubi_code_status({controlPlaneUrl, domainId})` immediately after the first deployment. Compare `lineage.templateRepoRef` to the approved commit. Verify the fork's custom files, page, site identity and catalog on the new hostname. A result with `sameOwner: true` tests the seller's approved snapshot. A cross-account isolation test requires a different authorized buyer.
+
+### Pair a completed Creator v2 fork
+
+1. Use the production control plane. Keep the buyer's `domainId`, `cubicubeId`, exact HTTPS `siteUrl` and completed `deploymentId` separate from the parent's `parentListingId` and approved `parentCommitSha`. Set `expectedCommitSha` to the **buyer's** managed Git writeback. The fork must still be on its initial deployment.
+2. Inspect the schema for `studio_check_owned_creator_fork`. Pass those pins, `controlPlaneUrl` and the exact permission statement shown by Studio. This check leaves trust unchanged. Stop on mismatched ownership, parent, revision, URL, job, or release history.
+3. If eligible and not yet paired, request `studio_pair_owned_creator_fork` with identical arguments. Have the operator review the origin and approve in Co-Drive. Confirm the returned explicit pairing. A configured trusted host alone is insufficient. Pairing persists for future authenticated requests to that origin. Never copy the seller's connection. A later managed release needs its own release evidence.
+4. Run `studio_cubi_probe`, `cubicube_inspect_stack` and the catalog check on each paired site. Check for zero public and owner releases when delivering an empty starter. Record work-level attribution, provenance and private visibility as unverified until appropriate test works exist.
+
+### Check Connect without linking a payment account
+
+Use an up-to-date Studio and a CubiCube deployment that supports the owner registration endpoint. A missing endpoint or an expired session leaves the check unresolved.
+
+1. Read `cubicube_get_creator_connect_registration({controlPlaneUrl, domainId})` as the owner. Match the app, domain, deployment and commit to the completed job. Check `registered`, `domainMatches` and `callbackMatches`. Stop on a missing or mismatched target. Keep the rotation time and baseline authentication time.
+2. For each matching site, request `studio_check_creator_connect({controlPlaneUrl, domainId, siteUrl})` through Co-Drive. The GET can refresh the site's cached health. It cannot link a payment account or make a charge.
+3. Read the registration again. Allow for cache propagation. Look for a newer authentication time after the refresh began, with unchanged job, commit and rotation. The timestamp covers successful broker authentication for this registration during the last ten minutes. Concurrent traffic can also update it. Missing evidence or an empty account list alone leaves authentication unknown.
+4. Report broker authentication, account attachment and payment readiness separately. Escalate a rotation during another site's deployment. Do not provision a new account or redeploy a site as a diagnostic.
 
 ### Recover a failed first deployment on your own fork
 

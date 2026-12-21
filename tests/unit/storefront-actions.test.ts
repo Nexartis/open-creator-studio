@@ -45,6 +45,22 @@ const fork = {
 	clientOperationId: 'f598d47a-b267-4e70-b0bf-ccb54c7598bb'
 };
 const publish = 'cubicube_publish_owned_evolvable';
+const connect = 'cubicube_get_creator_connect_registration';
+const connectArgs = { controlPlaneUrl: origin, domainId };
+const registration = {
+	ok: true,
+	domainId,
+	cubicubeId: listingId,
+	domainName: 'creator.example.test',
+	deploymentId: 'deploy-fork-1',
+	commitSha: 'e'.repeat(40),
+	registered: true,
+	domainMatches: true,
+	callbackMatches: true,
+	registeredAt: '2026-12-11T01:00:00.000Z',
+	rotatedAt: '2026-12-18T01:15:00+00:00',
+	authenticatedAt: null
+};
 const retry = 'cubicube_retry_evolvable_fork';
 const retryArgs = {
 	controlPlaneUrl: origin,
@@ -77,6 +93,7 @@ const published = {
 	policy: publication.policy
 };
 const read = [
+	connect,
 	'cubicube_check_evolvable_fork_retry',
 	'cubicube_preview_evolvable_fork',
 	'cubicube_account_inventory',
@@ -251,6 +268,9 @@ describe('CubiCube Operator MCP', () => {
 				expect(tool.inputSchema.properties).toHaveProperty('_approvalPromptId');
 			} else if (name === 'cubicube_check_evolvable_fork_retry') {
 				expect(tool.inputSchema.required).toEqual(expect.arrayContaining(Object.keys(retryArgs)));
+			} else if (name === connect) {
+				expect(tool.inputSchema.required).toEqual(['controlPlaneUrl', 'domainId']);
+				expect(tool.inputSchema.additionalProperties).toBe(false);
 			} else expect(tool.inputSchema.required ?? []).not.toContain('controlPlaneUrl');
 			if (name === 'cubicube_account_inventory') expect(tool.inputSchema.required ?? []).toEqual([]);
 			if (name === 'cubicube_store_reply') {
@@ -321,6 +341,98 @@ describe('CubiCube Operator MCP', () => {
 			expect(receipt.inputDigest).not.toEqual(receipt.outputDigest);
 		}
 	);
+
+	it('reads the owned Connect registration once and exposes only the selected fields', async () => {
+		getAgentOsHub().setMode('observe');
+		net.mockResolvedValueOnce(Response.json({ ...registration, extra: 'omit', ownerEmail: email }));
+		const result = await run(connect, connectArgs);
+		expect(result.ok).toBe(true);
+		expect(result.data).toEqual(registration);
+		expect(net).toHaveBeenCalledTimes(1);
+		expect(net).toHaveBeenCalledWith(
+			`${workspace}/connect-registration`,
+			expect.objectContaining({
+				method: 'GET',
+				credentials: 'omit',
+				cache: 'no-store',
+				redirect: 'error',
+				headers: { accept: 'application/json', authorization: 'Bearer fixture-operator' }
+			})
+		);
+		expect(getAgentOsHub().listPendingApprovals()).toEqual([]);
+	});
+
+	it('distinguishes a missing registration from a known mismatch and preserves authentication time', async () => {
+		const absent = {
+			...registration,
+			registered: false,
+			domainMatches: null,
+			callbackMatches: null,
+			registeredAt: null,
+			rotatedAt: null
+		};
+		const mismatch = { ...registration, callbackMatches: false, authenticatedAt: '2026-12-19T01:00:00Z' };
+		const dev = 'https://dev.cubicube.com';
+		net.mockResolvedValueOnce(Response.json(absent)).mockResolvedValueOnce(Response.json(mismatch));
+		expect((await run(connect, { controlPlaneUrl: dev, domainId })).data).toEqual(absent);
+		expect(net.mock.calls[0][0]).toBe(`${dev}/api/v1/workspace/${domainId}/connect-registration`);
+		expect((await run(connect, connectArgs)).data).toEqual(mismatch);
+		expect(net).toHaveBeenCalledTimes(2);
+	});
+
+	it('rejects invalid Connect targets and requires an authenticated owner session', async () => {
+		for (const args of [
+			{ domainId },
+			{ controlPlaneUrl: origin },
+			{ ...connectArgs, domainId: '../site' },
+			{ ...connectArgs, controlPlaneUrl: 'https://creator.example.test' },
+			{ ...connectArgs, agentToken: 'untrusted' },
+			{ ...connectArgs, repair: true }
+		])
+			expect((await run(connect, args)).blockedBy).toBe('validation_error');
+		vi.mocked(auth.resolveCubiBearerToken).mockReturnValue({
+			token: null,
+			status: { configured: false, source: 'none' }
+		});
+		expect((await run(connect, connectArgs)).error).toBe('cubicube_sign_in_required');
+		expect(net).not.toHaveBeenCalled();
+	});
+
+	it('rejects partial, inconsistent and cross-domain Connect evidence', async () => {
+		for (const invalid of [
+			{ domainId: 'another-domain' },
+			{ domainName: 'https://creator.example.test' },
+			{ cubicubeId: null },
+			{ deploymentId: '' },
+			{ commitSha: 'dev' },
+			{ registered: false },
+			{ callbackMatches: null },
+			{ domainMatches: null },
+			{
+				registered: false,
+				callbackMatches: null,
+				domainMatches: null,
+				authenticatedAt: '2026-12-19T11:00:00Z'
+			},
+			{ callbackMatches: 1 },
+			{ domainMatches: 'true' },
+			{ registeredAt: 'yesterday' },
+			{ rotatedAt: 123 },
+			{ authenticatedAt: undefined }
+		]) {
+			net.mockResolvedValueOnce(Response.json({ ...registration, ...invalid }));
+			expect((await run(connect, connectArgs)).error).toBe('cubicube_invalid_connect_registration');
+		}
+	});
+
+	it('never retries Connect reads, falls back to cookies, or exposes backend error details', async () => {
+		vi.mocked(auth.resolveCubiRefreshToken).mockReturnValue('fixture-refresh');
+		net.mockResolvedValue(Response.json({ ok: false, error: 'private' }, { status: 401 }));
+		expect((await run(connect, connectArgs)).error).toBe('cubicube_401_connect_registration_unavailable');
+		expect(net).toHaveBeenCalledTimes(1);
+		expect(net.mock.calls[0][0]).toBe(`${workspace}/connect-registration`);
+		expect(new Headers(net.mock.calls[0][1]?.headers).has('cookie')).toBe(false);
+	});
 
 	it('uses the paginated owner inventory, checks account identity, and never contacts tenants', async () => {
 		const row = {

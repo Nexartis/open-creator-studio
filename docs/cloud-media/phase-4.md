@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Phase 4 · Vivix read-only access
 
-**Ready for the operator’s first read-only check on macOS.** Both advisors reviewed the implementation and fixes. Tests used synthetic credentials and simulated Vivix responses. No real workspace has been checked. Generation, uploads and spending remain disabled for Vivix, even after a successful check.
+**Read-only access on macOS.** Automated tests use synthetic credentials and simulated responses. Run the opt-in check below to verify a specific workspace. Generation, uploads and spending remain disabled for Vivix, even after a successful check.
 
 ## Start the first check
 
@@ -40,7 +40,7 @@ Only authenticated HTTPS GETs to `https://api.vivix.ai/v1/models` and `https://a
 
 ## Verification and advisor decisions
 
-Repository checks passed on macOS arm64 with 448 unit tests, 5 desktop tests, 24 packaged browser tests and zero Svelte diagnostics. The open-source audit and dependency boundary checks passed.
+Run `pnpm run validate`, `pnpm run desktop:runtime` and `pnpm run test:e2e` to repeat the automated checks without a provider account.
 
 - **CPO** cleared macOS read-only testing after fixes to validation recovery, replacement guidance and access to local removal during an unrelated ledger failure.
 - **CTO** cleared macOS read-only testing after fixes to interrupted writes, verified and repeatable deletion, authorization after vault lookup and bounded requests.

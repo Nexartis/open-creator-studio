@@ -59,16 +59,22 @@ node "${REPO_ROOT}/scripts/desktop-runtime.mjs" --verify
 
 echo "== 2. Building macOS desktop binary (Deno Desktop WebView) =="
 rm -rf "${DIST_DIR}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${DIST_DIR}"
+PLIST_PATH="${APP_BUNDLE}/Contents/Info.plist"
 
 if command -v deno >/dev/null 2>&1 && deno desktop --help >/dev/null 2>&1; then
   (
     cd "${REPO_ROOT}/desktop"
     deno desktop --backend webview --no-check \
-      -o "${APP_BUNDLE}/Contents/MacOS/Open-Creator-Studio" \
+      -o "${APP_BUNDLE}" \
       --allow-net --allow-read --allow-write --allow-env --allow-run main.ts
   )
+  # Deno emits an entire WebView bundle. Keep its runtime, principal class and launcher.
+  EXECUTABLE="$(plutil -extract CFBundleExecutable raw -o - "${PLIST_PATH}")"
 else
+  mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+  EXECUTABLE="Open-Creator-Studio"
+  plutil -create xml1 "${PLIST_PATH}"
   cat > "${APP_BUNDLE}/Contents/MacOS/Open-Creator-Studio" <<'FALLBACK'
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
@@ -128,53 +134,39 @@ render_icon_png 1024 "${ICONSET_DIR}/icon_512x512@2x.png"
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 rm -rf "${ICONSET_DIR}" "${DIST_DIR}/.ql-icon"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>${APP_DISPLAY_NAME}</string>
-  <key>CFBundleExecutable</key>
-  <string>Open-Creator-Studio</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundleIdentifier</key>
-  <string>${BUNDLE_ID}</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>${APP_DISPLAY_NAME}</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>${APP_VERSION}</string>
-  <key>CFBundleVersion</key>
-  <string>${SOURCE_SHA}</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-PLIST
+# Update Studio branding without discarding Deno's WebView settings.
+plutil -replace CFBundleExecutable -string "${EXECUTABLE}" "${PLIST_PATH}"
+plutil -replace CFBundleDisplayName -string "${APP_DISPLAY_NAME}" "${PLIST_PATH}"
+plutil -replace CFBundleName -string "${APP_DISPLAY_NAME}" "${PLIST_PATH}"
+plutil -replace CFBundleIconFile -string AppIcon "${PLIST_PATH}"
+plutil -replace CFBundleIdentifier -string "${BUNDLE_ID}" "${PLIST_PATH}"
+plutil -replace CFBundlePackageType -string APPL "${PLIST_PATH}"
+plutil -replace CFBundleShortVersionString -string "${APP_VERSION}" "${PLIST_PATH}"
+plutil -replace CFBundleVersion -string "${APP_VERSION}" "${PLIST_PATH}"
+plutil -replace StudioSourceRevision -string "${SOURCE_SHA}" "${PLIST_PATH}"
+plutil -replace LSMinimumSystemVersion -string 14.0 "${PLIST_PATH}"
+plutil -lint "${PLIST_PATH}"
+if [[ ! -f "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE}" || ! -x "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE}" ]]; then
+  echo "Error: missing macOS launcher: ${EXECUTABLE}" >&2
+  exit 1
+fi
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" && "${SKIP_CODESIGN:-0}" != "1" ]]; then
   echo "== 5. Signing macOS app bundle (inside-out with Hardened Runtime entitlements) =="
   ENTITLEMENTS="${REPO_ROOT}/packaging/macos/entitlements.plist"
   # Sign nested native addons (.node, .dylib) first, then bundled Node binary, then main bundle.
-  find "${APP_BUNDLE}/Contents/Resources/StudioRuntime" -type f \( -name '*.node' -o -name '*.dylib' \) -print0 | \
+  find "${APP_BUNDLE}/Contents" -type f \( -name '*.node' -o -name '*.dylib' \) -print0 | \
     while IFS= read -r -d '' bin; do
       codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${bin}"
     done
   codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}/Contents/Resources/StudioRuntime/node"
-  codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}/Contents/MacOS/Open-Creator-Studio"
+  codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE}"
   codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}"
   codesign --verify --deep --strict "${APP_BUNDLE}"
 else
-  echo "== 5. Skipping Apple codesign (set APPLE_SIGNING_IDENTITY for signed release) =="
+  echo "== 5. Using local ad hoc signature (no Developer ID or notarization) =="
+  codesign --force --sign - "${APP_BUNDLE}"
+  codesign --verify --deep --strict "${APP_BUNDLE}"
 fi
 
 echo "== 6. Creating DMG (${DMG_PATH}) =="

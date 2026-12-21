@@ -154,3 +154,29 @@ test('Vivix prompt-only simulation through both composers, review, worker and lo
 		expect(draft).not.toHaveProperty('startAssetId');
 	}
 });
+
+test('fal pricing check requires a click and sends only the saved connection revision', async ({ page }) => {
+	const requests: unknown[] = [];
+	await page.route('**/api/cloud-clips*', async (route) => {
+		if (route.request().method() === 'POST') {
+			requests.push(route.request().postDataJSON());
+			return route.fulfill({ json: { ok: true, revision: 3, checkedAt: Date.now() } });
+		}
+		const overview = await (await route.fetch()).json();
+		overview.sandbox = false;
+		overview.vivix = null;
+		overview.key = { enabled: true, configured: true, source: 'vault', revision: 3 };
+		overview.connections = { fal: { configured: true }, vivix: { configured: false } };
+		return route.fulfill({ json: overview });
+	});
+	await page.getByTestId('preset-generate-new-media').click();
+	await page.getByRole('button', { name: 'Cloud video', exact: true }).click();
+	const panel = page.getByTestId('cloud-video-panel');
+	await expect(panel.getByRole('combobox', { name: 'Model', exact: true })).toBeVisible();
+	await panel.getByRole('button', { name: 'Media providers', exact: true }).click();
+	await expect(panel.getByText(/Access unverified/)).toBeVisible();
+	expect(requests).toEqual([]);
+	await panel.getByRole('button', { name: 'Check fal access' }).click();
+	await expect(panel.getByText(/Pricing access verified/)).toBeVisible();
+	expect(requests).toEqual([{ action: 'check_fal', revision: 3 }]);
+});

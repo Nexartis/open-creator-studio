@@ -24,6 +24,8 @@
 	let message = $state('');
 	let admin = $state(false);
 	let key = $state('');
+	let falCheck = $state<{ revision: number; checkedAt: number }>();
+	let falNotice = $state('');
 	let cap = $state(25);
 	let modelId = $state('');
 	let needsSelection = false;
@@ -145,6 +147,7 @@
 	async function post(body: Record<string, unknown>) {
 		const res = await fetch('/api/cloud-clips', {
 			method: 'POST',
+			redirect: 'error',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(body)
 		});
@@ -191,7 +194,18 @@
 					: { action, revision: overview.key.revision, ...(action === 'save_key' ? { key } : {}) };
 		key = '';
 		try {
+			if (action === 'check_fal') {
+				falCheck = undefined;
+				falNotice = '';
+			}
 			const data = await post(body);
+			if (action === 'check_fal') {
+				falCheck = data.ok ? data : undefined;
+				falNotice = data.ok ? '' : data.error;
+				await refresh();
+				return;
+			}
+			falNotice = '';
 			if (data.ok)
 				message =
 					action === 'save_key'
@@ -322,12 +336,34 @@
 								: access.configured
 									? overview.sandbox
 										? 'Demo ready'
-										: 'Access unverified'
+										: falCheck?.revision === access.revision
+											? 'Pricing checked'
+											: 'Access unverified'
 									: access.source === 'vault'
 										? 'Unlock OS storage'
 										: 'Setup needed'} · {access.source === 'vault' ? access.store : access.source}</span
 						>
 					</div>
+					{#if access.configured && !overview.sandbox}
+						<div class="space-y-2">
+							<p>
+								Check your key with a read-only Kling pricing request to api.fal.ai. No media or generation
+								request is sent.
+							</p>
+							<button
+								type="button"
+								class="studio-btn"
+								disabled={busy || !!key}
+								onclick={() => change('check_fal')}>Check fal access</button
+							>
+							{#if falCheck?.revision === access.revision}
+								<p role="status">
+									Pricing access verified at {new Date(falCheck.checkedAt).toLocaleTimeString()}. Generation
+									permissions and final costs may differ.
+								</p>
+							{:else if falNotice}<p role="status">{falNotice}</p>{/if}
+						</div>
+					{/if}
 					{#if access.pendingCleanup}
 						<p>Previous credential removal is incomplete.</p>
 						<button type="button" class="studio-btn" disabled={busy} onclick={() => change('cleanup')}
@@ -357,7 +393,7 @@
 								autocomplete="off"
 								data-testid="cloud-video-key-input"
 								bind:value={key}
-								placeholder="fal.ai API key"
+								placeholder="fal.ai API key only"
 							/>
 							<button
 								type="button"
@@ -416,9 +452,12 @@
 							? 'Shared demo limit · resets at 00:00 UTC.'
 							: 'All cloud video on this device · resets at 00:00 UTC. Provider charges may differ.'}
 					</p>
-					{#each models.filter((m) => m.blocked && m.provider !== 'vivix') as m (m.id)}
-						<p><strong>{m.label}</strong> · {m.blocked}</p>
-					{/each}
+					<details>
+						<summary class="cursor-pointer">Unavailable fal models</summary>
+						{#each models.filter((m) => m.blocked && m.provider !== 'vivix') as m (m.id)}
+							<p><strong>{m.label}</strong> · {m.blocked}</p>
+						{/each}
+					</details>
 				</div>
 			{/if}
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -472,12 +511,15 @@
 						>
 						<label
 							>Shape<select class="studio-input" bind:value={aspect}
-								>{#each model.aspects as a}<option>{a}</option>{/each}</select
+								>{#each model.aspects as a}<option value={a}>{a === 'source' ? 'Match image' : a}</option
+									>{/each}</select
 							></label
 						>
 						<label
 							>Resolution<select class="studio-input" bind:value={resolution}
-								>{#each model.resolutions as r}<option>{r}</option>{/each}</select
+								>{#each model.resolutions as r}<option value={r}
+										>{r === 'default' ? 'Model default' : r}</option
+									>{/each}</select
 							></label
 						>
 					</div>

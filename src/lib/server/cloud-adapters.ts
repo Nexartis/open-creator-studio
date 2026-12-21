@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {
-	buildProviderInput,
-	falSubmit,
-	getClipModel,
-	type CloudOperation
-} from '@open-creator-studio/media-generation';
+import { buildProviderInput, falSubmit, type CloudOperation } from '@open-creator-studio/media-generation';
 import { cloudSandbox, falFixture } from './cloud-sandbox';
 import { vivixDemo } from './vivix';
 import { falAccess } from './media-connections';
@@ -87,7 +82,6 @@ const fal: CloudAdapter = {
 			},
 			model.id
 		);
-		if (!getClipModel(model.id)) payload.duration = String(draft.durationSeconds);
 		const { statusUrl, responseUrl } = await falSubmit(model.endpoint, payload, {
 			apiKey: secret,
 			queueUrl: queue,

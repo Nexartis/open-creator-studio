@@ -13,7 +13,7 @@ import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { budget, setDailyCeilingUsd } from '$lib/server/media-budget';
-import { changeFalConnection, falAccess } from '$lib/server/media-connections';
+import { changeFalConnection, falAccess, checkFalAccess } from '$lib/server/media-connections';
 import {
 	cloudClipOverview,
 	quoteCloudClip,
@@ -54,8 +54,8 @@ const draft = {
 	prompt: 'private test prompt',
 	startAssetId: 'image',
 	durationSeconds: 5,
-	aspect: '16:9',
-	resolution: '720p'
+	aspect: 'source',
+	resolution: 'default'
 };
 const secret = 'simulated-fal-credential';
 const remote = { remoteId: 'remote-1', remotePath: '/fal-ai/test/requests/remote-1' };
@@ -102,6 +102,56 @@ describe('Cloud video admission, retrieval and linked-folder canonicalization', 
 		vi.unstubAllEnvs();
 		for (const dir of tempRoots.splice(0)) if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
 	});
+	it('refuses a retired preset before approval or spend', () => {
+		expect(quoteCloudClip({ ...draft, modelId: 'fal-seedance-15-pro' })).toMatchObject({
+			ok: false,
+			code: 'model_unavailable'
+		});
+		expect(budget().reservedUsd).toBe(0);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+	it('checks fal pricing with a single fixed authenticated read and never sends media', async () => {
+		vi.spyOn(netGuard, 'assertSafeOutboundUrl').mockImplementation(async (url) => new URL(url));
+		const endpoint = 'fal-ai/kling-video/v3/pro/image-to-video';
+		vi.mocked(fetch).mockResolvedValueOnce(
+			Response.json({ prices: [{ endpoint_id: endpoint, unit_price: 0.14 }] })
+		);
+		const result = await checkFalAccess(falAccess().status.revision);
+		expect(result.ok).toBe(true);
+		expect(JSON.stringify(result)).not.toContain(secret);
+		expect(fetch).toHaveBeenCalledOnce();
+		const [url, init] = vi.mocked(fetch).mock.calls[0];
+		expect(url).toBe('https://api.fal.ai/v1/models/pricing?endpoint_id=' + encodeURIComponent(endpoint));
+		expect(init).toMatchObject({
+			method: 'GET',
+			redirect: 'error',
+			credentials: 'omit',
+			headers: { Authorization: 'Key ' + secret }
+		});
+		expect(init?.body).toBeUndefined();
+		expect(budget().spentTodayUsd).toBe(0);
+	});
+	it('fails closed on fal permission errors, redirects, bad rates and changed access', async () => {
+		const guard = vi.spyOn(netGuard, 'assertSafeOutboundUrl').mockImplementation(async (url) => new URL(url));
+		const revision = falAccess().status.revision;
+		for (const response of [
+			new Response(secret, { status: 403 }),
+			new Response(secret, { status: 302 }),
+			Response.json({ prices: [] }),
+			new Response(secret, { status: 429 })
+		]) {
+			vi.mocked(fetch).mockResolvedValueOnce(response);
+			const result = await checkFalAccess(revision);
+			expect(result.ok).toBe(false);
+			expect(JSON.stringify(result)).not.toContain(secret);
+		}
+		guard.mockImplementationOnce(async (url) => {
+			changeFalConnection('disable', revision);
+			return new URL(url);
+		});
+		expect((await checkFalAccess(revision)).ok).toBe(false);
+		expect(fetch).toHaveBeenCalledTimes(4);
+	});
 	it('uses a five-minute individual MCP quote and binds approval to its exact arguments', async () => {
 		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
 		const consent = new AgentOsConsentStore();
@@ -109,7 +159,7 @@ describe('Cloud video admission, retrieval and linked-folder canonicalization', 
 		const name = 'studio_generate_cloud_clip';
 		const request = await executeStudioAction(name, draft, context);
 		expect(request.blockedBy).toBe('approval_required');
-		expect(request.approvalPrompt?.summary).toContain('$0.6');
+		expect(request.approvalPrompt?.summary).toContain('$0.7');
 		expect(
 			Date.parse(request.approvalPrompt!.expiresAt) - Date.parse(request.approvalPrompt!.createdAt)
 		).toBe(300000);
@@ -187,14 +237,14 @@ describe('Cloud video admission, retrieval and linked-folder canonicalization', 
 		const a = review(),
 			b = review();
 		const first = submitCloudClip(draft, a);
-		expect(budget().reservedUsd).toBe(0.6);
+		expect(budget().reservedUsd).toBe(0.7);
 		const second = submitCloudClip(draft, b);
 		expect(await second).toMatchObject({ ok: false, code: 'spend_ceiling_exceeded' });
 		const result = await first;
-		expect(result).toMatchObject({ ok: true, estimatedUsd: 0.6 });
+		expect(result).toMatchObject({ ok: true, estimatedUsd: 0.7 });
 		expect(await submitCloudClip(draft, a)).toEqual(result);
 		expect(cloudAdapters.fal!.submit).toHaveBeenCalledTimes(1);
-		expect(budget()).toMatchObject({ spentTodayUsd: 0.6, reservedUsd: 0 });
+		expect(budget()).toMatchObject({ spentTodayUsd: 0.7, reservedUsd: 0 });
 	});
 	it('rejects stale approval, changed frame, mismatched settings and unpriced endpoints', async () => {
 		const id = review();
@@ -230,12 +280,12 @@ describe('Cloud video admission, retrieval and linked-folder canonicalization', 
 		due();
 		await pollCloudJob();
 		const overview = cloudClipOverview(draft.projectId);
-		expect(overview.reservedUsd).toBe(0.6);
+		expect(overview.reservedUsd).toBe(0.7);
 		expect(JSON.stringify([overview, result, studioJobRunner.listJobs()])).not.toContain(secret);
 		expect(JSON.stringify(studioJobRunner.listJobs())).not.toContain(draft.prompt);
 		expect(cloudAdapters.fal!.submit).toHaveBeenCalledTimes(1);
 		expect(resolveCloudJob(overview.jobs[0].id, 'count_estimate').ok).toBe(true);
-		expect(budget()).toMatchObject({ reservedUsd: 0, spentTodayUsd: 0.6 });
+		expect(budget()).toMatchObject({ reservedUsd: 0, spentTodayUsd: 0.7 });
 	});
 	it('releases a definitive rejection without recording an estimate', async () => {
 		vi.mocked(cloudAdapters.fal!.submit).mockRejectedValueOnce(new Declined(secret));
@@ -272,7 +322,7 @@ describe('Cloud video admission, retrieval and linked-folder canonicalization', 
 		).toHaveLength(1);
 		expect(studioJobRunner.getJob(result.job.id)?.status).toBe('completed');
 		expect(cloudAdapters.fal!.submit).toHaveBeenCalledTimes(1);
-		expect(budget().spentTodayUsd).toBe(0.6);
+		expect(budget().spentTodayUsd).toBe(0.7);
 	});
 	it('preserves repeated spend rows only once across restarts and blocks legacy changes', () => {
 		const dir = join(resolveStudioDataDir(), 'cloud-clips');

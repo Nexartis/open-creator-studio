@@ -6,7 +6,7 @@ import type { VivixConnection, VivixReadError, VivixReadResult } from '$lib/stud
 import { mediaConnections } from './db/schema';
 import { getStudioStore } from './studio-store';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from './keyring';
-import { assertSafeOutboundUrl } from './net-guard';
+import { providerRead, InvalidReadResponse } from './provider-read';
 import { readVivixBalance, readVivixModel, VivixIssue, type VivixReadPath } from './vivix';
 
 const service = 'open-creator-studio-vivix';
@@ -161,51 +161,12 @@ const urls = {
 async function read(path: VivixReadPath, current: () => string) {
 	if (!Object.hasOwn(urls, path) || disabled()) throw new VivixIssue('changed');
 	const url = urls[path];
-	const signal = AbortSignal.timeout(12000);
-	await Promise.race([
-		assertSafeOutboundUrl(url, { resolveDns: true }),
-		new Promise<never>((_, reject) =>
-			signal.addEventListener('abort', () => reject(new VivixIssue('unavailable')), { once: true })
-		)
-	]);
-	const key = current();
-	signal.throwIfAborted();
-	const response = await fetch(url, {
-		method: 'GET',
-		redirect: 'error',
-		credentials: 'omit',
-		cache: 'no-store',
-		signal,
-		headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' }
-	});
-	const max = 256 * 1024;
-	if (
-		response.redirected ||
-		(response.status >= 300 && response.status < 400) ||
-		Number(response.headers.get('content-length')) > max
-	) {
-		await response.body?.cancel();
-		throw new VivixIssue('unexpected_response');
+	try {
+		return await providerRead(url, () => 'Bearer ' + current());
+	} catch (err) {
+		if (err instanceof InvalidReadResponse) throw new VivixIssue('unexpected_response');
+		throw err;
 	}
-	const reader = response.body?.getReader();
-	const chunks: Buffer[] = [];
-	let length = 0;
-	if (reader)
-		try {
-			for (;;) {
-				const chunk = await reader.read();
-				if (chunk.done) break;
-				length += chunk.value.byteLength;
-				if (length > max) throw new VivixIssue('unexpected_response');
-				chunks.push(Buffer.from(chunk.value));
-			}
-		} finally {
-			await reader.cancel().catch(() => {});
-		}
-	return new Response(length ? new Uint8Array(Buffer.concat(chunks)) : null, {
-		status: response.status,
-		headers: response.headers
-	});
 }
 
 const reasons: VivixReadError[] = [

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { randomUUID } from 'node:crypto';
+import { providerRead } from './provider-read';
 import { eq } from 'drizzle-orm';
 import { mediaConnections } from './db/schema';
 import { deleteKeyringSecret, getKeyringSecret, setKeyringSecret } from './keyring';
@@ -8,6 +9,8 @@ import { getStudioStore } from './studio-store';
 const service = 'open-creator-studio-fal';
 const legacyAccount = 'personal-key';
 const cleanupKey = 'media_fal_retired_account';
+const priceEndpoint =
+	'https://api.fal.ai/v1/models/pricing?endpoint_id=fal-ai%2Fkling-video%2Fv3%2Fpro%2Fimage-to-video';
 const strict = { secureOnly: true };
 
 function connection() {
@@ -134,7 +137,7 @@ export function changeFalConnection(action: ConnectionAction, revision: number, 
 			label: 'Open Creator Studio · fal.ai'
 		});
 		if (!saved.ok || getKeyringSecret(service, next, strict).secret !== value) {
-			if (saved.ok) deleteKeyringSecret(service, next, strict);
+			if (!deleteKeyringSecret(service, next, strict).ok) store.setMeta(cleanupKey, next);
 			return { ok: false, error: 'Secure storage unavailable. Unlock the OS vault and retry.' };
 		}
 		if (source === 'vault' || legacy) store.setMeta(cleanupKey, legacy ? 'legacy' : account);
@@ -143,4 +146,43 @@ export function changeFalConnection(action: ConnectionAction, revision: number, 
 	});
 	// Retire old credentials only after committing the new vault reference.
 	return changed.cleanup ? cleanup() : changed;
+}
+
+// This permission check does not quote a job or grant consent to spend.
+export async function checkFalAccess(revision: number) {
+	const failure = (error: string) => ({ ok: false as const, error });
+	if (process.env.OPEN_CREATOR_CLOUD_SANDBOX) return failure('Live checks are unavailable in the demo.');
+	const initial = falAccess();
+	if (!initial.secret || initial.status.revision !== revision)
+		return failure('Refresh the fal connection and try again.');
+	function authorize() {
+		const access = falAccess();
+		if (
+			!access.secret ||
+			initial.secret !== access.secret ||
+			access.status.revision !== revision ||
+			process.env.OPEN_CREATOR_CLOUD_SANDBOX
+		)
+			throw Error('access_changed');
+		return 'Key ' + access.secret;
+	}
+	try {
+		const response = await providerRead(priceEndpoint, authorize);
+		if (response.status === 401 || response.status === 403)
+			return failure('fal declined the pricing check. Verify the key and its permissions.');
+		if (response.status === 429) return failure('fal is rate limiting requests. Wait before checking again.');
+		if (!response.ok) return failure('fal pricing is unavailable. Try again later.');
+		const body = await response.json();
+		const price =
+			Array.isArray(body?.prices) &&
+			body.prices.find(
+				(item: { endpoint_id?: string }) => item?.endpoint_id === 'fal-ai/kling-video/v3/pro/image-to-video'
+			);
+		if (!price || !Number.isFinite(price.unit_price) || price.unit_price < 0)
+			return failure('Could not verify the fal pricing response.');
+		authorize();
+		return { ok: true as const, checkedAt: Date.now(), revision };
+	} catch {
+		return failure('Could not verify fal pricing access. Refresh the connection and try again.');
+	}
 }

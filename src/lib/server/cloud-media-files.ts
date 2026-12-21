@@ -89,8 +89,7 @@ export async function importClip(source: string | Response, slug: string, jobId:
 			: { response: source, finalUrl: 'https://sample.invalid/offline.mp4' };
 	const max = 500 * 1024 * 1024;
 	const body = response.body;
-	if (!response.ok || !body || Number(response.headers.get('content-length')) > max)
-		throw Error('invalid_response');
+	if (!response.ok || !body) throw Error('invalid_response');
 	const root = resolveMediaRoot();
 	assertSafePathSegment(slug);
 	assertSafePathSegment(jobId);

@@ -12,7 +12,7 @@ import {
 } from '$lib/server/cloud-clip-service';
 import { changeVivixDemo } from '$lib/server/vivix';
 import { cloudSandbox } from '$lib/server/cloud-sandbox';
-import { changeFalConnection } from '$lib/server/media-connections';
+import { changeFalConnection, checkFalAccess } from '$lib/server/media-connections';
 import { setDailyCeilingUsd } from '$lib/server/media-budget';
 
 const reply = (body: unknown, status = 200) =>
@@ -30,6 +30,7 @@ export const GET: RequestHandler = async (event) => {
 };
 const revision = z.number().int().nonnegative();
 const command = z.union([
+	z.strictObject({ action: z.literal('check_fal'), revision }),
 	z.strictObject({ action: z.literal('check_vivix_demo'), revision }),
 	z.strictObject({ action: z.literal('disable_vivix_demo'), revision }),
 	z.strictObject({ action: z.literal('save_key'), revision, key: z.string().max(540) }),
@@ -58,6 +59,10 @@ export const POST: RequestHandler = async (event) => {
 		);
 	const body = parsed.data;
 	try {
+		if (body.action === 'check_fal') {
+			const result = await checkFalAccess(body.revision);
+			return reply(result, result.ok ? 200 : 409);
+		}
 		if (body.action === 'check_vivix_demo' || body.action === 'disable_vivix_demo') {
 			const result = await changeVivixDemo(body.action, body.revision);
 			return reply(result, result.ok ? 200 : 409);

@@ -232,7 +232,10 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 
 	const childEnv: Record<string, string> = {
 		HOME: home,
-		PATH: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
+		// Finder's default PATH omits Homebrew, where Apple Silicon installs FFmpeg.
+		PATH: Deno.build.os === 'darwin'
+			? (Deno.env.get('PATH') || '/usr/bin:/bin') + ':/opt/homebrew/bin:/usr/local/bin'
+			: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
 		PORT: String(BUNDLED_RUNTIME_PORT),
 		HOST: '127.0.0.1',
 		HOST_HEADER: 'x-forwarded-host',

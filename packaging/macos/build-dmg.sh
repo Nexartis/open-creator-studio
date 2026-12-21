@@ -111,7 +111,12 @@ fi
 
 echo "== 3. Staging StudioRuntime & portable Node binary =="
 cp -a "${REPO_ROOT}/desktop/package/runtime" "${APP_BUNDLE}/Contents/Resources/StudioRuntime"
-node "${REPO_ROOT}/scripts/stage-portable-node.mjs" "${APP_BUNDLE}/Contents/Resources/StudioRuntime/node"
+RUNTIME_DIR="${APP_BUNDLE}/Contents/Resources/StudioRuntime"
+node "${REPO_ROOT}/scripts/stage-portable-node.mjs" "${RUNTIME_DIR}/node"
+if [[ ! -x "${RUNTIME_DIR}/node" || ! -f "${RUNTIME_DIR}/build/index.js" ]]; then
+  echo "Error: StudioRuntime is incomplete. Refusing to package an unlaunchable app." >&2
+  exit 1
+fi
 
 echo "== 4. Generating macOS AppIcon.icns from static/brand/open-creator-mark.svg =="
 if [[ ! -f "${ICON_SVG}" ]]; then

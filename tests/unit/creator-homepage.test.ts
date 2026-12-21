@@ -12,7 +12,8 @@ import {
 	checkOwnedCreatorFork,
 	pairOwnedCreatorFork,
 	pairOwnedCreatorSite,
-	verifyCreatorHomepage
+	verifyCreatorHomepage,
+	verifyReservedSubdomain
 } from '$lib/server/creator-homepage';
 import { canOfferApprovalBundle } from '$lib/studio/format';
 
@@ -682,5 +683,111 @@ describe('first Creator fork pairing', () => {
 		});
 		expect(await pairOwnedCreatorFork(request)).toEqual({ ok: false, code: 'operator_changed' });
 		expect(trust.write).not.toHaveBeenCalled();
+	});
+});
+
+describe('cubicube_verify_reserved_subdomain', () => {
+	const action = 'cubicube_verify_reserved_subdomain';
+	const args = {
+		domainId,
+		domainName,
+		controlPlaneUrl,
+		permission: 'Refresh DNS and certificate validation and activate this unused hostname if ready'
+	} as const;
+	const child = {
+		id: domainId,
+		domainName,
+		status: 'pending',
+		cubicubeId: null,
+		workerUrl: null,
+		workerScriptName: domainName.replaceAll('.', '-')
+	};
+	const inventory = {
+		success: true,
+		isSubdomain: true,
+		parentDomainId: 'parent',
+		parentDomainName: 'example.test',
+		subdomains: [child]
+	};
+	const result = {
+		success: true,
+		domainId,
+		domainName,
+		isValidated: true,
+		status: 'active',
+		cloudflare: { hostnameStatus: 'active', sslStatus: 'active', validationRecords: ['unneeded'] }
+	};
+	function setup(changes: Record<string, unknown> = {}, override: Record<string, unknown> = {}) {
+		const net = vi.fn<typeof fetch>(async (url, init) => {
+			expect(init?.redirect).toBe('error');
+			expect(init?.credentials).toBe('omit');
+			expect(new Headers(init?.headers).get('authorization')).toBe('Bearer paired-fixture');
+			if (url === `${controlPlaneUrl}/api/domains/${domainId}/subdomains` && init?.method === 'GET')
+				return Response.json({ ...inventory, ...changes });
+			if (url === `${controlPlaneUrl}/api/domains/${domainId}/verify` && init?.method === 'POST')
+				return Response.json({ ...result, ...override });
+			throw Error('unexpected');
+		});
+		vi.stubGlobal('fetch', net);
+		return net;
+	}
+	it('uses a fresh individual approval for this hostname', async () => {
+		const net = setup();
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const consent = new AgentOsConsentStore(null);
+		consent.setConsent('safe_local_writes', true);
+		const context = { hub, consent, approvalSource: 'mcp' as const, agentId: 'fixture' };
+		expect(
+			(await executeStudioAction(action, args, { ...context, approvalScopeId: 'other' })).blockedBy
+		).toBe('approval_invalid');
+		const prompt = await executeStudioAction(action, args, context);
+		expect(prompt.blockedBy).toBe('approval_required');
+		expect(prompt.approvalPrompt?.argsPreview).toMatchObject({ domainName });
+		expect(canOfferApprovalBundle(prompt.approvalPrompt!)).toBe(false);
+		expect(net).not.toHaveBeenCalled();
+	});
+	it('refreshes just the reserved child and returns only validation flags', async () => {
+		const net = setup();
+		expect(await verifyReservedSubdomain(args)).toEqual({
+			ok: true,
+			domainName,
+			validated: true,
+			certificateActive: true
+		});
+		expect(net).toHaveBeenCalledTimes(2);
+	});
+	it('reports a pending certificate separately', async () => {
+		setup({}, { cloudflare: { hostnameStatus: 'active', sslStatus: 'pending_issuance' } });
+		expect(await verifyReservedSubdomain(args)).toEqual({
+			ok: true,
+			domainName,
+			validated: true,
+			certificateActive: false
+		});
+	});
+	it.each([
+		{ isSubdomain: false },
+		{ parentDomainId: domainId },
+		{ parentDomainName: 'wrong.test' },
+		{ subdomains: [child, child] },
+		...[
+			{ workerUrl: 'live' },
+			{ workerScriptName: 'installed' },
+			{ workerScriptName: null },
+			{ workerUrl: undefined },
+			{ cubicubeId: 'other' },
+			{ status: 'active' },
+			{ domainName: 'wrong' },
+			{ id: 'other' }
+		].map((change) => ({ subdomains: [{ ...child, ...change }] }))
+	])('refuses an unavailable destination %#', async (change) => {
+		const net = setup(change);
+		expect(await verifyReservedSubdomain(args)).toMatchObject({ ok: false });
+		expect(net).toHaveBeenCalledTimes(1);
+	});
+	it('refuses a mismatched receipt and never retries the mutation', async () => {
+		const net = setup({}, { domainId: 'other' });
+		expect(await verifyReservedSubdomain(args)).toEqual({ ok: false, code: 'refresh_not_confirmed' });
+		expect(net).toHaveBeenCalledTimes(2);
 	});
 });

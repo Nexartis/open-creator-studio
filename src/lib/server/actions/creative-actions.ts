@@ -48,7 +48,9 @@ import {
 	pairOwnedCreatorFork,
 	pairCreatorSchema,
 	pairOwnedCreatorSite,
-	verifyCreatorHomepage
+	reservedSubdomainSchema,
+	verifyCreatorHomepage,
+	verifyReservedSubdomain
 } from '$lib/server/creator-homepage';
 import {
 	cubiCodePreviewStatus,
@@ -1778,6 +1780,21 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			controlPlaneUrl: z.string().url().optional()
 		}),
 		run: (args) => cubiCodePromotePreview(args)
+	}),
+	defineAction({
+		name: 'cubicube_verify_reserved_subdomain',
+		description:
+			'Request a production DNS and certificate validation refresh for one reserved, unused custom subdomain. This can activate the hostname. Requires individual approval. Does not deploy an app or modify DNS records.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 30_000,
+		maxTimeoutMs: 30_000,
+		schema: reservedSubdomainSchema,
+		run: (args, ctx) => verifyReservedSubdomain(args, ctx.signal)
 	}),
 	defineAction({
 		name: 'studio_check_creator_connect',

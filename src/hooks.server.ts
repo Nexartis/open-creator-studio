@@ -89,9 +89,32 @@ const accessLogHandle: Handle = async ({ event, resolve }) => {
 	return response;
 };
 
+const MAX_NON_MEDIA_BODY_BYTES = 32 * 1024 * 1024;
+
+const bodyBudgetHandle: Handle = async ({ event, resolve }) => {
+	const method = event.request.method.toUpperCase();
+	if (method !== 'GET' && method !== 'HEAD') {
+		const isStreamingMediaUpload =
+			method === 'POST' &&
+			event.url.pathname === '/api/assets' &&
+			(event.request.headers.get('content-type') ?? '').toLowerCase().includes('multipart/form-data');
+		if (!isStreamingMediaUpload) {
+			const contentLength = Number(event.request.headers.get('content-length') ?? '0');
+			if (Number.isFinite(contentLength) && contentLength > MAX_NON_MEDIA_BODY_BYTES) {
+				return new Response(JSON.stringify({ ok: false, error: 'payload_too_large' }), {
+					status: 413,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+		}
+	}
+	return resolve(event);
+};
+
 export const handle: Handle = sequence(
 	requestContextHandle,
 	loopbackGuardHandle,
+	bodyBudgetHandle,
 	securityHeadersHandle,
 	accessLogHandle
 );

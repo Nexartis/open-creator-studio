@@ -236,7 +236,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		HOST: '127.0.0.1',
 		HOST_HEADER: 'x-forwarded-host',
 		PROTOCOL_HEADER: 'x-forwarded-proto',
-		BODY_SIZE_LIMIT: '32M',
+		BODY_SIZE_LIMIT: 'Infinity',
 		OPEN_CREATOR_DATA_DIR: dataDir,
 		OPEN_CREATOR_RUNTIME_ROOT: plan.runtimeRoot,
 		OPEN_CREATOR_MEDIA_ROOT:
@@ -310,8 +310,17 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 			});
 		}
 
+		const isStreamingMediaUpload =
+			req.method.toUpperCase() === 'POST' &&
+			url.pathname === '/api/assets' &&
+			(req.headers.get('content-type') ?? '').toLowerCase().includes('multipart/form-data');
+
 		const contentLength = Number(req.headers.get('content-length') ?? '0');
-		if (Number.isFinite(contentLength) && contentLength > MAX_GATEWAY_BODY_BYTES) {
+		if (
+			!isStreamingMediaUpload &&
+			Number.isFinite(contentLength) &&
+			contentLength > MAX_GATEWAY_BODY_BYTES
+		) {
 			return Response.json({ ok: false, error: 'payload_too_large' }, { status: 413 });
 		}
 

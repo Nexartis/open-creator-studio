@@ -7,8 +7,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
-import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { normalizeCubiOrigin } from '$lib/server/creator-cubi-client';
+import {
+	commitPartFileAtomic,
+	isEnospcError,
+	MaxBytesExceededError,
+	safeUnlink,
+	streamResponseToPartFile
+} from '$lib/server/stream-media-fs';
 import {
 	getStudioStore,
 	resolveMediaRoot,
@@ -616,7 +622,7 @@ export async function importOcmeRemixAsset(
 ): Promise<ImportOcmeRemixAssetResult> {
 	const store = options.store ?? getStudioStore();
 	const fetchImpl = options.fetchImpl ?? fetch;
-	const maxBytes = options.maxBytes ?? 250 * 1024 * 1024;
+	const maxBytes = options.maxBytes;
 
 	const project = store.getProject(options.projectId);
 	if (!project) {
@@ -650,9 +656,12 @@ export async function importOcmeRemixAsset(
 		};
 	}
 
+	const destDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'ocme-remix');
+	mkdirSync(destDir, { recursive: true });
+
 	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), 30_000);
-	let bytes: Buffer;
+	const timer = setTimeout(() => ctrl.abort(), 300_000);
+	let streamed: { partPath: string; byteSize: number; sha256: string };
 	try {
 		const res = await fetchImpl(safeUrl, {
 			method: 'GET',
@@ -665,49 +674,25 @@ export async function importOcmeRemixAsset(
 		if (!res.ok) {
 			return { ok: false, error: `remix_download_http_${res.status}` };
 		}
-		const contentLen = Number(res.headers.get('content-length') ?? '0');
-		if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+		streamed = await streamResponseToPartFile(res, {
+			destDir,
+			partPrefix: sanitizeFileSlug(item.title),
+			maxBytes,
+			signal: ctrl.signal
+		});
+		if (streamed.byteSize === 0) {
+			safeUnlink(streamed.partPath);
+			return { ok: false, error: 'remix_download_empty_body' };
+		}
+	} catch (err) {
+		if (err instanceof MaxBytesExceededError) {
 			ctrl.abort();
 			return { ok: false, error: 'remix_asset_exceeds_max_size' };
 		}
-
-		// Stream chunks incrementally enforcing maxBytes (NEVER buffer unbounded arrayBuffer())
-		if (res.body && typeof res.body.getReader === 'function') {
-			const reader = res.body.getReader();
-			const chunks: Buffer[] = [];
-			let totalBytes = 0;
-			try {
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					if (value && value.byteLength > 0) {
-						totalBytes += value.byteLength;
-						if (totalBytes > maxBytes) {
-							await reader.cancel('remix_asset_exceeds_max_size').catch(() => {});
-							ctrl.abort();
-							return { ok: false, error: 'remix_asset_exceeds_max_size' };
-						}
-						chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-					}
-				}
-			} finally {
-				reader.releaseLock();
-			}
-			if (totalBytes === 0) {
-				return { ok: false, error: 'remix_download_empty_body' };
-			}
-			bytes = Buffer.concat(chunks, totalBytes);
-		} else {
-			const arr = new Uint8Array(await res.arrayBuffer());
-			if (arr.byteLength === 0) {
-				return { ok: false, error: 'remix_download_empty_body' };
-			}
-			if (arr.byteLength > maxBytes) {
-				return { ok: false, error: 'remix_asset_exceeds_max_size' };
-			}
-			bytes = Buffer.from(arr);
+		if (isEnospcError(err)) {
+			ctrl.abort();
+			return { ok: false, error: 'insufficient_storage' };
 		}
-	} catch (err) {
 		return {
 			ok: false,
 			error: `remix_download_failed:${err instanceof Error ? err.message : String(err)}`
@@ -716,13 +701,11 @@ export async function importOcmeRemixAsset(
 		clearTimeout(timer);
 	}
 
-	const sha256 = createHash('sha256').update(bytes).digest('hex');
+	const sha256 = streamed.sha256;
 	const ext = inferExtensionFromItem(item, safeUrl);
-	const destDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'ocme-remix');
-	mkdirSync(destDir, { recursive: true });
 	const safeName = `${sanitizeFileSlug(item.title)}-${sha256.slice(0, 10)}${ext}`;
 	const outputPath = join(destDir, safeName);
-	writeFileAtomic(outputPath, bytes);
+	commitPartFileAtomic(streamed.partPath, outputPath);
 
 	const durationSeconds = probeDurationSeconds(outputPath, item.durationSeconds ?? 5);
 	const nowIso = new Date().toISOString();

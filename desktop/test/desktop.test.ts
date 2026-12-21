@@ -153,6 +153,40 @@ Deno.test('gateway handler preserves Content-Length on HTTP 206 Range and stream
 		);
 		assert(csrfHeaders.forwardedHost === '127.0.0.1:5185', 'X-Forwarded-Host mismatch');
 		assert(csrfHeaders.forwardedProto === 'http', 'X-Forwarded-Proto mismatch');
+
+		// Non-media JSON route retains 32 MiB budget -> 413 payload_too_large
+		const oversizedJsonRes = await handler(
+			new Request('http://127.0.0.1:5185/api/projects', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					origin: 'http://127.0.0.1:5185',
+					'content-type': 'application/json',
+					'content-length': String(64 * 1024 * 1024)
+				}
+			})
+		);
+		assert(
+			oversizedJsonRes.status === 413,
+			`expected 413 for oversized non-media JSON request, got ${oversizedJsonRes.status}`
+		);
+
+		// Streaming multipart media upload on POST /api/assets bypasses 32 MiB gateway cap
+		const largeMultipartRes = await handler(
+			new Request('http://127.0.0.1:5185/api/assets', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					origin: 'http://127.0.0.1:5185',
+					'content-type': 'multipart/form-data; boundary=----ocsTestBoundary',
+					'content-length': String(64 * 1024 * 1024)
+				}
+			})
+		);
+		assert(
+			largeMultipartRes.status === 200,
+			`expected 200 passthrough for large multipart /api/assets, got ${largeMultipartRes.status}`
+		);
 	} finally {
 		controller.abort();
 		await upstream.finished;

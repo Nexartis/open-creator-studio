@@ -6,7 +6,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { type BigIntStats, createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
@@ -19,7 +19,6 @@ import {
 import { resolveMediaRoot } from '$lib/server/studio-store';
 
 const exec = promisify(execFile);
-const MAX_REVIEW_BYTES = 16n * 1024n ** 3n;
 const WINDOW_CHUNK_SECONDS = 120;
 const SHA256_RE = /^[a-f0-9]{64}$/u;
 const FFPROBE_ENTRIES = [
@@ -145,10 +144,16 @@ async function sha256FileStream(filePath: string): Promise<string> {
 	});
 }
 
+type BigIntStatFn = (filePath: string) => Promise<BigIntStats | null>;
+
+const defaultBigIntStat: BigIntStatFn = (filePath) =>
+	stat(filePath, { bigint: true }).catch(() => null);
+
 async function inspectMediaFile(
 	ref: LayerMediaRef,
 	roots: ReadonlyArray<MediaRootEntry>,
-	ffprobePath: string
+	ffprobePath: string,
+	statFile: BigIntStatFn = defaultBigIntStat
 ) {
 	if (
 		!isAbsolute(ref.filePath) ||
@@ -172,11 +177,11 @@ async function inspectMediaFile(
 		throw err;
 	}
 
-	const before = await stat(resolvedPath, { bigint: true }).catch(() => null);
-	if (!before?.isFile() || before.size <= 0n || before.size > MAX_REVIEW_BYTES) {
+	const before = await statFile(resolvedPath);
+	if (!before?.isFile() || before.size <= 0n) {
 		throw new LayerReviewError(
 			'review_media_size_invalid',
-			'The review file is empty, too large, or unavailable.',
+			'The review file is empty or unavailable.',
 			400
 		);
 	}
@@ -219,8 +224,9 @@ async function inspectMediaFile(
 		);
 	}
 
-	const after = await stat(resolvedPath, { bigint: true });
+	const after = await statFile(resolvedPath);
 	if (
+		!after ||
 		before.ino !== after.ino ||
 		before.dev !== after.dev ||
 		before.size !== after.size ||
@@ -368,6 +374,7 @@ function normalizedChapters(probe: ProbeResult) {
 export function createLayerReviewRunner(options: {
 	roots?: ReadonlyArray<MediaRootEntry>;
 	ffprobePath?: string;
+	statFile?: BigIntStatFn;
 } = {}) {
 	let active = false;
 	return async (rawInput: unknown): Promise<LayerReview & { elapsedSeconds: number }> => {
@@ -396,10 +403,12 @@ export function createLayerReviewRunner(options: {
 		const ffprobePath =
 			options.ffprobePath ?? process.env.OPEN_CREATOR_FFPROBE_PATH ?? process.env.FFPROBE_PATH ?? 'ffprobe';
 
+		const statFile = options.statFile ?? defaultBigIntStat;
+
 		try {
 			const settled = await Promise.allSettled([
-				inspectMediaFile(input.baseline, roots, ffprobePath),
-				inspectMediaFile(input.candidate, roots, ffprobePath)
+				inspectMediaFile(input.baseline, roots, ffprobePath, statFile),
+				inspectMediaFile(input.candidate, roots, ffprobePath, statFile)
 			]);
 			for (const res of settled) {
 				if (res.status === 'rejected') throw res.reason;

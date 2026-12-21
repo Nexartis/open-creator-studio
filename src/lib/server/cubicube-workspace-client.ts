@@ -23,10 +23,10 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { z } from 'zod';
 import { isTrustedCubiTokenOrigin, resolveCubiBearerToken } from '$lib/server/creator-cubi-client';
 import { assertSafeOutboundUrl, isLoopbackHostname } from '$lib/server/net-guard';
 import { resolveMediaRoot } from '$lib/server/studio-store';
-import { z } from 'zod';
 
 export type WorkspaceTrackMode = 'managed_core_cubi' | 'universal_app';
 
@@ -833,6 +833,49 @@ export function cubiCodeValidate(options: {
 	};
 }
 
+// A fresh scaffold has no deployed source. Only allow the initial Creator home page,
+// and require the owner listing and the live workspace to agree on the installed base.
+// Keep the local scaffold unpinned. Pegasus enforces the template policy at build time.
+function firstCreatorPageBase(
+	meta: WorkspaceSyncMeta,
+	state: WorkspaceStatusResult,
+	files: LocalScannedFile[]
+): string {
+	const lineage = state.lineage;
+	if (
+		meta.baseCommitSha !== null ||
+		meta.releaseId != null ||
+		meta.previewId != null ||
+		meta.lastPreviewId != null ||
+		meta.r2Assets?.length !== 0 ||
+		files.length !== 1 ||
+		files[0].kind !== 'text' ||
+		files[0].path !== 'src/routes/+page.svelte' ||
+		!files[0].content.trim() ||
+		state.domainName !== meta.domainName ||
+		state.domainStatus !== 'active' ||
+		state.activeRelease !== null ||
+		state.rollbackTarget !== null ||
+		state.latestPreview !== null ||
+		state.latestPromotedPreviewId !== null ||
+		!Array.isArray(state.recentReleases) ||
+		state.recentReleases.length !== 0 ||
+		!Array.isArray(state.recentPreviews) ||
+		state.recentPreviews.length !== 0 ||
+		lineage?.ready !== true ||
+		lineage.templateRepoOwner !== 'Nexartis' ||
+		lineage.templateRepoName !== 'core-cubi-creator-v2' ||
+		lineage.coreCubiId !== 'cc-ocme-creator-v2' ||
+		typeof lineage.cubicubeId !== 'string' ||
+		!lineage.cubicubeId ||
+		typeof lineage.baseCommitSha !== 'string' ||
+		!/^[a-f0-9]{40}$/.test(lineage.baseCommitSha)
+	) {
+		throw new Error('A first-page preview requires a fresh Creator v2 site and one managed homepage.');
+	}
+	return lineage.baseCommitSha;
+}
+
 /**
  * 3. Upload missing content-addressed binary assets to R2 CAS and submit an isolated preview build.
  */
@@ -884,6 +927,8 @@ export async function cubiCodePushPreview(options: {
 	// Check before uploading assets. The server must repeat the checks at dispatch.
 	options.signal?.throwIfAborted();
 	const managed = validated.mode === 'managed_core_cubi';
+	let previewBase = meta?.baseCommitSha;
+	let expectedReleaseId = meta?.releaseId;
 	const expectedPromotedPreviewId = meta?.source === 'promoted_preview' ? meta.previewId : undefined;
 	if (managed || meta?.releaseId !== undefined) {
 		const state = await cubiCodeStatus({
@@ -896,23 +941,63 @@ export async function cubiCodePushPreview(options: {
 		if (state.domainId !== domainId || state.mode !== validated.mode) {
 			throw new Error('Workspace status does not match the selected domain or track.');
 		}
+		if (managed && meta?.source === 'starter_scaffold') {
+			if (
+				!options.domainId?.trim() ||
+				!options.controlPlaneUrl?.trim() ||
+				options.mode !== 'managed_core_cubi'
+			) {
+				throw new Error('Specify the control plane, domain and managed mode for a first-page preview.');
+			}
+			const base = firstCreatorPageBase(meta, state, validated.files);
+			const response = await safeWorkspaceFetch(
+				fetchFn,
+				`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/evolvable`,
+				{ method: 'GET', signal: options.signal, headers: { Authorization: `Bearer ${token}` } },
+				resolveDns
+			);
+			const owner = response.ok ? await response.json().catch(() => null) : null;
+			options.signal?.throwIfAborted();
+			if (
+				owner?.ok !== true ||
+				owner.domainId !== domainId ||
+				owner.cubicubeId !== state.lineage?.cubicubeId ||
+				owner.coreCubiId !== state.lineage?.coreCubiId ||
+				owner.deployedTemplate !== state.lineage?.templateRepoName ||
+				owner.commitSha !== base ||
+				typeof owner.deploymentId !== 'string' ||
+				!owner.deploymentId ||
+				owner.requiredCubesActive !== true ||
+				owner.hasCreatorDid !== true ||
+				!Array.isArray(owner.blockers) ||
+				owner.blockers.length !== 0 ||
+				owner.latestSubmission !== null ||
+				owner.listing?.storeStatus !== 'unlisted' ||
+				owner.listing.visibility !== 'private' ||
+				owner.listing.isEvolvable !== false
+			) {
+				throw new Error('Cannot verify the initial Creator installation against the owner record.');
+			}
+			previewBase = base;
+			expectedReleaseId = null;
+		}
 		if (expectedPromotedPreviewId && state.latestPromotedPreviewId !== expectedPromotedPreviewId) {
 			throw new Error(
 				'Promoted preview changed or could not be verified. Pull to a new directory and reconcile your edits.'
 			);
 		}
 		if (
-			meta?.releaseId !== undefined &&
-			(state.activeRelease === null ? null : state.activeRelease?.id) !== meta.releaseId
+			expectedReleaseId !== undefined &&
+			(state.activeRelease === null ? null : state.activeRelease?.id) !== expectedReleaseId
 		) {
 			throw new Error('Active release changed. Pull into a new directory and reconcile your edits.');
 		}
 		if (
 			managed &&
-			(!meta?.baseCommitSha ||
+			(!previewBase ||
 				state.lineage?.ready !== true ||
-				state.lineage.baseCommitSha !== meta.baseCommitSha ||
-				(state.activeRelease?.gitCommitSha && state.activeRelease.gitCommitSha !== meta.baseCommitSha))
+				state.lineage.baseCommitSha !== previewBase ||
+				(state.activeRelease?.gitCommitSha && state.activeRelease.gitCommitSha !== previewBase))
 		) {
 			throw new Error(
 				'Managed Core Cubi revision is unknown or changed. Pull from the active release before previewing.'
@@ -986,9 +1071,9 @@ export async function cubiCodePushPreview(options: {
 			},
 			body: JSON.stringify({
 				mode: validated.mode,
-				baseCommitSha: meta?.baseCommitSha ?? null,
-				expectedBaseCommitSha: managed ? meta?.baseCommitSha : undefined,
-				expectedReleaseId: meta?.releaseId,
+				baseCommitSha: previewBase ?? null,
+				expectedBaseCommitSha: managed ? previewBase : undefined,
+				expectedReleaseId,
 				expectedPromotedPreviewId,
 				files: validated.files.map((f) =>
 					f.kind === 'text'
@@ -1035,7 +1120,7 @@ export async function cubiCodePushPreview(options: {
 	if (
 		previewPayload.domainId !== domainId ||
 		previewPayload.mode !== validated.mode ||
-		((managed || meta?.releaseId !== undefined) && previewPayload.baseCommitSha !== meta?.baseCommitSha)
+		((managed || expectedReleaseId !== undefined) && previewPayload.baseCommitSha !== previewBase)
 	) {
 		throw new Error(
 			'Preview response target or base does not match. Inspect cubi_code_status before continuing.'

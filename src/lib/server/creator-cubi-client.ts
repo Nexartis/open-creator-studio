@@ -1365,6 +1365,29 @@ export async function readOcmeOwnerMetadata(
 	return { profile, work };
 }
 
+// The Registry returns a paginated results object. Older gateways return the rows directly.
+// Keep an unrecognized response distinct from an empty search.
+export function parseOcmeCreatorSearchResults(data: unknown): OcmeCreatorSearchHit[] | null {
+	const rows = isPlainJsonObject(data) ? data.results : data;
+	if (!Array.isArray(rows)) return null;
+	const hits: OcmeCreatorSearchHit[] = [];
+	for (const row of rows) {
+		if (!isPlainJsonObject(row)) return null;
+		const { name, email, did } = row;
+		if (
+			typeof name !== 'string' ||
+			typeof email !== 'string' ||
+			!email.trim() ||
+			typeof did !== 'string' ||
+			!did.trim()
+		) {
+			return null;
+		}
+		hits.push({ name: name.trim() || email.trim(), email: email.trim(), did: did.trim() });
+	}
+	return hits;
+}
+
 export async function searchOcmeCreators(
 	siteUrl: string,
 	query: string,
@@ -1384,13 +1407,20 @@ export async function searchOcmeCreators(
 		const res = await readOcmeGateway(url, token, ctrl.signal);
 		const body = (await res.json().catch(() => ({}))) as {
 			success?: boolean;
-			data?: OcmeCreatorSearchHit[];
+			data?: unknown;
 			error?: string;
 		};
-		if (!res.ok || !body.success) {
-			return { ok: false, gatewayUrl, creators: [], error: body.error || `gateway_http_${res.status}` };
+		if (!res.ok || body?.success !== true) {
+			return {
+				ok: false,
+				gatewayUrl,
+				creators: [],
+				error: typeof body?.error === 'string' && body.error ? body.error : `gateway_http_${res.status}`
+			};
 		}
-		return { ok: true, gatewayUrl, creators: Array.isArray(body.data) ? body.data : [] };
+		const creators = parseOcmeCreatorSearchResults(body.data);
+		if (!creators) return { ok: false, gatewayUrl, creators: [], error: 'invalid_creator_search_response' };
+		return { ok: true, gatewayUrl, creators };
 	} catch (err) {
 		return {
 			ok: false,

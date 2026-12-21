@@ -80,6 +80,27 @@ Submission, request decisions and replies each need individual approval. Treat c
 4. Save the deployment ID. Check `queued` and `maintenanceDeferred`. Track `cubicube_get_deployment_status({controlPlaneUrl, deploymentId})` through completion. After a timeout check the destination before retrying. If the listing changes, preview it again before approving.
 5. Check `cubi_code_status({controlPlaneUrl, domainId})` immediately after the first deployment. Compare `lineage.templateRepoRef` to the approved commit. Verify the fork's custom files, page, site identity and catalog on the new hostname. A result with `sameOwner: true` tests the seller's approved snapshot. A cross-account isolation test requires a different authorized buyer.
 
+### Pair a completed Creator v2 fork
+
+1. Use the production control plane. Keep the buyer's `domainId`, `cubicubeId`, exact HTTPS `siteUrl` and completed `deploymentId` separate from the parent's `parentListingId` and approved `parentCommitSha`. Set `expectedCommitSha` to the **buyer's** managed Git writeback. The fork must still be on its initial deployment.
+2. Inspect the schema for `studio_check_owned_creator_fork`. Pass those pins, `controlPlaneUrl` and the exact permission statement shown by Studio. This check leaves trust unchanged. Stop on mismatched ownership, parent, revision, URL, job, or release history.
+3. If eligible and unpaired, request `studio_pair_owned_creator_fork` with identical arguments. Have the operator review the origin and approve in Co-Drive. Pairing persists for future authenticated requests to that origin. Never copy the seller's connection. A later managed release needs its own release evidence.
+4. Run `studio_cubi_probe`, `cubicube_inspect_stack` and the catalog check on each paired site. Check for zero public and owner releases when delivering an empty starter. Record work-level attribution, provenance and private visibility as unverified until appropriate test works exist.
+
+### Check Connect without linking a payment account
+
+1. Read `cubicube_get_creator_connect_registration({controlPlaneUrl, domainId})` as the owner. Match the app, domain, deployment and commit to the completed job. Check `registered`, `domainMatches` and `callbackMatches`. Stop on a missing or mismatched target. Keep the rotation time and baseline authentication time.
+2. For each matching site, request `studio_check_creator_connect({controlPlaneUrl, domainId, siteUrl})` through Co-Drive. The GET can refresh the site's cached health. It cannot link a payment account or make a charge.
+3. Read the registration again. Allow for cache propagation. Look for a newer authentication time after the refresh began, with unchanged job, commit and rotation. The timestamp covers successful broker authentication for this registration during the last ten minutes. Concurrent traffic can also update it. Missing evidence or an empty account list alone leaves authentication unknown.
+4. Report broker authentication, account attachment and payment readiness separately. Escalate a rotation during another site's deployment. Do not provision a new account or redeploy a site as a diagnostic.
+
+### Recover a failed first deployment on your own fork
+
+1. Keep the original fork receipt. Check `cubicube_get_deployment_status({controlPlaneUrl, deploymentId})`. Inspect the failed phase and resolve the cause first. Stop if the job is running, deferred, partially successful, missing a retry count or already live. A timeout alone does not establish failure.
+2. Read `cubicube_get_evolvable` for the source domain and `cubi_code_status` for the destination. Confirm that the source is still free, public and approved at the exact Git commit in the fork receipt. The same operator must own both apps. The destination must have a single failed job, the original parent, matching `lineage.templateRepoRef`, no installed commit, no worker URL, and no workspace previews or releases.
+3. First run `cubicube_check_evolvable_fork_retry` without changing anything. If eligible, call `cubicube_retry_evolvable_fork` with the same arguments `{controlPlaneUrl, sourceDomainId, listingId, domainId, domainName, cubicubeId, deploymentId, expectedCommitSha, expectedRetryCount, clientOperationId}`. Use the destination IDs and hostname from the receipt. Copy its `approvedCommitSha` to `expectedCommitSha` and the current job's `retryCount` to `expectedRetryCount`. Supply a new UUID v4 for this retry. Review the exact request individually in Co-Drive.
+4. Track the same deployment ID and verify the completed fork as above. A retry receipt confirms queue acceptance only. After a timeout or an unexpected receipt, read status before doing anything else. Each attempt requires a new approval. The platform permits up to three owner retries. Never start a second fork or replace the destination to recover the original job.
+
 ## If the agent stops
 
 | Symptom | Next step |

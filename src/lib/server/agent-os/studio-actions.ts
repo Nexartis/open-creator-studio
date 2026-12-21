@@ -78,11 +78,16 @@ export interface StudioActionResult {
 }
 
 export const NON_BUNDLEABLE_ACTIONS = new Set([
+	'studio_pair_owned_creator_site',
+	'studio_pair_owned_creator_fork',
+	'cubicube_verify_reserved_subdomain',
 	'cubicube_prepare_platform_subdomain',
 	'cubicube_fork_evolvable',
+	'cubicube_retry_evolvable_fork',
 	'cubicube_store_request',
 	'cubicube_store_reply',
 	'cubicube_submit_evolvable',
+	'cubicube_publish_owned_evolvable',
 	'cubicube_purchase_domain',
 	'studio_install_connector',
 	'studio_dev_apply_patch',

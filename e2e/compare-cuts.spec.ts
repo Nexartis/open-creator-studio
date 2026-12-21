@@ -109,3 +109,31 @@ test('compare across projects with one audio source and a shared playhead withou
 	await expect(dialog).not.toBeVisible();
 	expect(writes).toBe(0);
 });
+
+test('returning to the editor finds external renders without discarding a brief', async ({ page }) => {
+	test.skip(!!process.env.OPEN_CREATOR_E2E_URL, 'Disposable Studio only');
+	let produced = false;
+	await page.route('**/api/projects', async (route) => {
+		const data = await (await route.fetch()).json();
+		data.receipts = produced
+			? [1, 2].map((i) => ({
+					projectId: 'proj-creator-launch',
+					id: 'outside-' + i,
+					kind: 'timeline-master',
+					status: 'completed',
+					durationSeconds: 15,
+					createdAt: new Date().toISOString()
+				}))
+			: [];
+		if (data.data) data.data.receipts = data.receipts;
+		await route.fulfill({ json: data });
+	});
+	await page.goto('/?station=editor');
+	const draft = page.getByRole('textbox', { name: 'Ask Collab' });
+	await draft.fill('/song New synth bass');
+	await expect(page.getByTestId('compare-cuts')).toHaveCount(0);
+	produced = true;
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect(page.getByTestId('compare-cuts')).toBeVisible();
+	await expect(draft).toHaveValue('/song New synth bass');
+});

@@ -313,6 +313,35 @@
 		}
 	}
 
+	// A second window, MCP client or local worker can finish a take while the editor
+	// is open. Merge new IDs only so a late fetch cannot roll back hearts or edits.
+	async function discoverEditorMedia(id: string) {
+		if (!id) return;
+		try {
+			const [library, renders] = await Promise.all([
+				fetch('/api/assets?projectId=' + encodeURIComponent(id), { cache: 'no-store' }).then((r) => r.json()),
+				fetch('/api/projects', { cache: 'no-store' }).then((r) => r.json())
+			]);
+			if (id !== selectedProjectId) return;
+			if (library.ok && Array.isArray(library.assets)) {
+				const known = new Set(assets.map((a) => a.id));
+				const added = library.assets.filter((a: LocalAssetRecord) => a.projectId === id && !known.has(a.id));
+				if (added.length) assets = [...added, ...assets];
+			}
+			if (renders.ok && Array.isArray(renders.receipts)) {
+				const known = new Set(receipts.map((r) => r.id));
+				const added = renders.receipts.filter((r: RenderReceipt) => r.status === 'completed' && !known.has(r.id));
+				if (added.length) receipts = [...added, ...receipts];
+			}
+		} catch {
+			// Keep the current cut usable. Retry on the next visit or window focus.
+		}
+	}
+	function onStudioFocus() {
+		void refreshBackgroundJobs();
+		if (viewMode === 'tool' && activeStation === 'editor') void discoverEditorMedia(selectedProjectId);
+	}
+
 	async function refreshCloudAssets() {
 		const data = await fetch('/api/assets').then((r) => r.json());
 		if (data.ok) assets = data.assets;
@@ -344,13 +373,13 @@
 		const view = (event: Event) => void viewCloudAsset((event as CustomEvent<string>).detail);
 		window.addEventListener('ocs:view-asset', view);
 		window.addEventListener('ocs:cloud-updated', refreshBackgroundJobs);
-		window.addEventListener('focus', refreshBackgroundJobs);
+		window.addEventListener('focus', onStudioFocus);
 		window.addEventListener('ocs:pegasus-build-updated', onBuildUpdate);
 		window.addEventListener('storage', onBuildUpdate);
 		return () => {
 			window.removeEventListener('ocs:view-asset', view);
 			window.removeEventListener('ocs:cloud-updated', refreshBackgroundJobs);
-			window.removeEventListener('focus', refreshBackgroundJobs);
+			window.removeEventListener('focus', onStudioFocus);
 			window.removeEventListener('ocs:pegasus-build-updated', onBuildUpdate);
 			window.removeEventListener('storage', onBuildUpdate);
 		};
@@ -599,6 +628,10 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.mediaCreated') {
+			if (args.projectId === selectedProjectId) void discoverEditorMedia(selectedProjectId);
+			return;
+		}
 		if (command === 'studio.timelineChanged') {
 			if (args.projectId === selectedProjectId) void refreshEditorCut(selectedProjectId);
 			return;
@@ -1031,6 +1064,7 @@
 	async function switchProject(projectId: string) {
 		if (timeline?.projectId !== projectId) timeline = null;
 		selectedProjectId = projectId;
+		void discoverEditorMedia(projectId);
 		const proj = projects.find((p) => p.id === projectId);
 		if (proj?.scenes[0]) selectedSceneId = proj.scenes[0].id;
 		const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(projectId)}`).then((r) => r.json());

@@ -1462,13 +1462,17 @@ export async function executeStudioAction(
 
 	try {
 		const data = await runWithGuards();
+		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
+			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
+		}
 		if (
 			[
 				'studio_apply_timeline_edits',
 				'studio_add_timeline_clip',
 				'studio_update_timeline_clip',
 				'studio_remove_timeline_clip',
-				'studio_set_timeline_settings'
+				'studio_set_timeline_settings',
+				'studio_render_timeline'
 			].includes(actionName)
 		) {
 			hub.emitUiCommand('studio.timelineChanged', { projectId: executionArgs.projectId });

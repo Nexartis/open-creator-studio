@@ -83,9 +83,9 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.11",
-		"@playwright/test": "1.66.0",
+		"@playwright/test": "1.66.1",
 		"@sveltejs/adapter-node": "6.0.7",
-		"@sveltejs/kit": "3.5.2",
+		"@sveltejs/kit": "3.5.3",
 		"@sveltejs/vite-plugin-svelte": "7.3.3",
 		"@tailwindcss/vite": "4.3.5",
 		"@types/better-sqlite3": "9.6.0",
@@ -93,13 +93,13 @@
 		"dependency-cruiser": "^18.9.1",
 		"drizzle-kit": "^0.31.11",
 		"esbuild": "0.28.2",
-		"knip": "^6.55.0",
-		"svelte": "5.61.0",
-		"svelte-check": "4.8.0",
+		"knip": "^6.57.0",
+		"svelte": "5.62.0",
+		"svelte-check": "4.8.1",
 		"tailwindcss": "4.3.5",
 		"tsx": "4.23.16",
 		"typescript": "6.0.3",
-		"vite": "8.4.2",
+		"vite": "8.4.4",
 		"vitest": "5.1.2"
 	}
 }

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # AGENTS.md — Open Creator Studio Playbook for AI Agents & Vibe Coders
 
-Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified 142-Tool MCP**.
+Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified MCP**.
 
 ---
 
@@ -35,7 +35,7 @@ pnpm run test:e2e           # Isolated Playwright E2E suite against packaged Stu
 4. **Workspace Packages Stay App-Agnostic:** Code inside `packages/*` MUST NEVER import from `src/*` and MUST stay acyclic.
 5. **Single Source of Truth:**
    - **Database Schema:** `src/lib/server/db/schema.ts` + Drizzle SQL migrations in `drizzle/`. Never add ad-hoc `CREATE TABLE` DDL outside Drizzle.
-   - **MCP Tools (142 tools, 106 built-in and 36 from the CubiCube add-on):** Define every action ONCE in `src/lib/server/actions/creative-actions.ts`, `src/lib/server/actions/archive-actions.ts`, `src/lib/server/actions/series-actions.ts`, `src/lib/server/actions/sync-actions.ts`, `src/lib/server/agent-os/studio-actions.ts`, or an add-on plugin using `defineAction(...)` with a Zod schema. Both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) inherit it automatically.
+   - **MCP tools and add-ons:** Define every action ONCE in `src/lib/server/actions/creative-actions.ts`, `src/lib/server/actions/archive-actions.ts`, `src/lib/server/actions/series-actions.ts`, `src/lib/server/actions/sync-actions.ts`, `src/lib/server/agent-os/studio-actions.ts`, or an add-on plugin using `defineAction(...)` with a Zod schema. Both stdio (`mcp/server.ts`) and Streamable HTTP (`/api/mcp`) inherit it automatically.
    - **Mastering Loudness Profiles:** `packages/media-engine/src/loudness.ts` (`CANONICAL_MASTERING_PROFILES`).
    - **Extension Registries:** `packages/plugin-sdk/src/registries.ts` wired via `src/lib/server/plugins/registry.ts`.
 6. **Security Invariants:**

@@ -156,11 +156,11 @@ try {
 
 // 7. Data Dir & SQLite DB presence
 const dataDir = resolveDataDir();
-const dbPath = join(dataDir, 'studio.db');
+const dbPath = join(dataDir, 'open-creator-studio.db');
 addCheck(
 	'database',
 	'pass',
-	existsSync(dbPath) ? 'SQLite database present (Drizzle WAL ready)' : 'Fresh install (SQLite DB will initialize on first launch)'
+	existsSync(dbPath) ? 'SQLite database present' : 'Fresh install (SQLite DB will initialize on first launch)'
 );
 
 // 8. Staged StudioRuntime & Drizzle Migrations
@@ -168,7 +168,8 @@ const runtimeDir = join(REPO, 'desktop', 'package', 'runtime');
 const runtimeReady =
 	existsSync(join(runtimeDir, 'build', 'index.js')) &&
 	existsSync(join(runtimeDir, 'shaders', 'lunar-v5.glsl')) &&
-	existsSync(join(runtimeDir, 'drizzle', '0000_initial_schema.sql'));
+	existsSync(join(runtimeDir, 'drizzle', '0000_initial_schema.sql')) &&
+	existsSync(join(runtimeDir, 'drizzle', '0002_cloud_media.sql'));
 addCheck(
 	'runtime',
 	runtimeReady ? 'pass' : 'warn',

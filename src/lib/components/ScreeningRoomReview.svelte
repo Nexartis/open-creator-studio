@@ -172,7 +172,7 @@
 
 					<div class="max-h-72 space-y-1.5 overflow-y-auto @2xl:col-span-4">
 						{#each videoReceipts as r, idx (r.id)}
-							{@const isSelected = r.id === activeReceipt.id}
+							{const isSelected = $derived(r.id === activeReceipt.id)}
 							<button
 								type="button"
 								aria-pressed={isSelected}

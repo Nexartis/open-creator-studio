@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
+import { generateSystemSpeech, systemSpeechSchema } from '$lib/server/system-speech';
 import type { RequestHandler } from './$types';
 import { generateAceMusicSong } from '$lib/server/acemusic-client';
 import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
@@ -24,6 +25,7 @@ import { listDirectorPresets } from '$lib/server/director-presets';
 import { getStudioModelRegistryReport } from '$lib/server/model-registry';
 
 const ToolboxActionSchema = z.discriminatedUnion('action', [
+	systemSpeechSchema.extend({ action: z.literal('generate_system_speech') }),
 	z.object({
 		action: z.literal('generate_image'),
 		projectId: z.string().trim().min(1).default('proj-creator-launch'),
@@ -148,11 +150,11 @@ const ToolboxActionSchema = z.discriminatedUnion('action', [
 
 export const GET: RequestHandler = async ({ locals }) => {
 	const status = await probeOpenToolbox();
-	const aceMusicReady = Boolean(status.capabilities.find((c) => c.id === 'acemusic-flash')?.ready);
+	const aceMusicCapability = status.capabilities.find((c) => c.id === 'acemusic-flash');
 	return apiOk(
 		{
 			...status,
-			modelRegistry: getStudioModelRegistryReport({ aceMusicReady }),
+			modelRegistry: getStudioModelRegistryReport({ aceMusicCapability }),
 			directorPresets: listDirectorPresets()
 		},
 		{ requestId: locals?.requestId }
@@ -173,6 +175,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}
 			case 'acestep': {
 				const asset = await generateAceStepSong({
+					signal: request.signal,
 					projectId: body.projectId,
 					sceneId: body.sceneId,
 					caption: body.caption ?? body.prompt ?? 'Minimalist organic house anthem',
@@ -199,12 +202,18 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					seed: body.seed,
 					abc: body.abc,
 					wholeSong: body.wholeSong,
-					coverAudioPath: body.coverAudioPath
+					coverAudioPath: body.coverAudioPath,
+					signal: request.signal
 				});
 				return apiOk({ asset }, { requestId: locals?.requestId });
 			}
 			case 'generate_audio': {
 				const asset = await generateOpenAudioLoop(body);
+				return apiOk({ asset }, { requestId: locals?.requestId });
+			}
+			case 'generate_system_speech': {
+				const { action: _action, ...script } = body;
+				const asset = await generateSystemSpeech(script, request.signal);
 				return apiOk({ asset }, { requestId: locals?.requestId });
 			}
 			case 'generate_voice': {

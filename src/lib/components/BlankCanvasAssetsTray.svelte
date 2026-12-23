@@ -20,7 +20,7 @@
 	let {
 		open = false,
 		isDrawer = false,
-		assets = [],
+		assets = [],focusedAsset='',
 		cubiSiteUrl = null,
 		cubiDomain = null,
 		authConfigured = false,
@@ -39,7 +39,7 @@
 	}: {
 		open?: boolean;
 		isDrawer?: boolean;
-		assets?: LocalAssetRecord[];
+		assets?: LocalAssetRecord[]; focusedAsset?:string;
 		cubiSiteUrl?: string | null;
 		cubiDomain?: string | null;
 		authConfigured?: boolean;
@@ -647,17 +647,17 @@
 						</p>
 						<p class="mt-2 text-[12px] leading-relaxed text-[#737373]">
 							{assets.length === 0
-								? 'Drop videos, audio tracks, or images here — everything stays local until you publish.'
+								? 'Drop videos, audio tracks, or images here — files are saved locally. Cloud generation sends approved inputs. Publishing is separate.'
 								: 'Try clearing your filter or search.'}
 						</p>
 					</div>
 				{:else}
 					<div class="space-y-4">
 						{#each filteredAssets as asset (`${asset.id}:${asset.sha256}`)}
-							{@const extBadge = fileExtBadge(asset.outputPath, asset.kind)}
-							{@const dur = formatDuration(asset.durationSeconds)}
-							<article class="border border-[#1e1e1e] bg-[#060606]">
-								<!-- Media Preview -->
+							{const extBadge = $derived(fileExtBadge(asset.outputPath, asset.kind))}
+							{const dur = $derived(formatDuration(asset.durationSeconds))}
+							<article class={['border border-[#1e1e1e] bg-[#060606]', { 'ring-2': focusedAsset===asset.id }]}>
+                                <!-- Media Preview -->
 								<div class="border-b border-[#181818]">
 									{#if asset.kind === 'video'}
 										<video
@@ -849,15 +849,15 @@
 								: `${filteredCloudReleases.length}`} Releases · {cloudCollectionsCount} Collections
 						</p>
 						{#each visibleCloudReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
-							{@const relKey = String(rel.contentDid ?? rel.did ?? rel.id ?? idx)}
-							{@const thumbUrl = cloudPosterUrl(rel)}
-							{@const streamUrl = cloudStreamUrl(rel)}
-							{@const showcaseUrl = cloudShowcaseUrl(rel)}
-							{@const isVideoRelease = (rel.mediaType ?? '').toLowerCase().includes('video')}
-							{@const showThumb = Boolean(thumbUrl && !failedCloudThumbs[relKey])}
-							{@const streamUnavailable = Boolean(failedCloudStreams[relKey])}
-							{@const isPlaying = playingCloudKey === relKey && !streamUnavailable}
-							{@const isHoverPreview = !isPlaying && !streamUnavailable && hoveredCloudKey === relKey && isVideoRelease && Boolean(streamUrl)}
+							{const relKey = $derived(String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
+							{const thumbUrl = $derived(cloudPosterUrl(rel))}
+							{const streamUrl = $derived(cloudStreamUrl(rel))}
+							{const showcaseUrl = $derived(cloudShowcaseUrl(rel))}
+							{const isVideoRelease = $derived((rel.mediaType ?? '').toLowerCase().includes('video'))}
+							{const showThumb = $derived(Boolean(thumbUrl && !failedCloudThumbs[relKey]))}
+							{const streamUnavailable = $derived(Boolean(failedCloudStreams[relKey]))}
+							{const isPlaying = $derived(playingCloudKey === relKey && !streamUnavailable)}
+							{const isHoverPreview = $derived(!isPlaying && !streamUnavailable && hoveredCloudKey === relKey && isVideoRelease && Boolean(streamUrl))}
 							<article class="space-y-2 border border-[#1e1e1e] bg-[#060606] p-3">
 								{#if showThumb && thumbUrl}
 									<div

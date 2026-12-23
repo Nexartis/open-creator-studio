@@ -3,15 +3,11 @@
 // Strictly zero `node:*` or `$lib/server/*` imports so browser bundles remain pure.
 
 export type KeyringStoreKind =
-	| 'env'
-	| 'macos-keychain'
-	| 'linux-secret-tool'
-	| 'windows-dpapi'
-	| 'local-file-0600'
-	| 'none';
+	'env' | 'macos-keychain' | 'linux-secret-tool' | 'windows-dpapi' | 'local-file-0600' | 'none';
 
 export type AgentProviderId =
 	| 'local-offline'
+	| 'nexartis-gateway'
 	| 'ollama'
 	| 'openrouter'
 	| 'anthropic'
@@ -62,18 +58,10 @@ export interface ExternalConnectorStatus {
 	deepLinkUrl?: string;
 }
 
-export type OcmeRemixRevShareMode =
-	| 'pro_rata_audible'
-	| 'fixed_pool_bps'
-	| 'equal_split'
-	| 'negotiated';
+export type OcmeRemixRevShareMode = 'pro_rata_audible' | 'fixed_pool_bps' | 'equal_split' | 'negotiated';
 
 export type OcmeRemixPurpose =
-	| 'any'
-	| 'dj_set_derivative'
-	| 'music_video_sync'
-	| 'ocme_broadcast'
-	| 'lossless_download';
+	'any' | 'dj_set_derivative' | 'music_video_sync' | 'ocme_broadcast' | 'lossless_download';
 
 export interface OcmeRemixLicenseRule {
 	contentDid: string;
@@ -189,4 +177,98 @@ export interface StudioJobDto {
 	createdAt: string;
 	updatedAt: string;
 	finishedAt: string | null;
+}
+
+export interface CloudOverview {
+	sandbox: boolean;
+	vivix: {
+		revision: number;
+		enabled: boolean;
+		fresh: boolean;
+		checkedAt: number;
+		expiresAt: number;
+		availableMicros: number;
+		microsPerCredit: number;
+		exhausted: boolean;
+	} | null;
+	connections: Record<string, { configured: boolean }>;
+	key: {
+		pendingCleanup: boolean;
+		enabled: boolean;
+		configured: boolean;
+		source: string;
+		store: string;
+		revision: number;
+		legacy: boolean;
+		hasEnv: boolean;
+	};
+	spentTodayUsd: number;
+	reservedUsd: number;
+	dailyCeilingUsd: number;
+	policyRevision: number;
+	models: Array<{
+		id: string;
+		label: string;
+		provider: string;
+		operation: string;
+		durations: number[];
+		aspects: string[];
+		resolutions: string[];
+		blocked?: string;
+		usdPerSecondHint: number | null;
+		ratesByResolution?: Record<string, number>;
+	}>;
+	jobs: Array<{
+		id: string;
+		provider: string;
+		modelLabel: string;
+		status: string;
+		error: string | null;
+		durationSeconds: number;
+		estimatedUsd: number;
+		assetId?: string;
+	}>;
+}
+export interface CloudReview {
+	estimatedW?: number;
+	reviewId: string;
+	model: string;
+	project: string;
+	file?: string;
+	provider: string;
+	source: string;
+	estimatedUsd: number;
+	remainingUsd: number;
+}
+
+export type VivixModelAccess = 'base' | 'tagged' | 'missing' | 'empty';
+export type VivixReadError =
+	| 'locked'
+	| 'changed'
+	| 'invalid_key'
+	| 'denied'
+	| 'rate_limited'
+	| 'billing'
+	| 'balance_unknown'
+	| 'unavailable'
+	| 'unexpected_response'
+	| 'model_unavailable';
+export interface VivixReadResult {
+	checkedAt: number;
+	expiresAt: number;
+	model: VivixModelAccess | null;
+	availableW: number | null;
+	error: VivixReadError | null;
+}
+
+export interface VivixConnection {
+	readsAllowed: boolean;
+	enabled: boolean;
+	saved: boolean;
+	replacement: boolean;
+	pendingCleanup: boolean;
+	revision: number;
+	checkingUntil: number;
+	retryAt: number;
+	result: VivixReadResult | null;
 }

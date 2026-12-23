@@ -325,10 +325,10 @@ describe('Sprint 2 Co-Pilot Harness v2 & OAEI 2.0', () => {
 		expect(modelTurn?.parts.some((p) => p.thoughtSignature === 'sig_xyz_999')).toBe(true);
 	});
 
-	it('retries 429 with backoff, probes loopback Ollama /api/tags, and exposes all 12 provider modes', async () => {
-		expect(ALL_AGENT_PROVIDER_IDS).toHaveLength(12);
+	it('retries 429 with backoff, probes loopback Ollama /api/tags, and exposes all 13 provider modes', async () => {
+		expect(ALL_AGENT_PROVIDER_IDS).toHaveLength(13);
 		const status = getAgentBackendStatus({ disableOsKeyring: true });
-		expect(status.providers).toHaveLength(12);
+		expect(status.providers).toHaveLength(13);
 		expect(status.providers.find((p) => p.id === 'fireworks')?.presets.length).toBeGreaterThan(0);
 
 		let attempts = 0;

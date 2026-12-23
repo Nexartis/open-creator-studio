@@ -1,0 +1,205 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Open Creator Studio · Cloud video design study</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{color-scheme:dark;--line:#303235;--muted:#acafb5;--mint:#a3edcb}
+body{margin:0;background:#090a0b;color:#f4f4f5;font:14px/1.5 system-ui,sans-serif}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,footer{padding:12px 24px;background:#111214;border-bottom:1px solid var(--line)}
+header b,small,nav,footer,summary{font:11px/1.5 ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase}
+header b{display:flex;align-items:center;gap:10px;letter-spacing:.13em}header svg{width:25px}
+main{display:grid;grid-template-columns:222px minmax(0,1fr);min-height:calc(100vh - 131px)}
+nav{background:#101113;border-right:1px solid var(--line);padding:26px 14px}
+nav button{width:100%;text-align:left;border-color:transparent;background:none;font-weight:500;margin:2px 0}
+nav small{display:block;margin:16px 12px 10px}
+section{width:min(920px,100%);padding:40px clamp(18px,4vw,54px);margin:0 auto;min-width:0}
+small,p,footer,.muted{color:var(--muted)}p{margin:7px 0 14px}h1,h2{font-weight:550;letter-spacing:-.04em;margin:6px 0 18px;line-height:1.2}h1{font-size:clamp(27px,3vw,38px)}h2{font-size:24px}
+button,select,input,textarea{font:inherit;border:1px solid #414448;background:#16181b;color:inherit;border-radius:6px;padding:9px 12px;max-width:100%}
+button,select{cursor:pointer;font-size:13px}button{font-weight:550}button:hover:enabled{border-color:var(--mint)}button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true]{background:#292e30;color:var(--mint);border-color:#4e655d}
+.primary{background:#f4f4f5;color:#0a0b0c;border-radius:24px;padding:11px 20px}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+label{display:grid;gap:7px;font-size:13px;color:#dfe0e2;min-width:0}textarea{resize:vertical;min-height:92px;width:100%;font-size:16px;line-height:1.5}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
+.panel{border:1px solid var(--line);background:#101113;margin:18px 0;padding:19px;border-radius:9px;display:grid;gap:16px}
+.divider{border-top:1px solid var(--line);padding-top:16px}
+.art{position:relative;overflow:hidden;border-radius:8px;background:#101d22}
+.art svg{display:block;width:100%;height:clamp(115px,17vw,196px)}
+.tag{position:absolute;bottom:12px;left:14px;color:#fff;text-shadow:0 1px 4px black}
+.good{color:var(--mint)}.warn{color:#ffcd91}
+footer{border-top:1px solid var(--line);letter-spacing:.05em}
+footer label{display:flex;align-items:center;flex-wrap:wrap}footer select{padding:6px;font:12px system-ui;letter-spacing:0}
+dialog{width:min(500px,94%);background:#151719;border:1px solid #44484c;border-radius:12px;padding:26px;color:inherit}
+dialog::backdrop{background:#000b;backdrop-filter:blur(4px)}
+blockquote{margin:14px 0;padding:12px;background:#0d0e10;border-left:2px solid var(--mint);white-space:pre-wrap;overflow-wrap:anywhere;max-height:25vh;overflow:auto}
+meter{accent-color:var(--mint);width:100%}
+@media(max-width:780px){main{display:block}nav{display:flex;gap:4px;padding:8px;flex-wrap:wrap}nav small{display:none}nav button{width:auto;font-size:12px;padding:7px}section{padding-top:22px}textarea{min-height:140px}header,footer{padding:12px}header b{font-size:10px}}
+</style>
+<header><b><svg viewBox="0 0 30 24" fill="none" stroke="#a3edcb" stroke-width="2"><circle cx="11" cy="12" r="9"/><circle cx="19" cy="12" r="9"/></svg>Open Creator Studio</b><small>North Coast &nbsp; / &nbsp; Scene 03</small><small class="good">Offline prototype</small></header>
+<main>
+<nav aria-label="Studio">
+<small>Workflow</small><button id="make">Generate Media</button><button id="assets">Assets · 0</button>
+<small>Active tasks</small><button id="task" disabled>No active tasks</button>
+<small>Model Lab</small><button id="admin">Media providers</button>
+</nav>
+<section id="compose">
+<small>North Coast &nbsp; / &nbsp; Establishing shot</small>
+<div class="row"><h1>Generate video</h1><div><button id="local">Local</button> <button id="cloud">Cloud</button></div></div>
+<div class="art" id="art">
+<svg aria-hidden="true" preserveAspectRatio="xMidYMid slice" viewBox="0 0 840 208">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#376075"/><stop offset=".54" stop-color="#efb998"/><stop offset="1" stop-color="#aec3c8"/></linearGradient>
+<linearGradient id="sea" x2="0" y2="1"><stop stop-color="#407181"/><stop offset="1" stop-color="#0c232d"/></linearGradient>
+<filter id="grain"><feTurbulence baseFrequency=".69" numOctaves="3" stitchTiles="stitch"/></filter>
+</defs>
+<path fill="url(#sky)" d="M0 0h840v208H0z"/><circle cx="581" cy="98" r="34" fill="#fff1bc"/>
+<path fill="#70808c" d="M0 51l144 30 80-16 102 37 83-7 51 18 72 11H0zM840 55l-90 41-51-3-99 30h240z"/>
+<path fill="#385161" d="M0 40l90 25 54-5 77 17 94 10 69 35H0zM840 74l-66 16-23 14-106 21h195z"/>
+<path fill="url(#sea)" d="M0 122h840v86H0z"/>
+<g stroke="#f3cfa0" opacity=".7" id="ripple"></g>
+<path fill="#1e363f" d="M0 73l84 20 74-22 35 6 43 32 41 9 29 25 46 4 27 17H0z"/>
+<path fill="#0e202a" d="M0 92l54 35 87 2 62-15 23 5 16-3 83 17 40 28 52 8 28 19 45 20H0zM840 134l-94 21-19 14-58 8-65 31h236z"/>
+<path fill="#182731" d="M246 119l6-57h10l5 58zM246 59h22v5h-22zM248 49l9-8 9 8z"/><path fill="#ffe7af" d="M251 50h12v8h-12z"/>
+<path fill="#ffeca5" opacity=".18" d="M263 51l260-20v45L263 57z"/>
+<path filter="url(#grain)" opacity=".14" d="M0 0h840v208H0z"/>
+</svg>
+<small class="tag" id="caption">Concept frame &nbsp; / &nbsp; No attached media</small></div>
+<div class="panel">
+<label>Prompt<textarea id="promptText" maxlength="2000" spellcheck="false">Slow push toward a lighthouse at sunset. Wind ripples across the water as the beam sweeps through sea mist.</textarea></label>
+<div id="remote" hidden>
+<div class="grid">
+<label>Model<select id="model"><option>Vivix · W1.2</option><option>fal.ai · Kling 3 Pro</option></select></label>
+<label>Duration<select id="duration"></select></label>
+<label>Frame<select id="ratio"></select></label>
+<label>Resolution<select id="res"><option>720p</option><option>1080p</option><option>1440p</option></select></label>
+</div>
+<p id="inputs"></p><div class="row"><span id="connection"></span><button id="manage">Media providers</button></div>
+</div>
+<div class="row divider"><div><strong id="estimate"></strong><div class="muted" id="remaining"></div></div><button class="primary" id="review">Choose cloud video →</button></div>
+</div>
+</section>
+<section id="providers" hidden>
+<small>Model Lab &nbsp; / &nbsp; This computer</small><h1>Media providers</h1>
+<p>Use your own account for generation. Connecting keeps local creation selected until you choose cloud.</p>
+<div class="panel">
+<div class="row"><strong>Vivix · W1.2</strong><span class="good" id="health"></span></div>
+<div id="detail"></div>
+<div class="row"><button id="connect" class="primary">Use demo key</button><button id="check">Check access</button><button id="toggle">Disable</button><button id="remove">Remove demo key</button></div>
+<div class="divider row"><strong>fal.ai · Image to video</strong><span class="muted">Existing provider · preview only</span></div>
+</div>
+<div class="panel"><strong>Daily estimate limit · all cloud video</strong><div class="row">
+<label>USD per day<input id="cap" type="number" min=".01" max="10000" step=".01" value="1.00"></label><button id="save">Apply limit</button></div>
+<meter id="meter" aria-label="Daily allocation"></meter><span id="usage"></span>
+<small>Resets at 00:00 UTC · excludes other apps</small></div>
+<button id="back">← Return to draft</button>
+</section>
+<section id="result" hidden>
+<small>North Coast &nbsp; / &nbsp; Scene 03</small><h1 id="jobTitle"></h1>
+<div id="preview"></div><div class="panel"><strong id="jobMeta"></strong><div id="explain"></div><div class="row"><button id="return">Return to draft</button><button class="primary" id="recover">Retrieve again</button></div></div>
+</section>
+</main>
+<footer><span>Simulation only · no keys, network or charges</span>
+<label>Demo scenario<select id="scenario"><option>Success</option><option>No W credits</option><option>Download interrupted</option><option>Submission unknown</option></select></label>
+<button id="reset">Reset demo</button></footer>
+<dialog id="approval" aria-labelledby="title"><small>Review cloud generation</small><h2 id="title">Send to Vivix?</h2>
+<p>W1.2 · Personal demo account</p><blockquote id="copy"></blockquote>
+<strong id="format"></strong><p>Only the prompt and generation settings leave this device. No media files. The result goes to North Coast → Local Assets.</p>
+<div id="price" class="divider"></div><p>Example estimate only. Your provider sets the final charge.</p>
+<div class="row"><button id="edit" autofocus>Back to draft</button><button id="submit" class="primary">Simulate generation</button></div></dialog>
+<div role="status" id="announce" style="position:absolute;clip-path:inset(100%)"></div>
+<script>
+const $ = id => document.getElementById(id);
+const set = (id,text) => $(id).textContent=text;
+const click = (id,fn) => $(id).onclick=fn;
+const usd = n => '$'+(n/1000).toFixed(3);
+let page='compose',cloud=false,key=false,verified=false,enabled=true,limit=1000,used=0,held=0,job=null;
+for(let i=0;i<58;i++){
+ const x=580+Math.sin(i*4)*(10+i),y=124+i*1.42;
+ $('ripple').insertAdjacentHTML('beforeend','<path d="M'+x+' '+y+'h'+(i%13+3)+'"/>');
+}
+function options(id,list){$(id).replaceChildren(...list.map(v=>new Option(v,v)))}
+function spec(){
+ const fal=$('model').selectedIndex;
+ options('duration',Array.from({length:fal?13:11},(_,i)=>(i+(fal?3:5))+' s'));
+ options('ratio',fal?['16:9','9:16','1:1']:['16:9','9:16','1:1','4:3','3:4']);
+ options('res',fal?['720p','1080p']:['720p','1080p','1440p']);
+ draw();
+}
+function show(next){
+ page=next;
+ for(const id of ['compose','providers','result']) $(id).hidden=id!==page;
+ draw();window.scrollTo(0,0);
+}
+const quote=()=>parseInt($('duration').value)*[5,10,15][$('res').selectedIndex];
+const terms=()=>[$('duration').value,$('ratio').value,$('res').value].join(' · ');
+function draw(){
+ const fal=$('model').selectedIndex,empty=$('scenario').selectedIndex===1,free=limit-used-held;
+ const health=!key?'No key saved':!enabled?'Disabled':!verified?'Saved · unchecked':empty?'Verified · no W credits':'Verified · 120 W credits';
+ set('health',health);
+ set('detail',key?'Demo OS keyring · Personal. Checking reads model access and W credits without generating.':'Use the sample connection. Never enter a real key in this prototype.');
+ set('connect',key?'Replace demo key':'Use demo key');
+ for(const id of ['check','toggle','remove']) $(id).hidden=!key;
+ $('check').disabled=!enabled;
+ set('toggle',enabled?'Disable':'Enable');
+ $('meter').max=limit;$('meter').value=Math.min(used+held,limit);
+ set('usage',usd(used)+' estimated · '+usd(held)+' held · '+usd(Math.max(0,free))+' left');
+ for(const [id,on] of Object.entries({make:page==='compose',admin:page==='providers',local:!cloud,cloud})) $(id).setAttribute('aria-pressed',on);
+ $('remote').hidden=!cloud;
+ set('connection',fal?'fal.ai · Preview only':health);
+ set('inputs',fal?'Requires a start image. No file selected. This demo runs Vivix only.':'Text to video · Sends your prompt and settings only.');
+ const blocked=!!(fal||!key||!enabled||!verified||empty||free<quote()||!$('promptText').value.trim()||job);
+ set('estimate',!cloud?'Local · no cloud charge':fal?'Select Vivix for this demo':usd(quote())+' estimated · sample rate');
+ set('remaining',!cloud?'Try the cloud workflow with a simulated account.':fal?'No automatic uploads.':free<quote()?'Over daily limit. Shorten the clip or review your limit.':usd(free)+' left today · resets 00:00 UTC');
+ $('review').disabled=cloud&&blocked;
+ set('review',!cloud?'Choose cloud video →':job?'Reset for another run':!key||!verified?'Check access first':'Review generation →');
+ $('task').disabled=!job;$('assets').disabled=!job?.ready;
+ $('scenario').disabled=!!job;
+ if(job){
+  const status=job.ready?'Saved to Local Assets':job.unknown?'Check provider activity':job.interrupted?'Download interrupted':'Generating video…';
+  set('task',job.ready?'View completed clip':status);set('assets','Assets · '+Number(job.ready));
+  set('jobTitle',status);set('jobMeta','Vivix W1.2 · '+job.terms+' · '+usd(job.cost)+' estimated');
+  $('recover').hidden=job.unknown||job.placed||(!job.ready&&!job.interrupted);
+  set('recover',job.ready?'Add to timeline':'Retrieve again');
+  set('explain',job.placed?'Added once to V1 · Scene 03. Nothing published.':job.ready?'north-coast-03.mp4 · Simulated preview. Ready to edit.':job.unknown?'Vivix may have accepted this request. The estimate stays held. Check your account before creating another clip.':job.interrupted?'Vivix finished the video. Retrieve the same result without submitting another job.':'You can leave this view and return from Active Tasks.');
+  if(job.ready&&page==='result') $('preview').append($('art'));
+  else if(page==='compose') $('compose').insertBefore($('art'),$('compose').querySelector('.panel'));
+  set('caption',page==='result'?'Simulated output · still preview':'Concept frame / No attached media');
+  set('announce',status);
+ }else set('announce',health);
+}
+click('local',()=>{cloud=false;draw()});click('cloud',()=>{cloud=true;draw()});
+for(const id of ['make','back','return'])click(id,()=>show('compose'));
+for(const id of ['admin','manage'])click(id,()=>show('providers'));
+for(const id of ['task','assets'])click(id,()=>show('result'));
+click('connect',()=>{key=enabled=true;verified=false;draw()});
+click('check',()=>{verified=true;draw()});
+click('toggle',()=>{enabled=!enabled;verified=false;draw()});
+click('remove',()=>{key=verified=false;draw()});
+click('save',()=>{if($('cap').value&&$('cap').reportValidity()){limit=Math.round(Number($('cap').value)*1000);draw()}});
+$('model').onchange=spec;
+for(const id of ['scenario','duration','res','promptText']) $(id).oninput=draw;
+click('review',()=>{
+ if(!cloud){cloud=true;draw();return}
+ set('copy',$('promptText').value.trim());set('format',terms());
+ set('price',usd(quote())+' estimated · '+usd(limit-used-held-quote())+' left after this clip');
+ $('approval').showModal();
+});
+click('edit',()=>$('approval').close());
+click('submit',()=>{
+ if(job)return;
+ $('approval').close();
+ job={cost:quote(),terms:terms(),unknown:$('scenario').selectedIndex===3,ready:false};
+ held=job.cost;show('result');
+ if(!job.unknown)setTimeout(()=>{
+  held=0;used=job.cost;job.interrupted=$('scenario').selectedIndex===2;job.ready=!job.interrupted;draw();
+ },1600);
+});
+click('recover',()=>{if(job.ready)job.placed=true;else{job.interrupted=false;job.ready=true}draw()});
+click('reset',()=>location.reload());spec();
+</script>
+</html>

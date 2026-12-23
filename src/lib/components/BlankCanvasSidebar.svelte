@@ -307,7 +307,7 @@
 					</div>
 					<ul class="flex flex-col divide-y divide-[#181818] border-t border-b border-[#181818]">
 						{#each workflows as wf (wf.id)}
-							{@const isActive = viewMode === 'workflow' && activeWorkflowId === wf.id}
+							{const isActive = $derived(viewMode === 'workflow' && activeWorkflowId === wf.id)}
 							<li class="group flex items-center justify-between">
 								<button
 									type="button"
@@ -363,7 +363,7 @@
 						class="flex flex-col divide-y divide-[#1a1a1a] border border-[#222222] bg-[#060606]"
 					>
 						{#each allTools as tool (tool.id)}
-							{@const revealed = revealedToolIds.includes(tool.id)}
+							{const revealed = $derived(revealedToolIds.includes(tool.id))}
 							<button
 								type="button"
 								onclick={() => onToggleRevealTool(tool.id)}
@@ -387,7 +387,7 @@
 				{:else}
 					<ul class="flex flex-col divide-y divide-[#181818] border-t border-b border-[#181818]">
 						{#each revealedTools as tool (tool.id)}
-							{@const isActive = viewMode === 'tool' && activeToolId === tool.id}
+							{const isActive = $derived(viewMode === 'tool' && activeToolId === tool.id)}
 							<li class="group flex items-center justify-between">
 								<button
 									type="button"

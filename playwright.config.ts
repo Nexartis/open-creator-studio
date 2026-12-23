@@ -9,8 +9,9 @@ const executablePath = [
 	'/usr/bin/google-chrome'
 ].find((p) => p && existsSync(p));
 
-const baseURL = process.env.OPEN_CREATOR_E2E_URL || 'http://127.0.0.1:5195';
-const port = new URL(baseURL).port || '5195';
+// Reserve a separate port so tests cannot reuse the desktop runtime and its real library.
+const baseURL = process.env.OPEN_CREATOR_E2E_URL || 'http://127.0.0.1:15195';
+const port = new URL(baseURL).port || '15195';
 
 export default defineConfig({
 	testDir: './e2e',
@@ -24,7 +25,7 @@ export default defineConfig({
 				webServer: {
 					command: `HOST=127.0.0.1 PORT=${port} ORIGIN=${baseURL} node scripts/e2e-webserver.mjs`,
 					url: `${baseURL}/api/health`,
-					reuseExistingServer: !process.env.CI,
+					reuseExistingServer: false,
 					timeout: 25_000
 				}
 			}),

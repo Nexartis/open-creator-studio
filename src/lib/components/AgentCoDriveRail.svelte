@@ -668,7 +668,7 @@
 	{#if pendingScopes.length > 0}
 		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
 			{#each pendingScopes as scope (scope.id)}
-				{@const chosenDuration = selectedScopeDuration[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000)))}
+				{const chosenDuration = $derived(selectedScopeDuration[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000))))}
 				<div
 					data-testid="scope-approval-card"
 					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-card)] p-2.5"
@@ -739,7 +739,11 @@
 	{#if pendingApprovals.length > 0}
 		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
 			{#each pendingApprovals as prompt (prompt.id)}
-				{@const argRows = previewEntries(prompt.argsPreview)}
+				<!-- Keep full, argument-bound changes visible even when the compact preview truncates. -->
+				{const edits = $derived(prompt.actionName === 'studio_apply_timeline_edits' && Array.isArray(prompt.argsPreview.edits)
+					? prompt.argsPreview.edits
+					: null)}
+				{const argRows = $derived(previewEntries(prompt.argsPreview).filter(([key]) => !edits || key !== 'edits'))}
 				<div
 					data-testid="approval-card"
 					class="rounded-[6px] border border-[var(--accent-warn-border)] bg-[var(--bg-card)] p-2.5"
@@ -767,6 +771,23 @@
 								<dd class="truncate text-[var(--ink-bright)]" title={v}>{v}</dd>
 							{/each}
 						</dl>
+					{/if}
+					{#if edits}
+						<details open class="mt-1.5 text-[11px] text-[var(--ink-main)]">
+							<summary class="cursor-pointer font-semibold">Clip changes ({edits.length})</summary>
+							<ol class="mt-1 max-h-40 space-y-1 overflow-y-auto rounded bg-[var(--bg-inspector)] px-2 py-1">
+								{#each edits as edit}
+									<li class="break-all">
+										<strong>{edit.clipId}</strong>
+										{#each Object.entries(edit) as [key, value]}
+											{#if key !== 'clipId'}
+												<div>{key} · <span class="whitespace-pre-wrap">{JSON.stringify(value)}</span></div>
+											{/if}
+										{/each}
+									</li>
+								{/each}
+							</ol>
+						</details>
 					{/if}
 					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
 						id: {prompt.id} · expires in {formatRemainingMinutes(prompt.expiresAt)}

@@ -10,6 +10,7 @@ import {
 	copyFileSync,
 	existsSync,
 	mkdirSync,
+	realpathSync,
 	rmSync,
 	writeFileSync
 } from 'node:fs';
@@ -189,7 +190,10 @@ export async function stagePortableNode(destPath) {
 	return resolvedDest;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+// Node canonicalizes the module URL but argv can still use a symlinked checkout
+// (including /tmp on macOS). Keep imports from other packaging scripts inert.
+const entry = process.argv[1];
+if (entry && existsSync(entry) && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
 	const dest = process.argv[2];
 	if (!dest) {
 		console.error('Usage: node scripts/stage-portable-node.mjs <dest-path>');

@@ -283,8 +283,8 @@
 
 		<div class="flex h-6 w-full overflow-hidden rounded-[5px] border border-[var(--border-panel)] bg-[var(--bg-inspector)]">
 			{#each splitDrafts as row, idx (row.id)}
-				{@const alloc = splitAllocations.find((a) => a.id === row.id)}
-				{@const pct = alloc?.percentage ?? 0}
+				{const alloc = $derived(splitAllocations.find((a) => a.id === row.id))}
+				{const pct = $derived(alloc?.percentage ?? 0)}
 				{#if pct > 0}
 					<div
 						class="flex items-center justify-center overflow-hidden px-1.5 font-mono text-[10px] font-bold text-[#050505] transition-all"
@@ -435,10 +435,10 @@
 			</thead>
 			<tbody class="divide-y divide-[var(--border-subtle)]">
 				{#each splitDrafts as row, idx (row.id)}
-					{@const alloc = splitAllocations.find((a) => a.id === row.id)}
-					{@const rowEmail = (row.email || '').trim().toLowerCase()}
-					{@const isOwner = Boolean(ownerEmail && rowEmail === ownerEmail.trim().toLowerCase())}
-					{@const isVerified = Boolean(row.registered || isOwner)}
+					{const alloc = $derived(splitAllocations.find((a) => a.id === row.id))}
+					{const rowEmail = $derived((row.email || '').trim().toLowerCase())}
+					{const isOwner = $derived(Boolean(ownerEmail && rowEmail === ownerEmail.trim().toLowerCase()))}
+					{const isVerified = $derived(Boolean(row.registered || isOwner))}
 					<tr>
 						<td class="px-3 py-2">
 							<div class="flex items-center gap-2">
@@ -537,9 +537,9 @@
 
 	<!-- Onboarding Email Template Preview -->
 	{#if previewInviteOpen}
-		{@const sampleRow = invitePendingRows[0] ?? splitDrafts[splitDrafts.length - 1]}
-		{@const sampleAlloc = splitAllocations.find((a) => a.id === sampleRow?.id)}
-		{@const sampleEmail = sampleRow?.email || 'collaborator@example.com'}
+		{const sampleRow = $derived(invitePendingRows[0] ?? splitDrafts[splitDrafts.length - 1])}
+		{const sampleAlloc = $derived(splitAllocations.find((a) => a.id === sampleRow?.id))}
+		{const sampleEmail = $derived(sampleRow?.email || 'collaborator@example.com')}
 		<div class="studio-panel" data-testid="invite-email-preview">
 			<div class="studio-panel-head">
 				<div>

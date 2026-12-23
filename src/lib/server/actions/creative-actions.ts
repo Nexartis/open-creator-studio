@@ -5,9 +5,10 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
-import { CLIP_MODELS } from '@open-creator-studio/media-generation';
+import { catalog } from '$lib/server/cloud-sandbox';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { z } from 'zod';
+import { generateSystemSpeech, systemSpeechSchema } from '$lib/server/system-speech';
 import { generateAceMusicSong, probeAceMusic } from '$lib/server/acemusic-client';
 import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
 import {
@@ -18,7 +19,7 @@ import {
 	separateAudioStems,
 	upscaleAudioFlashSr
 } from '$lib/server/audio-ai-suite';
-import { submitCloudClip } from '$lib/server/cloud-clip-service';
+import { draftSchema, submitCloudClip } from '$lib/server/cloud-clip-service';
 import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
 import {
 	bindReleaseToCubiCollection,
@@ -66,7 +67,7 @@ import { listDirectorPresets } from '$lib/server/director-presets';
 import { runLayerReview } from '$lib/server/layer-review-service';
 import { verifyMasterPack } from '$lib/server/master-pack-qc';
 import { auditAndGcMediaRoot } from '$lib/server/media-gc';
-import { getStudioModelRegistryReport } from '$lib/server/model-registry';
+import { aceMusicRuntime, getStudioModelRegistryReport } from '$lib/server/model-registry';
 import { ocmeReleaseVerificationSchema, verifyOcmeRelease } from '$lib/server/ocme-release-verification';
 import {
 	importOcmeRemixAsset,
@@ -98,7 +99,27 @@ import {
 	validateExplicitOcmeAllocations
 } from '$lib/studio/split-validation';
 import { defineAction, type StudioActionDefinition } from './define-action';
+import type { StudioTimeline } from '$lib/studio/types';
 import { SYNC_STUDIO_ACTIONS } from './sync-actions';
+
+// Keep the single-clip MCP tools on the same revision and history rules as batch edits.
+function commitTimelineChange(previous: StudioTimeline, revision: number | undefined, next: StudioTimeline) {
+	const store = getStudioStore();
+	return store.runTransaction(() => {
+		const saved = store.saveTimeline({ ...next, lastMasterPath: null }, {
+			expectedRevision: revision ?? previous.revision
+		});
+		store.appendProjectEvent({
+			projectId: saved.projectId,
+			entityKind: 'timeline',
+			action: 'update',
+			revision: saved.revision!,
+			payload: saved,
+			inverse: previous
+		});
+		return saved;
+	});
+}
 
 function ocmeDidSchema(fieldName: string) {
 	return z
@@ -301,13 +322,13 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_list_models',
 		description:
-			'List supported open-weight and generation models from @open-creator-studio/media-generation.',
+			'List cloud video operations, input modes, settings and status. Live operations may incur charges. Simulation runs locally. Planned operations are unavailable.',
 		category: 'media',
 		mutates: false,
 		authorityTier: 'observe',
 		riskLevel: 'low',
 		schema: z.object({}),
-		run: () => ({ models: CLIP_MODELS })
+		run: () => ({ models: catalog() })
 	}),
 	defineAction({
 		name: 'studio_list_shaders',
@@ -395,6 +416,17 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		run: async (args) => ({ asset: await generateOpenAudioLoop(args) })
 	}),
 	defineAction({
+		name: 'studio_generate_system_speech',
+		description: 'Synthesize a local English voice cue or dialogue WAV on macOS. Use one plain text line per turn, up to 12 lines of 200 characters. Voices alternate when available. Add the returned voice asset to the timeline separately.',
+		category: 'media',
+		mutates: true,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		requiredConsent: 'safe_local_writes',
+		schema: systemSpeechSchema,
+		run: async (args, ctx) => ({ asset: await generateSystemSpeech(args, ctx.signal) })
+	}),
+	defineAction({
 		name: 'studio_generate_voice',
 		description: 'Synthesize local voice narration WAV via Kokoro-82M ONNX.',
 		category: 'media',
@@ -459,8 +491,8 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
-			caption: z.string().min(1),
-			lyrics: z.string().optional(),
+			caption: z.string().trim().min(1).max(2000),
+			lyrics: z.string().max(8000).optional(),
 			bpm: z.number().min(60).max(200).optional(),
 			durationSeconds: z.number().min(10).max(240).optional(),
 			keyscale: z.string().max(64).optional(),
@@ -469,12 +501,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			steps: z.number().int().min(4).max(50).optional(),
 			seed: z.number().int().min(-1).max(2_147_483_647).optional()
 		}),
-		run: async (args) => ({ asset: await generateAceStepSong(args) })
+		run: async (args, ctx) => ({ asset: await generateAceStepSong({ ...args, signal: ctx.signal }) })
 	}),
 	defineAction({
 		name: 'studio_generate_song_acemusic',
 		description:
-			'Synthesize a 48 kHz stereo song locally via ACE-Music V1 Flash (up to 600s, 30 languages, optional ABC notation score and cover audio).',
+			'Generate local 48 kHz stereo music with ACE-Music V1 Flash. Check studio_media_capabilities first. Supply project and scene IDs, caption, duration and optional lyrics. Omit lyrics for instrumental audio. Cover input requires CLI and local weights.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'codrive_safe',
@@ -485,7 +517,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
 			sceneId: z.string().default('sc-01-music-video'),
-			caption: z.string().min(1).max(2000),
+			caption: z.string().trim().min(1).max(2000),
 			lyrics: z.string().max(8000).optional(),
 			bpm: z.number().min(40).max(260).optional(),
 			keyscale: z.string().max(64).optional(),
@@ -493,11 +525,14 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			seed: z.number().int().min(-1).max(2_147_483_647).optional(),
 			abc: z.boolean().optional(),
 			wholeSong: z.boolean().optional(),
-			coverAudioPath: z.string().optional()
+			coverAudioPath: z.string().trim().min(1).max(4096).optional()
 		}),
-		run: async (args, ctx) => ({
-			asset: await generateAceMusicSong({ ...args, signal: ctx.signal })
-		})
+		run: async (args, ctx) => {
+			const project = getStudioStore().getProject(args.projectId);
+			if (!project) throw new Error('project_not_found');
+			if (!project.scenes.some((scene) => scene.id === args.sceneId)) throw new Error('scene_not_found');
+			return { asset: await generateAceMusicSong({ ...args, signal: ctx.signal }) };
+		}
 	}),
 	defineAction({
 		name: 'studio_list_assets',
@@ -538,6 +573,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			track: z.enum(['video', 'audio']),
 			assetId: z.string().optional(),
 			sourcePath: z.string().optional(),
@@ -589,7 +625,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 					transitionIn: args.transitionIn ?? (timeline.videoClips.length === 0 ? 'cut' : 'fade'),
 					caption: args.caption ?? ''
 				};
-				const saved = store.saveTimeline({
+				const saved = commitTimelineChange(timeline, args.expectedRevision, {
 					...timeline,
 					videoClips: [...timeline.videoClips, clip]
 				});
@@ -618,7 +654,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				gainDb: args.gainDb ?? 0,
 				muted: args.muted ?? false
 			};
-			const saved = store.saveTimeline({
+			const saved = commitTimelineChange(timeline, args.expectedRevision, {
 				...timeline,
 				audioClips: [...timeline.audioClips, clip]
 			});
@@ -635,6 +671,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			clipId: z.string().min(1),
 			label: z.string().max(160).optional(),
 			startSeconds: z.number().min(0).max(86_400).optional(),
@@ -678,7 +715,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				return next;
 			});
 			if (!updatedClip) throw new Error(`timeline_clip_not_found:${args.clipId}`);
-			const saved = store.saveTimeline({ ...timeline, videoClips, audioClips });
+			const saved = commitTimelineChange(timeline, args.expectedRevision, { ...timeline, videoClips, audioClips });
 			return { clip: updatedClip, timeline: saved };
 		}
 	}),
@@ -692,6 +729,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			clipId: z.string().min(1)
 		}),
 		run: (args) => {
@@ -706,7 +744,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			) {
 				throw new Error(`timeline_clip_not_found:${args.clipId}`);
 			}
-			const saved = store.saveTimeline({
+			const saved = commitTimelineChange(timeline, args.expectedRevision, {
 				...timeline,
 				videoClips: nextVideo,
 				audioClips: nextAudio
@@ -724,6 +762,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		requiredConsent: 'safe_local_writes',
 		schema: z.object({
 			projectId: z.string().default('proj-creator-launch'),
+			expectedRevision: z.number().int().positive().optional(),
 			shaderPreset: z.string().max(120).nullable().optional(),
 			targetLufs: z.number().min(-36).max(-3).optional(),
 			width: z.number().int().min(320).max(3840).optional(),
@@ -735,7 +774,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			const store = getStudioStore();
 			if (!store.getProject(args.projectId)) throw new Error(`project_not_found:${args.projectId}`);
 			const timeline = store.getTimeline(args.projectId);
-			const saved = store.saveTimeline({
+			const saved = commitTimelineChange(timeline, args.expectedRevision, {
 				...timeline,
 				...(args.shaderPreset !== undefined ? { shaderPreset: args.shaderPreset } : {}),
 				...(args.targetLufs !== undefined ? { targetLufs: args.targetLufs } : {}),
@@ -1912,7 +1951,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		schema: z.object({}),
 		run: async () => {
 			const aceMusic = await probeAceMusic().catch(() => null);
-			return getStudioModelRegistryReport({ aceMusicReady: Boolean(aceMusic?.ready) });
+			return getStudioModelRegistryReport({ aceMusicCapability: aceMusicRuntime(aceMusic) });
 		}
 	}),
 	defineAction({
@@ -1944,26 +1983,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_generate_cloud_clip',
 		description:
-			"Animate a project keyframe image into a cloud AI video clip via fal (Kling 3 Pro, Veo 3.1 Fast, Wan 3, LTX 2.3 Pro) using the creator's own fal key from the OS keychain. Costs real money (estimate returned), enforces the daily spend cap, and the finished clip lands in the project Assets automatically.",
+			'Propose one studio_list_models operation with status live (paid) or simulation (offline). Specify projectId, modelId, prompt, durationSeconds, aspect and resolution. Include the chosen startAssetId for image-to-video only. After individual approval retry with the exact retryWith payload.',
 		category: 'media',
 		mutates: true,
 		authorityTier: 'operator_confirm',
 		riskLevel: 'high',
 		alwaysConfirm: true,
-		schema: z.object({
-			projectId: z.string().min(1),
-			sceneId: z.string().optional(),
-			modelId: z.enum(['kling-3-pro', 'veo-3-1-fast', 'wan-3', 'ltx-2-3-pro']),
-			prompt: z.string().min(1).max(2000),
-			startAssetId: z.string().min(1),
-			durationSeconds: z.number().int().min(2).max(30).optional(),
-			aspect: z.enum(['16:9', '9:16', '1:1']).optional(),
-			resolution: z.string().optional()
-		}),
-		run: async (args) => {
-			const res = await submitCloudClip(args);
-			if (!res.ok) throw new Error(res.error ?? 'cloud_clip_submit_failed');
-			return res;
+		schema: draftSchema.extend({ reviewId: z.uuid().optional() }),
+		run: async ({ reviewId, ...args }) => {
+			if (!reviewId) throw Error('review_required');
+			const result = await submitCloudClip(args, reviewId);
+			if (!result.ok) throw Error(result.error);
+			return result;
 		}
 	}),
 	defineAction({

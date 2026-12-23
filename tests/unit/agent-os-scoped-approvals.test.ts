@@ -9,9 +9,10 @@ import {
 	buildRelatedScopeSuggestion,
 	executeStudioAction,
 	isIndividualConfirmationForced,
+	NON_BUNDLEABLE_ACTIONS,
 	listMcpToolDefinitions
 } from '../../src/lib/server/agent-os/studio-actions';
-import { canOfferApprovalBundle } from '../../src/lib/studio/format';
+import { canOfferApprovalBundle, NON_BUNDLEABLE_STUDIO_ACTIONS } from '../../src/lib/studio/format';
 import { resetAgentOsSingletons } from '../../src/lib/server/agent-os/hub';
 import { GET as modeGet, POST as modePost } from '../../src/routes/api/local/agent-os/mode/+server';
 import { POST as mcpPost } from '../../src/routes/api/mcp/+server';
@@ -268,6 +269,25 @@ describe('Agent OS 2.1 Approval Windows & Scoped Approval Grants', () => {
 				{ scopeId: scope.id, agentId: 'ocs_mcp_norm' }
 			)
 		).toMatchObject({ ok: false, reason: 'target_mismatch' });
+	});
+
+	it('keeps editor, cloud and Creator changes out of both approval bundle surfaces', async () => {
+		await ensurePluginsBootstrapped();
+		const tools = listMcpToolDefinitions().map((action) => action.name);
+		expect(NON_BUNDLEABLE_STUDIO_ACTIONS).toEqual(NON_BUNDLEABLE_ACTIONS);
+		for (const action of [
+			'cubicube_verify_reserved_subdomain',
+			'cubicube_prepare_platform_subdomain',
+			'studio_generate_cloud_clip',
+			'studio_apply_timeline_edits',
+			'cubicube_store_request',
+			'cubicube_store_reply',
+			'cubicube_submit_evolvable'
+		]) {
+			expect(tools).toContain(action);
+			expect(isIndividualConfirmationForced(action, {})).toBe(true);
+			expect(NON_BUNDLEABLE_STUDIO_ACTIONS.has(action)).toBe(true);
+		}
 	});
 
 	it('enforces NON_BUNDLEABLE_ACTIONS, replaceConfirmed forced individual confirmation, high-risk target requirement, and Wheel/Observe overrides', async () => {

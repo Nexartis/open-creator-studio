@@ -67,8 +67,8 @@ function windowsDpapiPath(service: string, account: string): string {
 function runWindowsDpapi(mode: 'protect' | 'unprotect', inputText: string): string | null {
 	const script =
 		mode === 'protect'
-			? "Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd(); $b=[Text.Encoding]::UTF8.GetBytes($raw); $enc=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($enc))"
-			: "Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($raw); $dec=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Text.Encoding]::UTF8.GetString($dec))";
+			? 'Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd(); $b=[Text.Encoding]::UTF8.GetBytes($raw); $enc=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($enc))'
+			: 'Add-Type -AssemblyName System.Security; $raw=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($raw); $dec=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Text.Encoding]::UTF8.GetString($dec))';
 	const res = spawnSync(
 		'powershell.exe',
 		['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
@@ -82,7 +82,7 @@ function runWindowsDpapi(mode: 'protect' | 'unprotect', inputText: string): stri
 export function getKeyringSecret(
 	service: string,
 	account: string,
-	options?: { fallbackPath?: string; disableOsKeyring?: boolean }
+	options?: { fallbackPath?: string; disableOsKeyring?: boolean; secureOnly?: boolean }
 ): KeyringReadResult {
 	const safeService = sanitizeSegment(service);
 	const safeAccount = sanitizeSegment(account);
@@ -100,11 +100,10 @@ export function getKeyringSecret(
 					return { secret: val, store: 'macos-keychain' };
 				}
 			} else if (process.platform === 'linux') {
-				const res = spawnSync(
-					'secret-tool',
-					['lookup', 'service', safeService, 'account', safeAccount],
-					{ encoding: 'utf8', timeout: 1500 }
-				);
+				const res = spawnSync('secret-tool', ['lookup', 'service', safeService, 'account', safeAccount], {
+					encoding: 'utf8',
+					timeout: 1500
+				});
 				const val = (res.stdout || '').trim();
 				if (res.status === 0 && val) {
 					return { secret: val, store: 'linux-secret-tool' };
@@ -124,6 +123,7 @@ export function getKeyringSecret(
 		}
 	}
 
+	if (options?.secureOnly) return { secret: null, store: 'none' };
 	const map = readFallbackMap(options?.fallbackPath);
 	const local = map[compositeKey(safeService, safeAccount)];
 	if (typeof local === 'string' && local.trim()) {
@@ -137,7 +137,7 @@ export function setKeyringSecret(
 	service: string,
 	account: string,
 	secret: string,
-	options?: { label?: string; fallbackPath?: string; disableOsKeyring?: boolean }
+	options?: { label?: string; fallbackPath?: string; disableOsKeyring?: boolean; secureOnly?: boolean }
 ): KeyringWriteResult {
 	const safeService = sanitizeSegment(service);
 	const safeAccount = sanitizeSegment(account);
@@ -186,6 +186,7 @@ export function setKeyringSecret(
 		}
 	}
 
+	if (options?.secureOnly) return { ok: false, store: 'none', error: 'secure_store_unavailable' };
 	try {
 		const path = options?.fallbackPath ?? fallbackSecretsPath();
 		const map = readFallbackMap(path);
@@ -204,7 +205,7 @@ export function setKeyringSecret(
 export function deleteKeyringSecret(
 	service: string,
 	account: string,
-	options?: { fallbackPath?: string; disableOsKeyring?: boolean }
+	options?: { fallbackPath?: string; disableOsKeyring?: boolean; secureOnly?: boolean }
 ): { ok: boolean } {
 	const safeService = sanitizeSegment(service);
 	const safeAccount = sanitizeSegment(account);
@@ -212,26 +213,55 @@ export function deleteKeyringSecret(
 	if (!options?.disableOsKeyring && process.env.OPEN_CREATOR_DISABLE_OS_KEYRING !== '1') {
 		try {
 			if (process.platform === 'darwin') {
-				spawnSync(
+				const deletion = spawnSync(
 					'/usr/bin/security',
 					['delete-generic-password', '-s', safeService, '-a', safeAccount],
 					{ encoding: 'utf8', timeout: 1500 }
 				);
+				if (options?.secureOnly) {
+					// security exits 44 for errSecItemNotFound. A locked or missing keychain
+					// must never count as proof that an interrupted deletion completed.
+					if (deletion.status !== 0 && deletion.status !== 44) return { ok: false };
+					const lookup = spawnSync(
+						'/usr/bin/security',
+						['find-generic-password', '-s', safeService, '-a', safeAccount],
+						{
+							stdio: 'ignore',
+							timeout: 1500
+						}
+					);
+					return { ok: lookup.status === 44 };
+				}
 			} else if (process.platform === 'linux') {
-				spawnSync('secret-tool', ['clear', 'service', safeService, 'account', safeAccount], {
+				const deletion = spawnSync('secret-tool', ['clear', 'service', safeService, 'account', safeAccount], {
 					encoding: 'utf8',
 					timeout: 1500
 				});
+				if (options?.secureOnly) {
+					// clear also exits 1 on no match. Confirm with a non-unlocking search, including locked items.
+					if (deletion.status !== 0 && (deletion.status !== 1 || deletion.stderr)) return { ok: false };
+					const lookup = spawnSync(
+						'secret-tool',
+						['search', '--all', 'service', safeService, 'account', safeAccount],
+						{ encoding: 'utf8', timeout: 1500 }
+					);
+					return { ok: lookup.status === 0 && !lookup.stdout && !lookup.stderr };
+				}
 			} else if (process.platform === 'win32') {
 				const blobPath = windowsDpapiPath(safeService, safeAccount);
-				if (existsSync(blobPath)) {
+				try {
 					unlinkSync(blobPath);
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 				}
+				if (options?.secureOnly) return { ok: true };
 			}
 		} catch {
-			// ignore OS keyring clear errors
+			if (options?.secureOnly) return { ok: false };
 		}
+		if (options?.secureOnly) return { ok: false };
 	}
+	if (options?.secureOnly) return { ok: false };
 
 	const path = options?.fallbackPath ?? fallbackSecretsPath();
 	if (existsSync(path)) {
@@ -248,7 +278,7 @@ export function resolveSecretWithEnv(
 	envVar: string,
 	service: string,
 	account: string,
-	options?: { fallbackPath?: string; disableOsKeyring?: boolean }
+	options?: { fallbackPath?: string; disableOsKeyring?: boolean; secureOnly?: boolean }
 ): KeyringReadResult {
 	const fromEnv = process.env[envVar]?.trim();
 	if (fromEnv) {

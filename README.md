@@ -12,12 +12,12 @@
 
 **A free, MIT-licensed, local-first cross-platform desktop music & video studio for macOS (Apple Silicon), Linux / Omarchy (ARM64 & x86_64), and Windows 11.**
 
-Generate media locally with **$0 built-in engines and 15 open-weight AI models**, co-drive via **MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
+Start with **free built-in engines and a catalog of optional local models**, co-drive via **MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
 [![MIT License](https://img.shields.io/badge/License-MIT-38bdf8?style=flat-square)](./LICENSE)
-[![Open Creator Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
+[![Open Creator Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=prod)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Nexartis/open-creator-studio?style=flat-square&color=c9973b)](https://github.com/Nexartis/open-creator-studio/releases/latest)
-[![MCP Surface](https://img.shields.io/badge/MCP_Tools-103_(89_%2B_14)-468be8?style=flat-square)](./docs/MCP_AND_AGENTS.md)
+[![MCP Surface](https://img.shields.io/badge/MCP-Co--Drive-468be8?style=flat-square)](./docs/MCP_AND_AGENTS.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-22c55e?style=flat-square)](./CONTRIBUTING.md)
 
 [**Website & Interactive Quick Start**](https://nexartis.github.io/open-creator-studio/) · [**Download Binaries**](https://github.com/Nexartis/open-creator-studio/releases/latest) · [**Getting Started**](./docs/GETTING_STARTED.md) · [**MCP & Agents**](./docs/MCP_AND_AGENTS.md) · [**Plugin SDK**](./docs/PLUGINS_AND_THEMING.md) · [**Architecture**](./ARCHITECTURE.md)
@@ -73,7 +73,7 @@ Generate media locally with **$0 built-in engines and 15 open-weight AI models**
 - **Open-Model Lab (`Alt+1`, `$0` Built-In + 15 Curated Open-Weight Models + Optional BYOK Cloud Video):**
   - **Always-Ready `$0` Engines:** 16:9 keyframe generator (Sharp/SVG), Ken Burns BT.709 still-to-motion animator (FFmpeg), beat-locked stereo WAV synth, and local media importer.
   - **Auto-Detected Local AI Engines:** `ACE-Music V1 Flash`, `ACE-Step 1.5 Turbo`, `stable-diffusion.cpp` (`Z-Image-Turbo` / `FLUX` & `Wan2.2` / `Wan2.1`), `Stable Audio 3` (`sa3.cpp`), `TangoFlux`, `Kokoro-82M` ONNX TTS, `Qwen3-TTS`, `Dia-1.6B`, `FlashSR`, `RoFormer/HTDemucs`, `LAION-CLAP`, `ComfyUI`, `Ollama` / `llama.cpp`, and `ncnn-vulkan` (`rife` / `realesrgan`).
-  - **Optional BYOK Cloud Video (`@open-creator-studio/media-generation`):** Animate keyframes via `fal` (`Kling 3 Pro`, `Veo 3.1 Fast`, `Wan 3`, `LTX 2.3 Pro`) with your API key stored in the OS Keyring and protected by a configurable daily spend-ceiling ledger.
+  - **Optional BYOK Cloud Video (`@open-creator-studio/media-generation`):** Animate keyframes via `fal` (`Kling 3 Pro`, `Veo 3.1 Fast`, `Wan 3`, `LTX 2.3 Pro`) through [Media providers](./docs/cloud-media/implementation.md) with explicit input review, secure storage, a daily estimate limit and resumable retrieval. Try the [Vivix W1.2 offline demo](./docs/cloud-media/phase-3.md) or opt into [read-only Vivix account checks](./docs/cloud-media/phase-4.md). Vivix generation remains disabled.
 - **MIT Agent-OS & Unified MCP Registry (`pnpm run mcp` & `/api/mcp`):**
   - One Zod-typed `defineAction` registry powers **built-in and CubiCube Manager MCP tools** across both **Stdio MCP** and **Streamable HTTP `/api/mcp` (`2025-06-18`)**.
   - **Observe / Co-Drive / Autopilot** modes governed by **Human Priority Law**, single-use SHA-256 approvals (`alwaysConfirm`), and **1-click IDE connectors** for **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, and **Omarchy Agent OS** + 1-step BYOK key auto-detection.
@@ -171,6 +171,9 @@ pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
 ### Documentation Index
 
 - [**Getting Started Guide**](./docs/GETTING_STARTED.md) — First 5 minutes, Blank Canvas workflows, keyboard shortcuts
+- [**Create a song locally**](./docs/collab/local-songs.md) — set up Flash, audition an instrumental or vocal and add the take to your edit
+- [**Collab commands and permissions**](./docs/collab/agent-capabilities.md) — editor chat, local models and agent controls
+- [**Collab editor and roadmap**](./docs/collab/roadmap.md) — sketch a storyboard, annotate a range, compare finished cuts and connect an assistant
 - [**MCP & AI Agent Co-Drive**](./docs/MCP_AND_AGENTS.md) — tool discovery, Streamable HTTP vs stdio, Human Priority Law
 - [**Plugins, Shaders & Skins**](./docs/PLUGINS_AND_THEMING.md) — `@open-creator-studio/plugin-sdk`, 7 registries, [`examples/`](./examples/)
 - [**Architecture Reference**](./ARCHITECTURE.md) — Mermaid system diagram, hexagonal packages, Drizzle SQLite & security model

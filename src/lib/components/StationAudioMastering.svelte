@@ -176,7 +176,7 @@
 	<!-- Mastering Target Profile Selector (container-query responsive) -->
 	<div class="grid gap-2 @sm:grid-cols-2 @2xl:grid-cols-4">
 		{#each MASTERING_PROFILES as p (p.id)}
-			{@const selected = profileId === p.id}
+			{const selected = $derived(profileId === p.id)}
 			<button
 				type="button"
 				aria-pressed={selected}

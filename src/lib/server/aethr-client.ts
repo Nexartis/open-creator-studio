@@ -8,10 +8,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { assertSafePathSegment } from '@open-creator-studio/desktop-shell';
-import { writeFileAtomic } from './db/atomic-fs';
 import { assertSafeOutboundUrl } from './net-guard';
+import {
+	commitPartFileAtomic,
+	isEnospcError,
+	safeUnlink,
+	streamResponseToPartFile
+} from './stream-media-fs';
 import { getStudioStore, resolveMediaRoot } from './studio-store';
-import { streamSha256File } from './process-guard';
 import type { LocalAssetKind, LocalAssetRecord } from '../studio/types';
 
 export const AETHR_MCP_ENDPOINT = 'https://aethrmusik.com/mcp';
@@ -297,18 +301,9 @@ export async function checkAndIngestAethrJob(options: {
 	const parsedOutputUrl = await assertSafeOutboundUrl(output.url, { resolveDns: true });
 	const dl = await fetch(parsedOutputUrl.toString(), {
 		redirect: 'error',
-		signal: AbortSignal.timeout(60_000)
+		signal: AbortSignal.timeout(300_000)
 	});
 	if (!dl.ok) return { ok: false, status, error: `aethr_download_http_${dl.status}` };
-	const contentLen = Number(dl.headers.get('content-length') ?? '0');
-	const MAX_AETHR_BYTES = 150 * 1024 * 1024;
-	if (Number.isFinite(contentLen) && contentLen > MAX_AETHR_BYTES) {
-		return { ok: false, status, error: 'aethr_download_exceeds_limit' };
-	}
-	const bytes = Buffer.from(await dl.arrayBuffer());
-	if (bytes.byteLength > MAX_AETHR_BYTES) {
-		return { ok: false, status, error: 'aethr_download_exceeds_limit' };
-	}
 
 	const rawExt = extname(parsedOutputUrl.pathname).toLowerCase();
 	const kindRaw = String(job.kind ?? output.type ?? '').toLowerCase();
@@ -330,8 +325,27 @@ export async function checkAndIngestAethrJob(options: {
 
 	const outDir = join(resolveMediaRoot(), 'projects', project.slug, 'assets', 'aethr');
 	mkdirSync(outDir, { recursive: true });
+	let streamed: { partPath: string; byteSize: number; sha256: string };
+	try {
+		streamed = await streamResponseToPartFile(dl, {
+			destDir: outDir,
+			partPrefix: `aethr-${safeJobId.slice(0, 12)}`
+		});
+	} catch (err) {
+		return {
+			ok: false,
+			status,
+			error: isEnospcError(err)
+				? 'insufficient_storage'
+				: `aethr_download_failed:${err instanceof Error ? err.message : String(err)}`
+		};
+	}
+	if (streamed.byteSize === 0) {
+		safeUnlink(streamed.partPath);
+		return { ok: false, status, error: 'aethr_download_empty_body' };
+	}
 	const outPath = join(outDir, `aethr-${safeJobId.slice(0, 12)}-${randomUUID().slice(0, 8)}${ext}`);
-	writeFileAtomic(outPath, bytes);
+	commitPartFileAtomic(streamed.partPath, outPath);
 
 	let durationSeconds = 0;
 	if (kind === 'audio' || kind === 'video') {
@@ -353,7 +367,7 @@ export async function checkAndIngestAethrJob(options: {
 		kind,
 		prompt: options.prompt,
 		outputPath: outPath,
-		sha256: await streamSha256File(outPath),
+		sha256: streamed.sha256,
 		durationSeconds,
 		elapsedSeconds: 0,
 		hearted: false,

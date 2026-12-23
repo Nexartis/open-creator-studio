@@ -178,5 +178,7 @@ test('fal pricing check requires a click and sends only the saved connection rev
 	expect(requests).toEqual([]);
 	await panel.getByRole('button', { name: 'Check fal access' }).click();
 	await expect(panel.getByText(/Pricing access verified/)).toBeVisible();
+	// The successful access check refreshes the overview. Drain its mock before closing the context.
+	await page.unrouteAll({ behavior: 'wait' });
 	expect(requests).toEqual([{ action: 'check_fal', revision: 3 }]);
 });

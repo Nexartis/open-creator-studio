@@ -3,18 +3,9 @@
 
 import type { ApprovalPrompt, ApprovalScopeTarget } from '@open-creator-studio/agent-os/types';
 
-export const NON_BUNDLEABLE_STUDIO_ACTIONS = new Set([
-	'studio_pair_owned_creator_site',
-	'studio_pair_owned_creator_fork',
-	'cubicube_publish_owned_evolvable',
-	'cubicube_fork_evolvable',
-	'cubicube_retry_evolvable_fork',
-	'cubicube_purchase_domain',
-	'studio_install_connector',
-	'studio_dev_apply_patch',
-	'studio_dev_commit',
-	'studio_gc_media'
-]);
+import { INDIVIDUAL_APPROVAL_ACTIONS } from './individual-approval';
+
+export const NON_BUNDLEABLE_STUDIO_ACTIONS = new Set(INDIVIDUAL_APPROVAL_ACTIONS);
 
 function isValidHttpUrl(raw: unknown): boolean {
 	if (typeof raw !== 'string' || !raw.trim()) return false;

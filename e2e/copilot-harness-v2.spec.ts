@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { expect, test } from '@playwright/test';
 
-test.describe('Co-Drive Harness v2 UI & 12-Provider Connect Modal', () => {
-	test('supports station quick actions, 2-step Clear Thread, and 12-provider Test Connection + Ollama discovery UI', async ({
+test.describe('Co-Drive Harness v2 UI & 13-Provider Connect Modal', () => {
+	test('supports station quick actions, 2-step Clear Thread, and 13-provider Test Connection + Ollama discovery UI', async ({
 		page
 	}) => {
 		const consoleErrors: string[] = [];
@@ -43,12 +43,21 @@ test.describe('Co-Drive Harness v2 UI & 12-Provider Connect Modal', () => {
 		const modal = page.getByTestId('connect-agent-modal');
 		await expect(modal).toBeVisible();
 
-		// Switch to AI Providers (12) tab
+		// Switch to AI Providers (13) tab
 		await modal.getByTestId('connect-tab-backend').click();
 		const providerSelect = modal.getByTestId('backend-provider-select');
 		await expect(providerSelect).toBeVisible();
 		const optionCount = await providerSelect.locator('option').count();
-		expect(optionCount).toBe(12);
+		expect(optionCount).toBe(13);
+
+		// Switching to the managed gateway must discard an unsaved BYOK key.
+		await modal.getByTestId('backend-apikey-input').fill('synthetic-transient-value');
+		await providerSelect.selectOption('nexartis-gateway');
+		await expect(modal.getByTestId('gateway-setup')).toContainText('Nexartis AI Gateway');
+		await expect(modal.getByTestId('backend-apikey-input')).toHaveCount(0);
+		await expect(modal.getByTestId('backend-model-input')).toHaveAttribute('readonly', '');
+		await providerSelect.selectOption('openai');
+		await expect(modal.getByTestId('backend-apikey-input')).toHaveValue('');
 
 		// Run live Test Connection on local-offline provider
 		await providerSelect.selectOption('local-offline');

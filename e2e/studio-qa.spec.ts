@@ -69,7 +69,15 @@ test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timelin
 		await expect(page.getByText('Station 1 · Open Model Lab & Media Ingest')).toBeVisible();
 		await expect(page.getByTestId('aethr-music-deck')).toBeVisible();
 		await expect(page.getByTestId('cloud-video-panel')).toBeVisible();
-		await expect(page.getByText(/Full-Song Music Production · AethrMusik/i)).toBeVisible();
+		const deck = page.getByTestId('aethr-music-deck');
+		await expect(deck.getByText('Song studio')).toBeVisible();
+		const local = deck.getByRole('button', { name: /ACE-Music V1 Flash/ });
+		await expect(local).toHaveAttribute('aria-pressed', 'true');
+		await expect(deck.getByTestId('aethr-key-input')).toHaveCount(0);
+		await deck.getByRole('button', { name: /Cloud.*AethrMusik/ }).click();
+		await expect(deck.getByRole('button', { name: /Get AethrMusik Quote/ })).toBeVisible();
+		await local.click();
+		await expect(deck.getByRole('button', { name: /Get AethrMusik Quote/ })).toHaveCount(0);
 		await expect(page.getByText(/Open-Source Local Model & Tool Readiness/i)).toBeVisible();
 
 		// Station 3: Audio & Loudness
@@ -141,6 +149,14 @@ test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timelin
 		await openStationViaPalette(page, 'Timeline & Visuals');
 		await expect(page.getByTestId('nle-timeline-editor')).toBeVisible();
 		await expect(page.getByTestId('video-clip-inspector')).toBeVisible();
+		// The server may have committed a change before the UI receives the new revision.
+		// Delay acknowledgements so rendering has to wait for all the inspector edits.
+		await page.route('**/api/timeline', async (route) => {
+			if (route.request().method() !== 'PUT') return route.continue();
+			const response = await route.fetch();
+			await new Promise((resolve) => setTimeout(resolve, 180));
+			await route.fulfill({ response });
+		});
 		await page
 			.getByTestId('video-clip-inspector')
 			.getByPlaceholder(/Optional title or lyric/i)

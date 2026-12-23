@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
-import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
+import { apiError, apiOk, badRequest, conflict, notFound, parseJsonBody } from '$lib/server/http/api';
 import { getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
 import type { StudioTimeline } from '$lib/studio/types';
@@ -58,6 +58,7 @@ const PutTimelineSchema = z.object({
 });
 
 const PostTimelineSchema = z.object({
+	expectedRevision: z.number().int().positive().optional(),
 	projectId: z.string().trim().min(1).optional(),
 	timeline: TimelineSchema.optional(),
 	customShaderPath: z.string().max(1024).optional(),
@@ -76,17 +77,21 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 	try {
 		const body = await parseJsonBody(request, PutTimelineSchema);
 		const store = locals?.store ?? getStudioStore();
-		const previous = store.getTimeline(body.timeline.projectId);
-		const saved = store.saveTimeline(body.timeline as unknown as StudioTimeline, {
-			expectedRevision: body.expectedRevision
-		});
-		store.appendProjectEvent({
-			projectId: saved.projectId,
-			entityKind: 'timeline',
-			action: 'update',
-			revision: saved.revision ?? 1,
-			payload: saved,
-			inverse: previous
+		const saved = store.runTransaction(() => {
+			if (!store.getProject(body.timeline.projectId)) throw notFound('project_missing');
+			const previous = store.getTimeline(body.timeline.projectId);
+			const next = store.saveTimeline({ ...body.timeline, lastMasterPath: null } as StudioTimeline, {
+				expectedRevision: body.expectedRevision ?? body.timeline.revision ?? previous.revision
+			});
+			store.appendProjectEvent({
+				projectId: next.projectId,
+				entityKind: 'timeline',
+				action: 'update',
+				revision: next.revision ?? 1,
+				payload: next,
+				inverse: previous
+			});
+			return next;
 		});
 		return apiOk({ timeline: saved }, { requestId: locals?.requestId });
 	} catch (err) {
@@ -98,10 +103,18 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
 		const body = await parseJsonBody(request, PostTimelineSchema);
 		const store = locals?.store ?? getStudioStore();
-		if (body.timeline?.projectId) {
-			store.saveTimeline(body.timeline as unknown as StudioTimeline);
-		}
 		const projectId = body.projectId || body.timeline?.projectId || 'proj-creator-launch';
+		if (body.timeline && body.timeline.projectId !== projectId) throw badRequest('project_mismatch');
+		if (!store.getProject(projectId)) throw notFound('project_missing');
+		const revision = store.getTimeline(projectId, { initialize: false }).revision;
+		if (body.expectedRevision !== undefined && body.expectedRevision !== revision) {
+			throw conflict('revision_conflict', 'The timeline changed. Refresh before rendering.');
+		}
+		if (body.timeline) {
+			store.saveTimeline({ ...body.timeline, lastMasterPath: null } as StudioTimeline, {
+				expectedRevision: body.timeline.revision ?? revision
+			});
+		}
 		const result = await renderProjectTimeline(projectId, {
 			customShaderPath: body.customShaderPath,
 			visualizerOverlay: body.visualizerOverlay,

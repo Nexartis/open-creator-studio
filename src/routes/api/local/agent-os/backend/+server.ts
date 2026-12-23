@@ -41,6 +41,10 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	try {
+		if (body.provider === 'nexartis-gateway' && (body.apiKey || body.clearApiKey || body.autoDetect)) {
+			return json({ ok: false, error: 'The Nexartis gateway requires a server profile.' }, { status: 400 });
+		}
+
 		// Probe local loopback Ollama `/api/tags`
 		if (body.action === 'probe_ollama') {
 			const probe = await probeOllamaModels(

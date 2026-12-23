@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { setSongSession, type SongSession } from '$lib/studio/song-session';
 	import BlankCanvasSidebar, {
 		type ActiveTaskItem,
 		type AgentControlState,
@@ -15,6 +16,7 @@
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
 	import BeatCanvasPreview from '$lib/components/BeatCanvasPreview.svelte';
 	import StationModelLab from '$lib/components/StationModelLab.svelte';
+	import CompareCuts from '$lib/components/CompareCuts.svelte';
 	import TimelineWorkbench from '$lib/components/TimelineWorkbench.svelte';
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
@@ -70,6 +72,16 @@
 	let activeStation = $state<StationId>('editor');
 	let viewMode = $state<'workflow' | 'tool'>('workflow');
 	let projectsDrawerOpen = $state(false);
+	let focusedAsset = $state('');
+	async function viewCloudAsset(id: string) {
+		const data = await fetch('/api/assets?assetId=' + encodeURIComponent(id)).then((r) => r.json());
+		const asset: LocalAssetRecord | undefined = data.assets?.find((a: LocalAssetRecord) => a.id === id);
+		if (!asset) return showToast('This clip is no longer in Assets.');
+		if (selectedProjectId !== asset.projectId) await switchProject(asset.projectId);
+		assets = [asset, ...assets.filter((a) => a.id !== id)];
+		focusedAsset = id;
+		assetsTrayOpen = true;
+	}
 	let assetsTrayOpen = $state(false);
 	let workflows = $state<WorkflowThread[]>([]);
 	let activeWorkflowId = $state<string | null>(null);
@@ -214,6 +226,10 @@
 	let creatingProject = $state(false);
 
 	// Scene & Open Model Lab state
+	const songSession = $state<SongSession>({
+		submitting: false, polling: false, unconfirmed: false, job: null
+	});
+	setSongSession(songSession);
 	let editCaption = $state('');
 	let editBpm = $state(118);
 	let genPrompt = $state('Obsidian broadcast stage, dramatic rim light, kinetic geometric horizon');
@@ -228,6 +244,7 @@
 	// Render & Timeline state
 	let renderingProof = $state(false);
 	let renderingTimeline = $state(false);
+	let workbench = $state<{ openSong: () => void; pauseAndSeek: (seconds?: number) => number }>();
 	let renderError = $state<string | null>(null);
 	let statusToast = $state<string | null>(null);
 	let peaksPreview = $state<number[]>([]);
@@ -262,9 +279,18 @@
 		detail: string;
 	} | null>(null);
 	let backgroundStudioJobs = $state<
-		Array<{ id: string; kind?: string; status?: string; progressPct?: number; detail?: string; title?: string }>
+		Array<{
+			id: string;
+			projectId?: string;
+			payload?: { stage?: string; label?: string };
+			result?: { assetId?: string };
+			kind?: string;
+			status?: string;
+			progressPct?: number;
+			detail?: string;
+			title?: string;
+		}>
 	>([]);
-
 	function syncPersistedPegasusBuildFromStorage() {
 		if (typeof window === 'undefined') return;
 		try {
@@ -292,11 +318,52 @@
 		}
 	}
 
+	// A second window, MCP client or local worker can finish a take while the editor
+	// is open. Merge new IDs only so a late fetch cannot roll back hearts or edits.
+	async function discoverEditorMedia(id: string) {
+		if (!id) return;
+		try {
+			const [library, renders] = await Promise.all([
+				fetch('/api/assets?projectId=' + encodeURIComponent(id), { cache: 'no-store' }).then((r) => r.json()),
+				fetch('/api/projects', { cache: 'no-store' }).then((r) => r.json())
+			]);
+			if (id !== selectedProjectId) return;
+			if (library.ok && Array.isArray(library.assets)) {
+				const known = new Set(assets.map((a) => a.id));
+				const added = library.assets.filter((a: LocalAssetRecord) => a.projectId === id && !known.has(a.id));
+				if (added.length) assets = [...added, ...assets];
+			}
+			if (renders.ok && Array.isArray(renders.receipts)) {
+				const known = new Set(receipts.map((r) => r.id));
+				const added = renders.receipts.filter((r: RenderReceipt) => r.status === 'completed' && !known.has(r.id));
+				if (added.length) receipts = [...added, ...receipts];
+			}
+		} catch {
+			// Keep the current cut usable. Retry on the next visit or window focus.
+		}
+	}
+	function onStudioFocus() {
+		void refreshBackgroundJobs();
+		if (viewMode === 'tool' && activeStation === 'editor') void discoverEditorMedia(selectedProjectId);
+	}
+
+	async function refreshCloudAssets() {
+		const data = await fetch('/api/assets').then((r) => r.json());
+		if (data.ok) assets = data.assets;
+	}
 	async function refreshBackgroundJobs() {
 		try {
 			const res = await fetch('/api/jobs?limit=10').then((r) => r.json());
 			if (res?.ok && Array.isArray(res.jobs)) {
-				backgroundStudioJobs = res.jobs as typeof backgroundStudioJobs;
+				const next = res.jobs as typeof backgroundStudioJobs;
+				const completed = next.some(
+					(j) =>
+						j.kind === 'cloud_generation' &&
+						j.result?.assetId &&
+						!backgroundStudioJobs.some((old) => old.result?.assetId === j.result?.assetId)
+				);
+				backgroundStudioJobs = next;
+				if (completed) await refreshCloudAssets();
 			}
 		} catch {
 			// non-fatal
@@ -308,9 +375,16 @@
 		syncPersistedPegasusBuildFromStorage();
 		void refreshBackgroundJobs();
 		const onBuildUpdate = () => syncPersistedPegasusBuildFromStorage();
+		const view = (event: Event) => void viewCloudAsset((event as CustomEvent<string>).detail);
+		window.addEventListener('ocs:view-asset', view);
+		window.addEventListener('ocs:cloud-updated', refreshBackgroundJobs);
+		window.addEventListener('focus', onStudioFocus);
 		window.addEventListener('ocs:pegasus-build-updated', onBuildUpdate);
 		window.addEventListener('storage', onBuildUpdate);
 		return () => {
+			window.removeEventListener('ocs:view-asset', view);
+			window.removeEventListener('ocs:cloud-updated', refreshBackgroundJobs);
+			window.removeEventListener('focus', onStudioFocus);
 			window.removeEventListener('ocs:pegasus-build-updated', onBuildUpdate);
 			window.removeEventListener('storage', onBuildUpdate);
 		};
@@ -318,11 +392,9 @@
 
 	$effect(() => {
 		const hasActiveJob = backgroundStudioJobs.some((j) => j.status === 'queued' || j.status === 'running');
-		if (!hasActiveJob) return;
-		const timer = setInterval(() => void refreshBackgroundJobs(), 4000);
+		const timer = setInterval(() => void refreshBackgroundJobs(), hasActiveJob ? 4000 : 15000);
 		return () => clearInterval(timer);
 	});
-
 	function humanizeSidebarAction(actionName: string): string {
 		const map: Record<string, string> = {
 			studio_ocme_upload_publish: 'Upload & Register on OCME',
@@ -401,12 +473,33 @@
 			});
 		}
 		for (const job of backgroundStudioJobs) {
+			if (job.kind === 'cloud_generation') {
+				const stage = job.payload?.stage;
+				const attention = stage === 'paused' || stage === 'submission_unknown';
+				const title = projects.find((p) => p.id === job.projectId)?.title;
+				items.push({
+					id: 'job:' + job.id,
+					title: job.payload?.label ?? 'Cloud video',
+					stage:
+						(title ? title + ' · ' : '') +
+						(attention ? 'Needs attention' : job.result?.assetId ? 'Ready in Assets' : (stage ?? 'Queued')),
+					status: attention
+						? 'decision'
+						: job.result?.assetId
+							? 'completed'
+							: job.status === 'failed'
+								? 'failed'
+								: 'running',
+					kind: 'job'
+				});
+				continue;
+			}
 			if (job.status === 'queued' || job.status === 'running') {
 				const pct = typeof job.progressPct === 'number' ? ` · ${Math.round(job.progressPct)}%` : '';
 				items.push({
 					id: `job:${job.id}`,
-					title: job.title || humanizeSidebarAction(job.kind || 'Background Job'),
-					stage: `${job.detail || job.status}${pct}`,
+					title: job.payload?.label || job.title || humanizeSidebarAction(job.kind || 'Background Job'),
+					stage: `${job.payload?.stage || job.detail || job.status}${pct}`,
 					status: 'running',
 					kind: 'job',
 					origin: 'you'
@@ -500,6 +593,16 @@
 	);
 
 	function handleOpenActiveTask(_task: ActiveTaskItem) {
+		const job = backgroundStudioJobs.find((j) => 'job:' + j.id === _task.id);
+		if (job?.kind === 'cloud_generation' && job.projectId) {
+			if (job.result?.assetId) {
+				void viewCloudAsset(job.result.assetId);
+				return;
+			}
+			if (selectedProjectId !== job.projectId) void switchProject(job.projectId);
+			openTool('lab');
+			return;
+		}
 		viewMode = 'workflow';
 		projectsDrawerOpen = false;
 		if (isCompactViewport) setLeftRailOpen(false);
@@ -530,6 +633,14 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.mediaCreated') {
+			if (args.projectId === selectedProjectId) void discoverEditorMedia(selectedProjectId);
+			return;
+		}
+		if (command === 'studio.timelineChanged') {
+			if (args.projectId === selectedProjectId) void refreshEditorCut(selectedProjectId);
+			return;
+		}
 		if (command === 'studio.pluginsChanged') {
 			void loadPlugins();
 			return;
@@ -915,6 +1026,17 @@
 		}
 	}
 
+	// The project rail can switch while a previous fetch, render or undo is in flight.
+	function adoptTimeline(next: StudioTimeline) {
+		if (next.projectId !== selectedProjectId) return;
+		if (pendingCuts.has(next.projectId)) {
+			if (timeline?.projectId !== next.projectId) timeline = pendingDrafts.get(next.projectId) ?? next;
+			return;
+		}
+		if (timeline?.projectId === next.projectId && (next.revision ?? 0) < (timeline.revision ?? 0)) return;
+		timeline = next;
+	}
+
 	async function loadAll() {
 		try {
 			const [hRes, pRes, tRes, aRes] = await Promise.all([
@@ -935,11 +1057,12 @@
 				projects.find((p) => p.id === selectedProjectId)?.id ??
 				projects[0]?.id ??
 				'proj-creator-launch';
+			if (timeline?.projectId !== pid) timeline = null;
 			selectedProjectId = pid;
 			const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(pid)}`).then((r) =>
 				r.json()
 			);
-			if (tlRes.ok) timeline = tlRes.timeline;
+			if (tlRes.ok && tlRes.timeline) adoptTimeline(tlRes.timeline);
 
 			syncInputsFromSelection();
 		} finally {
@@ -948,11 +1071,13 @@
 	}
 
 	async function switchProject(projectId: string) {
+		if (timeline?.projectId !== projectId) timeline = null;
 		selectedProjectId = projectId;
+		void discoverEditorMedia(projectId);
 		const proj = projects.find((p) => p.id === projectId);
 		if (proj?.scenes[0]) selectedSceneId = proj.scenes[0].id;
 		const tlRes = await fetch(`/api/timeline?projectId=${encodeURIComponent(projectId)}`).then((r) => r.json());
-		if (tlRes.ok) timeline = tlRes.timeline;
+		if (tlRes.ok && tlRes.timeline) adoptTimeline(tlRes.timeline);
 		syncInputsFromSelection();
 	}
 
@@ -1210,38 +1335,75 @@
 		}
 	}
 
-	async function saveTimeline(next: StudioTimeline) {
-		const previous = timeline;
-		timeline = next;
+	// MCP saves arrive over SSE. Do not roll back newer revisions or switch projects on a late response.
+	async function refreshEditorCut(id: string) {
 		try {
-			const res = await fetch('/api/timeline', {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					timeline: next,
-					expectedRevision: previous?.revision
-				})
-			});
-			const data = (await res.json().catch(() => ({}))) as {
-				ok?: boolean;
-				timeline?: StudioTimeline;
-				error?: string;
-				message?: string;
-			};
-			if (res.ok && data.ok && data.timeline) {
-				timeline = data.timeline;
-			} else {
-				timeline = previous;
-				showToast(`Timeline save failed: ${data.message || data.error || `HTTP ${res.status}`}`);
+			const res = await fetch('/api/timeline?projectId=' + encodeURIComponent(id), { cache: 'no-store' });
+			const { timeline: next } = (await res.json()) as { timeline?: StudioTimeline };
+			if (!res.ok || next?.projectId !== id) throw Error();
+			if (selectedProjectId !== id || timeline?.projectId !== id) return;
+			if ((next.revision ?? 0) > (timeline.revision ?? 0)) {
+				timeline = next;
+				showToast('Timeline updated by Co-Drive.');
 			}
 		} catch {
-			timeline = previous;
-			showToast('Unable to save timeline changes.');
+			if (selectedProjectId === id) showToast('Unable to refresh the cut. Reopen the project to see changes.');
 		}
 	}
 
+	// A second edit can arrive before the first PUT finishes. Chain only this
+	// project's own saves, never rebase a draft onto a concurrent MCP edit.
+	const pendingCuts = new Map<string, Promise<StudioTimeline | null>>();
+	const pendingDrafts = new Map<string, StudioTimeline>();
+
+	async function editsSaved(id: string) {
+		while (pendingCuts.has(id)) {
+			if (!(await pendingCuts.get(id))) return false;
+		}
+		return selectedProjectId === id;
+	}
+
+	async function saveTimeline(next: StudioTimeline) {
+		const previous = timeline;
+		if (!previous || next.projectId !== previous.projectId) return false;
+		const id = next.projectId;
+		const pending = pendingCuts.get(id);
+		next = { ...next, lastMasterPath: null };
+		timeline = next;
+		pendingDrafts.set(id, next);
+		const save = (async () => {
+			const base = pending ? await pending : previous;
+			if (!base) return null;
+			try {
+				const res = await fetch('/api/timeline', {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ timeline: next, expectedRevision: base.revision })
+				});
+				const data = await res.json();
+				if (res.ok && data.ok && data.timeline?.projectId === id) return data.timeline as StudioTimeline;
+				throw new Error(data.message || 'Refresh the cut before retrying.');
+			} catch (error) {
+				if (timeline?.projectId === id) {
+					if ((timeline.revision ?? 0) <= (base.revision ?? 0)) timeline = base;
+					await refreshEditorCut(id);
+					showToast(error instanceof Error ? `Timeline save failed: ${error.message}` : 'Unable to save timeline changes.');
+				}
+				return null;
+			}
+		})();
+		pendingCuts.set(id, save);
+		const saved = await save;
+		if (pendingCuts.get(id) === save) {
+			pendingCuts.delete(id);
+			pendingDrafts.delete(id);
+			if (saved) adoptTimeline(saved);
+		}
+		return !!saved;
+	}
+
 	async function addAssetToTimeline(asset: LocalAssetRecord, busOverride?: 'music' | 'voice' | 'sfx') {
-		if (!timeline) return;
+		if (!timeline || timeline.projectId !== asset.projectId) return;
 		let next: StudioTimeline;
 		if (asset.kind === 'video' || asset.kind === 'image') {
 			const clip = {
@@ -1280,28 +1442,34 @@
 			};
 			next = { ...timeline, audioClips: [...timeline.audioClips, clip] };
 		}
-		await saveTimeline(next);
-		showToast(`Added "${asset.engine}" take to Timeline`);
+		if (await saveTimeline(next)) showToast(`Added "${asset.engine}" take to Timeline`);
 	}
 
 	async function renderTimelineMaster(tl: StudioTimeline) {
 		renderingTimeline = true;
 		renderError = null;
 		try {
+			const pending = pendingCuts.get(tl.projectId);
+			const cut = pending ? await pending : tl;
+			if (!cut || cut.projectId !== selectedProjectId) return;
 			const res = await fetch('/api/timeline', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ projectId: tl.projectId, timeline: tl })
+				body: JSON.stringify({ projectId: tl.projectId, expectedRevision: cut.revision })
 			}).then((r) => r.json());
 			if (!res.ok) {
-				renderError = res.error ?? 'timeline_render_failed';
+				renderError = res.message ?? res.error ?? 'timeline_render_failed';
 			} else {
-				timeline = res.timeline;
+				adoptTimeline(res.timeline);
 				showToast(
-					`Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · ${tl.targetLufs} LUFS)`
+					res.timeline.lastMasterPath !== res.receipt.outputPath
+						? 'Earlier cut rendered. Your latest edits are still in Live Cut.'
+						: `Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · ${tl.targetLufs} LUFS)`
 				);
 				await loadAll();
 			}
+		} catch {
+			renderError = 'Unable to confirm the render. Check the project before trying again.';
 		} finally {
 			renderingTimeline = false;
 		}
@@ -1445,6 +1613,7 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		if (e.target instanceof Element && e.target.closest('dialog[open]')) return;
 		const typing = isTypingTarget(e.target);
 
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1512,7 +1681,7 @@
 	}
 
 	async function undoTimeline() {
-		if (!activeProject) return;
+		if (!activeProject || !(await editsSaved(activeProject.id))) return;
 		try {
 			const res = await fetch('/api/timeline/undo', {
 				method: 'POST',
@@ -1521,7 +1690,7 @@
 			});
 			const data = await res.json();
 			if (res.ok && data.timeline) {
-				timeline = data.timeline;
+				adoptTimeline(data.timeline);
 				showToast('Undid timeline change');
 			} else if (data.message) {
 				showToast(data.message);
@@ -1532,7 +1701,7 @@
 	}
 
 	async function redoTimeline() {
-		if (!activeProject) return;
+		if (!activeProject || !(await editsSaved(activeProject.id))) return;
 		try {
 			const res = await fetch('/api/timeline/redo', {
 				method: 'POST',
@@ -1541,7 +1710,7 @@
 			});
 			const data = await res.json();
 			if (res.ok && data.timeline) {
-				timeline = data.timeline;
+				adoptTimeline(data.timeline);
 				showToast('Redid timeline change');
 			} else if (data.message) {
 				showToast(data.message);
@@ -1552,7 +1721,7 @@
 	}
 
 	async function exportTimelineOtio() {
-		if (!activeProject) return;
+		if (!activeProject || !(await editsSaved(activeProject.id))) return;
 		try {
 			const res = await fetch(`/api/timeline/otio?projectId=${encodeURIComponent(activeProject.id)}`);
 			const data = (await res.json().catch(() => ({}))) as {
@@ -1581,8 +1750,10 @@
 
 	async function importTimelineOtio(file: File) {
 		if (!activeProject) return;
+		const projectId = activeProject.id;
 		try {
 			const text = await file.text();
+			if (!(await editsSaved(projectId))) return;
 			const parsed = JSON.parse(text) as Record<string, unknown>;
 			const res = await fetch('/api/timeline/otio', {
 				method: 'POST',
@@ -1599,7 +1770,7 @@
 				showToast(`OTIO import failed: ${data.message || data.error || `HTTP ${res.status}`}`);
 				return;
 			}
-			timeline = data.timeline;
+			adoptTimeline(data.timeline);
 			showToast(`Imported OpenTimelineIO cut from ${file.name}`);
 		} catch (err) {
 			showToast(`Invalid .otio JSON: ${err instanceof Error ? err.message : String(err)}`);
@@ -1717,7 +1888,23 @@
 		}
 	}
 
+	let songRequested = $state<string | null>(null);
+	$effect(() => {
+		if (!songRequested) return;
+		if (viewMode !== 'tool' || activeStation !== 'editor' || activeProject?.id !== songRequested) {
+			songRequested = null;
+		} else if (workbench && timeline?.projectId === songRequested) {
+			songRequested = null;
+			untrack(() => workbench?.openSong());
+		}
+	});
+
 	function openTool(toolId: string) {
+		if (toolId === 'create-song') {
+			if (!activeProject) return openTool('projects');
+			songRequested = activeProject.id;
+			toolId = 'editor';
+		}
 		if (!revealedToolIds.includes(toolId)) {
 			const next = [...revealedToolIds, toolId];
 			revealedToolIds = next;
@@ -1778,6 +1965,11 @@
 		return clean.length > 48 ? `${clean.slice(0, 48).trimEnd()}…` : clean;
 	}
 
+	// Project conversation stays in the editor and operator log, never copied into a workflow.
+	function workflowHistory(snapshot: AgentOsSnapshot | null) {
+		return (snapshot?.messages ?? []).filter((message) => !message.projectId && !message.reviewOnly).slice(-40);
+	}
+
 	function mergeThreadMessages(existing: CoDriveMessage[], incoming: CoDriveMessage[]): CoDriveMessage[] {
 		const map = new Map<string, CoDriveMessage>();
 		for (const m of existing) map.set(m.id, m);
@@ -1835,7 +2027,7 @@
 			};
 			if (data.snapshot) {
 				agentSnapshot = data.snapshot;
-				const snapMsgs = (data.snapshot.messages ?? []).slice(-40);
+				const snapMsgs = workflowHistory(data.snapshot);
 				if (snapMsgs.length > 0) {
 					workflows = workflows.map((w) => {
 						if (w.id !== targetId) return w;
@@ -2033,14 +2225,14 @@
 
 	$effect(() => {
 		const targetId = activeWorkflowId;
-		const snapMsgs = agentSnapshot?.messages ?? [];
+		const snapMsgs = workflowHistory(agentSnapshot);
 		if (!targetId || snapMsgs.length === 0) return;
 		untrack(() => {
 			const current = workflows.find((w) => w.id === targetId);
 			if (!current) return;
 			const merged = mergeThreadMessages(
 				current.messages.filter((m) => !m.id.startsWith('local_')),
-				snapMsgs.slice(-40)
+				snapMsgs
 			);
 			if (merged.length !== current.messages.length) {
 				workflows = workflows.map((w) =>
@@ -2464,7 +2656,10 @@
 				onRevealTools={revealTools}
 				onOpenTool={openTool}
 				onNewWorkflow={() => void startNewWorkflow()}
+				onRefreshAssets={refreshCloudAssets}
 				activeProjectId={activeProject?.id ?? null}
+				activeProjectTitle={activeProject?.title ?? null}
+				projectsLoading={initialLoading}
 				activeSceneId={activeScene?.id ?? null}
 				onAssetGenerated={(asset) => {
 					assets = [asset, ...assets];
@@ -2569,15 +2764,19 @@
 					<div class="space-y-4">
 						<StationHeader
 							title="Station 2 · Timeline & Visual Editor"
-							subtitle="Beat-locked live stage, multitrack NLE assembly, and $0 local BT.709 H.264 MP4 + .m4a + peaks.json renderer."
+							subtitle={`Collab · ${activeProject.title} · ${timeline?.bpm ?? activeScene.bpm} BPM · ${timeline?.fps ?? 30} fps`}
 						>
 							{#snippet actions()}
+								<CompareCuts {receipts} {projects} projectId={activeProject.id} onPosition={(seconds) => {
+									document.querySelectorAll<HTMLMediaElement>('main video, main audio').forEach((media)=>media.pause());
+									return workbench?.pauseAndSeek(seconds) ?? 0;
+								}} />
 								<button
 									type="button"
 									onclick={() => (activeStation = 'lab')}
 									class="studio-btn"
 								>
-									← Open Model Lab
+									Model Lab
 								</button>
 								<button
 									type="button"
@@ -2586,7 +2785,7 @@
 									onclick={triggerProofRender}
 									class="studio-btn"
 								>
-									{renderingProof ? 'Rendering 5s BT.709 Proof…' : 'Render 5s BT.709 Proof + Audio Proxy ($0)'}
+									{renderingProof ? 'Rendering…' : 'Render 5s proof'}
 								</button>
 							{/snippet}
 						</StationHeader>
@@ -2599,7 +2798,24 @@
 
 						<!-- Multitrack NLE Video & Audio Editor (Primary Above-the-Fold Surface) -->
 						<div data-oaei-target="timeline-workbench">
+							{#key timeline?.projectId}
 							<TimelineWorkbench
+								bind:this={workbench}
+								{activeScene}
+								onAssetCreated={(asset) => {
+									assets = [asset, ...assets.filter((a) => a.id !== asset.id)];
+								}}
+								projectName={activeProject.title}
+								snapshot={agentSnapshot}
+								backend={agentBackendLabel}
+								connected={agentStreamConnected}
+								onConnect={() => (connectAgentOpen = true)}
+								onSnapshot={(value) => (agentSnapshot = value)}
+								onOpenLab={() => openTool('lab')}
+								onReview={() => {
+									focusMode = false;
+									coDriveOpen = true;
+								}}
 								{timeline}
 								assets={projectAssets}
 								fallbackVideoPath={latestVideoPath}
@@ -2611,6 +2827,7 @@
 								onExportOtio={exportTimelineOtio}
 								onImportOtio={importTimelineOtio}
 							/>
+							{/key}
 						</div>
 
 						<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
@@ -2808,7 +3025,9 @@
 		{/if}
 
 		<!-- Collapsible Right-Side Assets Tray -->
-		<BlankCanvasAssetsTray
+		{#key focusedAsset}
+        <BlankCanvasAssetsTray
+            {focusedAsset}
 			open={assetsTrayOpen}
 			isDrawer={isCompactViewport}
 			assets={projectAssets}
@@ -2818,7 +3037,7 @@
 			importing={importingFiles}
 			{importProgress}
 			{animatingAssetId}
-			onClose={() => (assetsTrayOpen = false)}
+			onClose={() => {assetsTrayOpen=false;focusedAsset='';}}
 			onImportFiles={importLocalFiles}
 			onScanAssets={scanProjectAssets}
 			onToggleHeart={toggleAssetHeart}
@@ -2831,5 +3050,6 @@
 			onOpenTool={openTool}
 			onOpenConnectSite={() => (connectSiteOpen = true)}
 		/>
+        {/key}
 	</div>
 </div>

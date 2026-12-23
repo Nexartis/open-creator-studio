@@ -3,7 +3,7 @@ name: Open Creator Studio CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [prod, dev]
   pull_request:
 
 concurrency:

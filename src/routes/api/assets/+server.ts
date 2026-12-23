@@ -7,7 +7,10 @@ import { getStudioStore } from '$lib/server/studio-store';
 export const GET: RequestHandler = async ({ url }) => {
 	const projectId = url.searchParams.get('projectId')?.trim() || undefined;
 	const sceneId = url.searchParams.get('sceneId')?.trim() || undefined;
-	const assets = getStudioStore().listLocalAssets(projectId, sceneId);
+	const id = url.searchParams.get('assetId');
+	const assets = id
+		? [getStudioStore().getLocalAsset(id)].filter(Boolean)
+		: getStudioStore().listLocalAssets(projectId, sceneId);
 	return json({ ok: true, assets });
 };
 

@@ -3,7 +3,7 @@
 // AbortController cancellation, cross-process runtime_locks leases, and crash recovery.
 
 import { randomUUID } from 'node:crypto';
-import { desc, eq, lt, or } from 'drizzle-orm';
+import { and, ne, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { getStudioStore, type StudioStore } from './studio-store';
 import * as schema from './db/schema';
 import { studioLog } from './logger';
@@ -73,13 +73,19 @@ class AsyncJobRunner {
 					.select()
 					.from(schema.studioJobs)
 					.where(eq(schema.studioJobs.projectId, projectId))
-					.orderBy(desc(schema.studioJobs.createdAt))
+					.orderBy(
+						sql`case when ${schema.studioJobs.kind}='cloud_generation' and ${schema.studioJobs.status} in ('queued','running') then 0 else 1 end`,
+						desc(schema.studioJobs.createdAt)
+					)
 					.limit(limit)
 					.all()
 			: store.drizzleDb
 					.select()
 					.from(schema.studioJobs)
-					.orderBy(desc(schema.studioJobs.createdAt))
+					.orderBy(
+						sql`case when ${schema.studioJobs.kind}='cloud_generation' and ${schema.studioJobs.status} in ('queued','running') then 0 else 1 end`,
+						desc(schema.studioJobs.createdAt)
+					)
 					.limit(limit)
 					.all();
 		return rows.map((r) => this.mapRow(r));
@@ -99,7 +105,12 @@ class AsyncJobRunner {
 		const res = store.drizzleDb
 			.update(schema.studioJobs)
 			.set({ status: 'failed', error: 'interrupted_by_restart', updatedAt: now })
-			.where(or(eq(schema.studioJobs.status, 'running'), eq(schema.studioJobs.status, 'queued')))
+			.where(
+				and(
+					ne(schema.studioJobs.kind, 'cloud_generation'),
+					or(eq(schema.studioJobs.status, 'running'), eq(schema.studioJobs.status, 'queued'))
+				)
+			)
 			.run();
 		return res.changes;
 	}
@@ -178,7 +189,7 @@ class AsyncJobRunner {
 		const res = store.drizzleDb
 			.update(schema.studioJobs)
 			.set({ status: 'cancelled', error: 'cancelled_by_operator', updatedAt: now })
-			.where(eq(schema.studioJobs.id, jobId))
+			.where(and(ne(schema.studioJobs.kind, 'cloud_generation'), eq(schema.studioJobs.id, jobId)))
 			.run();
 		return Boolean(ctrl) || res.changes > 0;
 	}

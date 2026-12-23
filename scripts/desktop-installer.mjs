@@ -149,6 +149,7 @@ if (action === 'install') {
 				'--allow-write',
 				'--allow-env',
 				'--allow-run',
+				'--allow-sys=uid',
 				'main.ts'
 			],
 			{ cwd: join(REPO, 'desktop') }

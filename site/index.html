@@ -7,13 +7,13 @@
 	<title>Open Creator Studio — Local-First Music &amp; Video Studio</title>
 	<meta
 		name="description"
-		content="Free, MIT-licensed cross-platform desktop music &amp; video studio with local AI models, 103-tool MCP Agent-OS, EBU R128 mastering, C2PA 2.4, 10,000-bps split sheets, and Creator Cubi v2 publishing."
+		content="Free, MIT-licensed cross-platform desktop music &amp; video studio with local AI models, MCP Agent-OS, EBU R128 mastering, C2PA 2.4, 10,000-bps split sheets, and Creator Cubi v2 publishing."
 	/>
 	<meta property="og:type" content="website" />
 	<meta property="og:title" content="Open Creator Studio — Local-First Music &amp; Video Studio" />
 	<meta
 		property="og:description"
-		content="Generate media locally with $0 built-in &amp; 15 open-weight models, co-drive via 103-tool MCP, master with EBU R128 + C2PA 2.4, and publish to Creator Cubi v2."
+		content="Generate media locally with $0 built-in &amp; 15 open-weight models, co-drive via MCP, master with EBU R128 + C2PA 2.4, and publish to Creator Cubi v2."
 	/>
 	<meta property="og:url" content="https://nexartis.github.io/open-creator-studio/" />
 	<link rel="canonical" href="https://nexartis.github.io/open-creator-studio/" />
@@ -50,7 +50,7 @@
 				<a href="#download">Install</a>
 				<a href="#capabilities">Architecture</a>
 				<a href="#extend">MCP &amp; SDK</a>
-				<a href="https://github.com/Nexartis/open-creator-studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contribute</a>
+				<a href="https://github.com/Nexartis/open-creator-studio/blob/prod/CONTRIBUTING.md" target="_blank" rel="noopener">Contribute</a>
 			</nav>
 
 			<div class="topbar-actions">
@@ -77,10 +77,10 @@
 				<div class="hero-copy">
 					<h1>Local-first music &amp; video studio. Built to own.</h1>
 					<p class="hero-lead">
-						Generate stems, voice, and motion locally with <strong>$0 built-in engines</strong> and
-						<strong>15 open-weight models</strong>, co-drive via a <strong>103-tool MCP surface</strong>,
-						master to broadcast EBU R128 loudness with <strong>C2PA 2.4 claims</strong>, compute exact
-						<strong>10,000-bps split sheets</strong>, and publish directly to <strong>Creator Cubi v2</strong>.
+						Write a song on your desktop, line up takes in <strong>Collab</strong> and
+						review edits before an agent changes your timeline. Use local tools or
+						approve a cloud clip with your own provider account. Publish to
+						<strong>Creator Cubi v2</strong> when the cut is ready.
 					</p>
 
 					<div class="hero-cta">
@@ -95,7 +95,7 @@
 						<a class="btn btn-secondary" href="#workspace">Explore the Studio</a>
 						<a
 							class="btn btn-ghost"
-							href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/GETTING_STARTED.md"
+							href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/GETTING_STARTED.md"
 							target="_blank"
 							rel="noopener"
 						>Read Docs</a>
@@ -112,7 +112,7 @@
 						</div>
 						<div>
 							<dt>MCP Registry</dt>
-							<dd>103 Tools (89 + 14)</dd>
+							<dd>Built-in + add-ons</dd>
 						</div>
 						<div>
 							<dt>Provenance</dt>
@@ -305,7 +305,7 @@ cd .\open-creator-studio\open-creator-studio-*
 						<div class="install-meta">
 							<div>
 								<h3>Run from Source (Node &gt;= 22.17, pnpm 10+, FFmpeg)</h3>
-								<p>Ideal for contributors, plugin authors, and AI agent MCP co-driving. Or use our <a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/AI_AGENT_INSTALL_PROMPT.md" target="_blank" rel="noopener">1-paste AI Agent Install Prompt</a>.</p>
+								<p>Ideal for contributors, plugin authors, and AI agent MCP co-driving. Or use our <a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/AI_AGENT_INSTALL_PROMPT.md" target="_blank" rel="noopener">1-paste AI Agent Install Prompt</a>.</p>
 							</div>
 							<div class="install-links">
 								<a class="btn btn-secondary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-source.zip">Source ZIP</a>
@@ -415,7 +415,7 @@ pnpm install &amp;&amp; pnpm run doctor &amp;&amp; pnpm run dev</code></pre>
 		<section id="extend" class="section section-alt">
 			<div class="container">
 				<div class="section-head">
-					<h2>103-tool MCP Co-Drive &amp; 7 open extension registries</h2>
+					<h2>MCP Co-Drive &amp; 7 open extension registries</h2>
 					<p>
 						One Zod-typed registry serves both Streamable HTTP and Stdio MCP under Human Priority Law, while
 						<code>@open-creator-studio/plugin-sdk</code> scaffolds new engines, shaders, skins, and exporters in one command.
@@ -436,7 +436,7 @@ pnpm install &amp;&amp; pnpm run doctor &amp;&amp; pnpm run dev</code></pre>
 								<p>
 									Connect Antigravity, Claude Code, Codex, Cursor, Windsurf, or Omarchy Agent OS in one click from the Studio header — or add the stdio config directly. Destructive, financial, and publishing tools enforce single-use human approval (<code>alwaysConfirm</code>).
 								</p>
-								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/MCP_AND_AGENTS.md" target="_blank" rel="noopener">Read MCP &amp; Agent-OS Guide →</a>
+								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/MCP_AND_AGENTS.md" target="_blank" rel="noopener">Read MCP &amp; Agent-OS Guide →</a>
 							</div>
 							<div class="code-wrap">
 								<pre><code id="cmd-mcp">{
@@ -461,7 +461,7 @@ pnpm install &amp;&amp; pnpm run doctor &amp;&amp; pnpm run dev</code></pre>
 								<p>
 									Extend Engines, GLSL Shaders, Video FX, Mastering Profiles, Export Targets, Hot Skins, and Stations with Zod-validated manifests (<code>schemas/plugin.schema.json</code>). Files dropped under <code>&lt;mediaRoot&gt;/</code> hot-reload live.
 								</p>
-								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/PLUGINS_AND_THEMING.md" target="_blank" rel="noopener">Read Plugin SDK &amp; Theming Guide →</a>
+								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/PLUGINS_AND_THEMING.md" target="_blank" rel="noopener">Read Plugin SDK &amp; Theming Guide →</a>
 							</div>
 							<div class="code-wrap">
 								<pre><code id="cmd-plugin">pnpm run new:engine -- my-synth        # &lt;mediaRoot&gt;/plugins/my-synth/
@@ -480,7 +480,7 @@ pnpm run new:exporter -- archive-tar   # &lt;mediaRoot&gt;/plugins/archive-tar/<
 								<p>
 									Every PR passes MIT SPDX hygiene auditing, Biome lint, <code>dependency-cruiser</code> hexagonal boundary enforcement, <code>svelte-check</code>, Vitest, Deno desktop security tests, StudioRuntime staging, and isolated Playwright E2E.
 								</p>
-								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Read Contributing Guide →</a>
+								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/prod/CONTRIBUTING.md" target="_blank" rel="noopener">Read Contributing Guide →</a>
 							</div>
 							<div class="code-wrap">
 								<pre><code id="cmd-verify">pnpm run validate          # audit:oss + lint + boundaries + check + unit + deno
@@ -511,20 +511,20 @@ pnpm run test:e2e          # isolated Playwright E2E (temp sandbox)</code></pre>
 				<div>
 					<h4>Documentation</h4>
 					<ul>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/GETTING_STARTED.md" target="_blank" rel="noopener">Getting Started</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/MCP_AND_AGENTS.md" target="_blank" rel="noopener">MCP &amp; Agents</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/docs/PLUGINS_AND_THEMING.md" target="_blank" rel="noopener">Plugins &amp; Theming</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/ROADMAP.md" target="_blank" rel="noopener">Roadmap</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/GETTING_STARTED.md" target="_blank" rel="noopener">Getting Started</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/MCP_AND_AGENTS.md" target="_blank" rel="noopener">MCP &amp; Agents</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/PLUGINS_AND_THEMING.md" target="_blank" rel="noopener">Plugins &amp; Theming</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/ROADMAP.md" target="_blank" rel="noopener">Roadmap</a></li>
 					</ul>
 				</div>
 				<div>
 					<h4>Community</h4>
 					<ul>
 						<li><a href="https://github.com/Nexartis/open-creator-studio/discussions" target="_blank" rel="noopener">Discussions</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/SUPPORT.md" target="_blank" rel="noopener">Support</a></li>
-						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/SUPPORT.md" target="_blank" rel="noopener">Support</a></li>
+						<li><a href="https://github.com/Nexartis/open-creator-studio/blob/prod/SECURITY.md" target="_blank" rel="noopener">Security Policy</a></li>
 					</ul>
 				</div>
 				<div>

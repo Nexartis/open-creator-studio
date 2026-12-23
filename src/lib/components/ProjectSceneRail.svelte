@@ -152,7 +152,7 @@
 				</div>
 			{/if}
 			{#each activeProject.scenes as sc (sc.id)}
-				{@const selected = selectedSceneId === sc.id}
+				{const selected = $derived(selectedSceneId === sc.id)}
 				<button
 					type="button"
 					aria-current={selected ? 'true' : undefined}

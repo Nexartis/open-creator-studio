@@ -2,6 +2,8 @@
 // Open Creator Studio — Native Cross-Platform Desktop Shell (macOS Apple Silicon + Linux Omarchy ARM64/x86_64)
 // Uses Deno.serve loopback gateway + Deno.BrowserWindow.navigate so `deno desktop --backend webview`
 // always attaches cleanly with zero "Server not ready" / Connection refused states.
+import { readDesktopProfile } from './src/profile-reader.ts';
+import { desktopGatewayProfile } from './src/gateway-profile.ts';
 import { dirname, join } from 'node:path';
 import { probeHttpOrigin } from './src/attach.ts';
 
@@ -170,28 +172,14 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 					'open-creator-studio',
 					'env'
 				);
-	const fileEnv: Record<string, string> = {};
-	try {
-		const stat = Deno.lstatSync(envFilePath);
-		if (stat.isFile && !stat.isSymlink) {
-			const raw = Deno.readTextFileSync(envFilePath);
-			for (const rawLine of raw.split('\n')) {
-				const line = rawLine.trim();
-				if (!line || line.startsWith('#')) continue;
-				const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/u.exec(line);
-				if (!match) continue;
-				let val = match[2];
-				if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-					val = val.slice(1, -1);
-				}
-				fileEnv[match[1]] = val;
-			}
-		}
-	} catch {
-		// env file optional
-	}
+	const { values: fileEnv, ownerOnly: ownerOnlyProfile } = readDesktopProfile(envFilePath);
 
 	const passthroughEnvKeys = [
+		'TMPDIR',
+		'TEMP',
+		'TMP',
+		'LANG',
+		'LC_ALL',
 		'DBUS_SESSION_BUS_ADDRESS',
 		'XDG_DATA_HOME',
 		'XDG_CONFIG_HOME',
@@ -222,6 +210,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		'CUBICUBE_AGENT_TOKEN',
 		'OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP',
 		'OPEN_CREATOR_DISABLE_OS_KEYRING',
+		'OPEN_CREATOR_VIVIX_READS',
 		'USERPROFILE',
 		'APPDATA',
 		'LOCALAPPDATA',
@@ -231,7 +220,10 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 
 	const childEnv: Record<string, string> = {
 		HOME: home,
-		PATH: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
+		// Finder's default PATH omits Homebrew, where Apple Silicon installs FFmpeg.
+		PATH: Deno.build.os === 'darwin'
+			? (Deno.env.get('PATH') || '/usr/bin:/bin') + ':/opt/homebrew/bin:/usr/local/bin'
+			: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
 		PORT: String(BUNDLED_RUNTIME_PORT),
 		HOST: '127.0.0.1',
 		HOST_HEADER: 'x-forwarded-host',
@@ -246,6 +238,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		const val = Deno.env.get(key) ?? fileEnv[key];
 		if (val) childEnv[key] = val;
 	}
+	Object.assign(childEnv, desktopGatewayProfile((name) => Deno.env.get(name), ownerOnlyProfile ? fileEnv : {}));
 	const cubiUrl = Deno.env.get('OPEN_CREATOR_STUDIO_CUBI_URL')?.trim() || fileEnv.OPEN_CREATOR_STUDIO_CUBI_URL;
 	if (cubiUrl) {
 		childEnv.OPEN_CREATOR_STUDIO_CUBI_URL = cubiUrl;
@@ -254,6 +247,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 	const child = new Deno.Command(plan.nodePath, {
 		args: [plan.entryPath],
 		cwd: dataDir,
+		clearEnv: true,
 		env: childEnv,
 		stdout: 'inherit',
 		stderr: 'inherit'
@@ -345,6 +339,7 @@ export function createGatewayHandler(targetOrigin: string): (req: Request) => Pr
 				method: req.method,
 				headers,
 				body: hasBody ? req.body : undefined,
+				signal: req.signal,
 				redirect: 'manual'
 			});
 			const outHeaders = new Headers(res.headers);

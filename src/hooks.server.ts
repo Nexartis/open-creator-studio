@@ -5,6 +5,7 @@
 // 3) Hardened security response headers & Server-Timing
 // 4) Structured JSONL access logging + global `handleError` boundary
 
+import { startCloudWorker } from '$lib/server/cloud-clip-service';
 import { randomUUID } from 'node:crypto';
 import { sequence, type Handle, type HandleServerError } from '@sveltejs/kit/hooks';
 import { attachOperatorNonceCookie, guardLoopbackRequest } from '$lib/server/loopback-guard';
@@ -16,9 +17,7 @@ const requestContextHandle: Handle = async ({ event, resolve }) => {
 	await ensurePluginsBootstrapped();
 	const incomingId = event.request.headers.get('x-request-id')?.trim();
 	const requestId =
-		incomingId && /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId)
-			? incomingId
-			: `req_${randomUUID().slice(0, 12)}`;
+		incomingId && /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId) ? incomingId : `req_${randomUUID().slice(0, 12)}`;
 	event.locals.requestId = requestId;
 	event.locals.startedAt = performance.now();
 	event.locals.store = getStudioStore();
@@ -42,6 +41,7 @@ const loopbackGuardHandle: Handle = async ({ event, resolve }) => {
 		return blocked;
 	}
 
+	startCloudWorker();
 	const accept = event.request.headers.get('accept');
 	const isTopLevelHtmlGet =
 		event.request.method === 'GET' &&

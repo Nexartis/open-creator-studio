@@ -299,7 +299,11 @@ jobs:
           cat > release-notes.md <<'NOTES'
           ## Open Creator Studio
 
-          Free, MIT-licensed cross-platform desktop media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Creator Cubi v2** with a unified **132-tool MCP registry** (`100` built-in + `32` CubiCube add-on), **Blank Canvas workflow shell**, **15 open-weight local AI models**, **Drizzle ORM SQLite WAL persistence**, **`@open-creator-studio/plugin-sdk` (7 open registries)**, **OpenTimelineIO (`.otio`) interchange**, **persistent Undo/Redo**, **MIT Agent-OS Co-Drive**, and **federated OCME Remix Search**.
+          Create local songs, compare takes and review timeline edits in Collab. Connect a Creator Cubi, preview its homepage and verify a reserved subdomain. Large media transfers now stream and renew expiring upload URLs.
+
+          Optional cloud clips require a provider account and individual approval. Vivix discovery is read-only. You can keep working locally without a cloud account.
+
+          [Changes in this release](https://github.com/Nexartis/open-creator-studio/blob/prod/CHANGELOG.md)
 
           ### Direct Downloads
 
@@ -331,7 +335,7 @@ jobs:
 
           ### Want Your AI Agent to Install or Extend Open Creator Studio?
 
-          See [`AGENTS.md`](https://github.com/Nexartis/open-creator-studio/blob/main/AGENTS.md), [`ARCHITECTURE.md`](https://github.com/Nexartis/open-creator-studio/blob/main/ARCHITECTURE.md), and [`docs/AI_AGENT_INSTALL_PROMPT.md`](https://github.com/Nexartis/open-creator-studio/blob/main/docs/AI_AGENT_INSTALL_PROMPT.md).
+          See [`AGENTS.md`](https://github.com/Nexartis/open-creator-studio/blob/prod/AGENTS.md), [`ARCHITECTURE.md`](https://github.com/Nexartis/open-creator-studio/blob/prod/ARCHITECTURE.md), and [`docs/AI_AGENT_INSTALL_PROMPT.md`](https://github.com/Nexartis/open-creator-studio/blob/prod/docs/AI_AGENT_INSTALL_PROMPT.md).
           NOTES
 
       - name: Attest build provenance for release bundles
@@ -345,7 +349,7 @@ jobs:
             release-assets/open-creator-studio-win32-x64.zip
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         with:

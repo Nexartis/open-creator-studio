@@ -12,6 +12,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir, totalmem } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
+import type { AceMusicProbeStatus } from './acemusic-client';
 import { resolveMediaRoot } from '$lib/server/studio-store';
 
 export const MAX_ENGINE_MANIFEST_BYTES = 64 * 1024; // 64 KiB
@@ -287,6 +288,32 @@ export function findModelsSubdir(subDir: string, requiredFile?: string, minBytes
 	return null;
 }
 
+// ACE-Step accepts a single --models directory. Avoid combining partial installs across roots.
+export function resolveAceStepWeights(preferred?: string, roots = resolveModelsRoots()) {
+	const variants = ['xl-turbo', 'xl-sft', 'xl-base', 'turbo', 'sft', 'base'];
+	if (preferred && variants.includes(preferred)) {
+		variants.splice(variants.indexOf(preferred), 1);
+		variants.unshift(preferred);
+	}
+	for (const root of roots) {
+		const dir = join(root, 'acestep');
+		const has = (name: string, min = 50_000_000) => hasFileMinBytes(join(dir, name), min);
+		if (!has('vae-BF16.gguf') || !has('Qwen3-Embedding-0.6B-Q8_0.gguf')) continue;
+		const lmModel = ['4B', '1.7B', '0.6B']
+			.map((size) => `acestep-5Hz-lm-${size}-Q8_0.gguf`)
+			.find((file) => has(file));
+		const chosenDit = variants
+			.map((key) => ({
+				key,
+				file: `acestep-v15-${key}-Q8_0.gguf`,
+				defaultSteps: key.includes('turbo') ? 8 : 28
+			}))
+			.find((variant) => has(variant.file, 100_000_000));
+		if (lmModel && chosenDit) return { dir, lmModel, chosenDit };
+	}
+	return null;
+}
+
 export function readHostAvailableMemoryGb(): number {
 	if (process.platform === 'linux') {
 		try {
@@ -388,7 +415,7 @@ export const CURATED_STUDIO_MODELS: readonly CuratedModelSpec[] = [
 		notes: '48 kHz 24-bit full songs & vocals with Mesa Vulkan --no-fa --clamp-fp16 protection.',
 		mcpTool: 'studio_generate_song_acestep',
 		apiAction: 'acestep',
-		installHint: 'Install acestep.cpp binaries (`ace-lm`, `ace-synth`) and GGUF weights under models/acestep.',
+		installHint: 'Install ace-lm and ace-synth. Put the VAE, Qwen3 embedding, 5Hz LM and a v15 DiT variant together in models/acestep.',
 		parameterHints: {
 			caption: 'string',
 			lyrics: 'string ([Instrumental] or [Verse]/[Chorus])',
@@ -823,7 +850,25 @@ export function loadDeclarativeEngineManifests(): LoadedDeclarativeEngine[] {
 	return loaded;
 }
 
-export function getStudioModelRegistryReport(options?: { aceMusicReady?: boolean }): {
+// A live daemon manages its own weights. Standalone CLI use requires a separate, complete install.
+export function aceMusicRuntime(probe: AceMusicProbeStatus | null) {
+	const service = Boolean(
+		probe?.ready && probe.serviceRunning && ['ready', 'cold', 'warming'].includes(probe.readiness ?? '')
+	);
+	const cli = Boolean(probe?.ready && probe.binaryReady && probe.modelsReady);
+	return {
+		ready: service || cli,
+		service,
+		cli,
+		binaryReady: service || Boolean(probe?.binaryReady),
+		modelsReady: service || Boolean(probe?.modelsReady)
+	};
+}
+
+export function getStudioModelRegistryReport(options?: {
+	aceMusicReady?: boolean;
+	aceMusicCapability?: { ready: boolean; binaryReady: boolean; modelsReady: boolean };
+}): {
 	toolboxRoots: string[];
 	modelsRoots: string[];
 	engineManifestDirs: string[];
@@ -833,14 +878,20 @@ export function getStudioModelRegistryReport(options?: { aceMusicReady?: boolean
 	curated: CuratedModelStatus[];
 	declarativeEngines: LoadedDeclarativeEngine[];
 } {
+	const flash = options?.aceMusicCapability;
+	const flashReady = flash?.ready ?? (options?.aceMusicReady === true);
 	const curated: CuratedModelStatus[] = CURATED_STUDIO_MODELS.map((spec) => {
 		const resolvedBinary =
 			spec.binaryCandidates.map((rel) => findInToolbox(rel)).find((p): p is string => Boolean(p)) ??
 			null;
-		let binaryReady = spec.binaryCandidates.length === 0 || Boolean(resolvedBinary);
+		// ACE-Step invokes both the prompt model and synthesizer. Other entries use alternative binaries.
+		const aceStep = spec.id === 'acestep-1-5-xl';
+		let binaryReady = aceStep
+			? spec.binaryCandidates.every((rel) => Boolean(findInToolbox(rel)))
+			: spec.binaryCandidates.length === 0 || Boolean(resolvedBinary);
 		const requiredModels = spec.modelFiles.filter((m) => !m.optional);
 		let resolvedModelsDir: string | null = null;
-		let modelsReady = requiredModels.every((m) => {
+		let modelsReady = !aceStep && requiredModels.every((m) => {
 			const found = findInModels(m.relPath, m.minBytes);
 			if (found && !resolvedModelsDir) {
 				resolvedModelsDir = resolve(found, '..');
@@ -848,14 +899,23 @@ export function getStudioModelRegistryReport(options?: { aceMusicReady?: boolean
 			return Boolean(found);
 		});
 
-		if (spec.id === 'acemusic-v1-flash' && options?.aceMusicReady) {
-			binaryReady = true;
-			modelsReady = true;
+		if (aceStep) {
+			resolvedModelsDir = resolveAceStepWeights()?.dir ?? null;
+			modelsReady = Boolean(resolvedModelsDir);
+		}
+		if (spec.id === 'acemusic-v1-flash') {
+			binaryReady = flash?.binaryReady ?? (flashReady || binaryReady);
+			modelsReady = flash?.modelsReady ?? (flashReady || modelsReady);
 		}
 
 		return {
 			...spec,
-			ready: binaryReady && modelsReady,
+			// File detection alone cannot prove a service is ready or create a missing action.
+			ready:
+				Boolean(spec.mcpTool) &&
+				binaryReady &&
+				modelsReady &&
+				(spec.id !== 'acemusic-v1-flash' || flashReady),
 			binaryReady,
 			modelsReady,
 			resolvedBinary,

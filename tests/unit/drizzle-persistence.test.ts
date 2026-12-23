@@ -135,8 +135,11 @@ describe('Phase 2: Drizzle ORM SQLite Persistence, Migrations, CAS, Zero-LIMIT L
 				// Stale expectedRevision=1 must throw conflict
 				expect(() => store.saveTimeline(tl0, { expectedRevision: 1 })).toThrow(/timeline_revision_conflict/);
 
-				// Patching lastMasterPath after render preserves the concurrent video clip!
-				const patched = store.patchTimelineLastMasterPath(proj.id, '/tmp/master.mp4');
+				const stale = store.patchTimelineLastMasterPath(proj.id, '/tmp/stale.mp4', 1);
+				expect(stale.revision).toBe(2);
+				expect(stale.lastMasterPath).toBeNull();
+				expect(store.getTimeline(proj.id).lastMasterPath).toBeNull();
+				const patched = store.patchTimelineLastMasterPath(proj.id, '/tmp/master.mp4', 2);
 				expect(patched.revision).toBe(3);
 				expect(patched.lastMasterPath).toBe('/tmp/master.mp4');
 				expect(patched.videoClips).toHaveLength(1);

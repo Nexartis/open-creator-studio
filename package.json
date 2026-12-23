@@ -1,6 +1,6 @@
 {
 	"name": "open-creator-studio",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"description": "Free, MIT-licensed cross-platform desktop music & video creator studio with local AI engines, Agent-OS MCP, NLE mastering, C2PA, and OCME publishing",
 	"license": "MIT",
 	"private": true,
@@ -50,6 +50,7 @@
 		"db:generate": "drizzle-kit generate",
 		"test:unit": "vitest run",
 		"test:e2e": "playwright test",
+		"demo:cloud": "pnpm run desktop:runtime && node scripts/e2e-webserver.mjs",
 		"test:desktop": "deno check --config desktop/deno.json desktop/main.ts && deno test --config desktop/deno.json --allow-all desktop/test/desktop.test.ts",
 		"audit:oss": "node scripts/audit-open-source.mjs",
 		"qa:native": "node scripts/qa-native-desktop.mjs",
@@ -66,7 +67,7 @@
 		"validate": "pnpm run audit:oss && pnpm run lint && pnpm run check:boundaries && pnpm run check && pnpm run test:unit && pnpm run test:desktop"
 	},
 	"dependencies": {
-		"@modelcontextprotocol/sdk": "1.32.2",
+		"@modelcontextprotocol/sdk": "1.32.3",
 		"@open-creator-studio/addon-cubicube-manager": "workspace:*",
 		"@open-creator-studio/agent-os": "workspace:*",
 		"@open-creator-studio/desktop-shell": "workspace:*",
@@ -83,9 +84,9 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.11",
-		"@playwright/test": "1.66.0",
+		"@playwright/test": "1.66.1",
 		"@sveltejs/adapter-node": "6.0.7",
-		"@sveltejs/kit": "3.5.2",
+		"@sveltejs/kit": "3.5.3",
 		"@sveltejs/vite-plugin-svelte": "7.3.3",
 		"@tailwindcss/vite": "4.3.5",
 		"@types/better-sqlite3": "9.6.0",
@@ -93,13 +94,13 @@
 		"dependency-cruiser": "^18.9.1",
 		"drizzle-kit": "^0.31.11",
 		"esbuild": "0.28.2",
-		"knip": "^6.55.0",
-		"svelte": "5.61.0",
-		"svelte-check": "4.8.0",
+		"knip": "^6.57.0",
+		"svelte": "5.62.0",
+		"svelte-check": "4.8.1",
 		"tailwindcss": "4.3.5",
 		"tsx": "4.23.16",
 		"typescript": "6.0.3",
-		"vite": "8.4.2",
+		"vite": "8.4.4",
 		"vitest": "5.1.2"
 	}
 }

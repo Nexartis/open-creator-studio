@@ -3,7 +3,19 @@
 
 **Open Creator Studio** is a free, MIT-licensed cross-platform desktop music & video studio built for local-first AI creation, multitrack NLE mastering, Agent-OS MCP co-driving, C2PA 2.4 provenance, and Open Commercial Media Ecosystem (OCME) publishing.
 
-> **Status Snapshot:** Latest release is [`v0.4.0`](https://github.com/Nexartis/open-creator-studio/releases/tag/v0.4.0). See [`CHANGELOG.md`](./CHANGELOG.md) for committed changes and the [live showcase](https://nexartis.github.io/open-creator-studio/) for platform downloads.
+> **Release line** · [Current downloads](https://github.com/Nexartis/open-creator-studio/releases/latest) See [`CHANGELOG.md`](./CHANGELOG.md) for committed changes and the [live showcase](https://nexartis.github.io/open-creator-studio/) for platform downloads.
+
+---
+
+## 0.5.0 · Local editing and explicit approvals
+
+Creators can compose a song locally, review cuts in Collab and publish to a verified Creator Cubi. Each timeline change, cloud order and domain verification needs its own decision. Keep cloud access optional and preserve offline creation. Maintain one reviewed release line through `dev` and `prod`.
+
+## Cloud media with your own API keys
+
+[Product roadmap and advisor reviews](./docs/cloud-media/README.md) · [Technical design](./docs/cloud-media/architecture.md) · [Offline walkthrough](./docs/cloud-media/prototype.html)
+
+The [shared generation foundation](./docs/cloud-media/implementation.md) and [Phase 3 offline integration](./docs/cloud-media/phase-3.md) cover fal image-to-video and Vivix W1.2 text-to-video. [Phase 4](./docs/cloud-media/phase-4.md) adds opt-in, read-only Vivix model and W balance checks using OS credential storage. The first real workspace check and a separate paid pilot decision remain outstanding.
 
 ---
 
@@ -64,14 +76,14 @@
 
 ---
 
-## 4. Near-Term (`v0.4.x` – Platform & Toolchain Upgrades)
+## 4. Near-Term (`v0.5.x` – Platform & Toolchain Upgrades)
 
 - **TypeScript 7.1+ Readiness:** Upgrade `typescript` from `6.0.x` once `@sveltejs/kit` and `svelte-check` ship full TS 7.1+ support.
 - **Further Dead-Code & Schema Audits:** Trim unused internal exports identified by Knip and tighten automated contract checks across `packages/*` and `mcp/`.
 
 ---
 
-## 4. Medium-Term (`v0.4.x` – Creator Workflow & Ecosystem Depth)
+## 5. Medium-Term (`v0.5.x` – Creator Workflow & Ecosystem Depth)
 
 - **Expanded Local AI Hardware Matrix:** Published per-backend compatibility and benchmark profiles across Apple Metal, Vulkan, VA-API, and CPU, plus quantized model presets and automated SHA-256 weight integrity verification.
 - **Multitrack NLE Depth:** Multi-lane snapping and ripple edits, keyframeable GLSL shader parameters, automated voice-over/SFX audio ducking envelopes, and broader `.otio` metadata round-trip fidelity.

@@ -1129,7 +1129,7 @@
 							<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Album / Playlist / Video Series</span>
 							<select bind:value={showrunnerCollectionSlug} class="studio-select mt-1 h-[29px] w-full">
 								{#each cloudSnapshot?.collections ?? [] as col, idx (String(col.id ?? col.slug ?? idx))}
-									{@const count = extractCollectionContentDids(col).length}
+									{const count = $derived(extractCollectionContentDids(col).length)}
 									<option value={String(col.slug ?? '')}>
 										{String(col.title ?? col.slug)} (/{String(col.slug ?? '')}) · {count} item{count === 1 ? '' : 's'}
 									</option>
@@ -1209,7 +1209,7 @@
 					{#if cloudSnapshot?.showrunners && cloudSnapshot.showrunners.length > 0}
 						<div class="flex flex-wrap gap-1.5">
 							{#each cloudSnapshot.showrunners as sr (sr.siteDid)}
-								{@const active = selectedShowrunnerSiteDids.includes(sr.siteDid)}
+								{const active = $derived(selectedShowrunnerSiteDids.includes(sr.siteDid))}
 								<button
 									type="button"
 									onclick={() => toggleShowrunnerTarget(sr.siteDid)}
@@ -1618,13 +1618,12 @@
 						</div>
 						<div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
 							{#each filteredReleases as rel, idx (String(rel.contentDid ?? rel.did ?? rel.id ?? idx))}
-								{@const did = String(rel.contentDid ?? rel.did ?? '')}
-								{@const fileHash = String(rel.fileHash ?? rel.file_hash ?? rel.sha256 ?? '').trim().toLowerCase()}
-								{@const isPublic = rel.visibility === 'public' || rel.isPublic === true}
-								{@const remixOn =
-									did in remixEnabledOverrides
+								{const did = $derived(String(rel.contentDid ?? rel.did ?? ''))}
+								{const fileHash = $derived(String(rel.fileHash ?? rel.file_hash ?? rel.sha256 ?? '').trim().toLowerCase())}
+								{const isPublic = $derived(rel.visibility === 'public' || rel.isPublic === true)}
+								{const remixOn = $derived(did in remixEnabledOverrides
 										? remixEnabledOverrides[did]
-										: Boolean(rel.remixEnabled)}
+										: Boolean(rel.remixEnabled))}
 								<div class="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2 text-[11px]">
 									<div class="min-w-0 flex-1">
 										<div class="truncate font-medium text-[var(--ink-bright)]">{String(rel.title ?? did)}</div>

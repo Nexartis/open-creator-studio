@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
-import { CLIP_MODELS } from '@open-creator-studio/media-generation';
+import { catalog } from '$lib/server/cloud-sandbox';
 import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
 import { getStudioStore } from '$lib/server/studio-store';
 import { PALETTE_PRESETS } from '$lib/studio/types';
@@ -80,7 +80,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 			}),
 			receipts: store.listRenderReceipts(),
 			palettes: PALETTE_PRESETS,
-			generationModels: CLIP_MODELS.slice(0, 14)
+			generationModels: catalog()
 		},
 		{ requestId: locals?.requestId }
 	);

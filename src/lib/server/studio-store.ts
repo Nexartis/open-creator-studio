@@ -576,11 +576,12 @@ class OpenCreatorStore {
 		};
 	}
 
-	listLocalAssets(
-		projectId?: string,
-		sceneId?: string,
-		options?: ListPaginationOptions
-	): LocalAssetRecord[] {
+	getLocalAsset(id: string): LocalAssetRecord | null {
+		const row = this.drizzleDb.select().from(schema.localAssets).where(eq(schema.localAssets.id, id)).get();
+		return row ? this.mapAssetRow(row) : null;
+	}
+
+	listLocalAssets(projectId?: string, sceneId?: string, options?: ListPaginationOptions): LocalAssetRecord[] {
 		const limit = Math.max(1, Math.min(2000, options?.limit ?? 500));
 		const offset = Math.max(0, options?.offset ?? 0);
 		const rows =
@@ -694,7 +695,7 @@ class OpenCreatorStore {
 		return res.changes > 0;
 	}
 
-	getTimeline(projectId: string): StudioTimeline {
+	getTimeline(projectId: string, options?: { initialize?: boolean }): StudioTimeline {
 		const row = this.drizzleDb
 			.select()
 			.from(schema.timelines)
@@ -720,7 +721,7 @@ class OpenCreatorStore {
 			updatedAt: new Date().toISOString()
 		};
 		// Never create orphan timeline rows for nonexistent projects on GET.
-		if (project) {
+		if (project && options?.initialize !== false) {
 			this.saveTimeline(fresh);
 		}
 		return fresh;
@@ -789,12 +790,13 @@ class OpenCreatorStore {
 	}
 
 	/**
-	 * Safely patches ONLY `lastMasterPath` onto the latest persisted timeline revision so
-	 * multi-minute FFmpeg renders never overwrite concurrent user edits.
+	 * Keep the receipt for a render that finished after an edit, but never promote
+	 * that outdated render to the monitor of a newer cut.
 	 */
-	patchTimelineLastMasterPath(projectId: string, lastMasterPath: string | null): StudioTimeline {
+	patchTimelineLastMasterPath(projectId: string, lastMasterPath: string | null, renderedRevision: number): StudioTimeline {
 		return this.runTransaction(() => {
 			const latest = this.getTimeline(projectId);
+			if (latest.revision !== renderedRevision) return latest;
 			return this.saveTimeline(
 				{ ...latest, lastMasterPath },
 				{ expectedRevision: latest.revision }

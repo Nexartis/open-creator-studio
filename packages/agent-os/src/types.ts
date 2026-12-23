@@ -185,6 +185,9 @@ export interface OaeiReceipt {
 }
 
 export interface CoDriveMessage {
+	/** Editor messages belong to the cut that was open when the turn began. */
+	projectId?: string;
+	reviewOnly?: boolean;
 	id: string;
 	role: 'operator' | 'agent' | 'system';
 	text: string;

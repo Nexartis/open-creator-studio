@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-// BYOK & Local Agent Backend (12 Provider Modes):
+// BYOK & Local Agent Backend (13 Provider Modes):
 // Local Offline Router, loopback-only Ollama, OpenRouter, Anthropic, OpenAI, Gemini,
-// Fireworks, xAI, Groq, Mistral, DeepSeek, and External MCP.
+// Fireworks, xAI, Groq, Mistral, DeepSeek, Nexartis Gateway and External MCP.
 // Enforces OS Keyring secret storage, secret scrubbing, redirect: 'error' on loopback Ollama,
 // exponential backoff with AbortController, and native multi-step tool-calling loops.
 
+import { gatewayModel, gatewayRequest } from './gateway';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resolveStudioDataDir } from '$lib/server/studio-store';
@@ -44,6 +45,7 @@ interface ProviderMetaEntry {
 	openaiCompatUrl?: string;
 }
 
+const gatewayPlaceholder = 'Server profile required';
 const PROVIDER_META: Record<AgentProviderId, ProviderMetaEntry> = {
 	'local-offline': {
 		label: 'Deterministic Local Router ($0)',
@@ -51,6 +53,13 @@ const PROVIDER_META: Record<AgentProviderId, ProviderMetaEntry> = {
 		requiresKey: false,
 		defaultModel: 'local-router-v1',
 		presets: ['local-router-v1']
+	},
+	'nexartis-gateway': {
+		label: 'Nexartis AI Gateway',
+		envVar: null,
+		requiresKey: false,
+		defaultModel: gatewayPlaceholder,
+		presets: []
 	},
 	ollama: {
 		label: 'Ollama (Local Loopback Only)',
@@ -156,7 +165,7 @@ export const ALL_AGENT_PROVIDER_IDS: readonly AgentProviderId[] = Object.keys(
 ) as AgentProviderId[];
 
 export function isAgentProviderId(value: unknown): value is AgentProviderId {
-	return typeof value === 'string' && value in PROVIDER_META;
+	return typeof value === 'string' && Object.hasOwn(PROVIDER_META, value);
 }
 
 const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
@@ -201,8 +210,7 @@ export function loadAgentBackendConfig(customPath?: string): AgentBackendConfig 
 	if (!existsSync(path)) return defaults;
 	try {
 		const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<AgentBackendConfig>;
-		const provider: AgentProviderId =
-			raw.provider && raw.provider in PROVIDER_META ? raw.provider : 'local-offline';
+		const provider: AgentProviderId = isAgentProviderId(raw.provider) ? raw.provider : 'local-offline';
 		let ollamaBaseUrl = DEFAULT_OLLAMA_URL;
 		if (typeof raw.ollamaBaseUrl === 'string') {
 			try {
@@ -214,9 +222,11 @@ export function loadAgentBackendConfig(customPath?: string): AgentBackendConfig 
 		return {
 			provider,
 			model:
-				typeof raw.model === 'string' && raw.model.trim()
-					? raw.model.trim()
-					: PROVIDER_META[provider].defaultModel,
+				provider === 'nexartis-gateway'
+					? (gatewayModel() ?? gatewayPlaceholder)
+					: typeof raw.model === 'string' && raw.model.trim()
+						? raw.model.trim()
+						: PROVIDER_META[provider].defaultModel,
 			ollamaBaseUrl,
 			updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : defaults.updatedAt
 		};
@@ -230,18 +240,19 @@ export function saveAgentBackendConfig(
 	customPath?: string
 ): AgentBackendConfig {
 	const current = loadAgentBackendConfig(customPath);
-	const provider: AgentProviderId =
-		patch.provider && patch.provider in PROVIDER_META ? patch.provider : current.provider;
+	const provider: AgentProviderId = isAgentProviderId(patch.provider) ? patch.provider : current.provider;
 	const ollamaBaseUrl = patch.ollamaBaseUrl
 		? validateOllamaBaseUrl(patch.ollamaBaseUrl)
 		: current.ollamaBaseUrl;
 	const next: AgentBackendConfig = {
 		provider,
 		model:
-			patch.model?.trim() ||
-			(patch.provider && patch.provider !== current.provider
-				? PROVIDER_META[provider].defaultModel
-				: current.model),
+			provider === 'nexartis-gateway'
+				? (gatewayModel() ?? gatewayPlaceholder)
+				: patch.model?.trim() ||
+					(patch.provider && patch.provider !== current.provider
+						? PROVIDER_META[provider].defaultModel
+						: current.model),
 		ollamaBaseUrl,
 		updatedAt: new Date().toISOString()
 	};
@@ -298,6 +309,18 @@ export function getAgentBackendStatus(options?: {
 	const cfg = loadAgentBackendConfig(options?.configPath);
 	const providers = (Object.keys(PROVIDER_META) as AgentProviderId[]).map((id) => {
 		const meta = PROVIDER_META[id];
+		if (id === 'nexartis-gateway') {
+			const model = gatewayModel();
+			return {
+				id,
+				label: meta.label,
+				requiresKey: false,
+				configured: !!model,
+				store: (model ? 'env' : 'none') as KeyringStoreKind,
+				defaultModel: model ?? gatewayPlaceholder,
+				presets: model ? [model] : []
+			};
+		}
 		const resolved = meta.requiresKey
 			? resolveProviderApiKey(id, {
 					fallbackPath: options?.fallbackPath,
@@ -389,6 +412,8 @@ export function selectScopedToolsForTurn<T extends ScopedToolDescriptor>(
 
 	return allTools.filter((tool) => {
 		if (mode === 'observe' && tool.mutates) return false;
+		// The legacy clip update has no revision guard. Editor chat uses the reviewed batch action.
+		if (options?.station === 'editor' && tool.name === 'studio_update_timeline_clip') return false;
 		if (tool.category === 'self-dev' && !wantsSelfDev) return false;
 		if (tool.category === 'connectors' && !wantsConnectors) return false;
 		if (
@@ -570,6 +595,7 @@ function parseStrictJsonObjectArgs(raw: unknown): { ok: true; args: Record<strin
  */
 export async function runAgenticCoDriveTurn(options: {
 	prompt: string;
+	editorRange?: { startSeconds: number; endSeconds: number };
 	systemPrompt: BuiltCoDrivePrompt | string;
 	history?: readonly NormalizedChatTurn[];
 	tools: readonly AgentToolSpec[];
@@ -593,14 +619,29 @@ export async function runAgenticCoDriveTurn(options: {
 			? { staticPrefix: options.systemPrompt, dynamicContext: '', full: options.systemPrompt }
 			: options.systemPrompt;
 
+	if (cfg.provider === 'nexartis-gateway') {
+		// Text-only contract. Never forward tool schemas, project files, identity, prior turns or other providers' credentials.
+		const span = options.editorRange;
+		const message =
+			(span ? 'Selected timeline range ' + span.startSeconds + 's to ' + span.endSeconds + 's.\n' : '') +
+			scrubSecrets(options.prompt);
+		const result = await gatewayRequest({ message, signal: options.signal, fetchImpl: fetchFn });
+		const base = { provider: cfg.provider, model: gatewayModel() ?? gatewayPlaceholder, toolTraces };
+		if (options.signal?.aborted) return { ...base, ok: false, aborted: true, reply: '' };
+		return result.ok
+			? { ...base, ok: true, reply: scrubSecrets(result.reply) }
+			: { ...base, ok: false, reply: '', error: result.error };
+	}
+
 	if (cfg.provider === 'local-offline') {
 		return {
 			ok: true,
 			provider: 'local-offline',
 			model: cfg.model,
 			toolTraces,
-			reply:
-				'Running in $0 Deterministic Local Router mode. Configure Ollama (loopback) or a BYOK provider in Connect Agent for multi-step natural-language Co-Drive turns.'
+			reply: options.editorRange
+				? 'Try “inspect timeline”, “sketch storyboard” or “show generators”. Attach an audio clip to propose “mute selected audio”. For free-form advice, open Connect Agent.'
+				: 'Running in $0 Deterministic Local Router mode. Configure Ollama (loopback) or a BYOK provider in Connect Agent for multi-step natural-language Co-Drive turns.'
 		};
 	}
 
@@ -1407,6 +1448,16 @@ export async function testAgentBackendConnection(options?: {
 	const t0 = performance.now();
 	const cfg = options?.config ?? loadAgentBackendConfig();
 
+	if (cfg.provider === 'nexartis-gateway') {
+		const result = await gatewayRequest({ fetchImpl: options?.fetchImpl });
+		return {
+			...result,
+			provider: cfg.provider,
+			model: gatewayModel() ?? gatewayPlaceholder,
+			latencyMs: Math.round(performance.now() - t0)
+		};
+	}
+
 	if (cfg.provider === 'local-offline') {
 		return {
 			ok: true,
@@ -1624,6 +1675,21 @@ export async function discoverProviderModels(options: {
 	const fetchImpl = options.fetchImpl ?? fetch;
 	const pastedKey = options.apiKey?.trim() ?? '';
 
+	if (options.provider === 'nexartis-gateway') {
+		const model = gatewayModel();
+		const result = pastedKey
+			? { ok: false as const, error: 'The Nexartis gateway requires a server profile.' }
+			: await gatewayRequest({ fetchImpl });
+		return {
+			provider: options.provider,
+			providerLabel: PROVIDER_META[options.provider].label,
+			ok: result.ok,
+			autoDetected: false,
+			models: model && result.ok ? [{ id: model, label: model }] : [],
+			latencyMs: Math.round(performance.now() - t0),
+			...(result.ok ? {} : { error: result.error })
+		};
+	}
 	if (options.provider === 'ollama' && !pastedKey) {
 		const probe = await probeOllamaModels(options.ollamaBaseUrl, fetchImpl);
 		return {

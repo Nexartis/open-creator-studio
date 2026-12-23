@@ -461,9 +461,9 @@
 		{:else}
 			<div class="max-h-[420px] space-y-2 overflow-y-auto pr-1">
 				{#each items as item (item.contentDid)}
-					{@const isVideo = item.mediaType === 'video'}
-					{@const poolBps = isVideo ? item.licenseRule.minVisualPoolBps : item.licenseRule.minAudioPoolBps}
-					{@const isAuditioning = auditionDid === item.contentDid}
+					{const isVideo = $derived(item.mediaType === 'video')}
+					{const poolBps = $derived(isVideo ? item.licenseRule.minVisualPoolBps : item.licenseRule.minAudioPoolBps)}
+					{const isAuditioning = $derived(auditionDid === item.contentDid)}
 					<article class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] p-3 space-y-2">
 						<div class="flex flex-wrap items-start justify-between gap-2.5">
 							<div class="min-w-0 flex-1 space-y-1">

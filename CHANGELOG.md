@@ -5,7 +5,19 @@ All notable changes to **Open Creator Studio** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-23
+
+### Editing and delivery
+
+- Create songs locally, compare cuts and review individual agent edits in the Collab editing room (#85). Returning to a project preserves drafts while showing newly finished renders.
+- Preview a Creator Cubi homepage and verify a reserved subdomain (#82, #83). Large media uploads stream and refresh expiring multipart URLs (#81).
+- Review cloud video jobs, recover interrupted work and check provider access (#84). Vivix discovery stays read-only. Cloud generation and timeline writes require separate decisions.
+
+### Safety and maintenance
+
+- Keep the editor and execution gate in sync for actions requiring individual approval. Bound image reads to the verified file and restrict desktop gateway profiles to a single source.
+- Update the MCP SDK, Svelte toolchain and release actions (#86, #87, #88, #90). TypeScript remains at 6.0.3 because 7.1.2 failed component checks on every CI platform (#89).
+- Integrate through `dev` and publish from `prod`. Use the same branch for showcase links and release artifacts.
 
 ### Added
 - **Creator v2 verification.** Check the deployed homepage and pair the exact origin of an owned release or a completed first fork with individual Co-Drive approval. Read registration and callback matches separately from payment account status. Empty starters can report owner inventory and split validation before a work exists. See [the agent guide](docs/AGENT_CUBICUBES.md#pair-a-completed-creator-v2-fork).

@@ -684,8 +684,8 @@
 					</div>
 				{:else}
 					{#each filteredFleet as cubi (cubi.origin)}
-						{@const isSelected = selectedCubi?.origin === cubi.origin}
-						{@const isActiveProject = activeProject?.cubiSiteUrl?.replace(/\/+$/, '') === cubi.origin}
+						{const isSelected = $derived(selectedCubi?.origin === cubi.origin)}
+						{const isActiveProject = $derived(activeProject?.cubiSiteUrl?.replace(/\/+$/, '') === cubi.origin)}
 						<button
 							type="button"
 							data-testid={`fleet-item-${cubi.domainName}`}

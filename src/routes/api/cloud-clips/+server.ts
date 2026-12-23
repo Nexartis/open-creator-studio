@@ -1,80 +1,90 @@
 // SPDX-License-Identifier: MIT
-// Cloud video clips (fal, BYOK) — key in OS keychain, daily spend-ceiling ledger,
-// finished clips land in the project's local Assets.
-
 import { json } from '@sveltejs/kit';
+import { z } from 'zod';
 import type { RequestHandler } from './$types';
-import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
+import { guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import {
-	clearFalKey,
 	cloudClipOverview,
-	listCloudClipJobs,
-	saveFalKey,
-	setDailyCeilingUsd,
-	submitCloudClip
+	quoteCloudClip,
+	submitCloudClip,
+	resolveCloudJob,
+	draftSchema
 } from '$lib/server/cloud-clip-service';
+import { changeVivixDemo } from '$lib/server/vivix';
+import { cloudSandbox } from '$lib/server/cloud-sandbox';
+import { changeFalConnection, checkFalAccess } from '$lib/server/media-connections';
+import { setDailyCeilingUsd } from '$lib/server/media-budget';
 
-const NO_STORE = { 'cache-control': 'no-store' };
-
-export const GET: RequestHandler = async ({ request, url }) => {
-	const blocked = guardLoopbackRequest(request, { pathname: '/api/cloud-clips' });
+const reply = (body: unknown, status = 200) =>
+	json(body, { status, headers: { 'cache-control': 'no-store' } });
+const unavailable = () =>
+	reply({ ok: false, error: 'Cloud storage unavailable. Check the database and legacy spend ledger.' }, 503);
+export const GET: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event);
 	if (blocked) return blocked;
-	const projectId = url.searchParams.get('projectId')?.trim() || undefined;
-	const overview = cloudClipOverview();
-	return json(
-		{ ok: true, ...overview, jobs: listCloudClipJobs(projectId) },
-		{ headers: NO_STORE }
-	);
-};
-
-export const POST: RequestHandler = async (event) => {
-	const blocked = guardOperatorControlRequest(event, { pathname: '/api/cloud-clips' });
-	if (blocked) return blocked;
-
-	let body: Record<string, unknown>;
 	try {
-		body = (await event.request.json()) as Record<string, unknown>;
+		return reply({ ok: true, ...cloudClipOverview(event.url.searchParams.get('projectId') || undefined) });
 	} catch {
-		return json({ ok: false, error: 'invalid_json' }, { status: 400 });
+		return unavailable();
 	}
-	const action = String(body.action ?? '');
-
-	if (action === 'save_key') {
-		const res = saveFalKey(String(body.key ?? ''));
-		return json(res, { status: res.ok ? 200 : 400, headers: NO_STORE });
+};
+const revision = z.number().int().nonnegative();
+const command = z.union([
+	z.strictObject({ action: z.literal('check_fal'), revision }),
+	z.strictObject({ action: z.literal('check_vivix_demo'), revision }),
+	z.strictObject({ action: z.literal('disable_vivix_demo'), revision }),
+	z.strictObject({ action: z.literal('save_key'), revision, key: z.string().max(540) }),
+	z.strictObject({
+		action: z.enum(['clear_key', 'disable', 'enable', 'use_env', 'migrate_key', 'clear_legacy', 'cleanup']),
+		revision
+	}),
+	z.strictObject({ action: z.literal('set_ceiling'), revision, ceilingUsd: z.number() }),
+	z.strictObject({ action: z.enum(['retrieve', 'count_estimate']), jobId: z.string() }),
+	z.strictObject({ action: z.literal('quote'), draft: draftSchema }),
+	z.strictObject({ action: z.literal('submit'), draft: draftSchema, reviewId: z.uuid() })
+]);
+export const POST: RequestHandler = async (event) => {
+	const blocked = guardOperatorControlRequest(event);
+	if (blocked) return blocked;
+	const raw = await event.request.json().catch(() => null);
+	const parsed = command.safeParse(raw);
+	if (!parsed.success)
+		return reply(
+			{
+				ok: false,
+				error: raw?.action === 'submit' ? 'Review this request before sending.' : 'Invalid request.',
+				code: raw?.action === 'submit' ? 'review_required' : 'invalid_input'
+			},
+			400
+		);
+	const body = parsed.data;
+	try {
+		if (body.action === 'check_fal') {
+			const result = await checkFalAccess(body.revision);
+			return reply(result, result.ok ? 200 : 409);
+		}
+		if (body.action === 'check_vivix_demo' || body.action === 'disable_vivix_demo') {
+			const result = await changeVivixDemo(body.action, body.revision);
+			return reply(result, result.ok ? 200 : 409);
+		}
+		if (body.action === 'save_key' && cloudSandbox())
+			return reply({ ok: false, error: 'Key entry is disabled in the demo.' }, 403);
+		if (body.action === 'submit') {
+			const result = await submitCloudClip(body.draft, body.reviewId);
+			return reply(result, result.ok ? 202 : result.code === 'spend_ceiling_exceeded' ? 402 : 409);
+		}
+		if (body.action === 'quote') {
+			const result = quoteCloudClip(body.draft);
+			return reply(result, result.ok ? 200 : 400);
+		}
+		const result =
+			'jobId' in body
+				? resolveCloudJob(body.jobId, body.action)
+				: body.action === 'set_ceiling'
+					? setDailyCeilingUsd(body.ceilingUsd, body.revision)
+					: changeFalConnection(body.action, body.revision, 'key' in body ? body.key : undefined);
+		return reply(result, result.ok ? 200 : 400);
+	} catch {
+		return unavailable();
 	}
-
-	if (action === 'clear_key') {
-		return json(clearFalKey(), { headers: NO_STORE });
-	}
-
-	if (action === 'set_ceiling') {
-		const res = setDailyCeilingUsd(Number(body.ceilingUsd));
-		return json(res, { status: res.ok ? 200 : 400 });
-	}
-
-	if (action === 'submit') {
-		const res = await submitCloudClip({
-			projectId: String(body.projectId ?? ''),
-			sceneId: typeof body.sceneId === 'string' ? body.sceneId : null,
-			modelId: String(body.modelId ?? ''),
-			customFalEndpoint: typeof body.customFalEndpoint === 'string' ? body.customFalEndpoint : undefined,
-			prompt: String(body.prompt ?? ''),
-			startAssetId: String(body.startAssetId ?? ''),
-			durationSeconds: typeof body.durationSeconds === 'number' ? body.durationSeconds : undefined,
-			aspect: typeof body.aspect === 'string' ? body.aspect : undefined,
-			resolution: typeof body.resolution === 'string' ? body.resolution : undefined,
-			negativePrompt: typeof body.negativePrompt === 'string' ? body.negativePrompt : undefined
-		});
-		const status = res.ok
-			? 202
-			: res.code === 'spend_ceiling_exceeded'
-				? 402
-				: res.code === 'fal_key_missing'
-					? 412
-					: 400;
-		return json(res, { status, headers: NO_STORE });
-	}
-
-	return json({ ok: false, error: `unsupported_action:${action}` }, { status: 400 });
 };

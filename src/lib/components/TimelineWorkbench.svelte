@@ -1,9 +1,17 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import type {AgentOsSnapshot} from '@open-creator-studio/agent-os/types';
+	import type {EditorNotebook,TimeAnchor} from '$lib/studio/editor-notes';
+	import LiveAudioClip from './LiveAudioClip.svelte';
+	import SongComposer from './SongComposer.svelte';
+	import ShotStrip from './ShotStrip.svelte';
+	import EditorCompanion from './EditorCompanion.svelte';
+	import EditorNoteTrack from './EditorNoteTrack.svelte';
 	import type {
 		CaptionStyle,
 		LocalAssetRecord,
+		StudioScene,
 		StudioTimeline,
 		TimelineAudioClip,
 		TimelineVideoClip,
@@ -32,6 +40,16 @@
 	let {
 		timeline,
 		assets,
+		projectName,
+		activeScene,
+		onAssetCreated,
+		snapshot,
+		backend,
+		connected,
+		onConnect,
+		onReview,
+		onSnapshot,
+		onOpenLab,
 		fallbackVideoPath = null,
 		rendering = false,
 		onSaveTimeline,
@@ -43,6 +61,16 @@
 	}: {
 		timeline: StudioTimeline | null;
 		assets: LocalAssetRecord[];
+		projectName: string;
+		activeScene: StudioScene;
+		onAssetCreated: (asset: LocalAssetRecord) => void;
+		snapshot: AgentOsSnapshot | null;
+		backend: string;
+		connected: boolean;
+		onConnect: () => void;
+		onReview: () => void;
+		onSnapshot: (value: AgentOsSnapshot) => void;
+		onOpenLab: () => void;
 		fallbackVideoPath?: string | null;
 		rendering?: boolean;
 		onSaveTimeline: (next: StudioTimeline) => void;
@@ -55,18 +83,16 @@
 
 	let otioFileInput = $state<HTMLInputElement | undefined>(undefined);
 
-	let monitorVideoPath = $derived(timeline?.lastMasterPath ?? fallbackVideoPath ?? null);
-	let monitorMode = $state<'auto' | 'live' | 'master'>('auto');
-	let effectiveMonitorMode = $derived<'live' | 'master'>(
-		monitorMode === 'live'
-			? 'live'
-			: monitorMode === 'master' && monitorVideoPath
-				? 'master'
-				: monitorVideoPath
-					? 'master'
-					: 'live'
-	);
-
+	let hasPicture = $derived(!!timeline?.videoClips.length);
+	let hasSound = $derived(!!timeline?.audioClips.length);
+	let monitorVideoPath = $derived(timeline?.lastMasterPath ?? (hasPicture || hasSound ? null : fallbackVideoPath));
+	let monitorMode = $state<'live' | 'master'>('master');
+	let effectiveMonitorMode = $derived(monitorVideoPath ? monitorMode : 'live');
+	let audioContext = $state.raw<AudioContext>();
+	let playbackError = $state('');
+	function reportAudioError() {
+		playbackError = 'An audio clip could not play. Check its source in Assets and try Play again.';
+	}
 	let selectedVideoId = $state<string | null>(null);
 	let selectedAudioId = $state<string | null>(null);
 	let playheadSec = $state(0);
@@ -75,7 +101,27 @@
 	let videoEl = $state<HTMLVideoElement | undefined>(undefined);
 	let liveVideoEl = $state<HTMLVideoElement | undefined>(undefined);
 	let addDrawerOpen = $state(false);
-	let monitorHeight = $state(260);
+	let monitorHeight = $state(310);
+	let expanded = $state(true);
+	let book = $state<EditorNotebook>({ revision: 0, notes: [] });
+	let selection = $state<TimeAnchor | null>(null);
+	let companion = $state<EditorCompanion>();
+	let songComposer = $state<SongComposer>();
+	let songState = $state<'idle' | 'running' | 'ready' | 'failed'>('idle');
+	let audioDropTime = $derived(snapEnabled ? snapSec(playheadSec) : Number(playheadSec.toFixed(2)));
+
+	export function openSong(idea?: string) {
+		pauseAndSeek();
+		songComposer?.open(idea);
+	}
+
+	export function pauseAndSeek(seconds?: number) {
+		isPlaying = false;
+		videoEl?.pause();
+		liveVideoEl?.pause();
+		if (seconds !== undefined) seekTo(seconds);
+		return playheadSec;
+	}
 
 	onMount(() => {
 		try {
@@ -86,6 +132,14 @@
 		} catch {
 			// Ignore storage errors
 		}
+		const onVisibility = () => {
+			if (document.hidden && effectiveMonitorMode === 'live') pauseAndSeek();
+		};
+		document.addEventListener('visibilitychange', onVisibility);
+		return () => {
+			document.removeEventListener('visibilitychange', onVisibility);
+			void audioContext?.close().catch(() => {});
+		};
 	});
 
 	function setMonitorHeight(next: number) {
@@ -148,7 +202,18 @@
 
 	let selectedVideo = $derived(effectiveVideoClips.find((c) => c.id === selectedVideoId) ?? null);
 	let selectedAudio = $derived(effectiveAudioClips.find((c) => c.id === selectedAudioId) ?? null);
-	let hasPreviewableMedia = $derived(Boolean(monitorVideoPath || effectiveVideoClips.length > 0));
+	let hasPreviewableMedia = $derived(Boolean(monitorVideoPath || hasPicture || hasSound));
+	// Only stream clips that are playing or about to enter the mix.
+	let audition = $derived(isPlaying && effectiveMonitorMode === 'live'
+		? effectiveAudioClips.filter((clip) => !clip.muted && clip.startSeconds <= playheadSec + 1 &&
+			playheadSec < clip.startSeconds + clip.durationSeconds)
+		: []);
+
+	$effect(() => {
+		// Stop the previous source before switching from a master to an edited cut.
+		const source = effectiveMonitorMode === 'master' ? monitorVideoPath : hasPreviewableMedia;
+		if (!source || untrack(() => isPlaying)) untrack(() => pauseAndSeek());
+	});
 
 	$effect(() => {
 		if (timeline && !selectedVideoId && !selectedAudioId && timeline.videoClips.length > 0) {
@@ -163,7 +228,7 @@
 		let lastTs = performance.now();
 
 		const tick = (now: number) => {
-			const dt = Math.min(0.25, Math.max(0, (now - lastTs) / 1000));
+			const dt = Math.max(0, (now - lastTs) / 1000);
 			lastTs = now;
 			const nextSec = playheadSec + dt;
 			if (nextSec >= totalDuration) {
@@ -171,7 +236,7 @@
 				isPlaying = false;
 				return;
 			}
-			playheadSec = Number(nextSec.toFixed(2));
+			playheadSec = nextSec;
 			rafId = requestAnimationFrame(tick);
 		};
 
@@ -329,7 +394,7 @@
 	}
 
 	function addAsset(asset: LocalAssetRecord) {
-		if (!timeline) return;
+		if (!timeline || asset.projectId !== timeline.projectId) return;
 		if (asset.kind === 'video' || asset.kind === 'image') {
 			const clip: TimelineVideoClip = {
 				id: `v-${Date.now().toString(36)}`,
@@ -360,7 +425,7 @@
 				bus,
 				label: asset.prompt.slice(0, 28) || asset.engine,
 				sourcePath: asset.outputPath,
-				startSeconds: snapEnabled ? snapSec(playheadSec) : Number(playheadSec.toFixed(2)),
+				startSeconds: audioDropTime,
 				durationSeconds: Math.max(2, asset.durationSeconds || 6),
 				trimStartSeconds: 0,
 				gainDb: bus === 'voice' ? 2 : 0,
@@ -388,12 +453,27 @@
 		if (!hasPreviewableMedia) return;
 		if (effectiveMonitorMode === 'master') {
 			if (!videoEl) return;
-			if (videoEl.paused) void videoEl.play();
+			if (videoEl.paused) {
+				playbackError = '';
+				void videoEl.play().catch(() => { playbackError = 'Unable to play the master. Try Live Cut.'; });
+			}
 			else videoEl.pause();
 			return;
 		}
 		if (playheadSec >= totalDuration - 0.05) {
 			playheadSec = 0;
+		}
+		if (!isPlaying) {
+			playbackError = '';
+			if (hasSound && window.AudioContext) {
+				try {
+					audioContext ??= new AudioContext();
+					void audioContext.resume().catch(reportAudioError);
+				} catch {
+					// Standard media playback still works when Web Audio is unavailable.
+					audioContext = undefined;
+				}
+			}
 		}
 		isPlaying = !isPlaying;
 	}
@@ -555,9 +635,14 @@
 	tabindex="0"
 	onkeydown={handleWorkbenchKeydown}
 >
+	{#each audition as clip (JSON.stringify([clip.id, clip.sourcePath]))}
+		<LiveAudioClip {clip} position={playheadSec} context={audioContext} onFault={reportAudioError} />
+	{/each}
+	{#if playbackError}<p role="alert" class="studio-alert studio-alert-danger">{playbackError}</p>{/if}
+	<div class={['collab-room', { 'compact': !expanded }]} style:--collab-height={monitorHeight+16+'px'}>
 	<!-- Dual-Mode Monitor: Live Cut Pre-Master Scrubber + Assembled Master Monitor -->
-	{#if hasPreviewableMedia}
-		<div class="relative flex flex-col items-center justify-center bg-[var(--bg-preview)] px-3 pt-2 pb-1">
+	{#if hasPicture || monitorVideoPath}
+		<div class="relative flex min-w-0 flex-col items-center justify-center px-1 pt-2 pb-1">
 			<div
 				class="relative aspect-video w-full overflow-hidden rounded-[5px] border border-[var(--border-subtle)] bg-black"
 				style="max-width: {Math.round((monitorHeight * 16) / 9)}px;"
@@ -568,6 +653,9 @@
 						controls
 						playsinline
 						preload="metadata"
+						onloadedmetadata={(event) => {
+							event.currentTarget.currentTime = Math.min(playheadSec, event.currentTarget.duration);
+						}}
 						ontimeupdate={() => {
 							if (videoEl) playheadSec = Number(videoEl.currentTime.toFixed(2));
 						}}
@@ -579,7 +667,7 @@
 						<track kind="captions" />
 					</video>
 				{:else if activeVideoFrame}
-					{@const frameClip = activeVideoFrame.clip}
+					{const frameClip = $derived(activeVideoFrame.clip)}
 					{#if frameClip.kind === 'image'}
 						<img
 							src={`/api/media?path=${encodeURIComponent(frameClip.sourcePath)}`}
@@ -590,6 +678,9 @@
 					{:else}
 						<video
 							bind:this={liveVideoEl}
+							onloadedmetadata={(event) => {
+								event.currentTarget.currentTime = Math.min(activeVideoFrame?.sourceTimeSec ?? 0, event.currentTarget.duration);
+							}}
 							muted
 							playsinline
 							preload="auto"
@@ -649,11 +740,39 @@
 					min={160}
 					max={520}
 					onChange={setMonitorHeight}
-					onReset={() => setMonitorHeight(260)}
+					onReset={() => setMonitorHeight(310)}
 				/>
 			</div>
 		</div>
+	{:else}
+		<div class="first-shot">
+			<svg viewBox="0 0 280 76" aria-hidden="true" width="228" height="62">
+				{#each Array.from({ length: 49 }, (_, i) => i) as i}
+					{const amplitude = $derived(4 + (1 + Math.sin(i * .42)) * (7 + Math.cos(i * 2) * 5) * Math.sin(i / 48 * Math.PI))}
+					<path d={`M ${20+i*5} ${38-amplitude} v ${2*amplitude}`} stroke={i>23?'#91dddf':'#b2a4ff'} stroke-linecap="round" stroke-width="2.7"/>
+				{/each}
+			</svg>
+			<strong>{hasSound ? 'Audio preview' : 'Start a new cut'}</strong>
+			<span>{hasSound ? 'Press Play to hear the mix. Add a visual to render a video.' : 'Sketch a storyboard with Collab, or bring in your first shot.'}</span>
+			<button type="button" class="studio-btn" onclick={onOpenLab}>Bring in media</button>
+		</div>
 	{/if}
+	{#if timeline}
+		<EditorCompanion
+			bind:this={companion}
+			bind:expanded
+			bind:book
+			bind:selection
+			{projectName} {timeline} {snapshot} {backend} {connected} {onConnect} {onReview} {onSnapshot}
+			playhead={playheadSec}
+			duration={totalDuration}
+			selected={selectedAudio ?? selectedVideo}
+			onSeek={pauseAndSeek}
+			{songState}
+			onCompose={openSong}
+		/>
+	{/if}
+	</div>
 
 	<!-- Precision Transport & Mastering Bar -->
 	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-panel)] bg-[var(--bg-toolbar)] px-3 py-2">
@@ -919,6 +1038,14 @@
 
 	<!-- 4-Lane Interactive NLE Timeline with Beat-Grid Snap Lines & Waveforms -->
 	{#if timeline}
+		<EditorNoteTrack
+			duration={totalDuration}
+			notes={book.notes}
+			playhead={playheadSec}
+			{selection}
+			onMark={(anchor) => companion?.mark(anchor)}
+			onReview={(note) => void companion?.review(note)}
+		/>
 		<div class="relative bg-[var(--bg-timeline)] select-none">
 			<!-- Vertical Beat & Bar Grid Lines across all lanes -->
 			<div class="pointer-events-none absolute top-6 right-0 bottom-0 left-[108px] z-0 overflow-hidden" aria-hidden="true">
@@ -999,9 +1126,9 @@
 						</div>
 					{:else}
 						{#each effectiveVideoClips as clip, idx (clip.id)}
-							{@const layout = computeClipLayoutPercent(clip.startSeconds, clip.durationSeconds, totalDuration)}
-							{@const isSelected = selectedVideoId === clip.id}
-							{@const isDropTarget = dragOverVideoIdx === idx && draggingVideoIdx !== null && draggingVideoIdx !== idx}
+							{const layout = $derived(computeClipLayoutPercent(clip.startSeconds, clip.durationSeconds, totalDuration))}
+							{const isSelected = $derived(selectedVideoId === clip.id)}
+							{const isDropTarget = $derived(dragOverVideoIdx === idx && draggingVideoIdx !== null && draggingVideoIdx !== idx)}
 							<div
 								draggable="true"
 								role="listitem"
@@ -1016,13 +1143,14 @@
 									: ''}"
 								style="left: {layout.leftPct}%; width: {layout.widthPct}%; background: var(--clip-v1-bg); border-color: var(--clip-v1-bd);"
 							>
+								<ShotStrip {clip} />
 								<button
 									type="button"
 									onclick={() => {
 										selectedVideoId = clip.id;
 										selectedAudioId = null;
 									}}
-									class="flex h-full min-w-0 flex-1 cursor-grab flex-col justify-between px-2 py-1 text-left active:cursor-grabbing"
+									class="relative flex h-full min-w-0 flex-1 cursor-grab flex-col justify-between px-2 py-1 text-left active:cursor-grabbing"
 									title="Click to inspect · Drag to reorder V1 · Drag right edge to trim"
 								>
 									<div class="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold text-white">
@@ -1043,7 +1171,7 @@
 									aria-orientation="vertical"
 									aria-label={`Trim ${clip.label} duration`}
 									onpointerdown={(e) => startRightEdgeTrim('video', clip.id, clip.durationSeconds, e)}
-									class="flex w-2 shrink-0 cursor-ew-resize items-center justify-center bg-black/20 hover:bg-white/30"
+									class="relative flex w-2 shrink-0 cursor-ew-resize items-center justify-center bg-black/20 hover:bg-white/30"
 									title="Drag right edge to trim duration"
 								>
 									<span class="h-4 w-[2px] rounded-full bg-white/60"></span>
@@ -1060,7 +1188,7 @@
 				{ bus: 'sfx' as const, name: 'A2 SFX', track: 'var(--track-a3)', bg: 'var(--clip-a3-bg)', bd: 'var(--clip-a3-bd)' },
 				{ bus: 'voice' as const, name: 'A3 VOICE', track: 'var(--track-a2)', bg: 'var(--clip-a2-bg)', bd: 'var(--clip-a2-bd)' }
 			] as lane (lane.bus)}
-				{@const laneClips = busClips(lane.bus)}
+				{const laneClips = $derived(busClips(lane.bus))}
 				<div class="relative z-10 grid min-h-[44px] grid-cols-[108px_1fr] border-b border-[var(--border-subtle)]">
 					<div class="flex items-center gap-1.5 border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] px-2 font-mono text-[10px] font-semibold text-[var(--ink-main)]">
 						<span class="h-3 w-1.5 rounded-sm" style="background: {lane.track}"></span>
@@ -1071,8 +1199,8 @@
 							<div class="flex h-full items-center px-2 font-mono text-[9px] text-[var(--ink-dim)]">Empty lane</div>
 						{:else}
 							{#each laneClips as clip (clip.id)}
-								{@const layout = computeClipLayoutPercent(clip.startSeconds, clip.durationSeconds, totalDuration)}
-								{@const peaks = waveformMap[clip.sourcePath]}
+								{const layout = $derived(computeClipLayoutPercent(clip.startSeconds, clip.durationSeconds, totalDuration))}
+								{const peaks = $derived(waveformMap[clip.sourcePath])}
 								<div
 									class="absolute top-1.5 bottom-1.5 flex overflow-hidden rounded-[4px] border {selectedAudioId === clip.id
 										? 'z-20 ring-2 ring-white'
@@ -1088,7 +1216,7 @@
 											class="pointer-events-none absolute inset-0 h-full w-full opacity-35"
 										>
 											{#each peaks as amp, i (i)}
-												{@const barH = Math.max(2, amp * 20)}
+												{const barH = $derived(Math.max(2, amp * 20))}
 												<rect
 													x={i * 2 + 0.3}
 													y={(24 - barH) / 2}
@@ -1144,7 +1272,7 @@
 
 		<!-- Full Clip Inspector Panel -->
 		{#if selectedVideo}
-			{@const vIdx = effectiveVideoClips.findIndex((c) => c.id === selectedVideo.id)}
+			{const vIdx = $derived(effectiveVideoClips.findIndex((c) => c.id === selectedVideo.id))}
 			<div class="border-t border-[var(--border-panel)] bg-[var(--bg-inspector)] p-3 space-y-2.5" data-testid="video-clip-inspector">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<div class="text-[11px] font-bold text-[var(--ink-bright)]">
@@ -1352,3 +1480,36 @@
 		{/if}
 	{/if}
 </div>
+
+{#if timeline}
+	<SongComposer
+		bind:this={songComposer}
+		bind:songState
+		{timeline}
+		{projectName}
+		{activeScene}
+		{onAssetCreated}
+		onAdd={addAsset}
+		placement={audioDropTime}
+		duration={totalDuration}
+	/>
+{/if}
+
+<style>
+	.collab-room {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) clamp(308px, 29%, 380px);
+		padding: 10px;
+		gap: 10px;
+		background: radial-gradient(ellipse at 78% 10%, #2f2750a3, transparent 48%),
+			radial-gradient(ellipse at 94% 90%, #17425275, transparent 40%), #090a11;
+	}
+	.collab-room.compact { grid-template-columns: minmax(0, 1fr) auto; }
+	.first-shot { display: grid; justify-items: center; align-content: center; min-height: 190px; text-align: center; gap: 8px; padding: 16px; color: #bebed0; font-size: 12px; }
+	.first-shot strong { font-size: 20px; color: #f5f3ff; letter-spacing: -.035em; }
+	.first-shot svg { max-width: 100%; }
+	.first-shot button { margin-top: 5px; }
+	@container (max-width: 765px) {
+		.collab-room, .collab-room.compact { grid-template-columns: minmax(0,1fr); }
+	}
+</style>

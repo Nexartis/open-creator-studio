@@ -501,7 +501,7 @@
 						</div>
 						<div class="flex flex-wrap gap-1.5">
 							{#each showrunners as sr (sr.siteDid)}
-								{@const active = selectedShowrunnerDids.includes(sr.siteDid)}
+								{const active = $derived(selectedShowrunnerDids.includes(sr.siteDid))}
 								<button
 									type="button"
 									onclick={() => toggleShowrunnerDid(sr.siteDid)}

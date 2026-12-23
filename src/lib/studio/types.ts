@@ -278,6 +278,7 @@ export interface RenderReceipt {
 }
 
 export interface OpenToolCapability {
+	serviceState?: string | null;
 	id: string;
 	name: string;
 	category: 'video' | 'image' | 'audio' | 'voice' | 'llm' | 'enhance';

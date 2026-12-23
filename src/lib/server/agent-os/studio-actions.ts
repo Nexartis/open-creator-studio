@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: MIT
+import { INDIVIDUAL_APPROVAL_ACTIONS } from '$lib/studio/individual-approval';
 // Unified Zod-validated Studio Action Registry for Agent OS Co-Drive, Streamable HTTP MCP (`/api/mcp`),
 // and Stdio MCP (`mcp/server.ts`).
 // Enforces Observe Mode, Human Priority Law (`wheelHeldByOperator`), consent gates,
 // single-use argument-bound approvals (`operator_confirm`), and SQLite + hub L1/L2/L3 SHA-256 receipts.
 
+import {
+	inspectSchema,
+	inspectTimeline,
+	editSchema,
+	applyTimelineEdits,
+	sketchSchema,
+	sketchStoryboard
+} from './editor';
+import { mediaCapabilities } from './editor-commands';
+import { draftSchema, quoteCloudClip } from '../cloud-clip-service';
 import { createHash } from 'node:crypto';
 import {
 	hasAnyScopeTargetField,
@@ -77,23 +88,7 @@ export interface StudioActionResult {
 	receipt?: OaeiReceipt;
 }
 
-export const NON_BUNDLEABLE_ACTIONS = new Set([
-	'studio_pair_owned_creator_site',
-	'studio_pair_owned_creator_fork',
-	'cubicube_verify_reserved_subdomain',
-	'cubicube_prepare_platform_subdomain',
-	'cubicube_fork_evolvable',
-	'cubicube_retry_evolvable_fork',
-	'cubicube_store_request',
-	'cubicube_store_reply',
-	'cubicube_submit_evolvable',
-	'cubicube_publish_owned_evolvable',
-	'cubicube_purchase_domain',
-	'studio_install_connector',
-	'studio_dev_apply_patch',
-	'studio_dev_commit',
-	'studio_gc_media'
-]);
+export const NON_BUNDLEABLE_ACTIONS = new Set(INDIVIDUAL_APPROVAL_ACTIONS);
 
 const CONTROL_PLANE_SCOPED_ACTIONS = new Set([
 	'cubi_code_pull',
@@ -284,6 +279,52 @@ export function buildRelatedScopeSuggestion(
 
 const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
+		name: 'studio_get_timeline',
+		description:
+			'Inspect the current timeline revision, timing, clips and mix. Optionally filter a range or paginate. Omits source paths and private notes.',
+		category: 'timeline',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: inspectSchema,
+		run: inspectTimeline
+	}),
+	defineAction({
+		name: 'studio_sketch_storyboard',
+		description:
+			'Sketch a beat-aligned storyboard from a short idea and project BPM, optionally within a selected range. Returns a draft only. No generated assets, uploads or writes.',
+		category: 'timeline',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: sketchSchema,
+		run: sketchStoryboard
+	}),
+	defineAction({
+		name: 'studio_media_capabilities',
+		description:
+			'Find built-in, local model and cloud options for images, video, songs, music, effects, dialogue and voice. Reports file detection and next checks without testing credentials or sending media.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.strictObject({}),
+		run: mediaCapabilities
+	}),
+	defineAction({
+		name: 'studio_apply_timeline_edits',
+		description:
+			'Apply up to 12 clip adjustments as one undoable change after individual review. Inspect the timeline first and supply its expectedRevision. Use gain, mute and fades for audio, or captions, transitions and FX for video.',
+		category: 'timeline',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		alwaysConfirm: true,
+		riskLevel: 'medium',
+		requiredConsent: 'safe_local_writes',
+		schema: editSchema,
+		run: applyTimelineEdits
+	}),
+	defineAction({
 		name: 'studio_list_projects',
 		description: 'List local Open Creator Studio projects, scenes, and revisions.',
 		category: 'project',
@@ -410,7 +451,9 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 					const p = evt.payload ?? {};
 					const promptObj = p.prompt as { id?: string; actionName?: string; status?: string } | undefined;
 					const scopeObj = p.scope as { id?: string; label?: string; status?: string } | undefined;
-					const choiceObj = p.choice as { id?: string; status?: string; selectedOptionId?: string } | undefined;
+					const choiceObj = p.choice as
+						| { id?: string; status?: string; selectedOptionId?: string }
+						| undefined;
 					return {
 						type: evt.type,
 						seq: evt.seq,
@@ -1089,6 +1132,13 @@ function persistReceiptBestEffort(receipt: OaeiReceipt): void {
 	}
 }
 
+const singleTimelineWrites = new Set([
+	'studio_add_timeline_clip',
+	'studio_update_timeline_clip',
+	'studio_remove_timeline_clip',
+	'studio_set_timeline_settings'
+]);
+
 export async function executeStudioAction(
 	actionName: string,
 	rawArgs: Record<string, unknown>,
@@ -1191,6 +1241,18 @@ export async function executeStudioAction(
 		};
 	}
 
+	// Legacy MCP callers can omit expectedRevision. Freeze the revision at
+	// proposal time and restore it on retries before validating the argument hash.
+	if (singleTimelineWrites.has(actionName) && validatedArgs.expectedRevision === undefined) {
+		const approved = options?.approvalPromptId ? hub.getApproval(options.approvalPromptId) : null;
+		if (approved && approved.actionName === actionName && approved.argsPreview.projectId === validatedArgs.projectId) {
+			validatedArgs.expectedRevision = approved.argsPreview.expectedRevision;
+		} else if (!options?.approvalPromptId) {
+			const projectId = String(validatedArgs.projectId);
+			validatedArgs.expectedRevision = getStudioStore().getTimeline(projectId, { initialize: false }).revision;
+		}
+	}
+
 	// 5. Scoped approval grant OR single-use argument-bound approval gate (`operator_confirm`)
 	const needsApproval =
 		def.mutates && (mode === 'codrive' || def.alwaysConfirm || def.authorityTier === 'operator_confirm');
@@ -1242,9 +1304,47 @@ export async function executeStudioAction(
 				};
 			}
 			if (!options?.approvalPromptId) {
+				let summary = `${def.name}: ${def.description}`;
+				if (singleTimelineWrites.has(actionName)) {
+					summary += ` Project ${validatedArgs.projectId} · revision ${validatedArgs.expectedRevision}.`;
+				}
+				if (actionName === 'studio_apply_timeline_edits') {
+					const batch = editSchema.parse(validatedArgs);
+					summary =
+						'Review ' +
+						batch.edits.length +
+						' clip adjustments in ' +
+						batch.projectId +
+						' at revision ' +
+						batch.expectedRevision +
+						'. One undo step. Render again after editing.';
+				}
+				if (actionName === 'studio_generate_cloud_clip') {
+					const { reviewId: _old, ...args } = validatedArgs;
+					const draft = draftSchema.parse(args);
+					let quote: ReturnType<typeof quoteCloudClip>;
+					try {
+						quote = quoteCloudClip(draft);
+					} catch {
+						return {
+							ok: false,
+							actionName,
+							blockedBy: 'validation_error',
+							error: 'Cloud storage unavailable. Check settings.'
+						};
+					}
+					if (!quote.ok) return { ok: false, actionName, blockedBy: 'validation_error', error: quote.error };
+					validatedArgs.reviewId = quote.reviewId;
+					const target = quote.source === 'simulation'
+						? 'Offline demo · no transfer or charge'
+						: `Send to ${quote.provider} (${quote.source})`;
+					const credits = quote.estimatedW === undefined ? '' : ` · ~${quote.estimatedW.toFixed(3)} demo W credits`;
+					summary = `${target} · ${quote.file ? quote.file + ' and ' : ''}prompt · ${quote.model} · ${draft.durationSeconds}s · ${draft.aspect} · ${draft.resolution} · est. $${quote.estimatedUsd}${credits} · $${quote.remainingUsd} left · ${quote.project} · ${draft.prompt}`;
+				}
 				const prompt = hub.requestApproval({
 					actionName,
-					summary: `${def.name}: ${def.description}`,
+					summary,
+					...(actionName === 'studio_generate_cloud_clip' ? { ttlMs: 300000 } : {}),
 					args: validatedArgs,
 					riskLevel: def.riskLevel,
 					source: options?.approvalSource ?? 'ui',
@@ -1254,9 +1354,12 @@ export async function executeStudioAction(
 					ok: false,
 					actionName,
 					blockedBy: 'approval_required',
-					error: isIndividualConfirmationForced(actionName, validatedArgs)
-						? 'Individual approval required. Review this action in Studio Co-Drive and retry the same arguments with _approvalPromptId.'
-						: 'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
+					error:
+						actionName === 'studio_generate_cloud_clip'
+							? 'Review the quote in Studio, then pass retryWith including reviewId and _approvalPromptId within five minutes.'
+							: isIndividualConfirmationForced(actionName, validatedArgs)
+								? 'Individual approval required. Review this action in Studio Co-Drive and retry the same arguments with _approvalPromptId.'
+								: 'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
 					approvalPrompt: prompt,
 					retryWith: {
 						...Object.fromEntries(Object.entries(validatedArgs).filter(([key]) => key !== 'agentToken')),
@@ -1304,11 +1407,14 @@ export async function executeStudioAction(
 	if (def.spotlightTarget && consent.isGranted('live_telemetry_spotlight')) {
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
-	const eventArgs = Object.fromEntries(
-		Object.entries(executionArgs).filter(
-			([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
-		)
-	);
+	const eventArgs =
+		actionName === 'studio_generate_cloud_clip'
+			? { redacted: true }
+			: Object.fromEntries(
+					Object.entries(executionArgs).filter(
+						([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
+					)
+				);
 	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: eventArgs });
 
 	const maxTimeoutCeiling = Math.max(
@@ -1362,6 +1468,16 @@ export async function executeStudioAction(
 
 	try {
 		const data = await runWithGuards();
+		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
+			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
+		}
+		if (
+			singleTimelineWrites.has(actionName) ||
+			actionName === 'studio_apply_timeline_edits' ||
+			actionName === 'studio_render_timeline'
+		) {
+			hub.emitUiCommand('studio.timelineChanged', { projectId: executionArgs.projectId });
+		}
 		const durationMs = performance.now() - t0;
 		const receipt = hub.recordReceipt({
 			actionName,

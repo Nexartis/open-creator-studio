@@ -39,7 +39,7 @@ export function chooseModel(intent: Intent, opts?: { onlyLive?: boolean }): stri
 	return LIVE_FALLBACK.identity.find((id) => isUsable(id, onlyLive)) ?? preferred;
 }
 
-const USD_PER_SECOND: Record<string, number> = {
+export const USD_PER_SECOND: Record<string, number> = {
 	'kling-3-pro': 0.35,
 	'veo-3-1-fast': 0.4,
 	'wan-3': 0.1,
@@ -78,9 +78,7 @@ export function routeJob(input: {
 	const modelId = chooseModel(intent, { onlyLive: input.onlyLive });
 	const preferred = ROUTING[intent];
 	const reason =
-		modelId === preferred
-			? `intent:${intent}`
-			: `intent:${intent} (fallback from planned ${preferred})`;
+		modelId === preferred ? `intent:${intent}` : `intent:${intent} (fallback from planned ${preferred})`;
 
 	return { modelId, reason, estimate: estimateCost(modelId, durationSec) };
 }

@@ -1409,7 +1409,7 @@ export async function renderProjectTimeline(
 		};
 		const savedTimeline = store.runTransaction(() => {
 			store.saveRenderReceipt(receipt);
-			return store.patchTimelineLastMasterPath(project.id, outMp4);
+			return store.patchTimelineLastMasterPath(project.id, outMp4, timeline.revision ?? 1);
 		});
 		return { receipt, timeline: savedTimeline, qc };
 	} finally {

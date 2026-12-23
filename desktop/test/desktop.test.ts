@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { readDesktopProfile } from '../src/profile-reader.ts';
 import {
 	BUNDLED_RUNTIME_PORT,
 	createGatewayHandler,
@@ -8,6 +9,7 @@ import {
 	resolveDataDir,
 	WINDOW_CONFIG
 } from '../main.ts';
+import { desktopGatewayProfile } from '../src/gateway-profile.ts';
 import { probeHttpOrigin, STUDIO_SERVICE_ID } from '../src/attach.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -153,8 +155,84 @@ Deno.test('gateway handler preserves Content-Length on HTTP 206 Range and stream
 		);
 		assert(csrfHeaders.forwardedHost === '127.0.0.1:5185', 'X-Forwarded-Host mismatch');
 		assert(csrfHeaders.forwardedProto === 'http', 'X-Forwarded-Proto mismatch');
+
+		// Non-media JSON route retains 32 MiB budget -> 413 payload_too_large
+		const oversizedJsonRes = await handler(
+			new Request('http://127.0.0.1:5185/api/projects', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					origin: 'http://127.0.0.1:5185',
+					'content-type': 'application/json',
+					'content-length': String(64 * 1024 * 1024)
+				}
+			})
+		);
+		assert(
+			oversizedJsonRes.status === 413,
+			`expected 413 for oversized non-media JSON request, got ${oversizedJsonRes.status}`
+		);
+
+		// Streaming multipart media upload on POST /api/assets bypasses 32 MiB gateway cap
+		const largeMultipartRes = await handler(
+			new Request('http://127.0.0.1:5185/api/assets', {
+				method: 'POST',
+				headers: {
+					host: '127.0.0.1:5185',
+					origin: 'http://127.0.0.1:5185',
+					'content-type': 'multipart/form-data; boundary=----ocsTestBoundary',
+					'content-length': String(64 * 1024 * 1024)
+				}
+			})
+		);
+		assert(
+			largeMultipartRes.status === 200,
+			`expected 200 passthrough for large multipart /api/assets, got ${largeMultipartRes.status}`
+		);
 	} finally {
 		controller.abort();
 		await upstream.finished;
+	}
+});
+
+Deno.test('desktop gateway profile never mixes a bearer and destination across sources', () => {
+	const file = {
+		GEN_AI_GATEWAY_URL: 'https://gateway.example.test',
+		GEN_AI_GATEWAY_ID: 'studio',
+		GEN_AI_GATEWAY_MODEL: '@cf/test/example',
+		GEN_AI_TENANT_ID: 'tenant',
+		GEN_AI_API_TOKEN: 'fixture-only',
+		UNRELATED: 'ignored'
+	};
+	const fromFile = desktopGatewayProfile(() => undefined, file);
+	assert(Object.keys(fromFile).length === 5 && !('UNRELATED' in fromFile), 'profile allowlist');
+	for (const field of Object.keys(fromFile)) {
+		const mixed = desktopGatewayProfile((key) => key === field ? 'override' : undefined, file);
+		assert(Object.keys(mixed).length === 0, 'partial process profile must prevent fallback');
+	}
+	const env = desktopGatewayProfile((key) => fromFile[key], { GEN_AI_GATEWAY_URL: 'https://other.example.test' });
+	assert(env.GEN_AI_GATEWAY_URL === file.GEN_AI_GATEWAY_URL, 'all fields must come from the process');
+});
+
+Deno.test('desktop profile reads a bounded regular file and refuses non-private Unix profiles', () => {
+	const dir = Deno.makeTempDirSync();
+	const path = dir + '/env';
+	try {
+		Deno.writeTextFileSync(path, 'LANG="en_US"\n', { mode: 0o600 });
+		if (Deno.build.os !== 'windows') Deno.chmodSync(path, 0o600);
+		const result = readDesktopProfile(path);
+		assert(result.values.LANG === 'en_US', 'private regular file read');
+		assert(result.ownerOnly === (Deno.build.os !== 'windows'), 'managed profile eligibility');
+		if (Deno.build.os !== 'windows') {
+			Deno.symlinkSync(path, dir + '/alias');
+			assert(!readDesktopProfile(dir + '/alias').values.LANG, 'refuse symlink');
+			Deno.chmodSync(path, 0o644);
+			assert(!readDesktopProfile(path).values.LANG, 'refuse exposed file');
+			Deno.chmodSync(path, 0o600);
+		}
+		Deno.writeTextFileSync(path, 'LANG=en_US\n' + ' '.repeat(65536));
+		assert(!readDesktopProfile(path).values.LANG, 'refuse oversized profile');
+	} finally {
+		Deno.removeSync(dir, { recursive: true });
 	}
 });

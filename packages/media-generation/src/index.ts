@@ -10,3 +10,4 @@ export * from './spend.ts';
 export * from './idempotency.ts';
 export * from './adapters.ts';
 export * from './audio-dsp-ports.ts';
+export * from './cloud-models.ts';

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import PlaylistReview from './PlaylistReview.svelte';
 	import { cubiApproval, requiresAgentSession } from '$lib/studio/cubi-approval';
 	import type {
 		ActiveTurnState,
@@ -879,6 +880,7 @@
 
 	<!-- Conversation & Receipts Feed -->
 	<div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
+		<PlaylistReview />
 		{#if feedTab === 'chat'}
 			{#if messages.length === 0}
 				<div

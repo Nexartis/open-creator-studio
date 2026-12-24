@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { cubiApproval, requiresAgentSession } from '$lib/studio/cubi-approval';
 	import type {
 		ActiveTurnState,
 		AgentOsSnapshot,
@@ -764,7 +765,8 @@
 						</div>
 					</div>
 					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{prompt.summary}</p>
-					{#if argRows.length > 0}
+{#if cubiApproval(prompt.actionName,prompt.argsPreview)}<p class="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--ink-main)]" dir="ltr">{cubiApproval(prompt.actionName,prompt.argsPreview)}</p>{/if}
+					{#if argRows.length > 0 && !cubiApproval(prompt.actionName,prompt.argsPreview)}
 						<dl class="mt-1.5 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 rounded bg-[var(--bg-inspector)] px-2 py-1.5 font-mono text-[9px]">
 							{#each argRows as [k, v] (k)}
 								<dt class="text-[var(--ink-label)]">{k}</dt>
@@ -814,13 +816,13 @@
 									Approve + Allow 45m
 								</button>
 							{/if}
-							<button
+							{#if !requiresAgentSession(prompt.actionName)}<button
 								type="button"
 								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}
 								class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2 py-1 text-[10px] text-[var(--ink-main)] hover:text-[var(--ink-bright)]"
 							>
 								Run Here
-							</button>
+							</button>{/if}
 						{:else}
 							<button
 								type="button"

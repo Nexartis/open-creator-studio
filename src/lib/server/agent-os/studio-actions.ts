@@ -91,6 +91,9 @@ export interface StudioActionResult {
 export const NON_BUNDLEABLE_ACTIONS = new Set(INDIVIDUAL_APPROVAL_ACTIONS);
 
 const CONTROL_PLANE_SCOPED_ACTIONS = new Set([
+	'cubicube_request_handoff',
+	'cubicube_receive_handoff',
+	'cubicube_report_handoff',
 	'cubi_code_pull',
 	'cubi_code_push_preview',
 	'cubi_code_promote_preview',
@@ -1027,6 +1030,7 @@ const OPEN_WORLD_TOOLS = new Set([
 ]);
 
 const LOCAL_ONLY_TOOLS = new Set([
+	'cubi_code_preflight',
 	'studio_list_connectors',
 	'studio_usb_volumes',
 	'studio_usb_plan',
@@ -1408,7 +1412,7 @@ export async function executeStudioAction(
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
 	const eventArgs =
-		actionName === 'studio_generate_cloud_clip'
+		actionName === 'studio_generate_cloud_clip' || actionName === 'cubi_code_preflight'
 			? { redacted: true }
 			: Object.fromEntries(
 					Object.entries(executionArgs).filter(

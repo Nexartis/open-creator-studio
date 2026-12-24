@@ -8,13 +8,9 @@ Start with one small change to a site you own. Studio handles the account connec
 
 1. Open **Open Creator Studio → CubiCubes**. Choose **Sign In / Pair**, complete Sentinel sign-in and check the account shown in the station. For production, use `https://cubicube.com` as the control plane.
 2. Choose **Connect Agent**, install the connector for your on-device agent and reconnect its MCP session. Keep Studio running for Co-Drive approvals. If tools are missing, check **Add-On Settings** for CubiCube Manager.
-3. Give your agent the hostname of one site. A tenant connection for media publishing alone may not provide the account session needed to manage sites.
-
-### First request to paste into your agent
-
-> Use only Open Creator Studio’s Agent OS and MCP tools for CubiCube. Check my signed-in account and find exactly mysite.example in the owned inventory. Show me its deployment type, source revision, active release and any blockers. If the source is verifiable, download it to a new folder under Cubicubes, read the workspace guide and show me the editable files. Stop before changing files, uploading anything, deploying or contacting customers.
-
-Replace `mysite.example` with your exact hostname. The expected result is a directory, a source description and a list of editable files. If the agent cannot prove the source, keep your existing directory and follow the recovery table below.
+3. Ask your connected agent to request a Cubi handoff. Confirm `cubicube_request_handoff` in Studio. In CubiCube open **New Cubi → Use my own agent** or choose it on an owned site's dashboard. Match the eight characters in both places. Reject an unfamiliar request.
+4. Choose the work and review the exact site and optional idea summary. Approve once, or cancel before collection. In the same Studio session the agent uses `cubicube_receive_handoff` with the returned request ID. Pairings expire after ten minutes. If a response is lost, check the decision in CubiCube. Never automatically repeat collection.
+5. Review the local Git, Node and pnpm check. Confirm `cubicube_report_handoff` to return just the result. For a local project, confirm `cubi_code_preflight` on the intended workspace directory. Choose `managed_pages` for a pulled page workspace, `core` for a Core checkout, `cube` with its `cubeSlug` for a Cube package or `universal_app` for your own full-stack app. Review holds and inspect bindings and scripts before executing anything. Unattached work is planning only. The handoff grants no source, upload, purchase or release rights. Content already delivered cannot be recalled.
 
 ### Source installation
 

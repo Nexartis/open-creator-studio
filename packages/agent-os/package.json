@@ -10,6 +10,10 @@
 		"./types": "./src/types.ts",
 		"./session-hub": "./src/session-hub.ts",
 		"./consent": "./src/consent.ts",
-		"./client-telemetry": "./src/client-telemetry.ts"
+		"./client-telemetry": "./src/client-telemetry.ts",
+		"./playlist-handoff": "./src/playlist-handoff.ts"
+	},
+	"dependencies": {
+		"zod": "4.6.7"
 	}
 }

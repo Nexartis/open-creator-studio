@@ -83,7 +83,7 @@ export function buildOaeiReceipt(entry: BuildOaeiReceiptInput): OaeiReceipt {
 
 	if (entry.depth === 'L3') {
 		// Keep the verifiable digests but never mirror private tickets, inbox content or tokens into telemetry.
-		base.rawTrace = /^(?:cubi_code_|cubicube_|studio_generate_cloud_clip$)/.test(entry.actionName)
+		base.rawTrace = /^(?:cubi_code_|cubicube_|studio_generate_cloud_clip$|studio_inspect_playlist_handoff$)/.test(entry.actionName)
 			? { redacted: true }
 			: (entry.rawTrace ?? {
 					input: entry.input,

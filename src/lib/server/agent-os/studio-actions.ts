@@ -17,6 +17,11 @@ import { mediaCapabilities } from './editor-commands';
 import { draftSchema, quoteCloudClip } from '../cloud-clip-service';
 import { createHash } from 'node:crypto';
 import {
+	canonicalPlaylistJson,
+	inspectBezzSelection,
+	MAX_HANDOFF_BYTES
+} from '@open-creator-studio/agent-os/playlist-handoff';
+import {
 	hasAnyScopeTargetField,
 	hasConcreteScopeTarget,
 	SCOPE_TARGET_KEYS,
@@ -302,6 +307,29 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 		riskLevel: 'low',
 		schema: sketchSchema,
 		run: sketchStoryboard
+	}),
+	defineAction({
+		name: 'studio_inspect_playlist_handoff',
+		description:
+			'Validate a pathless Bezz playlist JSON document for Open Creator. Returns counts and a digest only. No peer authentication, file access, staging, approval or timeline changes.',
+		category: 'media',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.strictObject({ document: z.string().min(1).max(MAX_HANDOFF_BYTES) }),
+		run: ({ document }) => {
+			const result = inspectBezzSelection(document);
+			if (!result.ok) throw new Error(result.error);
+			const { playlist } = result.value;
+			return {
+				status: 'inspected',
+				untrusted: true,
+				executed: false,
+				itemCount: playlist.item_count,
+				totalBytes: playlist.total_bytes,
+				payloadSha256: createHash('sha256').update(canonicalPlaylistJson(result.value)).digest('hex')
+			};
+		}
 	}),
 	defineAction({
 		name: 'studio_media_capabilities',
@@ -1412,7 +1440,9 @@ export async function executeStudioAction(
 		hub.setSpotlight({ target: def.spotlightTarget, label: def.name, active: true });
 	}
 	const eventArgs =
-		actionName === 'studio_generate_cloud_clip' || actionName === 'cubi_code_preflight'
+		actionName === 'studio_generate_cloud_clip' ||
+		actionName === 'cubi_code_preflight' ||
+		actionName === 'studio_inspect_playlist_handoff'
 			? { redacted: true }
 			: Object.fromEntries(
 					Object.entries(executionArgs).filter(

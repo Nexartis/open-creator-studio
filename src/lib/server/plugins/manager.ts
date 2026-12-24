@@ -4,6 +4,7 @@
 // and user-installed packages under `<dataDir>/plugins/<id>/`, with persisted SQLite activation state,
 // capability enforcement, dynamic station/MCP/skill mounting, and plugin HTTP sub-routing.
 
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { CUBICUBE_MANAGER_PLUGIN } from '@open-creator-studio/addon-cubicube-manager';
@@ -384,7 +385,14 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 				requiredConsent: spec.requiredConsent,
 				spotlightTarget: spec.spotlightTarget,
 				schema: spec.schema,
-				run: (args) => spec.run(args)
+				run: (args, { agentId }) =>
+					spec.run(args, {
+						agentId: agentId
+							? createHash('sha256')
+									.update(JSON.stringify([pluginId, agentId]))
+									.digest('hex')
+							: undefined
+					})
 			});
 			if (!handle.actions.includes(spec.name)) {
 				handle.actions.push(spec.name);

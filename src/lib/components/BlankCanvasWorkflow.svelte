@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { cubiApproval } from '$lib/studio/cubi-approval';
 	import StudioLaunch from './StudioLaunch.svelte';
 	import CloudVideoPanel from './CloudVideoPanel.svelte';
 	import type {
@@ -2704,6 +2705,7 @@
 							<div class="space-y-4 border border-[#222222] bg-[#0e0e0e] p-6">
 								<span class="bc-caption text-white">Confirm Action · {copy.title}</span>
 								<p class="bc-body text-[#d4d4d4]">{copy.body}</p>
+{#if cubiApproval(approval.actionName,approval.argsPreview)}<p class="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--ink-main)]" dir="ltr">{cubiApproval(approval.actionName,approval.argsPreview)}</p>{/if}
 								<p class="font-mono text-[11px] text-[#737373]">
 									Expires in {formatRemainingMinutes(approval.expiresAt)} · {approval.id}
 								</p>

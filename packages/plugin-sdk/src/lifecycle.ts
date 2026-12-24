@@ -23,7 +23,8 @@ export interface PluginActionSpec<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
 		| 'safe_local_writes';
 	spotlightTarget?: string;
 	schema: TSchema;
-	run: (args: z.infer<TSchema>) => unknown | Promise<unknown>;
+	// A plugin-scoped correlation id. Never exposes the MCP transport session.
+	run: (args: z.infer<TSchema>, caller?: Readonly<{ agentId?: string }>) => unknown | Promise<unknown>;
 }
 
 export interface PluginHttpRequest {

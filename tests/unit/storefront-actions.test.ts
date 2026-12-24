@@ -1197,3 +1197,54 @@ describe('CubiCube Operator MCP', () => {
 		}
 	});
 });
+
+it('keeps handoff collection bound to an individually approved Agent OS session', async () => {
+	const requestId = crypto.randomUUID();
+	const expires = Date.now() + 590000;
+	const plane = { controlPlaneUrl: origin };
+	const args = { ...plane, requestId };
+	const request = 'cubicube_request_handoff';
+	const receive = 'cubicube_receive_handoff';
+	const report = 'cubicube_report_handoff';
+	const waiting = { ok: true, requestId, expires, phase: 'waiting' };
+	const card = await approve(request, plane);
+	expect(net).not.toHaveBeenCalled();
+	net.mockResolvedValueOnce(Response.json(waiting));
+	const opened = await run(request, plane, card);
+	expect(opened.data).toMatchObject({ ...waiting, matchCode: requestId.slice(-8).toUpperCase() });
+	const collect = await approve(receive, args);
+	const foreign = await executeStudioAction(receive, args, {
+		...caller,
+		agentId: 'other-session',
+		approvalPromptId: collect
+	});
+	expect(foreign.ok).toBe(false);
+	expect(net).toHaveBeenCalledTimes(1);
+	const brief = 'An owner-approved disposable brief';
+	net.mockResolvedValueOnce(Response.json({
+		...waiting,
+		schema: 'cubicube.workspace-handoff/v1',
+		phase: 'delivered',
+		purpose: 'core',
+		site: null,
+		context: null,
+		brief,
+		authority: 'planning_only',
+		proposal: { tool: 'developer_list_apps', surface: 'developer' }
+	}));
+	const collected = await run(receive, args, await approve(receive, args));
+	expect(collected.data).toMatchObject({ brief, requestId, authority: 'planning_only' });
+	expect(JSON.stringify(collected.receipt)).not.toContain(brief);
+	expect(JSON.stringify(collected.receipt)).not.toContain(caller.agentId);
+	const decision = { ...args, decision: 'needs_review' };
+	net.mockResolvedValueOnce(Response.json({ ok: true }));
+	expect((await run(report, decision, await approve(report, decision))).data).toEqual({
+		ok: true, outcome: 'needs_review'
+	});
+	expect(net).toHaveBeenCalledTimes(3);
+	for (const [url, init] of net.mock.calls) {
+		expect(url).toBe(origin + '/api/v1/workspace/handoffs');
+		expect(new Headers(init?.headers).has('cookie')).toBe(false);
+		expect(init?.body).not.toContain(brief);
+	}
+});

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Both the approval dialog and the execution gate must require a fresh decision for each action.
 export const INDIVIDUAL_APPROVAL_ACTIONS = Object.freeze([
+	'cubi_code_preflight',
+	'cubicube_request_handoff',
+	'cubicube_receive_handoff',
+	'cubicube_report_handoff',
 	'studio_apply_timeline_edits',
 	'studio_pair_owned_creator_site',
 	'studio_pair_owned_creator_fork',

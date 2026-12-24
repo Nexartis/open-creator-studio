@@ -2,6 +2,7 @@
 // SSRF-hardened CubiCube Control Plane + Individual CubiCube Full-Stack MCP Hydration Client.
 
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { devState, verifiedDevAccessUrl, type DevMutation } from './dev-contract.ts';
 import {
 	assertAllowedPluginDomain,
@@ -1677,6 +1678,212 @@ async function resolveOwnedParentDomainId(
 		code: 'PARENT_DOMAIN_NOT_FOUND',
 		error: `Owned parent domain "${parentDomainName}" was not found or has no domainId.`
 	};
+}
+
+export const incrementalDeployment = z.strictObject({
+	incremental: z.literal(true),
+	controlPlaneUrl: z.enum([DEFAULT_CONTROL_PLANE_URL, 'https://dev.cubicube.com']),
+	domainId: z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/),
+	clientOperationId: z.uuidv4(),
+	aiPrompt: z.string().max(4000).optional()
+});
+
+const managedSite = z.object({
+	ok: z.literal(true),
+	domainId: z.string(),
+	domainName: z.string(),
+	domainStatus: z.literal('active'),
+	mode: z.literal('managed_core_cubi'),
+	lineage: z.object({
+		ready: z.literal(true),
+		coreCubiId: z.string().trim().min(1),
+		cubicubeId: z.string().trim().min(1),
+		workerName: z.string().min(1),
+		branchName: z.string().min(1)
+	})
+});
+const operatorPage = z.object({
+	ok: z.literal(true),
+	email: z.email(),
+	domains: z
+		.array(
+			z.object({
+				domainId: z.string(),
+				domainName: z.string(),
+				status: z.string().nullable(),
+				cubicubeId: z.string(),
+				coreCubiId: z.string().nullable()
+			})
+		)
+		.max(100),
+	nextOffset: z.number().int().nonnegative().nullable()
+});
+const deploymentHistory = z.object({
+	items: z.array(
+		z.object({
+			deploymentId: z.string().min(1),
+			status: z.enum(['queued', 'in_progress', 'completed', 'failed', 'queue_failed', 'partial_success']),
+			workerName: z.string().nullable()
+		})
+	)
+});
+const deploymentAcknowledgment = z.object({
+	success: z.literal(true),
+	deployment_id: z
+		.string()
+		.regex(/^deploy-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+	cubicube_id: z.string(),
+	operation_replayed: z.boolean().optional(),
+	deploymentQueued: z.boolean(),
+	maintenanceDeferred: z.boolean().optional()
+});
+
+// Only send a continuation for an existing, operator-owned site. The control plane
+// interprets even the same core_cubi_id as a request to replace the application.
+export async function deployIncrementalCubiCube(
+	input: z.infer<typeof incrementalDeployment>,
+	getAuth: () => PluginCubiAuthContext,
+	options: CubiClientRequestOptions,
+	deadline: number
+) {
+	const {
+		controlPlaneUrl: origin,
+		domainId,
+		clientOperationId,
+		aiPrompt
+	} = incrementalDeployment.parse(input);
+	const auth = { ...getAuth(), refreshToken: null, hasRefreshToken: false };
+	if (!auth.token?.trim()) return { ok: false, error: 'cubicube_sign_in_required' };
+	const guard = { ...options, allowCookieFallback: false };
+	const fetchImpl = options.fetchImpl ?? fetch;
+	// Bound pagination and leave time for a single POST within Studio's 30s action timeout.
+	if (performance.now() >= deadline) return { ok: false, error: 'cubicube_preflight_timeout' };
+	async function read(path: string) {
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) return null;
+		const result = await fetchControlPlaneJson(
+			origin + path,
+			{ method: 'GET', credentials: 'omit', cache: 'no-store' },
+			auth,
+			fetchImpl,
+			remaining,
+			guard
+		);
+		return result.ok ? result.data : null;
+	}
+
+	// Only the operator inventory attests ownership of both the domain and its
+	// CubiCube. Workspace status alone also accepts scoped diagnostics credentials.
+	let owned: z.infer<typeof operatorPage>['domains'][number] | undefined;
+	let offset = 0;
+	let email = auth.email?.toLowerCase();
+	for (;;) {
+		const page = operatorPage.safeParse(await read(`/api/v1/workspace/inventory?limit=100&offset=${offset}`));
+		if (!page.success) return { ok: false, error: 'cubicube_inventory_unverified' };
+		email ??= page.data.email.toLowerCase();
+		if (email !== page.data.email.toLowerCase()) return { ok: false, error: 'cubicube_account_changed' };
+		for (const row of page.data.domains) {
+			if (row.domainId !== domainId) continue;
+			if (owned) return { ok: false, error: 'cubicube_ambiguous_domain' };
+			owned = row;
+		}
+		if (page.data.nextOffset === null) break;
+		if (!page.data.domains.length || page.data.nextOffset !== offset + page.data.domains.length)
+			return { ok: false, error: 'cubicube_inventory_unverified' };
+		offset = page.data.nextOffset;
+	}
+	if (owned?.status !== 'active' || !owned.coreCubiId || !owned.cubicubeId)
+		return { ok: false, error: 'cubicube_active_site_required' };
+	const { domainName, cubicubeId, coreCubiId } = owned;
+	// Production can rebind a misplaced dev hostname to the owner's retail domain.
+	if (
+		normalizeDomainInput(domainName) !== domainName ||
+		(origin === DEFAULT_CONTROL_PLANE_URL && domainName.endsWith('.cubicubes.ai'))
+	)
+		return { ok: false, error: 'cubicube_invalid_deployment_host' };
+
+	const [workspace, history] = await Promise.all([
+		read(`/api/v1/workspace/${domainId}/status`).then((data) => managedSite.safeParse(data)),
+		read(`/api/domains/${domainId}/deployments?limit=10`).then((data) => deploymentHistory.safeParse(data))
+	]);
+	if (
+		!workspace.success ||
+		workspace.data.domainId !== domainId ||
+		workspace.data.domainName !== domainName ||
+		workspace.data.lineage.cubicubeId !== cubicubeId ||
+		workspace.data.lineage.coreCubiId !== coreCubiId
+	)
+		return { ok: false, error: 'cubicube_lineage_unverified' };
+	if (!history.success) return { ok: false, error: 'cubicube_history_unverified' };
+	const active = history.data.items.find((job) => job.status === 'queued' || job.status === 'in_progress');
+	if (active)
+		return { ok: false, error: 'cubicube_deployment_active', existingDeploymentId: active.deploymentId };
+	const { workerName } = workspace.data.lineage;
+	// History is newest first. A later failed replacement can change the selected
+	// Core before completion, so an older successful deployment is insufficient.
+	const latest = history.data.items.find(job => !job.workerName?.endsWith('--preview'));
+	if (
+		workerName.endsWith('--preview') ||
+		latest?.status !== 'completed' || latest.workerName !== workerName
+	)
+		return { ok: false, error: 'cubicube_completed_deployment_required' };
+	if (performance.now() >= deadline) return { ok: false, error: 'cubicube_preflight_timeout' };
+	if (getAuth().token !== auth.token) return { ok: false, error: 'cubicube_account_changed' };
+
+	const prompt = aiPrompt?.trim();
+	let blocked: string | undefined;
+	// Recheck after the last asynchronous origin check, just before dispatch.
+	const submit: typeof fetch = (url, init) => {
+		if (getAuth().token !== auth.token) blocked = 'cubicube_account_changed';
+		else if (performance.now() >= deadline) blocked = 'cubicube_preflight_timeout';
+		if (blocked) return Promise.reject(new Error(blocked));
+		return fetchImpl(url, init);
+	};
+	const response = await fetchControlPlaneJson(
+		`${origin}/api/cubicubes/deploy`,
+		{
+			method: 'POST',
+			credentials: 'omit',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				client_operation_id: `ocs_incremental_${clientOperationId}`,
+				domain_id: domainId,
+				...(prompt ? { ai_prompt: prompt } : {})
+			})
+		},
+		auth,
+		submit,
+		15_000,
+		guard
+	);
+	if (blocked) return { ok: false, error: blocked };
+	const receipt = { domainId, domainName, cubicubeId, coreCubiId, clientOperationId };
+	if (!response.ok && response.status)
+		return { ...receipt, ok: false, error: `deploy_http_${response.status}` };
+	const ack = deploymentAcknowledgment.safeParse(response.data);
+	if (!response.ok || !ack.success || ack.data.cubicube_id !== cubicubeId)
+		return { ...receipt, ok: false, error: 'cubicube_deployment_unconfirmed' };
+	const { deployment_id: deploymentId, deploymentQueued, maintenanceDeferred } = ack.data;
+	if (ack.data.operation_replayed) {
+		return {
+			...receipt,
+			deploymentId,
+			ok: false,
+			status: 'operation_replayed',
+			error: 'cubicube_check_existing_deployment'
+		};
+	}
+	if (maintenanceDeferred && !deploymentQueued)
+		return {
+			...receipt,
+			deploymentId,
+			ok: false,
+			status: 'held_for_maintenance',
+			error: 'cubicube_deployment_deferred'
+		};
+	if (!deploymentQueued || maintenanceDeferred)
+		return { ...receipt, ok: false, error: 'cubicube_deployment_unconfirmed' };
+	return { ...receipt, deploymentId, ok: true, status: 'queued' };
 }
 
 export async function deployFullStackCubiCube(

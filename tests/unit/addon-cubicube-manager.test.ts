@@ -2721,3 +2721,294 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 		expect(deleteBlocked.approvalPrompt?.id).toBeTruthy();
 	});
 });
+
+describe('Pegasus incremental deployments', () => {
+	const controlPlaneUrl = 'https://cubicube.com';
+	const domainId = 'domain-1';
+	const clientOperationId = 'f598d47a-b267-4e70-b0bf-ccb54c7598bb';
+	const deploymentId = 'deploy-55552222-ffff-4aaa-bbbb-cccccccccccc';
+	const args = { controlPlaneUrl, domainId, incremental: true, clientOperationId };
+	const identity = { cubicubeId: 'cubicube-1', coreCubiId: 'core-cubi-creator-v2' };
+	const workerName = 'site-cubicube-com';
+	const done = { deploymentId: 'deploy-prior', status: 'completed', workerName };
+	const queued = {
+		success: true,
+		deployment_id: deploymentId,
+		cubicube_id: identity.cubicubeId,
+		deploymentQueued: true
+	};
+
+	async function setup(domainName = 'site.cubicube.com') {
+		let run!: (input: Record<string, unknown>) => Promise<unknown>;
+		let http!: PluginHttpHandler;
+		const auth = {
+			token: 'operator-fixture',
+			email: 'operator@example.test',
+			source: 'keyring' as const,
+			hasRefreshToken: true,
+			refreshToken: 'rotation-fixture'
+		};
+		const site = { domainId, domainName, ...identity, status: 'active' };
+		const responses = {
+			inventory: { ok: true, email: auth.email, domains: [site], nextOffset: null },
+			workspace: {
+				ok: true,
+				domainId,
+				domainName,
+				domainStatus: 'active',
+				mode: 'managed_core_cubi',
+				lineage: { ...identity, ready: true, workerName, branchName: 'site-branch' }
+			},
+			history: { items: [{ ...done }] },
+			receipt: { ...queued } as Record<string, unknown>,
+			httpStatus: 200
+		};
+		const net = vi.fn<typeof fetch>(async (url) => {
+			switch (new URL(String(url)).pathname) {
+				case '/api/v1/workspace/inventory':
+					return Response.json(responses.inventory);
+				case '/api/v1/workspace/domain-1/status':
+					return Response.json(responses.workspace);
+				case '/api/domains/domain-1/deployments':
+					return Response.json(responses.history);
+				case '/api/cubicubes/deploy':
+					return Response.json(responses.receipt, { status: responses.httpStatus });
+				default:
+					return new Response(null, { status: 404 });
+			}
+		});
+		await createCubiCubeManagerPlugin({ fetchImpl: net }).activate({
+			pluginId: 'cubicube-manager',
+			getConfig: () => ({}) as never,
+			getMeta: () => null,
+			setConfig: () => {},
+			setMeta: () => {},
+			getActiveCubiSiteUrl: () => '',
+			getCubiAuth: () => auth,
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerHttpHandler: (handler) => {
+				http = handler;
+			},
+			registerAction: (spec) => {
+				if (spec.name !== 'cubicube_deploy_stack') return;
+				run = async (input) => {
+					const result = spec.schema.safeParse(input);
+					return result.success ? spec.run(result.data) : { ok: false, error: 'invalid_schema' };
+				};
+			}
+		});
+		const posts = () => net.mock.calls.filter(([, init]) => init?.method === 'POST');
+		return { run, http, auth, net, responses, posts };
+	}
+
+	it.each([undefined, '   ', '  Add a link  '])(
+		'continues the installed application with prompt %j',
+		async (aiPrompt) => {
+			const { run, net, posts } = await setup();
+			const request = aiPrompt === undefined ? args : { ...args, aiPrompt };
+			expect(await run(request)).toMatchObject({ ok: true, ...identity, deploymentId, status: 'queued' });
+			await run(request);
+			expect(posts()).toHaveLength(2);
+			for (const [url, init] of posts()) {
+				expect(url).toBe(`${controlPlaneUrl}/api/cubicubes/deploy`);
+				expect(JSON.parse(String(init?.body))).toEqual({
+					domain_id: domainId,
+					client_operation_id: `ocs_incremental_${clientOperationId}`,
+					...(aiPrompt?.trim() ? { ai_prompt: 'Add a link' } : {})
+				});
+			}
+			for (const [url, init] of net.mock.calls) {
+				expect(new URL(String(url)).origin).toBe(controlPlaneUrl);
+				expect(init).toMatchObject({ credentials: 'omit', redirect: 'error' });
+				expect(new Headers(init?.headers).has('authorization')).toBe(true);
+				expect(new Headers(init?.headers).has('cookie')).toBe(false);
+			}
+		}
+	);
+
+	it('requires an explicit environment, target and operation and disallows provisioning parameters', async () => {
+		const { run, http, net } = await setup();
+		for (const patch of [
+			{ incremental: undefined, coreCubiId: 'core' },
+			{ clientOperationId: undefined },
+			{ clientOperationId: 'invalid' },
+			{ domainId: undefined },
+			{ domainId: '../other' },
+			{ domainId: 'domain-1 ' },
+			{ controlPlaneUrl: undefined },
+			{ controlPlaneUrl: `${controlPlaneUrl}/` },
+			{ controlPlaneUrl: 'https://site.cubicube.com' },
+			{ domainName: 'site.cubicube.com' },
+			{ addonCubeIds: [] },
+			{ coreCubiId: identity.coreCubiId },
+			{ templateSlug: 'core' },
+			{ flowSlug: 'flow' },
+			{ buildFlowSessionId: 'bfs' },
+			{ replaceConfirmed: true },
+			{ replaceConfirmed: false },
+			{ parentDomainId: 'parent' },
+			{ parentDomainName: 'example.test' },
+			{ platformDomain: 'cubicube.com' },
+			{ subdomainName: 'site' },
+			{ base_ref: 'main' },
+			{ aiPrompt: 'a'.repeat(4001) }
+		])
+			expect(await run({ ...args, ...patch })).toMatchObject({ ok: false, error: 'invalid_schema' });
+		expect(
+			(
+				await http({
+					method: 'POST',
+					path: 'deploy',
+					headers: {},
+					query: {},
+					body: { ...args, replaceConfirmed: true, coreCubiId: 'core' }
+				})
+			).status
+		).toBe(400);
+		expect(net).not.toHaveBeenCalled();
+	});
+
+	it('checks the signed-in operator across every inventory page and before submission', async () => {
+		const { run, auth, responses, net, posts } = await setup();
+		net.mockResolvedValueOnce(
+			Response.json({
+				...responses.inventory,
+				domains: [{ ...responses.inventory.domains[0], domainId: 'other' }],
+				nextOffset: 1
+			})
+		);
+		expect(await run(args)).toMatchObject({ ok: true });
+		expect(String(net.mock.calls[1][0])).toContain('offset=1');
+		net.mockImplementationOnce(async () => {
+			auth.token = 'different-operator-fixture';
+			return Response.json(responses.inventory);
+		});
+		expect(await run(args)).toMatchObject({ ok: false, error: 'cubicube_account_changed' });
+		auth.token = '';
+		expect(await run(args)).toMatchObject({ ok: false, error: 'cubicube_sign_in_required' });
+		expect(posts()).toHaveLength(1);
+	});
+
+	it('rejects production hostname correction and accepts the same sandbox name on dev', async () => {
+		const { run, net, posts } = await setup('site.cubicubes.ai');
+		expect(await run(args)).toMatchObject({ ok: false, error: 'cubicube_invalid_deployment_host' });
+		expect(posts()).toHaveLength(0);
+		net.mockClear();
+		const dev = 'https://dev.cubicube.com';
+		expect(await run({ ...args, controlPlaneUrl: dev })).toMatchObject({ ok: true });
+		expect(net.mock.calls.every(([url]) => new URL(String(url)).origin === dev)).toBe(true);
+	});
+
+	it('fails closed on missing or ambiguous ownership, changed lineage, preview-only or active history', async () => {
+		for (const mutate of [
+			(r) => {
+				r.inventory.email = 'other@example.test';
+			},
+			(r) => {
+				r.inventory.domains = [];
+			},
+			(r) => {
+				r.inventory.domains.push(r.inventory.domains[0]);
+			},
+			(r) => {
+				r.inventory.domains[0].status = 'pending';
+			},
+			(r) => {
+				r.workspace.lineage.ready = false;
+			},
+			(r) => {
+				r.workspace.lineage.coreCubiId = 'different';
+			},
+			(r) => {
+				r.workspace.lineage.cubicubeId = 'different';
+			},
+			(r) => {
+				r.workspace.domainId = 'different';
+			},
+			(r) => {
+				r.workspace.domainName = 'different.example.test';
+			},
+			(r) => {
+				r.workspace.mode = 'universal_app';
+			},
+			(r) => {
+				r.history.items.unshift({ ...done, status: 'failed' });
+			},
+			(r) => {
+				r.history.items.unshift({ ...done, workerName: 'another' });
+			},
+			(r) => {
+				r.history.items = [];
+			},
+			(r) => {
+				r.history.items[0].workerName += '--preview';
+			},
+			(r) => {
+				r.history.items[0].status = 'failed';
+			},
+			(r) => {
+				r.history.items.push({ ...done, status: 'queued' });
+			},
+			(r) => {
+				r.history.items.push({ ...done, status: 'in_progress' });
+			}
+		] satisfies Array<(r: Awaited<ReturnType<typeof setup>>['responses']) => void>) {
+			const { run, responses, posts } = await setup();
+			mutate(responses);
+			expect(await run(args)).toMatchObject({ ok: false });
+			expect(posts()).toHaveLength(0);
+		}
+	});
+
+	it('serializes submissions for the same target and releases it after a refusal', async () => {
+		const { run, responses, posts } = await setup();
+		responses.httpStatus = 409;
+		responses.receipt = { success: false, existing_deployment_id: deploymentId };
+		const first = run(args);
+		expect(await run(args)).toMatchObject({ ok: false, error: 'cubicube_deployment_active' });
+		expect(await first).toMatchObject({ ok: false, error: 'deploy_http_409' });
+		responses.httpStatus = 401;
+		expect(await run(args)).toMatchObject({ ok: false, error: 'deploy_http_401' });
+		expect(posts()).toHaveLength(2);
+	});
+
+	it('preserves a replayed job ID without reporting a new queue submission', async () => {
+		const { run, responses } = await setup();
+		responses.receipt = { ...queued, operation_replayed: true };
+		responses.history.items.push({ ...done, deploymentId, status: 'failed' });
+		expect(await run(args)).toMatchObject({ ok: false, status: 'operation_replayed', deploymentId });
+	});
+
+	it('distinguishes a held reservation and malformed receipts from a confirmed queue handoff', async () => {
+		const { run, responses } = await setup();
+		responses.receipt = { ...queued, deploymentQueued: false, maintenanceDeferred: true };
+		expect(await run(args)).toMatchObject({ ok: false, status: 'held_for_maintenance', deploymentId });
+		for (const patch of [
+			{ deploymentQueued: false },
+			{ deploymentQueued: undefined },
+			{ maintenanceDeferred: true },
+			{ success: 'true' },
+			{ deployment_id: '' },
+			{ cubicube_id: 'different' }
+		]) {
+			responses.receipt = { ...queued, ...patch };
+			expect(await run(args)).toMatchObject({ ok: false, error: 'cubicube_deployment_unconfirmed' });
+		}
+	});
+
+	it('leaves the result unconfirmed after a lost response and never replays the POST', async () => {
+		const { run, net, posts } = await setup();
+		const normal = net.getMockImplementation()!;
+		net.mockImplementation(async (url, init) => {
+			if (init?.method === 'POST') throw new Error('connection closed');
+			return normal(url, init);
+		});
+		expect(await run(args)).toMatchObject({
+			ok: false,
+			clientOperationId,
+			error: 'cubicube_deployment_unconfirmed'
+		});
+		expect(posts()).toHaveLength(1);
+	});
+});

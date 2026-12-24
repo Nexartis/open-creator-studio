@@ -25,6 +25,7 @@ import {
 	DEFAULT_CONTROL_PLANE_URL,
 	deleteDomainDnsRecord,
 	deployFullStackCubiCube,
+	deployIncrementalCubiCube,
 	enableDomainWww,
 	fetchControlPlaneFleet,
 	fetchControlPlaneJson,
@@ -32,6 +33,7 @@ import {
 	getControlPlaneDomainOrderStatus,
 	hasDnsAnswerControlChars,
 	hydrateSingleCubiCube,
+	incrementalDeployment,
 	isProtectedDnsHostForType,
 	listControlPlaneFlowSessions,
 	listDomainDnsRecords,
@@ -182,6 +184,8 @@ export function createCubiCubeManagerPlugin(options?: {
 	resolveDns?: boolean;
 	lookupImpl?: DnsLookupFn;
 }): StudioPluginModule {
+	const pendingDeployments = new Set<string>();
+
 	function resolvePluginClientOptions(
 		host: PluginHostContext,
 		siteOrigin?: string
@@ -455,6 +459,7 @@ export function createCubiCubeManagerPlugin(options?: {
 					'Pull verified source with `cubi_code_pull` (active_release). Read the workspace guide. Keep managed changes inside customizablePages. Never substitute a draft or scaffold.',
 					'Use `cubi_code_preflight` on an approved project directory and review holds. Use `cubi_code_validate`, then `cubi_code_push_preview` and `cubi_code_preview_status`. Review base, source tree and artifact digest before authorized promotion. Confirm the active release.',
 					'Use `cubicube_inspect_stack` on trusted connected sites. For a new managed site, check `cubicube_list_templates` before proposing `cubicube_deploy_stack`. Preserve the original application.',
+					'For an existing managed site, use `cubicube_deploy_stack` with incremental true, the exact control plane and domain ID, and a new clientOperationId UUIDv4. Send aiPrompt only for requested edits. Check deployment status before retrying and reuse the UUID only for the same submission.',
 					'Verify OCME, deployed commit and `cubicube_get_evolvable` blockers. Submission requests moderation. A platform admin publishing their own pending free starter can use `cubicube_publish_owned_evolvable` with the fresh listing revision and exact submitted commit. Verify approval before forking.',
 					'Triage via `cubicube_store_summary` then `cubicube_store_inbox` for a single listing.',
 					'For a new fork destination, confirm the exact hostname and environment with `cubicube_prepare_platform_subdomain`. This action leaves the domain empty. Verify the returned domain ID again in `cubicube_preview_evolvable_fork`.',
@@ -625,7 +630,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			host.registerAction({
 				name: 'cubicube_deploy_stack',
 				description:
-					'Provision a platform subdomain or custom-domain subdomain (via parentDomainId/parentDomainName + subdomainName) and queue a full-stack CubiCube build/deploy on cubicube.com via Pegasus.',
+					'Queue a Pegasus deployment. To update an existing managed site, pass only incremental: true, explicit controlPlaneUrl, domainId, clientOperationId (UUIDv4, reuse for identical retries), and optional aiPrompt. Omit the prompt for maintenance without customization. To provision a site, select a Core or template instead.',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
@@ -633,7 +638,9 @@ export function createCubiCubeManagerPlugin(options?: {
 				alwaysConfirm: true,
 				spotlightTarget: 'station-cubicubes',
 				schema: z
-					.object({
+					.strictObject({
+						incremental: incrementalDeployment.shape.incremental.optional(),
+						clientOperationId: incrementalDeployment.shape.clientOperationId.optional(),
 						controlPlaneUrl: z.string().optional(),
 						subdomainName: z.string().optional(),
 						platformDomain: z.enum(['cubicube.com', 'cubicubes.ai']).optional(),
@@ -649,10 +656,40 @@ export function createCubiCubeManagerPlugin(options?: {
 						aiPrompt: z.string().max(4000).optional(),
 						addonCubeIds: z.array(z.string().min(1)).optional()
 					})
-					.refine((v) => Boolean(v.coreCubiId?.trim() || v.templateSlug?.trim()), {
-						message: 'Either coreCubiId or templateSlug is required'
-					}),
+					.refine(
+						(v) =>
+							v.incremental
+								? incrementalDeployment.safeParse(v).success
+								: !v.clientOperationId && Boolean(v.coreCubiId?.trim() || v.templateSlug?.trim()),
+						{
+							message:
+								'Choose a Core or template, or specify only incremental, controlPlaneUrl, domainId, clientOperationId and optional aiPrompt.'
+						}
+					),
 				run: async (args) => {
+					if (args.incremental !== undefined || args.clientOperationId !== undefined) {
+						const parsed = incrementalDeployment.safeParse(args);
+						if (!parsed.success) return { ok: false, error: 'invalid_incremental_deployment' };
+						const { controlPlaneUrl, domainId } = parsed.data;
+						const key = `${controlPlaneUrl}/${domainId}`;
+						if (pendingDeployments.has(key)) return { ok: false, error: 'cubicube_deployment_active' };
+						pendingDeployments.add(key);
+						try {
+							const deadline = performance.now() + 12_000;
+							const operator = host.getCubiAuth(controlPlaneUrl).token;
+							await assertPluginTargetAllowed(host, controlPlaneUrl);
+							if (operator !== host.getCubiAuth(controlPlaneUrl).token)
+								return { ok: false, error: 'cubicube_account_changed' };
+							return await deployIncrementalCubiCube(
+								parsed.data,
+								() => host.getCubiAuth(controlPlaneUrl),
+								resolvePluginClientOptions(host),
+								deadline
+							);
+						} finally {
+							pendingDeployments.delete(key);
+						}
+					}
 					const state = readFleetState(host);
 					const cpUrl = await assertPluginTargetAllowed(
 						host,
@@ -1504,6 +1541,9 @@ export function createCubiCubeManagerPlugin(options?: {
 					}
 
 					if (req.method === 'POST' && routePath === 'deploy') {
+						if ('incremental' in body || 'clientOperationId' in body) {
+							return { status: 400, body: { ok: false, error: 'use_cubicube_deploy_stack' } };
+						}
 						const state = readFleetState(host);
 						const cpUrl = await assertPluginTargetAllowed(
 							host,

@@ -452,7 +452,8 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 		action.name,
 		{
 			description: action.description,
-			inputSchema: shape,
+			// Reject misspelled prompt and lineage fields before the SDK can strip them.
+			inputSchema: action.name === 'cubicube_deploy_stack' ? z.strictObject(shape) : z.object(shape),
 			annotations: deriveMcpToolAnnotations(action)
 		},
 		async (args, extra) => {

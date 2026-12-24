@@ -8,6 +8,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./types": "./src/types.ts",
+		"./handoff": "./src/handoff.ts",
 		"./client": "./src/client.ts"
 	},
 	"dependencies": {

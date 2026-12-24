@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { PluginHostContext } from '@open-creator-studio/plugin-sdk';
+import { registerHandoff, handoffNames } from './handoff.ts';
 import { z } from 'zod';
 import { type CubiClientRequestOptions, fetchControlPlaneJson } from './client.ts';
 
@@ -17,7 +18,8 @@ export const STORE_TOOLS = [
 	'cubicube_publish_owned_evolvable',
 	'cubicube_retry_evolvable_fork',
 	'cubicube_check_evolvable_fork_retry',
-	'cubicube_get_creator_connect_registration'
+	'cubicube_get_creator_connect_registration',
+	...handoffNames
 ];
 const platformPath = '/api/subdomains/prepare-platform';
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,199}$/);
@@ -323,6 +325,7 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 		}
 		return res.data;
 	}
+	registerHandoff(host, (origin, body) => request(origin, '/api/v1/workspace/handoffs', body, 'once'));
 	host.registerAction({
 		...read,
 		name: STORE_TOOLS[0],

@@ -8,6 +8,7 @@
 import { gatewayModel, gatewayRequest } from './gateway';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { requiresAgentSession } from '$lib/studio/cubi-approval';
 import { resolveStudioDataDir } from '$lib/server/studio-store';
 import {
 	deleteKeyringSecret,
@@ -411,6 +412,8 @@ export function selectScopedToolsForTurn<T extends ScopedToolDescriptor>(
 		);
 
 	return allTools.filter((tool) => {
+		// Local chat cannot redeem an external agent's pairing.
+		if (requiresAgentSession(tool.name)) return false;
 		if (mode === 'observe' && tool.mutates) return false;
 		// The legacy clip update has no revision guard. Editor chat uses the reviewed batch action.
 		if (options?.station === 'editor' && tool.name === 'studio_update_timeline_clip') return false;

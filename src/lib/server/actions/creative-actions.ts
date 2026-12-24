@@ -8,6 +8,7 @@ import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-stu
 import { catalog } from '$lib/server/cloud-sandbox';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
 import { z } from 'zod';
+import { preflight, preflightInput } from '../cubi-toolchain';
 import { generateSystemSpeech, systemSpeechSchema } from '$lib/server/system-speech';
 import { generateAceMusicSong, probeAceMusic } from '$lib/server/acemusic-client';
 import { getAethrStatus, quoteAethrCreation } from '$lib/server/aethr-client';
@@ -1712,6 +1713,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				.optional()
 		}),
 		run: (args) => cubiCodePull(args)
+	}),
+	defineAction({
+		name: 'cubi_code_preflight',
+		description:
+			'Check an operator-selected local checkout for managed page source, a Core Cubi, a Cube (supply cubeSlug) or a universal app. Inspect only declared tooling, manifest presence and local launchers. No project code runs. No files are uploaded.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		alwaysConfirm: true,
+		riskLevel: 'medium',
+		schema: preflightInput,
+		run: preflight
 	}),
 	defineAction({
 		name: 'cubi_code_validate',

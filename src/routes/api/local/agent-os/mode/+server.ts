@@ -6,15 +6,15 @@ import type { RequestHandler } from './$types';
 import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
 import { buildRelatedScopeSuggestion } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
-import { redactSnapshotForClient } from '@open-creator-studio/agent-os/session-hub';
+import { MAX_DEPLOYMENT_MINUTES, redactSnapshotForClient } from '@open-creator-studio/agent-os/session-hub';
 import type { ApprovalScopeGrant, AutonomyMode, ReceiptDepth } from '@open-creator-studio/agent-os/types';
 
 const VALID_MODES = new Set<AutonomyMode>(['observe', 'codrive', 'autopilot']);
 const VALID_DEPTHS = new Set<ReceiptDepth>(['L1', 'L2', 'L3']);
 
-function parseDurationMs(raw: unknown, fallbackMinutes: number): number {
+function parseDurationMs(raw: unknown, fallbackMinutes: number, maximum = 120): number {
 	if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallbackMinutes * 60_000;
-	return Math.max(5, Math.min(120, Math.round(raw))) * 60_000;
+	return Math.max(5, Math.min(maximum, Math.round(raw))) * 60_000;
 }
 
 export const GET: RequestHandler = async ({ request }) => {
@@ -120,7 +120,7 @@ export const POST: RequestHandler = async (event) => {
 	) {
 		const ttlMs =
 			typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
-				? parseDurationMs(body.durationMinutes, 45)
+				? parseDurationMs(body.durationMinutes, 45, MAX_DEPLOYMENT_MINUTES)
 				: undefined;
 		const maxCalls =
 			typeof body.maxCalls === 'number' && Number.isFinite(body.maxCalls)
@@ -133,7 +133,12 @@ export const POST: RequestHandler = async (event) => {
 		if (!scope) {
 			return json({ ok: false, error: 'approval_scope_not_found' }, { status: 404 });
 		}
-		if (body.decision === 'approved' && scope.status === 'active' && body.grantSafeLocalWrites === true) {
+		if (
+			body.decision === 'approved' &&
+			scope.status === 'active' &&
+			!scope.allowedActions.includes('cubicube_deploy_stack') &&
+			body.grantSafeLocalWrites === true
+		) {
 			getAgentOsConsentStore().setConsent('safe_local_writes', true, 'operator');
 		}
 		const redactedScope = redactSnapshotForClient({

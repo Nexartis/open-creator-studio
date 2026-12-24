@@ -97,7 +97,13 @@ export interface ApprovalScopeTarget {
 	workspaceDir?: string;
 }
 
+export interface DeploymentWindow {
+	controlPlaneUrl: 'https://cubicube.com' | 'https://dev.cubicube.com';
+	domainIds: readonly string[];
+}
+
 export interface ApprovalScopeGrant {
+	deploymentWindow?: DeploymentWindow;
 	id: string;
 	label: string;
 	summary: string;

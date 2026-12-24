@@ -22,6 +22,9 @@ import {
 	MAX_HANDOFF_BYTES
 } from '@open-creator-studio/agent-os/playlist-handoff';
 import {
+	redactScopeAgentId,
+	deploymentWindowSchema,
+	MAX_DEPLOYMENT_MINUTES,
 	hasAnyScopeTargetField,
 	hasConcreteScopeTarget,
 	SCOPE_TARGET_KEYS,
@@ -617,7 +620,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_codrive_request_scope',
 		description:
-			'Request a clear, bounded operator approval scope (`scp_*`) authorizing multiple related actions (up to maxCalls and durationMinutes) for a specific domain/project target instead of prompting on every step.',
+			'Request a clear, bounded operator approval scope (`scp_*`) authorizing multiple related actions (up to maxCalls and durationMinutes) for a specific domain/project target instead of prompting on every step. For Pegasus deployments only, use deploymentWindow with explicit controlPlaneUrl and existing domainIds instead of target for up to 480 minutes. Supply the origin on each deploy.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
@@ -636,7 +639,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 					workspaceDir: z.string().min(1).max(400).optional()
 				})
 				.optional(),
-			durationMinutes: z.number().int().min(5).max(120).optional(),
+			deploymentWindow: deploymentWindowSchema.optional(),
+			durationMinutes: z.number().int().min(5).max(MAX_DEPLOYMENT_MINUTES).optional(),
 			maxCalls: z.number().int().min(1).max(100).optional()
 		}),
 		run: (args, { hub, agentId, approvalSource }) => {
@@ -678,7 +682,10 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 					}
 				}
 			}
-			if (includesHighRisk && !hasConcreteScopeTarget(sanitizedTarget)) {
+			if (args.deploymentWindow && args.target !== undefined) throw new Error('invalid_deployment_window');
+			if (!args.deploymentWindow && (args.durationMinutes ?? 45) > 120)
+				throw new Error('deployment_window_required');
+			if (includesHighRisk && !args.deploymentWindow && !hasConcreteScopeTarget(sanitizedTarget)) {
 				throw new Error('high_risk_scope_requires_target');
 			}
 			const ttlMs = (args.durationMinutes ?? 45) * 60_000;
@@ -687,6 +694,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				summary: args.summary,
 				allowedActions: normalizedActions,
 				target: sanitizedTarget,
+				deploymentWindow: args.deploymentWindow,
 				maxRiskLevel: maxRisk,
 				includesHighRisk,
 				maxCalls: args.maxCalls ?? 25,
@@ -695,7 +703,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				agentId
 			});
 			return {
-				scope,
+				scope: redactScopeAgentId(scope),
 				waitHint:
 					'Operator can now approve this scope in Studio Co-Drive. Wait via `studio_codrive_wait_signal` (types: ["APPROVAL_SCOPE_UPDATED"]), then call the allowed tools directly (matching target + same Mcp-Session-Id) or pass `_approvalScopeId`.'
 			};
@@ -1502,6 +1510,11 @@ export async function executeStudioAction(
 
 	try {
 		const data = await runWithGuards();
+		const deployed = actionName === 'cubicube_deploy_stack';
+		const ok = !deployed || Boolean(data && typeof data === 'object' && 'ok' in data && data.ok === true);
+		const summary = deployed
+			? (ok ? 'Pegasus accepted the deployment request.' : 'Pegasus did not confirm deployment acceptance.')
+			: `${actionName} completed cleanly.`;
 		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
 			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
 		}
@@ -1515,8 +1528,8 @@ export async function executeStudioAction(
 		const durationMs = performance.now() - t0;
 		const receipt = hub.recordReceipt({
 			actionName,
-			ok: true,
-			summary: `${actionName} completed cleanly.`,
+			ok,
+			summary,
 			input: executionArgs,
 			output: data,
 			durationMs,
@@ -1528,11 +1541,12 @@ export async function executeStudioAction(
 			}
 		});
 		persistReceiptBestEffort(receipt);
-		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok: true, receiptId: receipt.id });
+		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok, receiptId: receipt.id });
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
 		return {
-			ok: true,
+			ok,
+			...(!ok ? { error: summary } : {}),
 			actionName,
 			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
 			data,
@@ -1547,12 +1561,13 @@ export async function executeStudioAction(
 			summary: `${actionName} failed: ${message}`,
 			input: executionArgs,
 			output: { error: message },
+			...(authorizedScopeId ? {details:{actionName,approvalScopeId:authorizedScopeId}} : {}),
 			durationMs
 		});
 		persistReceiptBestEffort(receipt);
 		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok: false, error: message, receiptId: receipt.id });
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
-		return { ok: false, actionName, error: message, receipt };
+		return { ok: false, actionName, error: message, receipt, ...(authorizedScopeId ? {approvalScopeId:authorizedScopeId} : {}) };
 	}
 }

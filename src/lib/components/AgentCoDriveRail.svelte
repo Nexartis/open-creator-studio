@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
+	import DeploymentWindow from './DeploymentWindow.svelte';
 	import PlaylistReview from './PlaylistReview.svelte';
 	import { cubiApproval, requiresAgentSession } from '$lib/studio/cubi-approval';
 	import type {
@@ -14,6 +16,7 @@
 	import {
 		canOfferApprovalBundle,
 		formatRemainingMinutes,
+		scopeMinutes, durationOptions, durationLabel,
 		formatScopeTarget
 	} from '$lib/studio/format';
 
@@ -232,7 +235,7 @@
 				scopeId,
 				decision,
 				durationMinutes,
-				grantSafeLocalWrites: decision === 'approved'
+				grantSafeLocalWrites: decision === 'approved' && !snapshot?.approvalScopes?.find(s => s.id === scopeId)?.allowedActions.includes('cubicube_deploy_stack')
 			})
 		});
 		const data = (await res.json().catch(() => ({}))) as {
@@ -246,14 +249,14 @@
 			approvalNotice = { tone: 'error', text: data.error || 'Failed to update scope grant.' };
 			return;
 		}
-		if (decision === 'approved' && data.scope?.status === 'expired') {
-			approvalNotice = { tone: 'error', text: `Scope request ${scopeId} expired before approval.` };
+		if (decision === 'approved' && data.scope?.status !== 'active') {
+			approvalNotice = { tone: 'error', text: 'This request is no longer available. Check active scopes.' };
 			return;
 		}
 		if (decision === 'approved' && data.scope) {
 			approvalNotice = {
 				tone: 'info',
-				text: `Scope "${data.scope.label}" active for ${durationMinutes}m (up to ${data.scope.maxCalls} calls).`
+				text: `Scope "${data.scope.label}" active for ${Math.round(data.scope.ttlMs / 60_000)}m (up to ${data.scope.maxCalls} calls).`
 			};
 		}
 	}
@@ -650,9 +653,13 @@
 				>
 					<div class="min-w-0">
 						<div class="truncate font-medium text-[var(--accent-ready-ink)]">{scope.label}</div>
-						<div class="truncate font-mono text-[9px] text-[var(--ink-muted)]">
-							{scope.usedCalls}/{scope.maxCalls} calls · {formatRemainingMinutes(scope.expiresAt)} left
-						</div>
+						{#if scope.deploymentWindow}
+							<ActiveDeploymentWindow {scope} />
+						{:else}
+							<div class="truncate font-mono text-[9px] text-[var(--ink-muted)]">
+								{scope.usedCalls}/{scope.maxCalls} calls · {formatRemainingMinutes(scope.expiresAt)} left
+							</div>
+						{/if}
 					</div>
 					<button
 						type="button"
@@ -668,9 +675,9 @@
 
 	<!-- Pending Scoped Approval Cards -->
 	{#if pendingScopes.length > 0}
-		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
+		<div class="max-h-[65vh] overflow-y-auto flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
 			{#each pendingScopes as scope (scope.id)}
-				{const chosenDuration = $derived(selectedScopeDuration[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000))))}
+				{const chosenDuration = $derived(selectedScopeDuration[scope.id] ?? scopeMinutes(scope))}
 				<div
 					data-testid="scope-approval-card"
 					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-card)] p-2.5"
@@ -694,7 +701,11 @@
 					</div>
 					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{scope.summary}</p>
 					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
-						Target: {formatScopeTarget(scope.target)} · max {scope.maxCalls} calls · grants workspace writes
+						{#if scope.deploymentWindow}
+						<DeploymentWindow window={scope.deploymentWindow} maxCalls={scope.maxCalls} />
+						{:else}
+						Target: {formatScopeTarget(scope.target)} · max {scope.maxCalls} calls{scope.allowedActions.includes('cubicube_deploy_stack') ? '' : ' · grants workspace writes'}
+						{/if}
 					</div>
 					<div class="mt-1.5 flex flex-wrap gap-1">
 						{#each scope.allowedActions as act (act)}
@@ -704,15 +715,15 @@
 						{/each}
 					</div>
 					<div class="mt-2 flex flex-wrap items-center gap-1">
-						{#each [15, 30, 45, 60] as mins (mins)}
+						{#each durationOptions(scope) as mins (mins)}
 							<button
 								type="button"
-								onclick={() => (selectedScopeDuration = { ...selectedScopeDuration, [scope.id]: mins })}
+								aria-pressed={mins === chosenDuration} onclick={() => (selectedScopeDuration = { ...selectedScopeDuration, [scope.id]: mins })}
 								class="rounded border px-1.5 py-0.5 font-mono text-[9px] {chosenDuration === mins
 									? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
 									: 'border-[var(--border-subtle)] bg-[var(--bg-body)] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
 							>
-								{mins}m
+								{durationLabel(mins)}
 							</button>
 						{/each}
 					</div>
@@ -722,7 +733,7 @@
 							onclick={() => void decideScope(scope.id, 'approved', chosenDuration)}
 							class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
 						>
-							Approve Scope ({chosenDuration}m)
+							Approve Scope ({durationLabel(chosenDuration)})
 						</button>
 						<button
 							type="button"

@@ -2,6 +2,7 @@
 // AgentOsSessionHub: OAEI Co-Drive state machine, Human Priority Law preemption,
 // single-use argument-bound approval prompts, L1/L2/L3 SHA-256 receipts, and AG-UI SSE broadcast.
 
+import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,6 +18,7 @@ import type {
 	ApprovalRiskLevel,
 	ApprovalScopeGrant,
 	ApprovalScopeTarget,
+	DeploymentWindow,
 	AutonomyMode,
 	CoDriveMessage,
 	InteractiveChoiceOption,
@@ -83,7 +85,7 @@ export function buildOaeiReceipt(entry: BuildOaeiReceiptInput): OaeiReceipt {
 
 	if (entry.depth === 'L3') {
 		// Keep the verifiable digests but never mirror private tickets, inbox content or tokens into telemetry.
-		base.rawTrace = /^(?:cubi_code_|cubicube_|studio_generate_cloud_clip$|studio_inspect_playlist_handoff$)/.test(entry.actionName)
+		base.rawTrace = /^(?:cubi_code_|cubicube_|studio_generate_cloud_clip$|studio_inspect_playlist_handoff$|studio_codrive_request_scope$)/.test(entry.actionName)
 			? { redacted: true }
 			: (entry.rawTrace ?? {
 					input: entry.input,
@@ -152,6 +154,57 @@ const DEFAULT_SCOPE_PENDING_TTL_MS = 30 * 60_000;
 const DEFAULT_SCOPE_DURATION_MS = 45 * 60_000;
 const MIN_SCOPE_DURATION_MS = 5 * 60_000;
 const MAX_SCOPE_DURATION_MS = 120 * 60_000;
+export const MAX_DEPLOYMENT_MINUTES = 8 * 60;
+export const deploymentWindowSchema = z.strictObject({
+	controlPlaneUrl: z.enum(['https://cubicube.com', 'https://dev.cubicube.com']),
+	domainIds: z
+		.array(
+			z
+				.string()
+				.max(120)
+				.regex(/^[a-zA-Z0-9_-]+$/)
+		)
+		.min(1)
+		.refine((ids) => new Set(ids).size === ids.length, 'Duplicate deployment target')
+});
+
+// A deployment window deliberately has no generic target. Older hubs discard high-risk
+// grants with no target rather than treating an unknown allowlist as unrestricted.
+function validateWindow(
+	input: Pick<ApprovalScopeGrant, 'allowedActions' | 'target' | 'includesHighRisk' | 'deploymentWindow' | 'agentId'> & { source?: ApprovalScopeGrant['source'] }
+): DeploymentWindow | null {
+	const parsed = deploymentWindowSchema.safeParse(input.deploymentWindow);
+	if (
+		!parsed.success ||
+		input.source !== 'mcp' ||
+		!input.agentId?.trim() ||
+		input.target !== undefined ||
+		input.includesHighRisk !== true ||
+		input.allowedActions.length !== 1 ||
+		input.allowedActions[0] !== 'cubicube_deploy_stack'
+	)
+		return null;
+	return Object.freeze({ ...parsed.data, domainIds: Object.freeze(parsed.data.domainIds) });
+}
+
+function matchesDeploymentWindow(
+	window: DeploymentWindow,
+	args: Record<string, unknown>,
+	action: string
+): boolean {
+	const domainId = getOwnProp(args, 'domainId');
+	return (
+		action === 'cubicube_deploy_stack' &&
+		typeof domainId === 'string' &&
+		window.domainIds.includes(domainId) &&
+		args.controlPlaneUrl === window.controlPlaneUrl &&
+		args.replaceConfirmed !== true &&
+		args.platformDomain === undefined &&
+		args.buildFlowSessionId === undefined &&
+		args.flowSlug === undefined &&
+		matchesScopeTarget({ domainId, controlPlaneUrl: window.controlPlaneUrl }, args, action)
+	);
+}
 
 function clampNumber(value: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, Math.round(value)));
@@ -475,7 +528,7 @@ function redactPromptAgentId(prompt: ApprovalPrompt): ApprovalPrompt {
 	return copy;
 }
 
-function redactScopeAgentId(scope: ApprovalScopeGrant): ApprovalScopeGrant {
+export function redactScopeAgentId(scope: ApprovalScopeGrant): ApprovalScopeGrant {
 	const copy: ApprovalScopeGrant = {
 		...scope,
 		allowedActions: [...scope.allowedActions],
@@ -630,7 +683,10 @@ export class AgentOsSessionHub {
 				this.messages.push(...saved.messages.slice(-this.maxMessages));
 			}
 			if (Array.isArray(saved.receipts)) {
-				this.receipts.push(...saved.receipts.slice(0, this.maxReceipts));
+				this.receipts.push(...saved.receipts.slice(0, this.maxReceipts).map(receipt =>
+						receipt.actionName === 'studio_codrive_request_scope' && receipt.rawTrace !== undefined
+							? {...receipt, rawTrace: {redacted: true}} : receipt
+					));
 			}
 			const now = Date.now();
 			if (saved.consumedPromptIds && typeof saved.consumedPromptIds === 'object') {
@@ -702,16 +758,33 @@ export class AgentOsSessionHub {
 						rawScope.usedCalls >= 0
 							? Math.min(maxCalls, Math.floor(rawScope.usedCalls))
 							: maxCalls;
+					const deploymentWindow = validateWindow(rawScope);
+					if (rawScope.deploymentWindow !== undefined && !deploymentWindow) continue;
+					const maxDuration = deploymentWindow ? MAX_DEPLOYMENT_MINUTES * 60_000 : MAX_SCOPE_DURATION_MS;
 					const ttlMs =
 						typeof rawScope.ttlMs === 'number' && Number.isFinite(rawScope.ttlMs)
-							? clampNumber(rawScope.ttlMs, MIN_SCOPE_DURATION_MS, MAX_SCOPE_DURATION_MS)
+							? clampNumber(rawScope.ttlMs, MIN_SCOPE_DURATION_MS, maxDuration)
 							: DEFAULT_SCOPE_DURATION_MS;
 					const sanitizedTarget = sanitizeScopeTarget(rawScope.target);
 					const includesHighRisk = Boolean(rawScope.includesHighRisk);
-					if (includesHighRisk && !hasConcreteScopeTarget(sanitizedTarget)) continue;
+					if (includesHighRisk && !deploymentWindow && !hasConcreteScopeTarget(sanitizedTarget)) continue;
+					if (deploymentWindow) {
+						if (!Number.isInteger(rawScope.maxCalls) || rawScope.maxCalls !== maxCalls ||
+							!Number.isInteger(rawScope.usedCalls) || rawScope.usedCalls !== usedCalls ||
+							!Number.isInteger(rawScope.ttlMs) || rawScope.ttlMs !== ttlMs ||
+							pendingExpMs < createdMs || createdMs > Date.now()) continue;
+						if ((status === 'active' || status === 'pending') && rawScope.revokedAt != null) continue;
+						if (status === 'pending' && (rawScope.decidedAt != null || rawScope.expiresAt != null || usedCalls !== 0)) continue;
+						if (status === 'active') {
+							const decided = Date.parse(String(rawScope.decidedAt));
+							if (!Number.isFinite(decided) || decided < createdMs || decided > pendingExpMs ||
+								decided > Date.now() || expMs !== decided + ttlMs) continue;
+						}
+					}
 
 					this.approvalScopes.set(rawScope.id, {
 						id: rawScope.id,
+						...(deploymentWindow ? { deploymentWindow } : {}),
 						label: rawScope.label.trim(),
 						summary: typeof rawScope.summary === 'string' ? rawScope.summary.trim() : rawScope.label.trim(),
 						allowedActions,
@@ -1344,6 +1417,7 @@ export class AgentOsSessionHub {
 		summary: string;
 		allowedActions: string[];
 		target?: ApprovalScopeTarget;
+		deploymentWindow?: DeploymentWindow;
 		maxRiskLevel: ApprovalRiskLevel;
 		includesHighRisk: boolean;
 		maxCalls?: number;
@@ -1352,11 +1426,14 @@ export class AgentOsSessionHub {
 		agentId?: string;
 		pendingTtlMs?: number;
 	}): ApprovalScopeGrant {
+		const deploymentWindow = validateWindow(input);
+		if (input.deploymentWindow !== undefined && !deploymentWindow)
+			throw new Error('invalid_deployment_window');
 		const nowMs = Date.now();
 		const ttlMs = clampNumber(
 			input.ttlMs ?? DEFAULT_SCOPE_DURATION_MS,
 			MIN_SCOPE_DURATION_MS,
-			MAX_SCOPE_DURATION_MS
+			deploymentWindow ? MAX_DEPLOYMENT_MINUTES * 60_000 : MAX_SCOPE_DURATION_MS
 		);
 		const pendingTtlMs = clampNumber(
 			input.pendingTtlMs ?? DEFAULT_SCOPE_PENDING_TTL_MS,
@@ -1368,7 +1445,7 @@ export class AgentOsSessionHub {
 			new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean))
 		);
 		const target = sanitizeScopeTarget(input.target);
-		if (input.includesHighRisk && !hasConcreteScopeTarget(target)) {
+		if (input.includesHighRisk && !deploymentWindow && !hasConcreteScopeTarget(target)) {
 			throw new Error('high_risk_scope_requires_target');
 		}
 		const scope: ApprovalScopeGrant = {
@@ -1377,6 +1454,7 @@ export class AgentOsSessionHub {
 			summary: input.summary.trim(),
 			allowedActions,
 			...(target ? { target } : {}),
+			...(deploymentWindow ? { deploymentWindow } : {}),
 			maxRiskLevel: input.maxRiskLevel,
 			includesHighRisk: input.includesHighRisk,
 			maxCalls,
@@ -1481,10 +1559,10 @@ export class AgentOsSessionHub {
 		const effectiveTtlMs = clampNumber(
 			options?.ttlMs ?? scope.ttlMs ?? DEFAULT_SCOPE_DURATION_MS,
 			MIN_SCOPE_DURATION_MS,
-			MAX_SCOPE_DURATION_MS
+			scope.deploymentWindow ? scope.ttlMs : MAX_SCOPE_DURATION_MS
 		);
 		if (typeof options?.maxCalls === 'number' && Number.isFinite(options.maxCalls)) {
-			scope.maxCalls = clampNumber(options.maxCalls, 1, 100);
+			scope.maxCalls = clampNumber(options.maxCalls, 1, scope.deploymentWindow ? scope.maxCalls : 100);
 		}
 		scope.ttlMs = effectiveTtlMs;
 		scope.status = 'active';
@@ -1525,7 +1603,7 @@ export class AgentOsSessionHub {
 			if (scope.status === 'expired') return { ok: false, reason: 'expired' };
 			if (scope.status !== 'active') return { ok: false, reason: 'not_active' };
 			const expiryMs = scope.expiresAt ? Date.parse(scope.expiresAt) : Number.NaN;
-			if (!Number.isFinite(expiryMs) || expiryMs < nowMs) {
+			if (!Number.isFinite(expiryMs) || expiryMs <= nowMs) {
 				scope.status = 'expired';
 				this.persistState();
 				this.emit('APPROVAL_SCOPE_UPDATED', { scope: { ...scope } });
@@ -1549,7 +1627,10 @@ export class AgentOsSessionHub {
 				// Pure UI-created scopes without agentId may not be invoked implicitly by arbitrary external MCP agents
 				return { ok: false, reason: 'agent_mismatch' };
 			}
-			if (!matchesScopeTarget(scope.target, args, actionName)) {
+			const matches = scope.deploymentWindow
+				? matchesDeploymentWindow(scope.deploymentWindow, args, actionName)
+				: matchesScopeTarget(scope.target, args, actionName);
+			if (!matches) {
 				return { ok: false, reason: 'target_mismatch' };
 			}
 			return { ok: true };
@@ -1597,7 +1678,7 @@ export class AgentOsSessionHub {
 				}
 			} else if (s.status === 'active') {
 				const expMs = s.expiresAt ? Date.parse(s.expiresAt) : Number.NaN;
-				if (!Number.isFinite(expMs) || expMs < nowMs) {
+				if (!Number.isFinite(expMs) || expMs <= nowMs) {
 					s.status = 'expired';
 					changed = true;
 				}

@@ -34,5 +34,5 @@
 			</li>
 		{/each}
 	</ul>
-	<span class="font-sans">Includes prompts and add-ons. Replacements require separate approval. Revoke anytime.</span>
+	<span class="font-sans">Updates keep the installed Core and add-ons. Prompts and new installations are allowed. Replacements require separate approval. Revoke anytime.</span>
 </section>

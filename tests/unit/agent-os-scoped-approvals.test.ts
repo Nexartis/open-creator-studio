@@ -1716,3 +1716,52 @@ describe('Pegasus deployment windows', () => {
 		} finally { run.mockRestore(); }
 	});
 });
+
+describe('Scoped maintenance updates', () => {
+	it('uses one deployment window across six independent second builds, with and without prompts', async () => {
+		await ensurePluginsBootstrapped();
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		hub.setMode('codrive');
+		const action = 'cubicube_deploy_stack';
+		const controlPlaneUrl = 'https://cubicube.com';
+		const domainIds = Array.from({ length: 6 }, (_, i) => 'domain-test-' + i);
+		const agentId = 'test-window-session';
+		const grant = hub.requestApprovalScope({
+			label: 'QA sites',
+			summary: 'Update existing sites',
+			allowedActions: [action],
+			source: 'mcp',
+			agentId,
+			maxRiskLevel: 'high',
+			includesHighRisk: true,
+			deploymentWindow: { controlPlaneUrl, domainIds },
+			maxCalls: 12
+		});
+		hub.decideApprovalScope(grant.id, 'approved');
+		const options = { hub, consent, approvalSource: 'mcp' as const, agentId, approvalScopeId: grant.id };
+		const run = vi.spyOn(getStudioAction(action)!, 'run').mockResolvedValue({ ok: true, status: 'queued' });
+		try {
+			for (const aiPrompt of [undefined, 'Increase the spacing between cards']) {
+				const results = await Promise.all(domainIds.map(domainId =>
+					executeStudioAction(action, {
+						domainId,
+						controlPlaneUrl,
+						clientOperationId: crypto.randomUUID(),
+						incremental: true,
+						...(aiPrompt ? { aiPrompt } : {})
+					}, options)
+				));
+				for (const result of results) expect(result).toMatchObject({ ok: true, approvalScopeId: grant.id });
+			}
+			expect(run).toHaveBeenCalledTimes(12);
+			expect(hub.getApprovalScope(grant.id)?.usedCalls).toBe(12);
+			const denied = await executeStudioAction(action, {
+				domainId: domainIds[0], controlPlaneUrl, clientOperationId: crypto.randomUUID(), incremental: true
+			}, options);
+			expect(denied).toMatchObject({ ok: false, blockedBy: 'approval_invalid' });
+			expect(run).toHaveBeenCalledTimes(12);
+		} finally {
+			run.mockRestore();
+		}
+	});
+});

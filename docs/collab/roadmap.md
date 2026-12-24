@@ -3,6 +3,8 @@
 
 The primary workspace is the composition. A director can bring a rough idea, select two bars on the timeline, ask for alternatives, listen to the same mix against two renders and leave a precise revision request. The editor should still do useful work offline. This release targets one operator and an assistant on a workstation. Remote multi-user presence is a later milestone.
 
+**Planning update · 24 December 2026.** [Review one preview](preview-review.md) defines the proposed next experiment and its release gates. Asynchronous feedback comes first. The table below keeps the broader production backlog. The local pilot remains usable independently.
+
 ## Product decisions
 
 | Reviewed pattern | Decision for video |
@@ -52,11 +54,11 @@ Home → project → multitrack editor ↔ time selection + note book
 
 | Priority and owner | Dependency and implementation | Acceptance gate |
 | --- | --- | --- |
-| P0 · Media platform | Paid Vivix adapter after a dated rate card, balance check, exact per-job consent and a durable idempotency record. Keep uploads separately gated. | Rehydrate an accepted job after restart, reconcile actual credits, retrieve once and avoid automatic paid retries. |
+| Later · Media platform | Evaluate paid Vivix only after a dated rate card, balance check and exact per-job consent. Extend the existing durable job ledger. Keep uploads separately gated. | Rehydrate an accepted job after restart, reconcile actual credits, retrieve once and avoid automatic paid retries. |
 | P0 · Editor | Version stacks with independent picture, locked sound and per-shot alternatives. Attach notes to media time plus edit time and a source hash. | Swap one shot in a duplicated cut, undo it and prove the original audio and video remain intact. |
 | P0 · Agent platform | Register each new edit once. Add scoped capability declarations and tool result previews for gateway and BYOK chat. | Compare the actual tool list across transports, reject forged capability requests and test stale approval replay. |
 | P1 · Design | Add frame drawing, lasso regions, thumbnail storyboards and prompt chips for angle, motion, length, mood and continuity. | Select a region by mouse or keyboard, preview what leaves the machine, then cancel with no network transfer. |
-| P1 · Collaboration | Introduce a licensed ABI adapter behind a room interface. Separate editor, reviewer and owner. Use presence cursors and revision-stamped proposals. | Two users can discuss an offline edit, reconnect and resolve conflicting changes without sharing credentials. |
+| P0 · Collaboration | Separate reviewer, editor and owner. Bind a preview and response to one cut version. Defer live presence and any optional adapter until the review flow works. | Two users can discuss an offline edit, reconnect and resolve conflicting changes without sharing credentials. |
 
 ## Media readiness and later bets
 

@@ -11,6 +11,12 @@
 
 Creators can compose a song locally, review cuts in Collab and publish to a verified Creator Cubi. Each timeline change, cloud order and domain verification needs its own decision. Keep cloud access optional and preserve offline creation. Maintain one reviewed release line through `dev` and `prod`.
 
+## Proposed next milestone · review one cut
+
+[Preview review plan](./docs/collab/preview-review.md) · [Current editor and agent permissions](./docs/collab/agent-capabilities.md)
+
+Let a director invite one person to review one version before either creator deploys a site. First prove that the feedback returns to the right cut, that access can be withdrawn and that the director can undo a reviewed change. Keep local editing, rights tools, export and bring-your-own providers available independently.
+
 ## Cloud media with your own API keys
 
 [Product roadmap and advisor reviews](./docs/cloud-media/README.md) · [Technical design](./docs/cloud-media/architecture.md) · [Offline walkthrough](./docs/cloud-media/prototype.html)

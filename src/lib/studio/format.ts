@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Shared pure formatting, media URL, scope-preview, and DOM keyboard helpers for Open Creator Studio.
 
-import type { ApprovalPrompt, ApprovalScopeTarget } from '@open-creator-studio/agent-os/types';
+import type {
+	ApprovalPrompt,
+	ApprovalScopeGrant,
+	ApprovalScopeTarget
+} from '@open-creator-studio/agent-os/types';
 
 import { INDIVIDUAL_APPROVAL_ACTIONS } from './individual-approval';
 
@@ -39,9 +43,9 @@ export function canOfferApprovalBundle(prompt: ApprovalPrompt): boolean {
 }
 
 /** Format remaining time until an ISO timestamp as concise minutes/hours. */
-export function formatRemainingMinutes(iso: string | null | undefined): string {
+export function formatRemainingMinutes(iso: string | null | undefined, now = Date.now()): string {
 	if (!iso) return '—';
-	const diffMs = Date.parse(iso) - Date.now();
+	const diffMs = Date.parse(iso) - now;
 	if (!Number.isFinite(diffMs) || diffMs <= 0) return 'expired';
 	const mins = Math.ceil(diffMs / 60_000);
 	return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
@@ -104,4 +108,18 @@ export function isInteractiveControlTarget(target: EventTarget | null): boolean 
 	if (tag === 'BUTTON' || tag === 'A') return true;
 	const role = target.getAttribute('role');
 	return role === 'button' || role === 'slider' || role === 'separator' || role === 'radio';
+}
+
+export function scopeMinutes(scope: ApprovalScopeGrant): number {
+	return Math.round(scope.ttlMs / 60_000);
+}
+
+export function durationOptions(scope: ApprovalScopeGrant): number[] {
+	const requested = scopeMinutes(scope);
+	const presets = scope.deploymentWindow ? [15, 30, 60, 120, 240, 480] : [15, 30, 45, 60, 120];
+	return [...new Set([...presets, requested])].filter((m) => m <= requested).sort((a, b) => a - b);
+}
+
+export function durationLabel(mins: number): string {
+	return mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`;
 }

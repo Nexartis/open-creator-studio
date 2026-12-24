@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
+	import DeploymentWindow from './DeploymentWindow.svelte';
 	import { cubiApproval } from '$lib/studio/cubi-approval';
 	import StudioLaunch from './StudioLaunch.svelte';
 	import CloudVideoPanel from './CloudVideoPanel.svelte';
@@ -12,6 +14,7 @@
 	import {
 		canOfferApprovalBundle,
 		formatRemainingMinutes,
+		scopeMinutes, durationOptions, durationLabel,
 		formatScopeTarget
 	} from '$lib/studio/format';
 	import type { LocalAssetRecord } from '$lib/studio/types';
@@ -2632,7 +2635,11 @@
 									data-testid="workflow-active-scope-pill"
 									class="inline-flex items-center gap-3 border border-[#22c55e]/40 bg-[#22c55e]/10 px-3 py-1.5 font-mono text-[11px] text-[#bbf7d0]"
 								>
+									{#if scope.deploymentWindow}
+										<div class="min-w-0">{scope.label}<ActiveDeploymentWindow {scope} /></div>
+									{:else}
 									<span>✓ {scope.label} · {scope.usedCalls}/{scope.maxCalls} · {formatRemainingMinutes(scope.expiresAt)}</span>
+									{/if}
 									{#if onRevokeScope}
 										<button
 											type="button"
@@ -2649,7 +2656,7 @@
 
 					{#if pendingScopes.length > 0 && onDecideScope}
 						{#each pendingScopes as scope (scope.id)}
-							{const mins = $derived(selectedScopeDurations[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000))))}
+							{const mins = $derived(selectedScopeDurations[scope.id] ?? scopeMinutes(scope))}
 							<div
 								data-testid="workflow-scope-card"
 								class="space-y-4 border border-[#333333] bg-[#0e0e0e] p-6"
@@ -2664,18 +2671,22 @@
 								</div>
 								<p class="bc-body text-[#d4d4d4]">{scope.summary}</p>
 								<div class="font-mono text-[11px] text-[#737373]">
-									Target: {formatScopeTarget(scope.target)} · Up to {scope.maxCalls} calls · Enables local workspace writes · Actions: {scope.allowedActions.join(', ')}
+									{#if scope.deploymentWindow}
+									<DeploymentWindow window={scope.deploymentWindow} maxCalls={scope.maxCalls} />
+									{:else}
+									Target: {formatScopeTarget(scope.target)} · Up to {scope.maxCalls} calls{scope.allowedActions.includes('cubicube_deploy_stack') ? '' : ' · Enables local workspace writes'} · Actions: {scope.allowedActions.join(', ')}
+									{/if}
 								</div>
 								<div class="flex flex-wrap items-center gap-2">
-									{#each [15, 30, 45, 60] as opt (opt)}
+									{#each durationOptions(scope) as opt (opt)}
 										<button
 											type="button"
-											onclick={() => (selectedScopeDurations = { ...selectedScopeDurations, [scope.id]: opt })}
+											aria-pressed={mins === opt} onclick={() => (selectedScopeDurations = { ...selectedScopeDurations, [scope.id]: opt })}
 											class="border px-2.5 py-1 font-mono text-[11px] {mins === opt
 												? 'border-white bg-white text-black'
 												: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:text-white'}"
 										>
-											{opt}m
+											{durationLabel(opt)}
 										</button>
 									{/each}
 								</div>
@@ -2685,7 +2696,7 @@
 										onclick={() => void onDecideScope(scope.id, 'approved', mins)}
 										class="bc-pill-cta py-2 text-[12px]"
 									>
-										Approve Scope ({mins}m)
+										Approve Scope ({durationLabel(mins)})
 									</button>
 									<button
 										type="button"

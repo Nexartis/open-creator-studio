@@ -340,6 +340,7 @@ export function collectStudioLiveContext(
 			status: s.status,
 			allowedActions: s.allowedActions,
 			...(s.target ? { target: s.target } : {}),
+			...(s.deploymentWindow ? { deploymentWindow: s.deploymentWindow } : {}),
 			includesHighRisk: s.includesHighRisk,
 			usedCalls: s.usedCalls,
 			maxCalls: s.maxCalls,

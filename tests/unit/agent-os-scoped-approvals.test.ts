@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentOsConsentStore, AgentOsSessionHub, matchesScopeTarget } from '@open-creator-studio/agent-os';
 import {
+	getStudioAction,
 	assertNoForbiddenMcpTools,
 	buildRelatedScopeSuggestion,
 	executeStudioAction,
@@ -1525,5 +1526,193 @@ describe('Agent OS 2.1 Approval Windows & Scoped Approval Grants', () => {
 		expect(emptyCpRes.ok).toBe(false);
 		expect(emptyCpRes.blockedBy).toBe('approval_invalid');
 		expect(emptyCpRes.error).toContain('target_mismatch');
+	});
+});
+
+describe('Pegasus deployment windows', () => {
+	const controlPlaneUrl = 'https://cubicube.com' as const;
+	const domainIds = Array.from({ length: 6 }, (_, i) => 'domain-qa-' + i);
+	const action = 'cubicube_deploy_stack';
+	const deploymentWindow = { controlPlaneUrl, domainIds };
+	const input = {
+		label: 'QA fleet',
+		summary: 'Verify test sites',
+		source: 'mcp' as const,
+		agentId: 'test-session',
+		allowedActions: [action],
+		includesHighRisk: true,
+		maxRiskLevel: 'high' as const,
+		deploymentWindow,
+		ttlMs: 480 * 60_000,
+		maxCalls: 12
+	};
+	const args = { domainId: domainIds[0], controlPlaneUrl };
+	afterEach(() => vi.useRealTimers());
+
+	it('starts eight hours at the operator decision, shares the budget and expires on the boundary', () => {
+		vi.useFakeTimers();
+		const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+		const { id } = hub.requestApprovalScope(input);
+		const use = (extra = {}, agentId = input.agentId) =>
+			hub.consumeApprovalScope(action, { ...args, ...extra }, { scopeId: id, agentId });
+		expect(use().ok).toBe(false);
+		vi.advanceTimersByTime(13 * 60_000);
+		const grant = hub.decideApprovalScope(id, 'approved', { ttlMs: 600 * 60_000, maxCalls: 99 });
+		expect(grant).toMatchObject({
+			status: 'active',
+			maxCalls: 12,
+			expiresAt: new Date(Date.now() + input.ttlMs).toISOString()
+		});
+		for (const extra of [
+			{ domainId: 'unlisted' },
+			{ domainId: 'domain-qa-0 ' },
+			{ controlPlaneUrl: undefined },
+			{ controlPlaneUrl: 'https://dev.cubicube.com' },
+			{ controlPlaneUrl: controlPlaneUrl + '/path' },
+			{ replaceConfirmed: true },
+			{ platformDomain: 'cubicubes.ai' },
+			{ flowSlug: 'new-flow' },
+			{ buildFlowSessionId: 'flow-a' },
+			{ domainName: 'other.example' },
+			{ parentDomainId: 'parent' },
+			{ parentDomainName: 'other.example' },
+			{ subdomainName: 'new' }
+		]) {
+			expect(use(extra)).toMatchObject({ ok: false, reason: 'target_mismatch' });
+		}
+		expect(use({}, 'another-session').reason).toBe('agent_mismatch');
+		expect(
+			hub.consumeApprovalScope('cubicube_start_flow_session', args, { agentId: input.agentId, scopeId: id })
+				.reason
+		).toBe('action_not_allowed');
+		expect(hub.getApprovalScope(id)?.usedCalls).toBe(0);
+		vi.advanceTimersByTime(input.ttlMs - 1);
+		for (const domainId of domainIds) expect(use({ domainId }).ok).toBe(true);
+		expect(hub.getApprovalScope(id)?.usedCalls).toBe(6);
+		vi.advanceTimersByTime(1);
+		expect(use().reason).toBe('expired');
+	});
+
+	it('restores only well formed windows, shares the call limit across sites, and revokes immediately', () => {
+		let saved: unknown;
+		const create = () =>
+			new AgentOsSessionHub({
+				initialMode: 'codrive',
+				persistence: {
+					load: () => saved as never,
+					save: (state) => {
+						saved = structuredClone(state);
+					}
+				}
+			});
+		const hub = create();
+		const { id } = hub.requestApprovalScope(input);
+		hub.decideApprovalScope(id, 'approved', { ttlMs: 60 * 60_000, maxCalls: 2 });
+		const session = { agentId: input.agentId, scopeId: id };
+		expect(hub.consumeApprovalScope(action, args, session).ok).toBe(true);
+		const restored = create();
+		expect(restored.getApprovalScope(id)).toMatchObject({
+			deploymentWindow,
+			ttlMs: 60 * 60_000,
+			usedCalls: 1
+		});
+		expect(
+			restored.consumeApprovalScope(action, { ...args, domainId: domainIds[5] }, { agentId: input.agentId })
+				.ok
+		).toBe(true);
+		expect(restored.consumeApprovalScope(action, args, session).reason).toBe('budget_exhausted');
+		restored.revokeApprovalScope(id);
+		expect(create().consumeApprovalScope(action, args, session).reason).toBe('not_active');
+		for (const bad of [
+			{ deploymentWindow: { ...deploymentWindow, domainIds: [] } },
+			{ deploymentWindow: undefined },
+			{ maxCalls: null },
+			{ ttlMs: null },
+			{ decidedAt: new Date(Date.now() + 60_000).toISOString() },
+			{ revokedAt: new Date().toISOString() },
+			{ expiresAt: new Date(Date.now() + 10 * 60 * 60_000).toISOString() },
+			{ allowedActions: [action, 'cubi_code_pull'] }
+		]) {
+			const record = { ...restored.getApprovalScope(id), revokedAt: null, ...bad, status: 'active', usedCalls: 0 };
+			saved = { ...(saved as object), approvalScopes: [record] };
+			expect(create().getApprovalScope(id)).toBeNull();
+		}
+	});
+
+	it('accepts a deployment-only MCP request and keeps local consent independent', async () => {
+		await ensurePluginsBootstrapped();
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		consent.setConsent('safe_local_writes', false, 'test');
+		const request = (extra = {}) =>
+			executeStudioAction(
+				'studio_codrive_request_scope',
+				{
+					label: input.label,
+					summary: input.summary,
+					actions: [action],
+					deploymentWindow,
+					durationMinutes: 480,
+					...extra
+				},
+				{ hub, consent, approvalSource: 'mcp', agentId: input.agentId }
+			);
+		for (const invalid of [
+			{ target: args },
+			{ durationMinutes: 481 },
+			{ actions: [action, 'cubi_code_pull'] },
+			{ deploymentWindow: undefined, target: args },
+			{ deploymentWindow: { controlPlaneUrl, domainIds: ['*'] } },
+			{ deploymentWindow: { controlPlaneUrl, domainIds: ['a', 'a'] } },
+			{ deploymentWindow: { controlPlaneUrl, domainIds: [] } }
+		]) {
+			expect((await request(invalid)).ok).toBe(false);
+		}
+		expect(hub.listVisibleApprovalScopes()).toHaveLength(0);
+		hub.setReceiptDepth('L3');
+		const result = await request();
+		expect(result.ok).toBe(true);
+		expect(result.receipt?.rawTrace).toEqual({ redacted: true });
+		expect(JSON.stringify(result)).not.toContain(input.agentId);
+		expect(() => hub.requestApprovalScope({...input,source:'ui',agentId:undefined})).toThrow();
+		const restored = new AgentOsSessionHub({persistence:{
+			load:()=>({receipts:[{...result.receipt,rawTrace:{output:input.agentId}}]}) as never,
+			save:()=>{}
+		}});
+		expect(restored.getSnapshot().recentReceipts[0].rawTrace).toEqual({redacted:true});
+		const [pending] = hub.listVisibleApprovalScopes();
+		const res = await modePost({
+			request: makeLoopbackRequest('/api/local/agent-os/mode', {
+				action: 'decide_scope',
+				decision: 'approved',
+				scopeId: pending.id,
+				durationMinutes: 480,
+				grantSafeLocalWrites: true
+			})
+		} as never);
+		expect(await res.json()).toMatchObject({
+			scope: { status: 'active', ttlMs: input.ttlMs, deploymentWindow }
+		});
+		expect(consent.isGranted('safe_local_writes')).toBe(false);
+	});
+
+	it('links refused, thrown and queued requests to the deployment scope', async () => {
+		await ensurePluginsBootstrapped();
+		const {hub,consent}=resetAgentOsSingletons({consentPath:null,persistence:null});
+		hub.setMode('codrive');
+		hub.setReceiptDepth('L3');
+		const {id}=hub.requestApprovalScope(input);
+		hub.decideApprovalScope(id,'approved');
+		const run=vi.spyOn(getStudioAction(action)!, 'run');
+		try {
+			run.mockResolvedValueOnce({ok:false,error:'unavailable'})
+				.mockRejectedValueOnce(new Error('timeout'))
+				.mockResolvedValueOnce({ok:true,status:'queued'});
+			for(const ok of [false,false,true]){
+				const result=await executeStudioAction(action,{...args,coreCubiId:'fixture'},
+					{hub,consent,approvalSource:'mcp',agentId:input.agentId, approvalScopeId:id});
+				expect(result).toMatchObject({ok,approvalScopeId:id,receipt:{ok,details:{approvalScopeId:id},rawTrace:{redacted:true}}});
+			}
+			expect(hub.getApprovalScope(id)?.usedCalls).toBe(3);
+		} finally { run.mockRestore(); }
 	});
 });

@@ -701,11 +701,16 @@
 	}
 
 	let lastUiCommandSeq = 0;
+	let scopeSnapshotSeq = 0;
 
 	function applyAgentOsEvent(evt: AgentOsEvent) {
 		const evtType = String(evt.type ?? '');
 		if ((evtType === 'SNAPSHOT' || evtType === 'STATE_SNAPSHOT') && evt.payload.snapshot) {
+			scopeSnapshotSeq = evt.seq;
 			agentSnapshot = evt.payload.snapshot as AgentOsSnapshot;
+			if (agentSnapshot.approvalScopes?.some(s => s.status === 'pending' && s.deploymentWindow)) {
+				coDriveOpen = true;
+			}
 			return;
 		}
 		if (evtType === 'UI_COMMAND') {
@@ -785,7 +790,12 @@
 			(evtType === 'APPROVAL_SCOPE_REQUESTED' || evtType === 'APPROVAL_SCOPE_UPDATED') &&
 			evt.payload.scope
 		) {
+			// Reconnect sends the latest snapshot before replaying missed events.
+			if (evt.seq <= scopeSnapshotSeq) return;
 			const scope = evt.payload.scope as ApprovalScopeGrant;
+			if (evtType === 'APPROVAL_SCOPE_REQUESTED' && scope.deploymentWindow && scope.status === 'pending') {
+				coDriveOpen = true;
+			}
 			const others = (agentSnapshot.approvalScopes ?? []).filter((s) => s.id !== scope.id);
 			const nextScopes =
 				scope.status === 'pending' || scope.status === 'active' ? [...others, scope] : others;
@@ -876,6 +886,8 @@
 			'TELEMETRY_UPDATE',
 			'APPROVAL_REQUESTED',
 			'APPROVAL_DECIDED',
+			'APPROVAL_SCOPE_REQUESTED',
+			'APPROVAL_SCOPE_UPDATED',
 			'CHOICE_REQUESTED',
 			'CHOICE_ANSWERED',
 			'TURN_STATE',
@@ -2159,7 +2171,7 @@
 				scopeId,
 				decision,
 				durationMinutes,
-				grantSafeLocalWrites: decision === 'approved'
+				grantSafeLocalWrites: decision === 'approved' && !agentSnapshot?.approvalScopes?.find(s => s.id === scopeId)?.allowedActions.includes('cubicube_deploy_stack')
 			})
 		});
 		const data = (await res.json().catch(() => ({}))) as {
@@ -2176,17 +2188,17 @@
 			};
 			return;
 		}
-		if (decision === 'approved' && data.scope?.status === 'expired') {
+		if (decision === 'approved' && data.scope?.status !== 'active') {
 			workflowNotice = {
 				tone: 'error',
-				text: `Scope request ${scopeId} expired before confirmation.`
+				text: 'This request is no longer available. Check active scopes.'
 			};
 			return;
 		}
 		if (decision === 'approved' && data.scope) {
 			workflowNotice = {
 				tone: 'info',
-				text: `✓ Allowed scope "${data.scope.label}" (${durationMinutes}m · up to ${data.scope.maxCalls} calls).`
+				text: `✓ Allowed scope "${data.scope.label}" (${Math.round(data.scope.ttlMs / 60_000)}m · up to ${data.scope.maxCalls} calls).`
 			};
 		}
 	}

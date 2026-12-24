@@ -14,7 +14,7 @@ import {
 	completeCubiPairingHandoff,
 	decryptCubiPairingCiphertext
 } from '../../src/lib/server/studio-pairing-client';
-import { buildStdioToolInputShape, forwardStdioCallToDaemon, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
+import { buildStdioToolInputShape, forwardStdioCallToDaemon, STUDIO_MCP_SERVER, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
 import { STUDIO_VERSION } from '../../src/lib/server/version';
 import { resolveTimelineHistoryStacks } from '../../src/lib/server/timeline-history';
 import { resolveOcmePublishAllocations, validateExplicitOcmeAllocations } from '../../src/lib/studio/split-validation';
@@ -576,4 +576,28 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 		expect(items[0].discNumber).toBe(2);
 		expect(items[0].customTitle).toBe('Intro Tape');
 	});
+});
+
+it('preserves incremental deploy prompts and approval metadata through stdio and rejects misspelled fields', async () => {
+	const name = 'cubicube_deploy_stack';
+	const server = STUDIO_MCP_SERVER as unknown as {
+		_registeredTools: Record<string, unknown>;
+		validateToolInput: (tool: unknown, args: Record<string, unknown>, toolName: string) => Promise<unknown>;
+	};
+	const parse = (args: Record<string, unknown>) =>
+		server.validateToolInput(server._registeredTools[name], args, name);
+	const input = {
+		incremental: true,
+		domainId: 'qa-domain',
+		clientOperationId: crypto.randomUUID(),
+		controlPlaneUrl: 'https://cubicube.com'
+	};
+	for (const meta of [{ _approvalScopeId: 'fixture' }, { _approvalPromptId: 'fixture' }]) {
+		const plain = { ...input, ...meta };
+		const prompted = { ...plain, aiPrompt: 'Add a subtitle' };
+		expect(await parse(plain)).toEqual(plain);
+		expect(await parse(prompted)).toEqual(prompted);
+		await expect(parse({ ...plain, ai_prompt: 'Add a subtitle' })).rejects.toThrow();
+		await expect(parse({ ...plain, base_ref: 'prod' })).rejects.toThrow();
+	}
 });

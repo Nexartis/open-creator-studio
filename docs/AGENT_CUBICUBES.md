@@ -124,3 +124,42 @@ Use an up-to-date Studio and a CubiCube deployment that supports the owner regis
 | Tree mismatch or stale base | Stop uploads. Keep the local diff. Compare the preview, deployment, branch and release identifiers. Pull verified source into a fresh directory after the conflict is resolved. |
 | Timeout, failed dispatch or lost response | Inspect status and the existing preview or submission first. Never retry an external action blindly. |
 | Approval required | Keep the same MCP session. Review the prompt in Studio and retry identical arguments with the returned `_approvalPromptId` after approval. Never approve on the operator’s behalf. |
+
+### One Pegasus maintenance window for multiple sites
+
+Open Studio first so the request lands in the visible Co-Drive session. Use `studio_codrive_request_scope` for existing sites on a single environment. Get their IDs from the connected fleet. Send the following arguments, substituting the specific IDs selected by the operator.
+
+```json
+{
+  "label": "Foundation checks",
+  "summary": "Deploy and verify two production QA sites twice.",
+  "actions": ["cubicube_deploy_stack"],
+  "deploymentWindow": {
+    "controlPlaneUrl": "https://cubicube.com",
+    "domainIds": ["domain-qa-one", "domain-qa-two"]
+  },
+  "durationMinutes": 480,
+  "maxCalls": 4
+}
+```
+
+Co-Drive opens on a new request. Review the environment, site IDs, total calls and duration. Choose a shorter interval or decline as needed. The clock starts on approval. Each deployment consumes one shared call, including unsuccessful attempts. The active card shows usage and remaining time. Revoke stops subsequent calls. Follow in-flight jobs separately in Pegasus. A request alone does not authorize deployment.
+
+Use the same MCP session and supply the exact `controlPlaneUrl` and one listed `domainId` on each deployment. The alternative development origin is `https://dev.cubicube.com`. Leave out `target` on this request and omit hostname, parent and subdomain fields on deployment. The eight-hour option applies only to these deployment windows. Prompts and optional Cubes are in scope. Replacements, new reservations, purchases, publishing, and local file writes receive no additional authority. Account permissions and agreements still apply. Reconnects that change the session require a new request.
+
+### Update a managed site without replacing it
+
+For a second build, call `cubicube_deploy_stack` in the same session as the approved deployment window. Give each logical update a fresh UUIDv4. A retry of an identical request keeps its original UUID. Here is an example of maintenance without a prompt.
+
+```json
+{
+  "incremental": true,
+  "domainId": "domain-qa-one",
+  "controlPlaneUrl": "https://cubicube.com",
+  "clientOperationId": "a0e7de37-f9b9-4cf4-b570-ed2723ad2614"
+}
+```
+
+Add `aiPrompt` to describe a customization. The platform resolves the installed Core, branch and add-ons. Omit Core, template, add-on, parent, hostname, flow and replacement fields. A fresh install uses the separate template selection path. A changed Core requires separate replacement approval.
+
+Studio checks ownership, active status, managed lineage and completed deployment history before submitting. A queued receipt means the request was accepted. A deferred job must wait for maintenance to end. After a timeout or conflicting response, check the deployment history before retrying. Confirm the matching completed job and test the public hostname before calling an update successful.

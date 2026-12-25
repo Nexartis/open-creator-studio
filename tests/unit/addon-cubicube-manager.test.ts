@@ -13,8 +13,10 @@ import {
 	createDomainDnsRecord,
 	deleteDomainDnsRecord,
 	deployFullStackCubiCube,
+	domainContactSchema,
 	enableDomainWww,
 	fetchControlPlaneFleet,
+	getControlPlaneDomainOrderStatus,
 	hydrateSingleCubiCube,
 	listDomainDnsRecords,
 	listDomainSubdomains,
@@ -22,6 +24,8 @@ import {
 	normalizeSafeCubiOrigin,
 	parsePositiveDnsRecordId,
 	prepareCustomDomainSubdomain,
+	purchaseControlPlaneDomain,
+	REQUIRED_DOMAIN_CONTACT_FIELDS,
 	requestPrivateDev,
 	searchControlPlaneDomains,
 	validateDnsRecordHost
@@ -3010,5 +3014,811 @@ describe('Pegasus incremental deployments', () => {
 			error: 'cubicube_deployment_unconfirmed'
 		});
 		expect(posts()).toHaveLength(1);
+	});
+
+	it('enriches 409 hosting capacity refusals on incremental deployments with hostingRequired, plans, and manageHostingUrl', async () => {
+		const { run, responses } = await setup();
+		responses.httpStatus = 409;
+		responses.receipt = {
+			success: false,
+			code: 'HOSTING_REQUIRED',
+			error: 'No hosting places are available for this account.',
+			errorId: 'err_host_409',
+			checkoutUrl: 'https://cubicube.com/billing/hosting',
+			checkoutIntentEndpoint: '/api/billing/checkout-intent',
+			plans: [{ id: 'plan-creator-5', places: 5, priceCents: 1900 }]
+		};
+		const result = await run(args);
+		expect(result).toMatchObject({
+			ok: false,
+			code: 'HOSTING_REQUIRED',
+			httpStatus: 409,
+			errorId: 'err_host_409',
+			hostingRequired: true,
+			manageHostingUrl: `${controlPlaneUrl}/cubicubes`,
+			checkoutUrl: 'https://cubicube.com/billing/hosting',
+			checkoutIntentEndpoint: '/api/billing/checkout-intent',
+			plans: [{ id: 'plan-creator-5', places: 5, priceCents: 1900 }]
+		});
+	});
+});
+
+describe('Phase 1 MCP Payment Flow UX & addon-cubicube-manager hardening', () => {
+	const auth = {
+		token: 'sentinel-phase1-jwt-123456',
+		refreshToken: null,
+		email: 'operator@example.com',
+		hasRefreshToken: false,
+		source: 'keyring' as const
+	};
+
+	const validContact = {
+		firstName: '  Jane ',
+		lastName: ' Creator ',
+		email: '  JANE@Example.COM ',
+		phone: ' +1 (555) 123-4567 ',
+		address1: ' 123 Studio Way ',
+		address2: ' Suite 4B ',
+		city: ' Austin ',
+		state: ' TX ',
+		zip: ' 78701 ',
+		country: ' us '
+	};
+
+	it('strictly validates domainContactSchema (accepts state/zip, rejects stateProvince/postalCode/organization)', () => {
+		const parsed = domainContactSchema.safeParse(validContact);
+		expect(parsed.success).toBe(true);
+		if (parsed.success) {
+			expect(parsed.data).toEqual({
+				firstName: 'Jane',
+				lastName: 'Creator',
+				email: 'jane@example.com',
+				phone: '+1 (555) 123-4567',
+				address1: '123 Studio Way',
+				address2: 'Suite 4B',
+				city: 'Austin',
+				state: 'TX',
+				zip: '78701',
+				country: 'US'
+			});
+		}
+
+		for (const bad of [
+			{ ...validContact, stateProvince: 'TX' },
+			{ ...validContact, postalCode: '78701' },
+			{ ...validContact, organization: 'Acme LLC' },
+			{ ...validContact, country: 'USA' },
+			{ ...validContact, phone: 'abc' },
+			{ ...validContact, email: 'not-an-email' }
+		]) {
+			expect(domainContactSchema.safeParse(bad).success).toBe(false);
+		}
+	});
+
+	it('validates contact & returnUrl origin before fetch, never leaks contact to preview, and surfaces requiresContact, sessionId, and allowance/promo fields', async () => {
+		const recorded: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+			const url = String(input);
+			const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+			recorded.push({ url, body });
+
+			if (url.endsWith('/api/domains/checkout/preview')) {
+				return Response.json({
+					domain: body.domain,
+					priceCents: 1299,
+					amountDueCents: 1299,
+					hasDefaultContact: false
+				});
+			}
+			if (url.endsWith('/api/domains/checkout')) {
+				if (body.domain === 'needs-contact.tv') {
+					return Response.json(
+						{
+							error: 'Contact information is required before domain checkout.',
+							code: 'CONTACT_REQUIRED',
+							requiresContact: true,
+							errorId: 'err_contact_1'
+						},
+						{ status: 400 }
+					);
+				}
+				if (body.domain === 'allowance.tv') {
+					return Response.json({
+						requiresPayment: false,
+						orderId: 'ord_allow_1',
+						creditsCoverFull: false,
+						creditApplied: 0,
+						allowanceApplied: true,
+						domainAllowanceBalance: 2,
+						promoApplied: { code: 'LAUNCH26', discountCents: 500 },
+						message: 'Covered by domain allowance.'
+					});
+				}
+				return Response.json({
+					requiresPayment: true,
+					url: 'https://checkout.stripe.com/c/pay/cs_live_xyz',
+					sessionId: 'cs_live_xyz',
+					orderId: 'ord_stripe_1',
+					amount: 14.99,
+					creditApplied: 1.0,
+					pricing: { retailCents: 1599, dueCents: 1499 }
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		// Invalid contact rejected before any network call
+		const badContactRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{
+				domain: 'creator.tv',
+				mode: 'checkout',
+				contact: { ...validContact, postalCode: '78701' } as never
+			},
+			{ fetchImpl: mockFetch }
+		);
+		expect(badContactRes).toMatchObject({
+			ok: false,
+			code: 'VALIDATION_ERROR',
+			httpStatus: 400
+		});
+
+		// Mismatched returnUrl origin rejected before any network call
+		const badReturnUrlRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{
+				domain: 'creator.tv',
+				mode: 'checkout',
+				returnUrl: 'https://evil.example/callback'
+			},
+			{ fetchImpl: mockFetch }
+		);
+		expect(badReturnUrlRes).toMatchObject({
+			ok: false,
+			code: 'VALIDATION_ERROR',
+			httpStatus: 400
+		});
+		expect(mockFetch).not.toHaveBeenCalled();
+
+		// Preview mode NEVER includes contact in request payload
+		const previewRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'creator.tv', mode: 'preview', contact: validContact },
+			{ fetchImpl: mockFetch }
+		);
+		expect(previewRes.ok).toBe(true);
+		expect(Object.hasOwn(recorded[0].body, 'contact')).toBe(false);
+
+		// 400 CONTACT_REQUIRED enriches requiresContact + requiredContactFields
+		const contactReqRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'needs-contact.tv', mode: 'checkout' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(contactReqRes).toMatchObject({
+			ok: false,
+			code: 'CONTACT_REQUIRED',
+			httpStatus: 400,
+			errorId: 'err_contact_1',
+			requiresContact: true,
+			requiredContactFields: [...REQUIRED_DOMAIN_CONTACT_FIELDS]
+		});
+
+		// Checkout with valid contact forwards normalized contact and preserves sessionId
+		const checkoutRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{
+				domain: 'creator.tv',
+				mode: 'checkout',
+				returnUrl: 'https://cubicube.com/cubicubes',
+				contact: validContact
+			},
+			{ fetchImpl: mockFetch }
+		);
+		expect(checkoutRes).toMatchObject({
+			ok: true,
+			status: 'checkout_required',
+			orderId: 'ord_stripe_1',
+			sessionId: 'cs_live_xyz',
+			checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_live_xyz',
+			amount: 14.99,
+			creditApplied: 1.0
+		});
+		expect(recorded[2].body.contact).toEqual({
+			firstName: 'Jane',
+			lastName: 'Creator',
+			email: 'jane@example.com',
+			phone: '+1 (555) 123-4567',
+			address1: '123 Studio Way',
+			address2: 'Suite 4B',
+			city: 'Austin',
+			state: 'TX',
+			zip: '78701',
+			country: 'US'
+		});
+
+		// ready_to_register preserves allowanceApplied, domainAllowanceBalance, promoApplied
+		const readyRes = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{
+				domain: 'allowance.tv',
+				mode: 'checkout',
+				autoRegisterIfCoveredByCredits: false
+			},
+			{ fetchImpl: mockFetch }
+		);
+		expect(readyRes).toMatchObject({
+			ok: true,
+			status: 'ready_to_register',
+			orderId: 'ord_allow_1',
+			allowanceApplied: true,
+			domainAllowanceBalance: 2,
+			promoApplied: { code: 'LAUNCH26', discountCents: 500 }
+		});
+	});
+
+	it('forwards orderError, refundedCard, creditsRestored, and invoice on getControlPlaneDomainOrderStatus', async () => {
+		const mockFetch = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.endsWith('/api/domains/orders/ord_failed_1/status')) {
+				return Response.json({
+					status: 'registration_failed_refunded',
+					domainName: 'taken.tv',
+					domainId: null,
+					amountCents: 4443,
+					error: 'Registrar rejected domain: already taken',
+					refundedCard: true,
+					creditsRestored: true,
+					invoice: {
+						number: 'INV-2026-0042',
+						hostedInvoiceUrl: 'https://invoice.stripe.com/i/acct_1/inv_42',
+						invoicePdf: 'https://pay.stripe.com/invoice/acct_1/inv_42/pdf'
+					}
+				});
+			}
+			return new Response('Upstream registrar gateway timed out', {
+				status: 502,
+				headers: { 'content-type': 'text/plain' }
+			});
+		});
+
+		const statusRes = await getControlPlaneDomainOrderStatus(
+			'https://cubicube.com',
+			auth,
+			'ord_failed_1',
+			{ fetchImpl: mockFetch }
+		);
+		expect(statusRes).toEqual({
+			ok: true,
+			orderId: 'ord_failed_1',
+			status: 'registration_failed_refunded',
+			domainName: 'taken.tv',
+			domainId: null,
+			amountCents: 4443,
+			orderError: 'Registrar rejected domain: already taken',
+			refundedCard: true,
+			creditsRestored: true,
+			invoice: {
+				number: 'INV-2026-0042',
+				hostedInvoiceUrl: 'https://invoice.stripe.com/i/acct_1/inv_42',
+				invoicePdf: 'https://pay.stripe.com/invoice/acct_1/inv_42/pdf'
+			}
+		});
+
+		// Non-HTML plain-text fallback on !res.ok
+		const textErrRes = await getControlPlaneDomainOrderStatus(
+			'https://cubicube.com',
+			auth,
+			'ord_502',
+			{ fetchImpl: mockFetch }
+		);
+		expect(textErrRes).toMatchObject({
+			ok: false,
+			httpStatus: 502,
+			error: 'Upstream registrar gateway timed out'
+		});
+	});
+
+	it('surfaces 409 hosting capacity and COMMERCE_REQUIRED resumeUrl on deployFullStackCubiCube', async () => {
+		const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+			const url = String(input);
+			const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				return Response.json(
+					{
+						success: false,
+						error: 'No hosting places are available on your plan.',
+						details: {
+							code: 'HOSTING_REQUIRED',
+							plans: [{ id: 'pro-10', places: 10 }],
+							checkoutUrl: 'https://cubicube.com/billing/upgrade',
+							checkoutIntentEndpoint: '/api/billing/checkout-intent'
+						}
+					},
+					{ status: 409 }
+				);
+			}
+			if (url.endsWith('/api/flow/sessions') && init?.method === 'POST') {
+				return Response.json({
+					success: true,
+					session: {
+						id: 'bfsess_comm_99',
+						buildFlowId: 'bf_paid',
+						slug: body.slug,
+						status: 'active',
+						currentStageId: 's_plan',
+						currentStageType: 'plan_selection',
+						programId: null,
+						programParticipantId: null
+					},
+					stages: [
+						{ id: 's_plan', stageType: 'plan_selection', stageOrder: 1 },
+						{ id: 's_build', stageType: 'building', stageOrder: 2 }
+					],
+					agreementRequired: false,
+					commerceRequired: true
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const hostingRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom_host_1', coreCubiId: 'core-cubi-creator-v2' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(hostingRes).toMatchObject({
+			ok: false,
+			code: 'HOSTING_REQUIRED',
+			httpStatus: 409,
+			hostingRequired: true,
+			manageHostingUrl: 'https://cubicube.com/cubicubes',
+			checkoutUrl: 'https://cubicube.com/billing/upgrade',
+			checkoutIntentEndpoint: '/api/billing/checkout-intent',
+			plans: [{ id: 'pro-10', places: 10 }]
+		});
+
+		const commerceRes = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom_host_1', coreCubiId: 'core-cubi-creator-v2', flowSlug: 'creator-pro' },
+			{ fetchImpl: mockFetch }
+		);
+		expect(commerceRes).toMatchObject({
+			ok: false,
+			code: 'COMMERCE_REQUIRED',
+			buildFlowSessionId: 'bfsess_comm_99',
+			resumeUrl: 'https://cubicube.com/start/creator-pro?session=bfsess_comm_99'
+		});
+	});
+
+	it('runs domain search with bounded concurrency (<=4), preserves order, supports partial errors, and fails fast on 429 with retryAfterSeconds', async () => {
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const checkedOrder: string[] = [];
+
+		const concurrentFetch = vi.fn<typeof fetch>(async (input, init) => {
+			const url = String(input);
+			const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+			if (url.endsWith('/api/domains/check')) {
+				const dom = String(body.domain);
+				checkedOrder.push(dom);
+				inFlight += 1;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				await new Promise((r) => setTimeout(r, dom === 'd1.tv' ? 25 : 5));
+				inFlight -= 1;
+				if (dom === 'bad.unsupported') {
+					return Response.json(
+						{ error: 'Unsupported TLD .unsupported', code: 'UNSUPPORTED_TLD' },
+						{ status: 400 }
+					);
+				}
+				return Response.json({ domain: dom, purchasable: true, purchasePrice: 19.99 });
+			}
+			if (url.endsWith('/api/domains/suggest')) {
+				return Response.json({
+					success: true,
+					suggestions: [{ domain: 'd-alt.tv', purchasePrice: 19.99 }]
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const domains = ['d1.tv', 'd2.tv', 'bad.unsupported', 'd4.tv', 'd5.tv', 'd6.tv'];
+		const partialRes = await searchControlPlaneDomains(
+			'https://cubicube.com',
+			auth,
+			{ domains, includeSuggestions: true },
+			{ fetchImpl: concurrentFetch }
+		);
+		expect(partialRes.ok).toBe(true);
+		expect(maxInFlight).toBeLessThanOrEqual(4);
+		expect(maxInFlight).toBeGreaterThanOrEqual(2);
+		expect(partialRes.results.map((r) => r.domain)).toEqual(domains);
+		expect(partialRes.results[2]).toMatchObject({
+			domain: 'bad.unsupported',
+			domainName: 'bad.unsupported',
+			available: false,
+			purchasable: false,
+			code: 'UNSUPPORTED_TLD',
+			httpStatus: 400
+		});
+		expect(partialRes.partialErrors).toHaveLength(1);
+		expect(partialRes.partialErrors?.[0]).toMatchObject({
+			domain: 'bad.unsupported',
+			code: 'UNSUPPORTED_TLD',
+			httpStatus: 400
+		});
+		expect(partialRes.suggestions).toHaveLength(1);
+
+		// Single-domain failure still returns ok: false
+		const singleFail = await searchControlPlaneDomains(
+			'https://cubicube.com',
+			auth,
+			{ domains: ['bad.unsupported'] },
+			{ fetchImpl: concurrentFetch }
+		);
+		expect(singleFail).toMatchObject({
+			ok: false,
+			code: 'UNSUPPORTED_TLD',
+			httpStatus: 400,
+			results: []
+		});
+
+		// 429 fail-fast stops new checks and preserves retryAfterSeconds
+		const rateLimitedDomains: string[] = [];
+		const rateLimitFetch = vi.fn<typeof fetch>(async (_input, init) => {
+			const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+			rateLimitedDomains.push(String(body.domain));
+			await new Promise((r) => setTimeout(r, 10));
+			return new Response(
+				JSON.stringify({ error: 'Rate limit exceeded', code: 'RATE_LIMITED' }),
+				{
+					status: 429,
+					headers: { 'content-type': 'application/json', 'retry-after': '42' }
+				}
+			);
+		});
+
+		const rlRes = await searchControlPlaneDomains(
+			'https://cubicube.com',
+			auth,
+			{
+				domains: Array.from({ length: 12 }, (_, i) => `rl${i}.tv`)
+			},
+			{ fetchImpl: rateLimitFetch }
+		);
+		expect(rlRes).toMatchObject({
+			ok: false,
+			code: 'RATE_LIMITED',
+			httpStatus: 429,
+			retryAfterSeconds: 42
+		});
+		expect(rateLimitedDomains.length).toBeLessThanOrEqual(4);
+	});
+
+	it('preserves upstream httpStatus on plugin HTTP domain routes, forwards validated contact, and sets 45s defaultTimeoutMs on cubicube_search_domains', async () => {
+		const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+			const url = String(input);
+			if (url.endsWith('/api/domains/check')) {
+				return new Response(JSON.stringify({ error: 'Rate limited', code: 'RATE_LIMITED' }), {
+					status: 429,
+					headers: { 'content-type': 'application/json', 'retry-after': '15' }
+				});
+			}
+			if (url.endsWith('/api/domains/checkout/preview')) {
+				return new Response('<html><body>502 Bad Gateway</body></html>', {
+					status: 502,
+					headers: { 'content-type': 'text/html' }
+				});
+			}
+			if (url.endsWith('/api/domains/checkout')) {
+				const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+				expect(parsed.contact).toBeDefined();
+				return Response.json({
+					requiresPayment: true,
+					url: 'https://checkout.stripe.com/c/pay/cs_http_1',
+					sessionId: 'cs_http_1',
+					orderId: 'ord_http_1'
+				});
+			}
+			if (url.includes('/api/domains/orders/')) {
+				return Response.json({ error: 'Order not found', code: 'NOT_FOUND' }, { status: 404 });
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		let handler: PluginHttpHandler | undefined;
+		let searchTimeoutMs: number | undefined;
+		await createCubiCubeManagerPlugin({ fetchImpl: mockFetch }).activate({
+			pluginId: 'cubicube-manager',
+			getConfig: <T extends Record<string, unknown>>() => ({}) as T,
+			setConfig: () => {},
+			getMeta: () => null,
+			setMeta: () => {},
+			getCubiAuth: () => auth,
+			getActiveCubiSiteUrl: () => '',
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerAction: (spec) => {
+				if (spec.name === 'cubicube_search_domains') {
+					searchTimeoutMs = spec.defaultTimeoutMs;
+				}
+			},
+			registerHttpHandler: (h) => {
+				handler = h;
+			}
+		});
+
+		expect(searchTimeoutMs).toBe(45_000);
+		expect(handler).toBeDefined();
+
+		const search429 = await handler!({
+			method: 'POST',
+			path: 'domains/search',
+			query: {},
+			body: { domains: ['a.tv'] },
+			headers: {}
+		});
+		expect(search429.status).toBe(429);
+		expect(search429.body).toMatchObject({ ok: false, httpStatus: 429, retryAfterSeconds: 15 });
+
+		// HTML 502 body does not leak raw HTML; upstream 502 status preserved
+		const preview502 = await handler!({
+			method: 'POST',
+			path: 'domains/preview',
+			query: {},
+			body: { domain: 'a.tv' },
+			headers: {}
+		});
+		expect(preview502.status).toBe(502);
+		expect((preview502.body as { error?: string }).error).toBe('domain_preview_http_502');
+
+		const order404 = await handler!({
+			method: 'GET',
+			path: 'domains/order-status',
+			query: { orderId: 'ord_missing' },
+			body: undefined,
+			headers: {}
+		});
+		expect(order404.status).toBe(404);
+
+		// Validated contact forwarded on POST domains/purchase
+		const purchaseOk = await handler!({
+			method: 'POST',
+			path: 'domains/purchase',
+			query: {},
+			body: { domain: 'a.tv', mode: 'checkout', contact: validContact },
+			headers: {}
+		});
+		expect(purchaseOk.status).toBe(200);
+		expect(purchaseOk.body).toMatchObject({ ok: true, sessionId: 'cs_http_1' });
+
+		// Mistyped contact key rejected with 400 VALIDATION_ERROR
+		const purchaseBadContact = await handler!({
+			method: 'POST',
+			path: 'domains/purchase',
+			query: {},
+			body: { domain: 'a.tv', mode: 'checkout', contact: { ...validContact, stateProvince: 'TX' } },
+			headers: {}
+		});
+		expect(purchaseBadContact.status).toBe(400);
+		expect(purchaseBadContact.body).toMatchObject({ ok: false, code: 'VALIDATION_ERROR' });
+	});
+
+	it('hardens returnUrl userinfo, strict metadata URL allowlists, SVG/XML/oversized error bodies, and POST deploy HTTP status preservation', async () => {
+		const fetchSpy = vi.fn<typeof fetch>();
+
+		// 1. returnUrl with embedded userinfo is rejected before fetch
+		const userinfoReturn = await purchaseControlPlaneDomain(
+			'https://cubicube.com',
+			auth,
+			{ domain: 'creator.tv', mode: 'checkout', returnUrl: 'https://evil.com@cubicube.com/cb' },
+			{ fetchImpl: fetchSpy }
+		);
+		expect(userinfoReturn).toMatchObject({
+			ok: false,
+			code: 'VALIDATION_ERROR',
+			httpStatus: 400
+		});
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		// 2. Metadata URLs reject java\tscript:, file://, //evil.com, and userinfo on checkoutUrl, checkoutIntentEndpoint, and invoice
+		const hostileMetaFetch = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.endsWith('/api/cubicubes/deploy')) {
+				return Response.json(
+					{
+						success: false,
+						code: 'HOSTING_REQUIRED',
+						error: 'No hosting places are available.',
+						checkoutUrl: 'java\tscript:alert(1)',
+						checkoutIntentEndpoint: '//evil.com/steal',
+						httpStatus: 409.5
+					},
+					{ status: 409 }
+				);
+			}
+			if (url.endsWith('/api/domains/orders/ord_hostile_inv/status')) {
+				return Response.json({
+					status: 'completed',
+					domainName: 'creator.tv',
+					domainId: 'dom_1',
+					amountCents: 1999,
+					invoice: {
+						number: 'INV-1',
+						hostedInvoiceUrl: 'file:///etc/passwd',
+						invoicePdf: 'java\tscript:alert(1)'
+					}
+				});
+			}
+			if (url.endsWith('/api/domains/orders/ord_svg/status')) {
+				return new Response('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', {
+					status: 502,
+					headers: { 'content-type': 'image/svg+xml' }
+				});
+			}
+			if (url.endsWith('/api/domains/orders/ord_xml/status')) {
+				return new Response('<?xml version="1.0"?><error>bad gateway</error>', {
+					status: 502,
+					headers: { 'content-type': 'application/xml' }
+				});
+			}
+			if (url.endsWith('/api/domains/orders/ord_huge_text/status')) {
+				return new Response(`Registrar error: ${'A'.repeat(200_000)}`, {
+					status: 503,
+					headers: { 'content-type': 'text/plain' }
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		const deployHostile = await deployFullStackCubiCube(
+			'https://cubicube.com',
+			auth,
+			{ domainId: 'dom_1', coreCubiId: 'core-cubi-creator-v2' },
+			{ fetchImpl: hostileMetaFetch }
+		);
+		expect(deployHostile).toMatchObject({
+			ok: false,
+			code: 'HOSTING_REQUIRED',
+			httpStatus: 409,
+			hostingRequired: true,
+			manageHostingUrl: 'https://cubicube.com/cubicubes'
+		});
+		expect(deployHostile.checkoutUrl).toBeUndefined();
+		expect(deployHostile.checkoutIntentEndpoint).toBeUndefined();
+
+		const invHostile = await getControlPlaneDomainOrderStatus(
+			'https://cubicube.com',
+			auth,
+			'ord_hostile_inv',
+			{ fetchImpl: hostileMetaFetch }
+		);
+		expect(invHostile.ok).toBe(true);
+		expect(invHostile.invoice).toEqual({
+			number: 'INV-1',
+			hostedInvoiceUrl: null,
+			invoicePdf: null
+		});
+
+		// 3. SVG & XML error bodies rejected; oversized plain-text error body bounded to <=500 chars
+		const svgErr = await getControlPlaneDomainOrderStatus('https://cubicube.com', auth, 'ord_svg', {
+			fetchImpl: hostileMetaFetch
+		});
+		expect(svgErr).toMatchObject({ ok: false, httpStatus: 502, error: 'domain_order_status_http_502' });
+
+		const xmlErr = await getControlPlaneDomainOrderStatus('https://cubicube.com', auth, 'ord_xml', {
+			fetchImpl: hostileMetaFetch
+		});
+		expect(xmlErr).toMatchObject({ ok: false, httpStatus: 502, error: 'domain_order_status_http_502' });
+
+		const hugeErr = await getControlPlaneDomainOrderStatus(
+			'https://cubicube.com',
+			auth,
+			'ord_huge_text',
+			{ fetchImpl: hostileMetaFetch }
+		);
+		expect(hugeErr.ok).toBe(false);
+		expect(hugeErr.httpStatus).toBe(503);
+		expect(hugeErr.error?.startsWith('Registrar error: A')).toBe(true);
+		expect(hugeErr.error!.length).toBeLessThanOrEqual(500);
+
+		// 4. POST deploy plugin HTTP route preserves upstream 409 status
+		let handler: PluginHttpHandler | undefined;
+		await createCubiCubeManagerPlugin({ fetchImpl: hostileMetaFetch }).activate({
+			pluginId: 'cubicube-manager',
+			getConfig: <T extends Record<string, unknown>>() => ({}) as T,
+			setConfig: () => {},
+			getMeta: () => null,
+			setMeta: () => {},
+			getCubiAuth: () => auth,
+			getActiveCubiSiteUrl: () => '',
+			registerStation: () => {},
+			registerSkill: () => {},
+			registerAction: () => {},
+			registerHttpHandler: (h) => {
+				handler = h;
+			}
+		});
+		const deployHttp = await handler!({
+			method: 'POST',
+			path: 'deploy',
+			query: {},
+			body: { domainId: 'dom_1', coreCubiId: 'core-cubi-creator-v2' },
+			headers: {}
+		});
+		expect(deployHttp.status).toBe(409);
+		expect(deployHttp.body).toMatchObject({ ok: false, code: 'HOSTING_REQUIRED', hostingRequired: true });
+	});
+
+	it('sanitizes invalid NaN/<=0/Infinity plugin defaultTimeoutMs and maxTimeoutMs in PluginHostContext', async () => {
+		const manifest = PluginManifestSchema.parse({
+			id: 'timeout-sanitization-test',
+			name: 'Timeout Sanitization Test',
+			version: '1.0.0',
+			apiVersion: '1.0',
+			license: 'MIT',
+			description: 'Tests plugin timeout sanitization',
+			capabilities: ['mcp:tool'],
+			contributes: {
+				mcpTools: ['test_bad_timeout_action', 'test_clamped_timeout_action']
+			}
+		});
+		const ctx = createPluginHostContextForTests(manifest);
+		const { z } = await import('zod');
+		try {
+			ctx.host.registerAction({
+				name: 'test_bad_timeout_action',
+				description: 'Non-finite timeout action',
+				category: 'plugin',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				defaultTimeoutMs: Number.NaN,
+				maxTimeoutMs: Number.POSITIVE_INFINITY,
+				schema: z.object({}),
+				run: () => ({ ok: true })
+			});
+			ctx.host.registerAction({
+				name: 'test_clamped_timeout_action',
+				description: 'Clamped timeout action',
+				category: 'plugin',
+				mutates: false,
+				authorityTier: 'observe',
+				riskLevel: 'low',
+				defaultTimeoutMs: 50_000,
+				maxTimeoutMs: 10_000,
+				schema: z.object({}),
+				run: () => ({ ok: true })
+			});
+
+			const badSpec = getStudioAction('test_bad_timeout_action');
+			expect(badSpec?.defaultTimeoutMs).toBeUndefined();
+			expect(badSpec?.maxTimeoutMs).toBeUndefined();
+
+			const clampedSpec = getStudioAction('test_clamped_timeout_action');
+			expect(clampedSpec?.defaultTimeoutMs).toBe(50_000);
+			expect(clampedSpec?.maxTimeoutMs).toBe(50_000);
+
+			// executeStudioAction also guards non-finite options.timeoutMs safely
+			const hub = new AgentOsSessionHub({ initialMode: 'codrive' });
+			const consent = new AgentOsConsentStore(null);
+			const res = await executeStudioAction(
+				'test_bad_timeout_action',
+				{},
+				{ hub, consent, timeoutMs: Number.NaN }
+			);
+			expect(res.ok).toBe(true);
+		} finally {
+			ctx.cleanup();
+		}
 	});
 });

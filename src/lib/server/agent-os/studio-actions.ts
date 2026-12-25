@@ -101,6 +101,13 @@ export interface StudioActionResult {
 
 export const NON_BUNDLEABLE_ACTIONS = new Set(INDIVIDUAL_APPROVAL_ACTIONS);
 
+const DOMAIN_RESULT_ENVELOPE_ACTIONS = new Set([
+	'cubicube_purchase_domain',
+	'cubicube_preview_domain_purchase',
+	'cubicube_search_domains',
+	'cubicube_get_domain_order_status'
+]);
+
 const CONTROL_PLANE_SCOPED_ACTIONS = new Set([
 	'cubicube_request_handoff',
 	'cubicube_receive_handoff',
@@ -1462,6 +1469,17 @@ export async function executeStudioAction(
 						batch.expectedRevision +
 						'. One undo step. Render again after editing.';
 				}
+				if (actionName === 'cubicube_purchase_domain') {
+					const domain = typeof validatedArgs.domain === 'string' ? validatedArgs.domain.trim() : '';
+					const purchaseMode = validatedArgs.mode === 'preview' ? 'preview' : 'checkout';
+					const useCredits =
+						typeof validatedArgs.useCredits === 'boolean' ? String(validatedArgs.useCredits) : 'default';
+					const cpUrl =
+						typeof validatedArgs.controlPlaneUrl === 'string' && validatedArgs.controlPlaneUrl.trim()
+							? validatedArgs.controlPlaneUrl.trim()
+							: 'default';
+					summary = `${def.name}: Purchase domain ${domain || '(unspecified)'} · mode=${purchaseMode} · useCredits=${useCredits} · controlPlaneUrl=${cpUrl}`;
+				}
 				if (actionName === 'studio_generate_cloud_clip') {
 					const { reviewId: _old, ...args } = validatedArgs;
 					const draft = draftSchema.parse(args);
@@ -1556,18 +1574,42 @@ export async function executeStudioAction(
 		actionName === 'studio_inspect_playlist_handoff'
 			? { redacted: true }
 			: Object.fromEntries(
-					Object.entries(executionArgs).filter(
-						([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
-					)
+					Object.entries(executionArgs)
+						.filter(([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body'))
+						.map(([key, value]) => {
+							if (
+								actionName === 'cubicube_purchase_domain' &&
+								key === 'contact' &&
+								value &&
+								typeof value === 'object'
+							) {
+								const contactObj = value as Record<string, unknown>;
+								return [
+									key,
+									{
+										provided: true,
+										...(typeof contactObj.country === 'string' && contactObj.country.trim()
+											? { country: contactObj.country.trim().toUpperCase() }
+											: {})
+									}
+								];
+							}
+							return [key, value];
+						})
 				);
 	hub.emitToolEvent('TOOL_CALL_START', { actionName, args: eventArgs });
 
+	const finitePositiveTimeout = (value: unknown): number | undefined =>
+		typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+	const safeDefaultTimeoutMs = finitePositiveTimeout(def.defaultTimeoutMs);
+	const safeMaxTimeoutMs = finitePositiveTimeout(def.maxTimeoutMs);
+	const safeOptionTimeoutMs = finitePositiveTimeout(options?.timeoutMs);
 	const maxTimeoutCeiling = Math.max(
 		30_000,
-		Math.min(600_000, def.maxTimeoutMs ?? Math.max(180_000, def.defaultTimeoutMs ?? 180_000))
+		Math.min(600_000, safeMaxTimeoutMs ?? Math.max(180_000, safeDefaultTimeoutMs ?? 180_000))
 	);
-	const requestedTimeoutMs = options?.timeoutMs ?? def.defaultTimeoutMs ?? 30_000;
-	const timeoutMs = Math.max(250, Math.min(maxTimeoutCeiling, requestedTimeoutMs));
+	const requestedTimeoutMs = safeOptionTimeoutMs ?? safeDefaultTimeoutMs ?? 30_000;
+	const timeoutMs = Math.max(250, Math.min(maxTimeoutCeiling, Math.round(requestedTimeoutMs)));
 	const runWithGuards = async (): Promise<unknown> => {
 		if (options?.signal?.aborted) {
 			throw new Error('action_aborted');
@@ -1614,10 +1656,27 @@ export async function executeStudioAction(
 	try {
 		const data = await runWithGuards();
 		const deployed = actionName === 'cubicube_deploy_stack';
-		const ok = !deployed || Boolean(data && typeof data === 'object' && 'ok' in data && data.ok === true);
+		const isDomainEnvelopeAction = DOMAIN_RESULT_ENVELOPE_ACTIONS.has(actionName);
+		const domainReturnedFailure =
+			isDomainEnvelopeAction &&
+			Boolean(data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === false);
+		const ok = deployed
+			? Boolean(data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === true)
+			: !domainReturnedFailure;
+		const dataErrorMessage =
+			!ok &&
+			data &&
+			typeof data === 'object' &&
+			'error' in data &&
+			typeof (data as Record<string, unknown>).error === 'string' &&
+			String((data as Record<string, unknown>).error).trim()
+				? String((data as Record<string, unknown>).error).trim()
+				: undefined;
 		const summary = deployed
 			? (ok ? 'Pegasus accepted the deployment request.' : 'Pegasus did not confirm deployment acceptance.')
-			: `${actionName} completed cleanly.`;
+			: ok
+				? `${actionName} completed cleanly.`
+				: `${actionName} failed: ${dataErrorMessage ?? 'upstream_error'}`;
 		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
 			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
 		}
@@ -1649,7 +1708,7 @@ export async function executeStudioAction(
 		hub.setSpotlight({ active: false });
 		return {
 			ok,
-			...(!ok ? { error: summary } : {}),
+			...(!ok ? { error: deployed ? summary : (dataErrorMessage ?? summary) } : {}),
 			actionName,
 			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
 			data,

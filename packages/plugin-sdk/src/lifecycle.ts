@@ -22,6 +22,8 @@ export interface PluginActionSpec<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
 		| 'live_telemetry_spotlight'
 		| 'safe_local_writes';
 	spotlightTarget?: string;
+	defaultTimeoutMs?: number;
+	maxTimeoutMs?: number;
 	schema: TSchema;
 	// A plugin-scoped correlation id. Never exposes the MCP transport session.
 	run: (args: z.infer<TSchema>, caller?: Readonly<{ agentId?: string }>) => unknown | Promise<unknown>;

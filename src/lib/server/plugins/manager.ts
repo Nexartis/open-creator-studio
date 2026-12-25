@@ -374,6 +374,19 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 				? (spec.category as ScopedToolDescriptor['category'])
 				: 'plugin';
 
+			const sanitizePluginTimeoutMs = (value: unknown): number | undefined => {
+				if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+					return undefined;
+				}
+				return Math.max(1_000, Math.min(600_000, Math.round(value)));
+			};
+			const defaultTimeoutMs = sanitizePluginTimeoutMs(spec.defaultTimeoutMs);
+			const rawMaxTimeoutMs = sanitizePluginTimeoutMs(spec.maxTimeoutMs);
+			const maxTimeoutMs =
+				rawMaxTimeoutMs !== undefined && defaultTimeoutMs !== undefined
+					? Math.max(rawMaxTimeoutMs, defaultTimeoutMs)
+					: rawMaxTimeoutMs;
+
 			registerStudioAction({
 				name: spec.name,
 				description: spec.description,
@@ -384,6 +397,8 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 				alwaysConfirm: spec.alwaysConfirm,
 				requiredConsent: spec.requiredConsent,
 				spotlightTarget: spec.spotlightTarget,
+				defaultTimeoutMs,
+				maxTimeoutMs,
 				schema: spec.schema,
 				run: (args, { agentId }) =>
 					spec.run(args, {

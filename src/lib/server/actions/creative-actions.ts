@@ -22,6 +22,8 @@ import {
 } from '$lib/server/audio-ai-suite';
 import { draftSchema, submitCloudClip } from '$lib/server/cloud-clip-service';
 import { getDirectorCutJob, renderDirectorCut, startDirectorCutJob } from '$lib/server/compositor-service';
+import { studioJobRunner } from '$lib/server/job-runner';
+import { runStudioOwnedMediaUpload } from '$lib/server/owned-media-upload';
 import {
 	bindReleaseToCubiCollection,
 	bulkPortLocalFilesToOcme,
@@ -828,15 +830,38 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				])
 				.optional(),
 			visualizerOverlay: z.boolean().optional(),
-			runMasterQc: z.boolean().optional()
+			runMasterQc: z.boolean().optional(),
+			async: z.boolean().optional()
 		}),
-		run: async (args) =>
-			renderProjectTimeline(args.projectId, {
+		run: async (args) => {
+			if (args.async === true) {
+				const { job } = studioJobRunner.enqueue({
+					kind: 'timeline_render',
+					lane: 'ffmpeg',
+					projectId: args.projectId,
+					payload: {
+						projectId: args.projectId,
+						masteringPreset: args.masteringPreset ?? null,
+						visualizerOverlay: Boolean(args.visualizerOverlay),
+						runMasterQc: Boolean(args.runMasterQc)
+					},
+					run: () =>
+						renderProjectTimeline(args.projectId, {
+							customShaderPath: args.customShaderPath,
+							masteringPreset: args.masteringPreset,
+							visualizerOverlay: args.visualizerOverlay,
+							runMasterQc: args.runMasterQc
+						})
+				});
+				return { ok: true, async: true, job };
+			}
+			return renderProjectTimeline(args.projectId, {
 				customShaderPath: args.customShaderPath,
 				masteringPreset: args.masteringPreset,
 				visualizerOverlay: args.visualizerOverlay,
 				runMasterQc: args.runMasterQc
-			})
+			});
+		}
 	}),
 	defineAction({
 		name: 'studio_review_layers',
@@ -1138,6 +1163,36 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				item: args.item as unknown as OcmeRemixCatalogItem,
 				addToTimeline: args.addToTimeline,
 				targetBus: args.targetBus
+			})
+	}),
+	defineAction({
+		name: 'studio_upload_owned_media',
+		description:
+			'Upload an operator-approved local MP4 master to a paired Creator Cubi v2 private owned-media library using resumable 0o600 checkpoints, automatic 25 MiB chunks for >= 256 MiB files, and 202 SHA-256 verification.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		defaultTimeoutMs: 120_000,
+		maxTimeoutMs: 600_000,
+		schema: z.object({
+			siteUrl: z.string().min(1),
+			filePath: z.string().min(1),
+			fileName: z.string().min(5).max(180).optional(),
+			projectId: z.string().optional(),
+			partSizeBytes: z.number().int().min(8 * 1024 * 1024).max(25 * 1024 * 1024).optional(),
+			autoWaitOnRateLimit: z.boolean().optional(),
+			async: z.boolean().optional()
+		}),
+		run: async (args) =>
+			runStudioOwnedMediaUpload({
+				siteUrl: args.siteUrl,
+				localFilePath: args.filePath,
+				fileName: args.fileName,
+				projectId: args.projectId,
+				partSizeBytes: args.partSizeBytes,
+				autoWaitOnRateLimit: args.autoWaitOnRateLimit,
+				async: args.async
 			})
 	}),
 	defineAction({

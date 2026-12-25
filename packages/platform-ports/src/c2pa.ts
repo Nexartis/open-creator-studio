@@ -455,6 +455,9 @@ function verifyC2paCryptographicProof(
 	return { verified: false };
 }
 
+export const DEFAULT_C2PA_STUDIO_VERSION = '0.5.0';
+export const DEFAULT_C2PA_CLAIM_GENERATOR = `Open Creator Studio/${DEFAULT_C2PA_STUDIO_VERSION} (MIT)`;
+
 function prepareC2paCore(input: C2paDualBindingInput) {
 	let hashHex: string;
 	let hashBytes: Uint8Array;
@@ -470,7 +473,7 @@ function prepareC2paCore(input: C2paDualBindingInput) {
 	}
 
 	const createdAt = input.createdAt ?? new Date().toISOString();
-	const claimGenerator = input.claimGenerator ?? 'Open Creator Studio/0.4.0 (MIT)';
+	const claimGenerator = input.claimGenerator ?? DEFAULT_C2PA_CLAIM_GENERATOR;
 	const softBindingAlg = input.softBindingAlg ?? 'org.open-creator-studio.soft-binding.v1';
 	const softBindingFingerprint =
 		input.softBindingFingerprint ??
@@ -726,7 +729,7 @@ export function buildC2paDualBindingClaim(input: C2paDualBindingInput): C2paDual
 		claim_generator_info: [
 			{
 				name: 'Open Creator Studio',
-				version: '0.4.0',
+				version: DEFAULT_C2PA_STUDIO_VERSION,
 				license: 'MIT'
 			}
 		],

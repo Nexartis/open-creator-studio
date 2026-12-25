@@ -1,15 +1,18 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
 	import DeploymentWindow from './DeploymentWindow.svelte';
 	import PlaylistReview from './PlaylistReview.svelte';
 	import { cubiApproval, requiresAgentSession } from '$lib/studio/cubi-approval';
+	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type {
 		ActiveTurnState,
 		AgentOsSnapshot,
 		ApprovalPrompt,
 		ApprovalScopeGrant,
 		AutonomyMode,
+		DelegatedApprovalSummary,
 		InteractiveChoicePrompt,
 		ReceiptDepth
 	} from '@open-creator-studio/agent-os/types';
@@ -51,8 +54,107 @@
 	let feedTab = $state<'chat' | 'receipts'>('chat');
 	let confirmClearArmed = $state(false);
 	let busyChoiceId = $state<string | null>(null);
+	let busyDelegatedId = $state<string | null>(null);
+	let narrowedScopeMap = $state<Record<string, string[]>>({});
 	let selectedScopeDuration = $state<Record<string, number>>({});
 	let approvalNotice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
+
+	function formatPeerBadge(peerApp: string, peerAgent: string): string {
+		const agent = peerAgent.trim().toLowerCase();
+		if (agent === 'bezz' || peerApp === 'omarchy-rocks') return 'Bezz';
+		if (agent === 'nabu' || peerApp === 'squircle') return 'Nabu';
+		if (agent === 'vela' || peerApp === 'open-creator-studio') return STUDIO_AGENT_IDENTITY.displayName;
+		if (agent === 'cubi' || agent === 'ozzy' || peerApp.includes('creator')) return 'Creator';
+		return peerAgent || peerApp;
+	}
+
+	async function sendDoorHeartbeat(focused: boolean) {
+		try {
+			await fetch('/api/local/agent-os/door', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'heartbeat',
+					appId: STUDIO_AGENT_IDENTITY.appId,
+					agentId: STUDIO_AGENT_IDENTITY.id,
+					focused,
+					windowTitle: typeof document !== 'undefined' ? document.title : STUDIO_AGENT_IDENTITY.fullName
+				})
+			});
+		} catch {
+			// Best-effort loopback heartbeat
+		}
+	}
+
+	onMount(() => {
+		if (typeof window === 'undefined') return;
+		const ping = () => void sendDoorHeartbeat(document.hasFocus() && !document.hidden);
+		ping();
+		const timer = setInterval(ping, 20_000);
+		window.addEventListener('focus', ping);
+		window.addEventListener('blur', ping);
+		document.addEventListener('visibilitychange', ping);
+		return () => {
+			clearInterval(timer);
+			window.removeEventListener('focus', ping);
+			window.removeEventListener('blur', ping);
+			document.removeEventListener('visibilitychange', ping);
+		};
+	});
+
+	function toggleDelegatedScope(req: DelegatedApprovalSummary, scopeName: string) {
+		const current = narrowedScopeMap[req.id] ?? req.requestedScopes;
+		const exists = current.includes(scopeName);
+		const next = exists ? current.filter((s) => s !== scopeName) : [...current, scopeName];
+		narrowedScopeMap = { ...narrowedScopeMap, [req.id]: next };
+	}
+
+	async function decideDelegated(
+		req: DelegatedApprovalSummary,
+		decision: 'approved' | 'rejected'
+	) {
+		if (busyDelegatedId) return;
+		busyDelegatedId = req.id;
+		approvalNotice = null;
+		try {
+			const approvedScopes =
+				decision === 'approved' ? (narrowedScopeMap[req.id] ?? req.requestedScopes) : undefined;
+			const res = await fetch('/api/local/agent-os/door', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'decide',
+					requestId: req.id,
+					decision,
+					...(approvedScopes ? { approvedScopes } : {})
+				})
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				error?: string;
+				reason?: string;
+				grant?: { grant_id?: string } | null;
+				snapshot?: AgentOsSnapshot;
+			};
+			if (data.snapshot) snapshot = data.snapshot;
+			if (!res.ok || data.ok === false) {
+				approvalNotice = {
+					tone: 'error',
+					text: data.reason || data.error || 'Delegated approval decision failed.'
+				};
+				return;
+			}
+			approvalNotice = {
+				tone: 'info',
+				text:
+					decision === 'approved'
+						? `Minted attenuated grant ${data.grant?.grant_id ?? ''} for ${formatPeerBadge(req.peerApp, req.peerAgent)}.`
+						: `Rejected delegated request from ${formatPeerBadge(req.peerApp, req.peerAgent)}.`
+			};
+		} finally {
+			busyDelegatedId = null;
+		}
+	}
 
 	function formatArgValue(value: unknown): string {
 		if (value === null || value === undefined) return '—';
@@ -314,6 +416,10 @@
 	let pendingApprovals = $derived(
 		(snapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending')
 	);
+	let pendingDelegatedApprovals = $derived<DelegatedApprovalSummary[]>(
+		(snapshot?.delegatedApprovals ?? []).filter((d) => d.status === 'pending')
+	);
+	let stagedPlaylistReviews = $derived(snapshot?.stagedPlaylistReviews ?? []);
 	let pendingScopes = $derived(
 		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'pending')
 	);
@@ -385,7 +491,7 @@
 							: 'Offline'}
 			></span>
 			<span class="truncate text-[11px] font-semibold tracking-wide uppercase text-[var(--ink-bright)]">
-				Co-Drive
+				{STUDIO_AGENT_IDENTITY.displayName} · Co-Drive
 			</span>
 			{#if selfDevBranch}
 				<span
@@ -889,9 +995,73 @@
 		</div>
 	{/if}
 
+	<!-- Pending Delegated Cross-App Approval Cards (Active HITL Door) -->
+	{#if pendingDelegatedApprovals.length > 0}
+		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
+			{#each pendingDelegatedApprovals as req (req.id)}
+				{const selectedScopes = $derived(narrowedScopeMap[req.id] ?? req.requestedScopes)}
+				<div
+					data-testid="delegated-approval-card"
+					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-card)] p-2.5"
+				>
+					<div class="flex items-center justify-between gap-2">
+						<span class="truncate font-mono text-[10px] font-semibold text-[var(--ink-bright)]">
+							{req.actionName}
+						</span>
+						<div class="flex shrink-0 items-center gap-1">
+							<span class="rounded bg-[var(--accent-primary-soft)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--accent-primary-ink)]">
+								{formatPeerBadge(req.peerApp, req.peerAgent)}
+							</span>
+							<span class="rounded bg-[var(--bg-inspector)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)]">
+								Depth {req.chainDepth}
+							</span>
+							<span class="rounded bg-[var(--accent-warn-soft)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--accent-warn-ink)]">
+								{req.gateTier === 'ExceptionGate' ? 'Exception' : 'Batch'}
+							</span>
+						</div>
+					</div>
+					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{req.summary}</p>
+					<div class="mt-1.5 flex flex-wrap gap-1">
+						{#each req.requestedScopes as scopeName (scopeName)}
+							<label class="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-active)]">
+								<input
+									type="checkbox"
+									checked={selectedScopes.includes(scopeName)}
+									onchange={() => toggleDelegatedScope(req, scopeName)}
+								/>
+								<span>{scopeName}</span>
+							</label>
+						{/each}
+					</div>
+					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
+						{req.id} · max {req.maxOps} ops · expires in {formatRemainingMinutes(req.expiresAt)}
+					</div>
+					<div class="mt-2 flex flex-wrap items-center gap-1.5">
+						<button
+							type="button"
+							disabled={busyDelegatedId === req.id || selectedScopes.length === 0}
+							onclick={() => void decideDelegated(req, 'approved')}
+							class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110 disabled:opacity-50"
+						>
+							Approve & Mint Grant ({selectedScopes.length}/{req.requestedScopes.length})
+						</button>
+						<button
+							type="button"
+							disabled={busyDelegatedId === req.id}
+							onclick={() => void decideDelegated(req, 'rejected')}
+							class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)] disabled:opacity-50"
+						>
+							Reject
+						</button>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
 	<!-- Conversation & Receipts Feed -->
 	<div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
-		<PlaylistReview />
+		<PlaylistReview stagedReviews={stagedPlaylistReviews} onSnapshot={(s) => (snapshot = s)} />
 		{#if feedTab === 'chat'}
 			{#if messages.length === 0}
 				<div

@@ -9,6 +9,7 @@ import {
 } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
+import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -33,8 +34,11 @@ export const GET: RequestHandler = async ({ request, url }) => {
 		{
 			schema: 'oaei-mcp-discovery/v1',
 			schemaVersion: '1.0',
-			name: 'open-creator-studio',
-			serverName: 'open-creator-studio',
+			name: STUDIO_AGENT_IDENTITY.mcpServerName,
+			serverName: STUDIO_AGENT_IDENTITY.mcpServerName,
+			agentId: STUDIO_AGENT_IDENTITY.id,
+			agentDisplayName: STUDIO_AGENT_IDENTITY.displayName,
+			legacyAgentIds: [...STUDIO_AGENT_IDENTITY.legacyAgentIds],
 			version: STUDIO_VERSION,
 			license: 'MIT',
 			protocolVersion: MCP_PROTOCOL_VERSION,

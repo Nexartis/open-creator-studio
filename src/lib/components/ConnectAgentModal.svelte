@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type { ConsentCapability, ConsentState } from '@open-creator-studio/agent-os/types';
 	import type {
 		AgentBackendPublicStatus,
@@ -63,7 +64,7 @@
 		},
 		live_telemetry_spotlight: {
 			title: 'Live Telemetry & Spotlight',
-			detail: 'Share active studio station and focused element target so Co-Drive can highlight UI controls.'
+			detail: `Share active studio station and focused element target so ${STUDIO_AGENT_IDENTITY.displayName} can highlight UI controls.`
 		},
 		safe_local_writes: {
 			title: 'Safe Local Studio & Worktree Writes',

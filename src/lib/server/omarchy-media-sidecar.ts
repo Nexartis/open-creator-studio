@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
+import { streamSha256File } from '$lib/server/process-guard';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 export const OMARCHY_MEDIA_SIDECAR_SCHEMA_V1 = 'omarchy.media-sidecar/v1' as const;
@@ -62,6 +63,10 @@ export interface OmarchyMediaSidecarV1 {
 
 export interface OmarchyMediaSidecarEmitInput {
 	sha256?: string | null;
+	/** Optional pre-verified file byte size (used with `verifiedDigest: true` to avoid duplicate full-file sync rehash). */
+	sizeBytes?: number | null;
+	/** Set true only when caller has already streamed & verified `sha256` against the same immutable output file. */
+	verifiedDigest?: boolean;
 	durationSeconds: number;
 	mimeType?: string;
 	title: string;
@@ -136,19 +141,11 @@ function positiveIntOrNull(val: number | null | undefined): number | null {
 	return Math.round(val);
 }
 
-export function writeOmarchyMediaSidecarAtomic(
-	mediaPath: string,
+function buildAndWriteSidecar(
+	resolvedMedia: string,
+	actual: { sha256: string; sizeBytes: number },
 	input: OmarchyMediaSidecarEmitInput
 ): { sidecarPath: string; sidecar: OmarchyMediaSidecarV1 } {
-	const resolvedMedia = resolve(mediaPath);
-	const actual = hashRegularFileSha256(resolvedMedia);
-	const suppliedSha = input.sha256?.trim().toLowerCase();
-	if (suppliedSha) {
-		if (!SHA256_RE.test(suppliedSha) || suppliedSha !== actual.sha256) {
-			throw new Error(`Sidecar sha256 mismatch for ${resolvedMedia}`);
-		}
-	}
-
 	const rawTg = input.takeGroupId?.trim().slice(0, 128) || null;
 	const rawTn = rawTg ? (positiveIntOrNull(input.takeNumber ?? 1) ?? 1) : null;
 	const fpsNum = positiveIntOrNull(input.fpsNum);
@@ -217,4 +214,56 @@ export function writeOmarchyMediaSidecarAtomic(
 		mode: 0o644
 	});
 	return { sidecarPath, sidecar };
+}
+
+export function writeOmarchyMediaSidecarAtomic(
+	mediaPath: string,
+	input: OmarchyMediaSidecarEmitInput
+): { sidecarPath: string; sidecar: OmarchyMediaSidecarV1 } {
+	const resolvedMedia = resolve(mediaPath);
+	const suppliedSha = input.sha256?.trim().toLowerCase();
+	if (input.verifiedDigest && suppliedSha && SHA256_RE.test(suppliedSha)) {
+		const st = lstatSync(resolvedMedia);
+		if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
+			throw new Error(`Invalid media file for sidecar emission: ${resolvedMedia}`);
+		}
+		if (input.sizeBytes !== undefined && input.sizeBytes !== null && input.sizeBytes !== st.size) {
+			throw new Error(`Sidecar size mismatch for ${resolvedMedia}`);
+		}
+		return buildAndWriteSidecar(resolvedMedia, { sha256: suppliedSha, sizeBytes: st.size }, input);
+	}
+	const actual = hashRegularFileSha256(resolvedMedia);
+	if (suppliedSha) {
+		if (!SHA256_RE.test(suppliedSha) || suppliedSha !== actual.sha256) {
+			throw new Error(`Sidecar sha256 mismatch for ${resolvedMedia}`);
+		}
+	}
+	return buildAndWriteSidecar(resolvedMedia, actual, input);
+}
+
+/**
+ * Non-blocking async sidecar writer for multi-GB renders: skips synchronous full-file rehash when
+ * `verifiedDigest: true` with verified `sha256` + `sizeBytes`, otherwise hashes via async stream.
+ */
+export async function writeOmarchyMediaSidecarAtomicAsync(
+	mediaPath: string,
+	input: OmarchyMediaSidecarEmitInput
+): Promise<{ sidecarPath: string; sidecar: OmarchyMediaSidecarV1 }> {
+	const resolvedMedia = resolve(mediaPath);
+	const st = lstatSync(resolvedMedia);
+	if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
+		throw new Error(`Invalid media file for sidecar emission: ${resolvedMedia}`);
+	}
+	const suppliedSha = input.sha256?.trim().toLowerCase();
+	if (input.verifiedDigest && suppliedSha && SHA256_RE.test(suppliedSha)) {
+		if (input.sizeBytes !== undefined && input.sizeBytes !== null && input.sizeBytes !== st.size) {
+			throw new Error(`Sidecar size mismatch for ${resolvedMedia}`);
+		}
+		return buildAndWriteSidecar(resolvedMedia, { sha256: suppliedSha, sizeBytes: st.size }, input);
+	}
+	const computedSha = await streamSha256File(resolvedMedia);
+	if (suppliedSha && (!SHA256_RE.test(suppliedSha) || suppliedSha !== computedSha)) {
+		throw new Error(`Sidecar sha256 mismatch for ${resolvedMedia}`);
+	}
+	return buildAndWriteSidecar(resolvedMedia, { sha256: computedSha, sizeBytes: st.size }, input);
 }

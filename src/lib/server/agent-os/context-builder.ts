@@ -2,7 +2,12 @@
 // Cache-prefix-stable Co-Drive system prompt builder, 4-pass tool result compactor,
 // alternating chat history normalizer, and Gemini JSON Schema sanitizer.
 
-import type { AgentOsSessionHub, AutonomyMode, CoDriveMessage } from '@open-creator-studio/agent-os';
+import {
+	STUDIO_AGENT_IDENTITY,
+	type AgentOsSessionHub,
+	type AutonomyMode,
+	type CoDriveMessage
+} from '@open-creator-studio/agent-os';
 import type { CopilotSkillPlugin } from '@open-creator-studio/plugin-sdk';
 import { inspectTimeline, type EditorContext } from './editor';
 import { getStudioStore } from '$lib/server/studio-store';
@@ -492,7 +497,7 @@ export function buildCoDriveSystemPrompt(options: {
 		.join('\n');
 
 	const staticPrefix = [
-		'You are Open Creator Studio Co-Drive (OAEI 2.0), a precision production copilot for local-first audio/video creation, remix attribution, and CubiCube full-stack deployment.',
+		`You are ${STUDIO_AGENT_IDENTITY.fullName} (agent ID: ${STUDIO_AGENT_IDENTITY.id}, OAEI 2.0 Co-Drive), a precision production copilot for local-first audio/video creation, remix attribution, and CubiCube full-stack deployment.`,
 		'',
 		'## Operating Rules',
 		`1. Current Autonomy Mode: ${options.mode}. In "observe" mode, NEVER attempt mutating actions; inspect and advise only. In "codrive" mode, mutating tools pause for operator confirmation cards. In "autopilot" mode, safe mutations run directly while high-risk actions still confirm.`,

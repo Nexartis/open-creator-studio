@@ -92,13 +92,14 @@ afterEach(() => {
 });
 
 describe('Modular Learning Series Render, Loudness, Captions & VBV Proxy', () => {
-	it('raises clip duration ceiling to 1800s (600s/900s accepted) and rejects invalid/out-of-bounds values', () => {
-		expect(MAX_MODULAR_CLIP_DURATION_SEC).toBe(1800);
+	it('raises clip duration ceiling to 7200s (2h, supporting 3600s 1-hour DJ sets) and rejects invalid/out-of-bounds values', () => {
+		expect(MAX_MODULAR_CLIP_DURATION_SEC).toBe(7200);
 		expect(validateTimelineClipDurationSeconds(600, 'ep-10m')).toBe(600);
 		expect(validateTimelineClipDurationSeconds(900, 'ep-15m')).toBe(900);
-		expect(validateTimelineClipDurationSeconds(1800, 'ep-30m')).toBe(1800);
+		expect(validateTimelineClipDurationSeconds(3600, 'dj-set-1h')).toBe(3600);
+		expect(validateTimelineClipDurationSeconds(7200, 'dj-set-2h')).toBe(7200);
 
-		expect(() => validateTimelineClipDurationSeconds(1800.1, 'too-long')).toThrow(
+		expect(() => validateTimelineClipDurationSeconds(7200.1, 'too-long')).toThrow(
 			/timeline_clip_duration_out_of_bounds/
 		);
 		expect(() => validateTimelineClipDurationSeconds(-5, 'negative')).toThrow(
@@ -119,7 +120,8 @@ describe('Modular Learning Series Render, Loudness, Captions & VBV Proxy', () =>
 		expect(computeScaledRenderTimeoutMs(30)).toBe(240_000);
 		expect(computeScaledRenderTimeoutMs(600)).toBe(900_000);
 		expect(computeScaledRenderTimeoutMs(900)).toBe(1_350_000);
-		expect(computeScaledRenderTimeoutMs(5000)).toBe(MAX_RENDER_TIMEOUT_MS);
+		expect(computeScaledRenderTimeoutMs(3600)).toBe(5_400_000);
+		expect(computeScaledRenderTimeoutMs(12_000)).toBe(MAX_RENDER_TIMEOUT_MS);
 
 		// Case 1: >= 2 chapters spanning 900s (15 minutes)
 		const chapterPlan = planModularAssemblySegments({
@@ -206,6 +208,81 @@ describe('Modular Learning Series Render, Loudness, Captions & VBV Proxy', () =>
 		expect(longSinglePlan.segments.length).toBeGreaterThanOrEqual(2);
 		expect(longSinglePlan.segments[0].startFrame).toBe(0);
 		expect(longSinglePlan.segments.at(-1)!.endFrame).toBe(18_000);
+
+		// Case 3: 3600s 1-hour DJ set with pre-roll & post-roll xfade bumpers
+		const oneHourDjSetPlan = planModularAssemblySegments({
+			fps: 30,
+			videoClips: [
+				{
+					id: 'preroll',
+					label: 'Pre-Roll Bumper',
+					sourcePath: '/tmp/preroll.mp4',
+					kind: 'video',
+					startSeconds: 0,
+					durationSeconds: 8,
+					transitionIn: 'cut',
+					caption: ''
+				},
+				{
+					id: 'main-set',
+					label: '1-Hour Live DJ Set',
+					sourcePath: '/tmp/set-1h.mp4',
+					kind: 'video',
+					startSeconds: 8,
+					durationSeconds: 3600,
+					transitionIn: 'xfade',
+					caption: ''
+				},
+				{
+					id: 'postroll',
+					label: 'Post-Roll Credits',
+					sourcePath: '/tmp/postroll.mp4',
+					kind: 'video',
+					startSeconds: 3608,
+					durationSeconds: 8,
+					transitionIn: 'xfade',
+					caption: ''
+				}
+			]
+		});
+		expect(oneHourDjSetPlan.useModularAssembly).toBe(true);
+		// 8 + 3600 - 0.45 (pre-roll xfade) + 8 - 0.45 (post-roll xfade) = 3615.10s (exact A/V sync!)
+		expect(oneHourDjSetPlan.totalDurationSeconds).toBe(3615.1);
+		expect(oneHourDjSetPlan.totalFrames).toBe(108_453);
+		expect(oneHourDjSetPlan.segments.length).toBeGreaterThanOrEqual(20);
+		expect(oneHourDjSetPlan.segments[0].clipIndices).toEqual([0, 1]);
+		expect(oneHourDjSetPlan.segments[1].clipIndices).toEqual([1]);
+		expect(oneHourDjSetPlan.segments.at(-1)!.clipIndices).toEqual([1, 2]);
+		expect(oneHourDjSetPlan.segments.at(-1)!.endFrame).toBe(108_453);
+
+		// Case 4: xfade right at a 180s boundary is nudged so xfade stays inside a multi-clip segment
+		const boundaryXfadePlan = planModularAssemblySegments({
+			fps: 30,
+			videoClips: [
+				{
+					id: 'part-a',
+					label: 'Part A',
+					sourcePath: '/tmp/a.mp4',
+					kind: 'video',
+					startSeconds: 0,
+					durationSeconds: 180,
+					transitionIn: 'cut',
+					caption: ''
+				},
+				{
+					id: 'part-b',
+					label: 'Part B',
+					sourcePath: '/tmp/b.mp4',
+					kind: 'video',
+					startSeconds: 180,
+					durationSeconds: 180,
+					transitionIn: 'xfade',
+					caption: ''
+				}
+			]
+		});
+		expect(boundaryXfadePlan.totalDurationSeconds).toBe(359.55);
+		expect(boundaryXfadePlan.segments.some((s) => s.clipIndices.includes(0) && s.clipIndices.includes(1))).toBe(true);
 	});
 
 	it('defines spoken-edu (-16 LUFS, -1.5 dBTP, 7 LRA) canonical profile and timeline preset', () => {

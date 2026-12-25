@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Browser and Agent OS share a pathless review codec. It never resolves media or grants access.
 import { z } from 'zod';
+import { isCurrentStudioAgentId, STUDIO_AGENT_IDENTITY } from './agent-identity.ts';
 
 export const PLAYLIST_HANDOFF_SCHEMA_V1 = 'omarchy.playlist-handoff/v1';
 export const MAX_HANDOFF_BYTES = 65_536;
@@ -148,12 +149,19 @@ type Result = { ok: true; value: PlaylistHandoffV1 } | { ok: false; error: strin
 function readWire(raw: unknown) {
 	const limit = MAX_HANDOFF_BYTES;
 	if (raw instanceof Uint8Array && raw.byteLength > limit) throw new Error();
-	const wire =
-		raw instanceof Uint8Array
-			? new TextDecoder('utf-8', { fatal: true }).decode(raw)
-			: typeof raw === 'string'
-				? raw
-				: JSON.stringify(raw);
+	let wire: string;
+	if (raw instanceof Uint8Array) {
+		const bomStripped =
+			raw.byteLength >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf
+				? raw.subarray(3)
+				: raw;
+		wire = new TextDecoder('utf-8', { fatal: true }).decode(bomStripped);
+	} else if (typeof raw === 'string') {
+		if (encoder.encode(raw).length > limit) throw new Error();
+		wire = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+	} else {
+		wire = JSON.stringify(raw);
+	}
 	if (!wire || wire.length > limit || encoder.encode(wire).length > limit) throw new Error();
 	const data: unknown = JSON.parse(wire);
 	const scopes: Set<string>[] = [];
@@ -220,15 +228,15 @@ export function canonicalPlaylistJson(value: PlaylistHandoffV1 | Clip): string {
 }
 
 /** A structurally valid document can still be addressed to a different studio. */
-export function inspectBezzSelection(raw: unknown): Result {
-	const checked = parseHandoff(raw, 'review');
+export function inspectBezzSelection(raw: unknown, host?: { sameHost: boolean }): Result {
+	const checked = parseHandoff(raw, 'review', host);
 	if (!checked.ok) return checked;
 	const { source_app, source_agent, target_app, target_agent, playlist } = checked.value;
 	if (
 		source_app !== 'omarchy-rocks' ||
 		source_agent !== 'bezz' ||
-		target_app !== 'open-creator-studio' ||
-		target_agent !== 'co-drive'
+		target_app !== STUDIO_AGENT_IDENTITY.appId ||
+		!isCurrentStudioAgentId(target_agent)
 	)
 		return { ok: false, error: 'wrong_destination' };
 	if (
@@ -255,8 +263,21 @@ export async function playlistDigest(value: PlaylistHandoffV1 | Clip) {
 
 // A review may be inspected without being eligible for an outbound note.
 // Rebuild the sender's minimal item so a note never forwards incidental metadata.
-export async function canDraftNote(source: PlaylistHandoffV1) {
+// When `authenticatedLocalLedger: true` is passed by a trusted local ledger workflow,
+// multi-clip review note drafting is permitted without exposing local paths.
+export async function canDraftNote(
+	source: PlaylistHandoffV1,
+	options?: { authenticatedLocalLedger?: boolean; clipIndex?: number }
+) {
 	const { playlist } = source;
+	if (options?.authenticatedLocalLedger === true) {
+		const idx = options.clipIndex ?? 0;
+		const clip = playlist.items[idx];
+		if (!clip || clip.media_type === 'image') return false;
+		const endMs = clip.out_ms ?? Math.round(clip.duration_sec * 1000);
+		const startMs = clip.in_ms ?? 0;
+		return endMs > startMs;
+	}
 	const clip = playlist.items[0];
 	if (
 		source.specialist_intent !== 'custom_review' ||
@@ -291,56 +312,74 @@ export async function canDraftNote(source: PlaylistHandoffV1) {
 	);
 }
 
-/** Prepare a pathless file for manual review. No tool, messaging or storage access. */
+/** Prepare a pathless file for manual review or authenticated local ledger reply. No tool, messaging or storage access. */
 export async function draftScreeningNote(
 	original: PlaylistHandoffV1,
 	positionMs: number,
-	note: string
+	note: string,
+	options?: { authenticatedLocalLedger?: boolean; clipIndex?: number }
 ): Promise<PlaylistHandoffV1 | null> {
-	const checked = inspectBezzSelection(original);
-	if (!checked.ok || !(await canDraftNote(checked.value))) return null;
+	const isLedger = options?.authenticatedLocalLedger === true;
+	const checked = inspectBezzSelection(original, isLedger ? { sameHost: true } : undefined);
+	if (!checked.ok || !(await canDraftNote(checked.value, options))) return null;
 	const { playlist } = checked.value;
-	const clip = playlist.items[0];
+	const clipIdx = isLedger ? (options?.clipIndex ?? 0) : 0;
+	const clip = playlist.items[clipIdx];
+	if (!clip) return null;
+	const startMs = clip.in_ms ?? 0;
+	const endMs = clip.out_ms ?? Math.round(clip.duration_sec * 1000);
 	if (
-		clip.in_ms === undefined ||
-		clip.out_ms === undefined ||
+		(!isLedger && (clip.in_ms === undefined || clip.out_ms === undefined)) ||
 		!Number.isSafeInteger(positionMs) ||
-		positionMs < clip.in_ms ||
-		positionMs >= clip.out_ms ||
+		positionMs < startMs ||
+		positionMs >= endMs ||
 		!note.trim() ||
 		note.length > 2000
 	)
 		return null;
 	const nonce = crypto.randomUUID().replaceAll('-', '');
+	const stripPaths = (itemEntry: Clip): Clip => {
+		const copy = { ...itemEntry };
+		delete copy.local_path;
+		delete copy.sidecar_path;
+		return copy;
+	};
+	const replyItems = playlist.items.map((entry, idx) => {
+		const clean = stripPaths(entry);
+		if (idx !== clipIdx) return clean;
+		const existingMarkers = isLedger ? (clean.screening_markers ?? []) : [];
+		return {
+			...clean,
+			screening_markers: [
+				...existingMarkers,
+				{
+					marker_id: `m_${nonce}`,
+					position_ms: positionMs,
+					category: 'review',
+					verdict: 'unreviewed' as const,
+					note: note.trim()
+				}
+			]
+		};
+	});
 	const reply = validatePlaylistHandoffV1({
 		schema_version: PLAYLIST_HANDOFF_SCHEMA_V1,
 		handoff_id: `pho_${nonce}`,
 		idempotency_key: `idem_${nonce}`,
 		created_at_utc: new Date().toISOString(),
-		source_app: 'open-creator-studio',
-		source_agent: 'co-drive',
+		source_app: STUDIO_AGENT_IDENTITY.appId,
+		source_agent: STUDIO_AGENT_IDENTITY.id,
 		target_app: 'omarchy-rocks',
 		target_agent: 'bezz',
 		specialist_intent: 'custom_review',
 		intent_brief: 'Review note only. Rights pending. No transfer or execution.',
 		playlist: {
 			...playlist,
-			items: [
-				{
-					...clip,
-					screening_markers: [
-						{
-							marker_id: `m_${nonce}`,
-							position_ms: positionMs,
-							category: 'review',
-							verdict: 'unreviewed',
-							note: note.trim()
-						}
-					]
-				}
-			]
+			items: replyItems
 		}
 	});
-	if (!reply.ok || !reply.value.playlist.items[0].screening_markers?.[0].note.trim()) return null;
+	if (!reply.ok || !reply.value.playlist.items[clipIdx].screening_markers?.at(-1)?.note.trim()) {
+		return null;
+	}
 	return reply.value;
 }

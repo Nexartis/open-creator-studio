@@ -8,8 +8,9 @@ import {
 	importTimelineFromOtio,
 	type OtioTimeline
 } from '@open-creator-studio/media-timeline/otio';
-import { apiError, apiOk, parseJsonBody } from '$lib/server/http/api';
+import { apiError, apiOk, badRequest, parseJsonBody } from '$lib/server/http/api';
 import { getStudioStore } from '$lib/server/studio-store';
+import { assertSafeMediaPath } from '$lib/server/timeline-render';
 import type { StudioTimeline } from '$lib/studio/types';
 
 const ImportOtioSchema = z.object({
@@ -39,6 +40,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			projectId: body.projectId,
 			id: previous.id
 		});
+		// Fail closed: every imported clip sourcePath must resolve inside authorized media roots.
+		try {
+			imported.videoClips = imported.videoClips.map((clip) => ({
+				...clip,
+				sourcePath: assertSafeMediaPath(clip.sourcePath)
+			}));
+			imported.audioClips = imported.audioClips.map((clip) => ({
+				...clip,
+				sourcePath: assertSafeMediaPath(clip.sourcePath)
+			}));
+		} catch (pathErr) {
+			throw badRequest(
+				pathErr instanceof Error ? pathErr.message : 'otio_media_path_not_allowed'
+			);
+		}
 		const saved = store.saveTimeline(imported as unknown as StudioTimeline);
 		store.appendProjectEvent({
 			projectId: body.projectId,

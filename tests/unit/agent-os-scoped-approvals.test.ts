@@ -1765,3 +1765,242 @@ describe('Scoped maintenance updates', () => {
 		}
 	});
 });
+
+describe('Domain purchase contact approval binding, PII redaction, and MCP error propagation', () => {
+	const validContact = {
+		firstName: 'Jane',
+		lastName: 'Creator',
+		email: 'jane@example.com',
+		phone: '+1 555-010-9999',
+		address1: '742 Evergreen Terrace',
+		city: 'Austin',
+		state: 'TX',
+		zip: '78701',
+		country: 'us'
+	};
+
+	it('binds cubicube_purchase_domain contact to argsDigest, enriches approval summary, and redacts contact PII in TOOL_CALL_START', async () => {
+		await ensurePluginsBootstrapped();
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		hub.setMode('codrive');
+
+		const actionDef = getStudioAction('cubicube_purchase_domain');
+		expect(actionDef).toBeDefined();
+		const capturedArgs: Array<Record<string, unknown>> = [];
+		const runSpy = vi.spyOn(actionDef!, 'run').mockImplementation((args) => {
+			capturedArgs.push(args as Record<string, unknown>);
+			return {
+				ok: true,
+				status: 'checkout_required',
+				orderId: 'ord_test_1',
+				sessionId: 'cs_test_1',
+				checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_1'
+			};
+		});
+
+		const toolStartEvents: Array<Record<string, unknown>> = [];
+		const unsubscribe = hub.subscribe((ev) => {
+			if (ev.type === 'TOOL_CALL_START') {
+				toolStartEvents.push(ev.payload as Record<string, unknown>);
+			}
+		});
+
+		try {
+			const agentId = 'ocs_mcp_domain_contact_test';
+			const purchaseArgs = {
+				domain: 'studiohub.tv',
+				mode: 'checkout' as const,
+				useCredits: true,
+				controlPlaneUrl: 'https://cubicube.com',
+				contact: validContact
+			};
+
+			// 1. First call blocks for individual operator approval with enriched summary and full retryWith
+			const blocked = await executeStudioAction('cubicube_purchase_domain', purchaseArgs, {
+				hub,
+				consent,
+				approvalSource: 'mcp',
+				agentId
+			});
+			expect(blocked.ok).toBe(false);
+			expect(blocked.blockedBy).toBe('approval_required');
+			expect(blocked.approvalPrompt?.summary).toContain('studiohub.tv');
+			expect(blocked.approvalPrompt?.summary).toContain('mode=checkout');
+			expect(blocked.approvalPrompt?.summary).toContain('useCredits=true');
+			expect(blocked.approvalPrompt?.summary).toContain('https://cubicube.com');
+			expect(blocked.retryWith?.contact).toMatchObject({
+				firstName: 'Jane',
+				email: 'jane@example.com',
+				country: 'US'
+			});
+
+			const promptId = blocked.approvalPrompt!.id;
+			hub.decideApproval(promptId, 'approved');
+
+			// 2. Modified contact MUST be rejected with args_digest_mismatch
+			const tampered = await executeStudioAction(
+				'cubicube_purchase_domain',
+				{
+					...purchaseArgs,
+					contact: { ...validContact, email: 'attacker@evil.example' }
+				},
+				{
+					hub,
+					consent,
+					approvalPromptId: promptId,
+					approvalSource: 'mcp',
+					agentId
+				}
+			);
+			expect(tampered.ok).toBe(false);
+			expect(tampered.blockedBy).toBe('approval_invalid');
+			expect(tampered.error).toContain('args_digest_mismatch');
+			expect(runSpy).not.toHaveBeenCalled();
+
+			// 3. Exact approved contact executes cleanly and redacts PII from TOOL_CALL_START eventArgs
+			const executed = await executeStudioAction('cubicube_purchase_domain', purchaseArgs, {
+				hub,
+				consent,
+				approvalPromptId: promptId,
+				approvalSource: 'mcp',
+				agentId
+			});
+			expect(executed.ok).toBe(true);
+			expect(runSpy).toHaveBeenCalledTimes(1);
+			expect(capturedArgs[0].contact).toMatchObject({
+				firstName: 'Jane',
+				lastName: 'Creator',
+				email: 'jane@example.com',
+				country: 'US'
+			});
+
+			expect(toolStartEvents).toHaveLength(1);
+			const startArgs = toolStartEvents[0].args as Record<string, unknown>;
+			expect(startArgs.contact).toEqual({ provided: true, country: 'US' });
+			const serializedStart = JSON.stringify(toolStartEvents[0]);
+			expect(serializedStart).not.toContain('jane@example.com');
+			expect(serializedStart).not.toContain('742 Evergreen Terrace');
+			expect(serializedStart).not.toContain('555-010-9999');
+			expect(serializedStart).not.toContain('78701');
+		} finally {
+			unsubscribe();
+			runSpy.mockRestore();
+		}
+	});
+
+	it('propagates ok: false and MCP isError: true when domain actions return { ok: false }', async () => {
+		await ensurePluginsBootstrapped();
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		hub.setMode('codrive');
+
+		const initRes = await mcpPost({
+			request: makeLoopbackRequest('/api/mcp', {
+				jsonrpc: '2.0',
+				id: 101,
+				method: 'initialize',
+				params: { protocolVersion: '2025-06-18', clientInfo: { name: 'vitest', version: '1.0' } }
+			})
+		} as never);
+		const mcpSessionId = initRes.headers.get('mcp-session-id')!;
+
+		const searchSpy = vi.spyOn(getStudioAction('cubicube_search_domains')!, 'run').mockResolvedValue({
+			ok: false,
+			results: [],
+			code: 'RATE_LIMITED',
+			httpStatus: 429,
+			retryAfterSeconds: 30,
+			error: 'Rate limit exceeded'
+		});
+		const previewSpy = vi
+			.spyOn(getStudioAction('cubicube_preview_domain_purchase')!, 'run')
+			.mockResolvedValue({
+				ok: false,
+				code: 'UNSUPPORTED_TLD',
+				httpStatus: 400,
+				error: 'Unsupported TLD'
+			});
+		const statusSpy = vi
+			.spyOn(getStudioAction('cubicube_get_domain_order_status')!, 'run')
+			.mockResolvedValue({
+				ok: false,
+				code: 'NOT_FOUND',
+				httpStatus: 404,
+				error: 'Order not found'
+			});
+		const purchaseSpy = vi.spyOn(getStudioAction('cubicube_purchase_domain')!, 'run').mockResolvedValue({
+			ok: false,
+			code: 'CONTACT_REQUIRED',
+			httpStatus: 400,
+			requiresContact: true,
+			error: 'Contact information is required'
+		});
+
+		try {
+			const mcpSearch = await mcpPost({
+				request: makeLoopbackRequest(
+					'/api/mcp',
+					{
+						jsonrpc: '2.0',
+						id: 102,
+						method: 'tools/call',
+						params: { name: 'cubicube_search_domains', arguments: { domains: ['a.tv'] } }
+					},
+					{ 'mcp-session-id': mcpSessionId }
+				)
+			} as never);
+			const searchJson = (await mcpSearch.json()) as {
+				result?: { isError?: boolean; structuredContent?: { ok?: boolean; error?: string } };
+			};
+			expect(searchJson.result?.isError).toBe(true);
+			expect(searchJson.result?.structuredContent).toMatchObject({
+				ok: false,
+				error: 'Rate limit exceeded'
+			});
+
+			const previewExec = await executeStudioAction(
+				'cubicube_preview_domain_purchase',
+				{ domain: 'a.bad' },
+				{ hub, consent }
+			);
+			expect(previewExec).toMatchObject({ ok: false, error: 'Unsupported TLD' });
+
+			const statusExec = await executeStudioAction(
+				'cubicube_get_domain_order_status',
+				{ orderId: 'ord_missing' },
+				{ hub, consent }
+			);
+			expect(statusExec).toMatchObject({ ok: false, error: 'Order not found' });
+
+			// Purchase approval → consume → returns { ok: false } → propagates ok: false (omitted controlPlaneUrl shows default)
+			const reqPurchase = await executeStudioAction(
+				'cubicube_purchase_domain',
+				{ domain: 'needs-contact.tv', mode: 'checkout' },
+				{ hub, consent, approvalSource: 'mcp', agentId: mcpSessionId }
+			);
+			expect(reqPurchase.approvalPrompt?.summary).toContain('controlPlaneUrl=default');
+			expect(reqPurchase.approvalPrompt?.summary).toContain('useCredits=default');
+			hub.decideApproval(reqPurchase.approvalPrompt!.id, 'approved');
+			const purchaseExec = await executeStudioAction(
+				'cubicube_purchase_domain',
+				{ domain: 'needs-contact.tv', mode: 'checkout' },
+				{
+					hub,
+					consent,
+					approvalPromptId: reqPurchase.approvalPrompt!.id,
+					approvalSource: 'mcp',
+					agentId: mcpSessionId
+				}
+			);
+			expect(purchaseExec).toMatchObject({
+				ok: false,
+				error: 'Contact information is required',
+				data: { ok: false, requiresContact: true }
+			});
+		} finally {
+			searchSpy.mockRestore();
+			previewSpy.mockRestore();
+			statusSpy.mockRestore();
+			purchaseSpy.mockRestore();
+		}
+	});
+});

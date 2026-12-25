@@ -16,6 +16,7 @@ import {
 	unlinkSync
 } from 'node:fs';
 import { dirname, join, normalize, resolve, sep } from 'node:path';
+import { escapeUntrustedTags } from '@open-creator-studio/agent-os/collab-contracts';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 
 export const OMARCHY_SCREENING_MARKER_SCHEMA_V1 = 'omarchy.screening-marker/v1' as const;
@@ -63,7 +64,7 @@ const SCREENING_MARKER_KEYS = new Set([
 
 const VALID_CATEGORIES = new Set(['audio', 'visual', 'cut', 'pacing', 'metadata', 'legal', 'general']);
 const VALID_VERDICTS = new Set(['approved', 'needs_fix', 'rejected', 'note']);
-const VALID_TARGET_APPS = new Set(['open-creator-studio', 'showrunner-media-studio']);
+const VALID_TARGET_APPS = new Set(['open-creator-studio', 'showrunner-media-studio', 'squircle']);
 const OPEN_CREATIVE_LICENSES = new Set([
 	'US-GOV-PD',
 	'PDM-1.0',
@@ -80,7 +81,7 @@ const LOCK_STALE_MS = 30_000;
 
 export type ScreeningMarkerCategory = 'audio' | 'visual' | 'cut' | 'pacing' | 'metadata' | 'legal' | 'general';
 export type ScreeningMarkerVerdict = 'approved' | 'needs_fix' | 'rejected' | 'note';
-export type ScreeningTargetStudioApp = 'open-creator-studio' | 'showrunner-media-studio';
+export type ScreeningTargetStudioApp = 'open-creator-studio' | 'showrunner-media-studio' | 'squircle';
 
 export interface OmarchyScreeningMarkerV1 {
 	schema: typeof OMARCHY_SCREENING_MARKER_SCHEMA_V1;
@@ -410,6 +411,7 @@ export function parseScreeningMarkerV1(
 	const threadId = readNullableString(obj.cubicle_thread_id, 128, 'cubicle_thread_id');
 	if (!threadId.ok) return threadId;
 
+	const sanitizedNote = escapeUntrustedTags(obj.note);
 	const marker: OmarchyScreeningMarkerV1 = {
 		schema: OMARCHY_SCREENING_MARKER_SCHEMA_V1,
 		v: 1,
@@ -423,7 +425,7 @@ export function parseScreeningMarkerV1(
 		range_end_ms: rangeEndMs,
 		category: obj.category as ScreeningMarkerCategory,
 		verdict: obj.verdict as ScreeningMarkerVerdict,
-		note: obj.note,
+		note: sanitizedNote,
 		target_studio_app: targetApp.value as ScreeningTargetStudioApp | null,
 		cubicle_thread_id: threadId.value
 	};

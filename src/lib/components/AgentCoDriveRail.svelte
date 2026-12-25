@@ -1,5 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import type {
+		AgentCollabProfileV1,
+		PrivacyLevel,
+		RolePreset,
+		ToolbenchCatalogV1,
+		ToolbenchToolItemV1
+	} from '@open-creator-studio/agent-os/collab-contracts';
 	import type {
 		ActiveTurnState,
 		AgentOsSnapshot,
@@ -9,11 +17,39 @@
 		InteractiveChoicePrompt,
 		ReceiptDepth
 	} from '@open-creator-studio/agent-os/types';
+	import ExceptionGateDialog from '$lib/components/ExceptionGateDialog.svelte';
+	import type { AgentBackendPublicStatus } from '$lib/studio/dto';
 	import {
 		canOfferApprovalBundle,
 		formatRemainingMinutes,
 		formatScopeTarget
 	} from '$lib/studio/format';
+
+	interface PersonaPresetOption {
+		id: Extract<RolePreset, 'creative_director' | 'curator' | 'reviewer' | 'operator' | 'custom'>;
+		personaId: string;
+		label: string;
+		description: string;
+		defaultInstructions: string;
+	}
+
+	interface ToolbenchGroup {
+		name: string;
+		tools: ToolbenchToolItemV1[];
+	}
+
+	type PendingGateAction =
+		| {
+				kind: 'approval';
+				prompt: ApprovalPrompt;
+				executeImmediately: boolean;
+				grantScope?: { durationMinutes: number; includeRelated?: boolean };
+		  }
+		| {
+				kind: 'scope';
+				scope: ApprovalScopeGrant;
+				durationMinutes: number;
+		  };
 
 	let {
 		dock = $bindable<'side' | 'bottom'>('side'),
@@ -43,11 +79,176 @@
 
 	let draft = $state('');
 	let sending = $state(false);
-	let feedTab = $state<'chat' | 'receipts'>('chat');
+	let feedTab = $state<'chat' | 'toolbench' | 'receipts'>('chat');
 	let confirmClearArmed = $state(false);
 	let busyChoiceId = $state<string | null>(null);
 	let selectedScopeDuration = $state<Record<string, number>>({});
 	let approvalNotice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
+
+	// Collapsible Collab Config popover & Persona dropdown state
+	let configOpen = $state(false);
+	let personaMenuOpen = $state(false);
+	let profile = $state<AgentCollabProfileV1 | null>(null);
+	let personaPresets = $state<PersonaPresetOption[]>([
+		{
+			id: 'creative_director',
+			personaId: 'ocs-creative-director',
+			label: 'Creative Director',
+			description: 'Cover art, 4K visualizers, promos & packages.',
+			defaultInstructions: ''
+		},
+		{
+			id: 'curator',
+			personaId: 'ocs-curator',
+			label: 'Curator',
+			description: 'Triage playlists, markers & take bins.',
+			defaultInstructions: ''
+		},
+		{
+			id: 'reviewer',
+			personaId: 'ocs-reviewer',
+			label: 'Reviewer',
+			description: 'QC, contact sheets & licensing checks.',
+			defaultInstructions: ''
+		},
+		{
+			id: 'operator',
+			personaId: 'ocs-operator',
+			label: 'Operator',
+			description: 'Deterministic studio & fleet workflows.',
+			defaultInstructions: ''
+		},
+		{
+			id: 'custom',
+			personaId: 'ocs-custom',
+			label: 'Custom Persona',
+			description: 'Custom label & instructions.',
+			defaultInstructions: ''
+		}
+	]);
+	let backendStatus = $state<AgentBackendPublicStatus | null>(null);
+	let savingProfile = $state(false);
+	let editRolePreset = $state<RolePreset>('creative_director');
+	let editPersonaLabel = $state('Creative Director · Open Creator Studio');
+	let editPrivacyLevel = $state<PrivacyLevel>('strict');
+	let editHarnessId = $state('local-offline');
+	let editModelId = $state('default');
+	let editInstructions = $state('');
+
+	// Live Creative Director Toolbench state
+	let toolbenchCatalog = $state<ToolbenchCatalogV1 | null>(null);
+	let toolbenchGroups = $state<ToolbenchGroup[]>([]);
+	let toolbenchLoading = $state(false);
+
+	// ExceptionGateDialog state for sensitive approvals
+	let pendingGate = $state<PendingGateAction | null>(null);
+	let gateBusy = $state(false);
+	let gateError = $state<string | null>(null);
+
+	function hydrateProfileDraft(p: AgentCollabProfileV1) {
+		profile = p;
+		editRolePreset = p.role_preset;
+		editPersonaLabel = p.persona_label;
+		editPrivacyLevel = p.privacy_level;
+		editHarnessId = p.harness_id;
+		editModelId = p.model_id;
+		editInstructions = p.custom_instructions;
+	}
+
+	async function loadCollabProfile() {
+		try {
+			const res = await fetch('/api/local/agent-os/profile', { cache: 'no-store' });
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				ok?: boolean;
+				profile?: AgentCollabProfileV1;
+				presets?: PersonaPresetOption[];
+				backend?: AgentBackendPublicStatus;
+			};
+			if (data.profile) hydrateProfileDraft(data.profile);
+			if (Array.isArray(data.presets) && data.presets.length > 0) personaPresets = data.presets;
+			if (data.backend) backendStatus = data.backend;
+		} catch {
+			// non-fatal
+		}
+	}
+
+	async function loadToolbench() {
+		toolbenchLoading = true;
+		try {
+			const res = await fetch('/api/local/agent-os/toolbench', { cache: 'no-store' });
+			if (!res.ok) return;
+			const data = (await res.json()) as {
+				ok?: boolean;
+				catalog?: ToolbenchCatalogV1;
+				groups?: ToolbenchGroup[];
+			};
+			if (data.catalog) toolbenchCatalog = data.catalog;
+			if (Array.isArray(data.groups)) toolbenchGroups = data.groups;
+		} catch {
+			// non-fatal
+		} finally {
+			toolbenchLoading = false;
+		}
+	}
+
+	onMount(() => {
+		void loadCollabProfile();
+		void loadToolbench();
+	});
+
+	async function saveCollabConfig(overrides?: Partial<AgentCollabProfileV1>) {
+		savingProfile = true;
+		try {
+			const payload: Partial<AgentCollabProfileV1> = {
+				role_preset: overrides?.role_preset ?? editRolePreset,
+				persona_label: overrides?.persona_label ?? editPersonaLabel,
+				privacy_level: overrides?.privacy_level ?? editPrivacyLevel,
+				harness_id: overrides?.harness_id ?? editHarnessId,
+				model_id: overrides?.model_id ?? editModelId,
+				custom_instructions: overrides?.custom_instructions ?? editInstructions,
+				autonomy_level: overrides?.autonomy_level ?? currentMode,
+				receipt_depth: overrides?.receipt_depth ?? currentDepth
+			};
+			const res = await fetch('/api/local/agent-os/profile', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(payload)
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				error?: string;
+				profile?: AgentCollabProfileV1;
+				backend?: AgentBackendPublicStatus;
+				snapshot?: AgentOsSnapshot;
+			};
+			if (res.ok && data.ok && data.profile) {
+				hydrateProfileDraft(data.profile);
+				if (data.backend) backendStatus = data.backend;
+				if (data.snapshot) snapshot = data.snapshot;
+				approvalNotice = { tone: 'info', text: `Saved profile: ${data.profile.persona_label}.` };
+			} else {
+				approvalNotice = { tone: 'error', text: data.error || 'Failed to save collaboration profile.' };
+			}
+		} finally {
+			savingProfile = false;
+		}
+	}
+
+	async function selectPersonaPreset(preset: PersonaPresetOption) {
+		personaMenuOpen = false;
+		editRolePreset = preset.id;
+		editPersonaLabel = `${preset.label} · Open Creator Studio`;
+		if (preset.defaultInstructions && !editInstructions.trim()) {
+			editInstructions = preset.defaultInstructions;
+		}
+		await saveCollabConfig({
+			role_preset: preset.id,
+			persona_id: preset.personaId,
+			persona_label: `${preset.label} · Open Creator Studio`,
+			...(preset.defaultInstructions ? { custom_instructions: preset.defaultInstructions } : {})
+		});
+	}
 
 	function formatArgValue(value: unknown): string {
 		if (value === null || value === undefined) return '—';
@@ -74,6 +275,12 @@
 			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
 			if (data.snapshot) snapshot = data.snapshot;
 		}
+	}
+
+	function cycleMode() {
+		const order: AutonomyMode[] = ['observe', 'codrive', 'autopilot'];
+		const next = order[(order.indexOf(currentMode) + 1) % order.length];
+		void setMode(next);
 	}
 
 	async function setReceiptDepth(receiptDepth: ReceiptDepth) {
@@ -145,6 +352,67 @@
 			}
 		} finally {
 			busyChoiceId = null;
+		}
+	}
+
+	function isSensitiveApproval(prompt: ApprovalPrompt): boolean {
+		return (
+			prompt.riskLevel === 'high' ||
+			prompt.riskLevel === 'critical' ||
+			prompt.source === 'mcp' ||
+			prompt.actionName.includes('publish') ||
+			prompt.actionName.includes('promote') ||
+			prompt.actionName.includes('deploy') ||
+			prompt.actionName.includes('delete')
+		);
+	}
+
+	function requestApprovalAction(
+		prompt: ApprovalPrompt,
+		executeImmediately: boolean,
+		grantScope?: { durationMinutes: number; includeRelated?: boolean }
+	) {
+		if (isSensitiveApproval(prompt) || grantScope) {
+			gateError = null;
+			pendingGate = {
+				kind: 'approval',
+				prompt,
+				executeImmediately,
+				...(grantScope ? { grantScope } : {})
+			};
+			return;
+		}
+		void decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', executeImmediately);
+	}
+
+	function requestScopeApproval(scope: ApprovalScopeGrant, durationMinutes: number) {
+		gateError = null;
+		pendingGate = { kind: 'scope', scope, durationMinutes };
+	}
+
+	async function confirmPendingGate() {
+		if (!pendingGate || gateBusy) return;
+		gateBusy = true;
+		gateError = null;
+		const current = pendingGate;
+		try {
+			if (current.kind === 'approval') {
+				await decideApproval(
+					current.prompt.id,
+					current.prompt.actionName,
+					current.prompt.argsPreview,
+					'approved',
+					current.executeImmediately,
+					current.grantScope
+				);
+			} else {
+				await decideScope(current.scope.id, 'approved', current.durationMinutes);
+			}
+			pendingGate = null;
+		} catch (err) {
+			gateError = err instanceof Error ? err.message : 'Approval request failed.';
+		} finally {
+			gateBusy = false;
 		}
 	}
 
@@ -302,6 +570,11 @@
 		}
 	}
 
+	function seedToolPrompt(tool: ToolbenchToolItemV1) {
+		feedTab = 'chat';
+		draft = `Run ${tool.label} (${tool.name}) for the active project.`;
+	}
+
 	let currentMode = $derived<AutonomyMode>(snapshot?.mode ?? 'codrive');
 	let currentDepth = $derived<ReceiptDepth>(snapshot?.receiptDepth ?? 'L2');
 	let wheelHeld = $derived<boolean>(snapshot?.wheelHeldByOperator ?? false);
@@ -320,6 +593,12 @@
 	);
 	let recentReceipts = $derived((snapshot?.recentReceipts ?? []).slice(0, 12));
 	let messages = $derived((snapshot?.messages ?? []).slice(-24));
+	let activePersonaShort = $derived(
+		personaPresets.find((p) => p.id === (profile?.role_preset ?? editRolePreset))?.label ??
+			'Creative Director'
+	);
+	let activePrivacy = $derived<PrivacyLevel>(profile?.privacy_level ?? editPrivacyLevel);
+	let totalToolCount = $derived(toolbenchCatalog?.tools.length ?? 0);
 
 	let quickActions = $derived.by(() => {
 		if (activeStation === 'cubicubes') {
@@ -342,6 +621,53 @@
 			{ label: 'Inspect Project', prompt: 'List my projects and summarize the active project.' }
 		];
 	});
+
+	let gateDialogMeta = $derived.by(() => {
+		if (!pendingGate) {
+			return {
+				title: '',
+				subtitle: '',
+				summary: '',
+				badge: '',
+				danger: false,
+				confirmLabel: 'Confirm',
+				details: [] as Array<{ label: string; value: string }>
+			};
+		}
+		if (pendingGate.kind === 'approval') {
+			const p = pendingGate.prompt;
+			return {
+				title: `Approve ${p.actionName}`,
+				subtitle: p.source === 'mcp' ? 'External MCP Agent Request' : 'Co-Drive Studio Action',
+				summary: p.summary,
+				badge: p.riskLevel.toUpperCase(),
+				danger: p.riskLevel === 'high' || p.riskLevel === 'critical',
+				confirmLabel: pendingGate.grantScope
+					? `Approve + Scope (${pendingGate.grantScope.durationMinutes}m)`
+					: pendingGate.executeImmediately
+						? 'Approve & Run'
+						: 'Approve for Agent',
+				details: [
+					{ label: 'Prompt ID', value: p.id },
+					{ label: 'Risk', value: p.riskLevel },
+					...previewEntries(p.argsPreview).map(([label, value]) => ({ label, value }))
+				]
+			};
+		}
+		const s = pendingGate.scope;
+		return {
+			title: `Approve Workflow Scope · ${s.label}`,
+			subtitle: `${pendingGate.durationMinutes}m · max ${s.maxCalls} calls`,
+			summary: s.summary,
+			badge: s.includesHighRisk ? 'HIGH RISK SCOPE' : 'SCOPED GRANT',
+			danger: s.includesHighRisk,
+			confirmLabel: `Approve Scope (${pendingGate.durationMinutes}m)`,
+			details: [
+				{ label: 'Target', value: formatScopeTarget(s.target) },
+				{ label: 'Actions', value: s.allowedActions.join(', ') }
+			]
+		};
+	});
 </script>
 
 <aside
@@ -354,15 +680,19 @@
 		: dock === 'side'
 			? `width: ${widthPx}px;`
 			: `height: ${heightPx}px;`}
-	class="flex shrink-0 flex-col border-[var(--border-panel)] bg-[var(--bg-sidebar)] text-[var(--ink-bright)] {isDrawer
+	class="relative flex shrink-0 flex-col border-[var(--border-panel)] bg-[var(--bg-sidebar)] text-[var(--ink-bright)] {isDrawer
 		? 'fixed inset-y-[44px] right-0 z-40 w-[min(360px,92vw)] border-l shadow-2xl'
 		: dock === 'side'
 			? 'h-full border-l'
 			: 'w-full border-t'}"
 >
-	<!-- Header Bar -->
-	<div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 py-2">
-		<div class="flex min-w-0 items-center gap-2">
+	<!-- Clean Single-Row 40px Header: [Status + Persona ▾] [Mode] [Privacy Shield] [⚙ Collab Config] [Collapse] -->
+	<div
+		data-testid="codrive-header"
+		class="relative flex h-[40px] min-h-[40px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-2.5"
+	>
+		<!-- [Status + Persona ▾] -->
+		<div class="relative flex min-w-0 items-center gap-1.5">
 			<span
 				class="h-2 w-2 shrink-0 rounded-full {wheelHeld
 					? 'bg-[var(--accent-warn)]'
@@ -379,70 +709,106 @@
 							? 'Live stream active'
 							: 'Offline'}
 			></span>
-			<span class="truncate text-[11px] font-semibold tracking-wide uppercase text-[var(--ink-bright)]">
-				Co-Drive
-			</span>
-			{#if selfDevBranch}
-				<span
-					data-testid="self-dev-badge"
-					class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] {selfDevVerified
-						? 'border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
-						: 'border-[var(--border-panel)] bg-[var(--bg-inspector)] text-[var(--ink-muted)]'}"
-					title="Isolated self-extensibility worktree branch"
+			<button
+				type="button"
+				data-testid="codrive-persona-btn"
+				aria-expanded={personaMenuOpen}
+				onclick={() => {
+					personaMenuOpen = !personaMenuOpen;
+					if (personaMenuOpen) configOpen = false;
+				}}
+				class="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] font-semibold text-[var(--ink-bright)] transition-colors hover:bg-[var(--state-hover)]"
+				title={selfDevBranch
+					? `${activePersonaShort} · branch ${selfDevBranch}${selfDevVerified ? ' (verified)' : ''}`
+					: activePersonaShort}
+			>
+				<span class="truncate">{activePersonaShort}</span>
+				<span class="text-[9px] text-[var(--ink-muted)]" aria-hidden="true">▾</span>
+			</button>
+
+			{#if personaMenuOpen}
+				<div
+					data-testid="codrive-persona-menu"
+					class="absolute top-[36px] left-0 z-50 w-56 rounded-[6px] border border-[var(--border-panel)] bg-[var(--bg-card)] p-1 shadow-xl"
 				>
-					<svg class="h-2.5 w-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-						<circle cx="4" cy="3.5" r="1.5" />
-						<circle cx="4" cy="12.5" r="1.5" />
-						<circle cx="12" cy="6" r="1.5" />
-						<path d="M4 5v6M5.5 6h5" />
-					</svg>
-					<span class="max-w-[96px] truncate">{selfDevBranch}</span>
-				</span>
+					{#each personaPresets as preset (preset.id)}
+						<button
+							type="button"
+							onclick={() => void selectPersonaPreset(preset)}
+							class="flex w-full flex-col rounded px-2 py-1.5 text-left transition-colors hover:bg-[var(--state-hover)] {editRolePreset === preset.id
+								? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
+								: 'text-[var(--ink-bright)]'}"
+						>
+							<span class="text-[11px] font-medium">{preset.label}</span>
+							<span class="text-[9px] text-[var(--ink-muted)]">{preset.description}</span>
+						</button>
+					{/each}
+				</div>
 			{/if}
 		</div>
 
-		<div class="flex items-center gap-1">
-			{#if onOpenConnectModal}
-				<button
-					type="button"
-					onclick={onOpenConnectModal}
-					class="inline-flex items-center gap-1 rounded border border-[var(--border-panel)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--ink-active)] transition-colors hover:bg-[var(--state-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
-					title="Connect MCP clients & AI providers"
-				>
-					<svg class="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-						<path d="M6.5 9.5l3-3M5 7.5l-1.5 1.5a2.12 2.12 0 003 3L8 10.5M11 8.5l1.5-1.5a2.12 2.12 0 00-3-3L8 5.5" />
-					</svg>
-					<span>Connect</span>
-				</button>
-			{/if}
+		<!-- Right Controls: [Mode] [Privacy Shield] [⚙ Collab Config] [Collapse] -->
+		<div class="flex shrink-0 items-center gap-1">
+			<button
+				type="button"
+				data-testid="codrive-mode-btn"
+				onclick={cycleMode}
+				class="rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-[var(--accent-primary-ink)] transition-colors hover:bg-[var(--state-hover)]"
+				title="Cycle autonomy mode (Observe → Co-Drive → Autopilot)"
+			>
+				{currentMode}
+			</button>
 
 			<button
 				type="button"
-				onclick={() => (dock = dock === 'side' ? 'bottom' : 'side')}
-				class="rounded border border-[var(--border-subtle)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--state-hover)] hover:text-[var(--ink-bright)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
-				aria-label={dock === 'side' ? 'Dock Co-Drive to bottom' : 'Dock Co-Drive to side'}
-				title={dock === 'side' ? 'Dock bottom' : 'Dock side'}
+				data-testid="codrive-privacy-btn"
+				onclick={() => {
+					configOpen = !configOpen;
+					personaMenuOpen = false;
+				}}
+				class="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[9px] uppercase transition-colors {activePrivacy === 'strict'
+					? 'border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
+					: activePrivacy === 'permissive'
+						? 'border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] text-[var(--accent-warn-ink)]'
+						: 'border-[var(--border-panel)] bg-[var(--bg-body)] text-[var(--ink-muted)]'}"
+				title={`Privacy tier: ${activePrivacy} (click to configure)`}
+				aria-label={`Privacy shield: ${activePrivacy}`}
 			>
-				<svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-					{#if dock === 'side'}
-						<rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-						<line x1="2" y1="9.5" x2="14" y2="9.5" />
-					{:else}
-						<rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-						<line x1="9.5" y1="2.5" x2="9.5" y2="13.5" />
-					{/if}
+				<svg class="h-2.5 w-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+					<path d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 7-2.9-1.4-5-3.8-5-7v-4l5-2z" />
 				</svg>
+				<span class="hidden sm:inline">{activePrivacy}</span>
+			</button>
+
+			<button
+				type="button"
+				data-testid="codrive-config-btn"
+				aria-expanded={configOpen}
+				onclick={() => {
+					configOpen = !configOpen;
+					personaMenuOpen = false;
+				}}
+				class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors {configOpen
+					? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
+					: 'border-[var(--border-subtle)] text-[var(--ink-muted)] hover:bg-[var(--state-hover)] hover:text-[var(--ink-bright)]'}"
+				title="Collab Config (Persona, Model, Privacy, L1–L3, Scopes)"
+				aria-label="Collab Config"
+			>
+				<span aria-hidden="true">⚙</span>
+				{#if activeScopes.length > 0}
+					<span class="font-mono text-[9px] text-[var(--accent-ready-ink)]">{activeScopes.length}</span>
+				{/if}
 			</button>
 
 			{#if onClose}
 				<button
 					type="button"
 					onclick={onClose}
-					class="rounded border border-[var(--border-subtle)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--state-hover)] hover:text-[var(--ink-bright)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+					class="rounded border border-[var(--border-subtle)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--state-hover)] hover:text-[var(--ink-bright)]"
 					aria-label="Collapse Co-Drive rail"
 					title="Collapse Co-Drive"
 				>
-					<svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+					<svg class="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
 						<path d="M4 4l8 8M12 4l-8 8" />
 					</svg>
 				</button>
@@ -450,45 +816,222 @@
 		</div>
 	</div>
 
-	<!-- Autonomy Controls & Take the Wheel -->
-	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-3 py-2">
+	<!-- Collapsible ⚙ Collab Config Popover (L1-L3, Provider/Model, Persona, Custom Instructions, Privacy, Scopes) -->
+	{#if configOpen}
 		<div
-			role="radiogroup"
-			aria-label="Agent autonomy mode"
-			class="inline-flex rounded-[6px] border border-[var(--border-panel)] bg-[var(--bg-body)] p-0.5"
+			data-testid="collab-config-popover"
+			class="max-h-[70%] space-y-3 overflow-y-auto border-b border-[var(--border-panel)] bg-[var(--bg-inspector)] px-3 py-3 text-[11px] shadow-lg"
 		>
-			{#each ['observe', 'codrive', 'autopilot'] as modeOption (modeOption)}
+			<div class="flex items-center justify-between gap-2">
+				<span class="font-mono text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-bright)]">
+					Collab Config
+				</span>
+				<div class="flex items-center gap-1.5">
+					<button
+						type="button"
+						onclick={() => (dock = dock === 'side' ? 'bottom' : 'side')}
+						class="rounded border border-[var(--border-subtle)] bg-[var(--bg-body)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+					>
+						Dock: {dock}
+					</button>
+					{#if onOpenConnectModal}
+						<button
+							type="button"
+							onclick={() => {
+								configOpen = false;
+								onOpenConnectModal?.();
+							}}
+							class="rounded border border-[var(--border-panel)] bg-[var(--bg-card)] px-2 py-0.5 font-mono text-[9px] text-[var(--ink-active)] hover:bg-[var(--state-hover)]"
+						>
+							Connect Keys/MCP
+						</button>
+					{/if}
+				</div>
+			</div>
+
+			<!-- Autonomy Mode & Receipt Depth (L1-L3) -->
+			<div class="grid grid-cols-2 gap-2">
+				<div class="space-y-1">
+					<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Autonomy</span>
+					<div
+						role="radiogroup"
+						aria-label="Agent autonomy mode"
+						class="inline-flex w-full rounded border border-[var(--border-panel)] bg-[var(--bg-body)] p-0.5"
+					>
+						{#each ['observe', 'codrive', 'autopilot'] as modeOption (modeOption)}
+							<button
+								type="button"
+								role="radio"
+								aria-checked={currentMode === modeOption}
+								onclick={() => void setMode(modeOption as AutonomyMode)}
+								class="flex-1 rounded px-1 py-0.5 text-[9px] font-medium capitalize {currentMode === modeOption
+									? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
+									: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
+							>
+								{modeOption}
+							</button>
+						{/each}
+					</div>
+				</div>
+
+				<div class="space-y-1">
+					<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Receipt Depth</span>
+					<div
+						role="group"
+						aria-label="Receipt detail depth"
+						class="inline-flex w-full rounded border border-[var(--border-panel)] bg-[var(--bg-body)] p-0.5"
+					>
+						{#each ['L1', 'L2', 'L3'] as depthOption (depthOption)}
+							<button
+								type="button"
+								onclick={() => void setReceiptDepth(depthOption as ReceiptDepth)}
+								aria-pressed={currentDepth === depthOption}
+								class="flex-1 rounded py-0.5 font-mono text-[9px] {currentDepth === depthOption
+									? 'bg-[var(--state-active)] text-[var(--ink-bright)]'
+									: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
+							>
+								{depthOption}
+							</button>
+						{/each}
+					</div>
+				</div>
+			</div>
+
+			<!-- Privacy Tier -->
+			<div class="space-y-1">
+				<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Privacy Tier</span>
+				<div class="inline-flex w-full rounded border border-[var(--border-panel)] bg-[var(--bg-body)] p-0.5">
+					{#each ['strict', 'standard', 'permissive'] as tier (tier)}
+						<button
+							type="button"
+							onclick={() => (editPrivacyLevel = tier as PrivacyLevel)}
+							aria-pressed={editPrivacyLevel === tier}
+							class="flex-1 rounded py-0.5 font-mono text-[9px] capitalize {editPrivacyLevel === tier
+								? 'bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
+								: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
+						>
+							{tier}
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<!-- Persona Preset & Label -->
+			<div class="grid grid-cols-2 gap-2">
+				<label class="space-y-1">
+					<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Persona</span>
+					<select
+						bind:value={editRolePreset}
+						class="studio-input w-full bg-[var(--bg-body)] text-[10px]"
+					>
+						{#each personaPresets as p (p.id)}
+							<option value={p.id}>{p.label}</option>
+						{/each}
+					</select>
+				</label>
+				<label class="space-y-1">
+					<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Label</span>
+					<input
+						type="text"
+						bind:value={editPersonaLabel}
+						class="studio-input w-full bg-[var(--bg-body)] text-[10px]"
+					/>
+				</label>
+			</div>
+
+			<!-- Provider / Model Routing -->
+			<div class="grid grid-cols-2 gap-2">
+				<label class="space-y-1">
+					<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Provider / Harness</span>
+					<select
+						bind:value={editHarnessId}
+						class="studio-input w-full bg-[var(--bg-body)] text-[10px]"
+					>
+						{#if backendStatus?.providers?.length}
+							{#each backendStatus.providers as prov (prov.id)}
+								<option value={prov.id}>{prov.label}</option>
+							{/each}
+						{:else}
+							<option value="local-offline">Local Offline Router</option>
+							<option value="ollama">Ollama (Local)</option>
+						{/if}
+					</select>
+				</label>
+				<label class="space-y-1">
+					<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Model ID</span>
+					<input
+						type="text"
+						bind:value={editModelId}
+						placeholder="default"
+						class="studio-input w-full bg-[var(--bg-body)] font-mono text-[10px]"
+					/>
+				</label>
+			</div>
+
+			<!-- Custom Instructions -->
+			<label class="block space-y-1">
+				<span class="block font-mono text-[9px] uppercase text-[var(--ink-label)]">Custom Instructions</span>
+				<textarea
+					rows={2}
+					bind:value={editInstructions}
+					maxlength={4096}
+					placeholder="Directives for visual tone, codecs, QC, and packaging…"
+					class="studio-input w-full resize-y bg-[var(--bg-body)] text-[10px] leading-snug"
+				></textarea>
+			</label>
+
+			<div class="flex items-center justify-between gap-2">
+				{#if selfDevBranch}
+					<span
+						data-testid="self-dev-badge"
+						class="truncate font-mono text-[9px] {selfDevVerified ? 'text-[var(--accent-ready-ink)]' : 'text-[var(--ink-muted)]'}"
+					>
+						branch: {selfDevBranch}
+					</span>
+				{:else}
+					<span></span>
+				{/if}
 				<button
 					type="button"
-					role="radio"
-					aria-checked={currentMode === modeOption}
-					onclick={() => setMode(modeOption as AutonomyMode)}
-					class="rounded-[4px] px-2 py-0.5 text-[10px] font-medium capitalize transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] {currentMode === modeOption
-						? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'
-						: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
+					data-testid="save-collab-profile-btn"
+					disabled={savingProfile}
+					onclick={() => void saveCollabConfig()}
+					class="rounded border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-primary-ink)] hover:brightness-110 disabled:opacity-40"
 				>
-					{modeOption}
+					{savingProfile ? 'Saving…' : 'Save Config'}
 				</button>
-			{/each}
-		</div>
+			</div>
 
-		<button
-			type="button"
-			data-testid="take-wheel-btn"
-			aria-pressed={wheelHeld}
-			onclick={toggleWheel}
-			class="studio-btn studio-btn-sm {wheelHeld
-				? 'border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] text-[var(--accent-warn-ink)]'
-				: 'border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)]'}"
-		>
-			<svg class="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-				<circle cx="8" cy="8" r="5.5" />
-				<circle cx="8" cy="8" r="1.5" />
-				<path d="M8 2.5v4M3.5 10.5L6.7 8.8M12.5 10.5L9.3 8.8" />
-			</svg>
-			<span>{wheelHeld ? 'Resume Co-Drive' : 'Take the Wheel'}</span>
-		</button>
-	</div>
+			<!-- Active Workflow Scope Grants (Moved here from stacked header) -->
+			{#if activeScopes.length > 0}
+				<div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+					<div class="font-mono text-[9px] uppercase text-[var(--ink-label)]">
+						Active Workflow Scopes ({activeScopes.length})
+					</div>
+					{#each activeScopes as scope (scope.id)}
+						<div
+							data-testid="active-scope-pill"
+							class="flex items-center justify-between gap-2 rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2 py-1 text-[10px]"
+						>
+							<div class="min-w-0">
+								<div class="truncate font-medium text-[var(--accent-ready-ink)]">{scope.label}</div>
+								<div class="truncate font-mono text-[9px] text-[var(--ink-muted)]">
+									{scope.usedCalls}/{scope.maxCalls} calls · {formatRemainingMinutes(scope.expiresAt)} left
+								</div>
+							</div>
+							<button
+								type="button"
+								onclick={() => void revokeScope(scope.id)}
+								class="shrink-0 rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+							>
+								Revoke
+							</button>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- Live Active Turn Banner (Phase + Step Chips + Stop Button) -->
 	{#if activeTurn}
@@ -509,7 +1052,7 @@
 					type="button"
 					data-testid="abort-turn-btn"
 					onclick={abortActiveTurn}
-					class="shrink-0 rounded border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] px-2 py-0.5 font-mono text-[9px] font-semibold uppercase text-[var(--accent-danger-ink)] hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-danger)]"
+					class="shrink-0 rounded border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] px-2 py-0.5 font-mono text-[9px] font-semibold uppercase text-[var(--accent-danger-ink)] hover:brightness-110"
 				>
 					Stop
 				</button>
@@ -538,24 +1081,37 @@
 		</div>
 	{/if}
 
-	<!-- Feed View Switcher (Chat | Receipts), Clear Thread & Receipt Depth -->
-	<div class="flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5">
+	<!-- Feed Switcher (Chat | Toolbench | Receipts) + Wheel & Clear Controls -->
+	<div class="flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
 		<div class="studio-seg" role="tablist" aria-label="Co-Drive feed view">
 			<button
 				type="button"
 				role="tab"
 				aria-selected={feedTab === 'chat'}
 				onclick={() => (feedTab = 'chat')}
-				class="studio-seg-btn !h-6 !px-2 !text-[10px] {feedTab === 'chat' ? 'active' : ''}"
+				class="studio-seg-btn !h-6 !px-1.5 !text-[10px] {feedTab === 'chat' ? 'active' : ''}"
 			>
 				Chat ({messages.length})
 			</button>
 			<button
 				type="button"
 				role="tab"
+				data-testid="codrive-toolbench-tab"
+				aria-selected={feedTab === 'toolbench'}
+				onclick={() => {
+					feedTab = 'toolbench';
+					if (toolbenchGroups.length === 0) void loadToolbench();
+				}}
+				class="studio-seg-btn !h-6 !px-1.5 !text-[10px] {feedTab === 'toolbench' ? 'active' : ''}"
+			>
+				Toolbench ({totalToolCount})
+			</button>
+			<button
+				type="button"
+				role="tab"
 				aria-selected={feedTab === 'receipts'}
 				onclick={() => (feedTab = 'receipts')}
-				class="studio-seg-btn !h-6 !px-2 !text-[10px] {feedTab === 'receipts' ? 'active' : ''}"
+				class="studio-seg-btn !h-6 !px-1.5 !text-[10px] {feedTab === 'receipts' ? 'active' : ''}"
 			>
 				Receipts ({recentReceipts.length})
 			</button>
@@ -568,14 +1124,14 @@
 						type="button"
 						data-testid="confirm-clear-thread-btn"
 						onclick={handleClearThread}
-						class="rounded border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[var(--accent-danger-ink)] hover:brightness-110"
+						class="rounded border border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[var(--accent-danger-ink)]"
 					>
 						Confirm Clear
 					</button>
 					<button
 						type="button"
 						onclick={() => (confirmClearArmed = false)}
-						class="rounded border border-[var(--border-subtle)] px-1 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+						class="rounded border border-[var(--border-subtle)] px-1 py-0.5 font-mono text-[9px] text-[var(--ink-muted)]"
 					>
 						Cancel
 					</button>
@@ -584,7 +1140,7 @@
 						type="button"
 						data-testid="clear-thread-btn"
 						onclick={handleClearThread}
-						class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] transition-colors hover:border-[var(--border-panel)] hover:text-[var(--ink-bright)]"
+						class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
 						title="Clear conversation history"
 					>
 						Clear
@@ -592,24 +1148,18 @@
 				{/if}
 			{/if}
 
-			<div
-				role="group"
-				aria-label="Receipt detail depth"
-				class="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-body)] p-0.5"
+			<button
+				type="button"
+				data-testid="take-wheel-btn"
+				aria-pressed={wheelHeld}
+				onclick={toggleWheel}
+				class="rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold transition-colors {wheelHeld
+					? 'border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] text-[var(--accent-warn-ink)]'
+					: 'border-[var(--accent-danger-border)] bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)]'}"
+				title={wheelHeld ? 'Resume Co-Drive agent control' : 'Human Priority Law: pause agent mutations immediately'}
 			>
-				{#each ['L1', 'L2', 'L3'] as depthOption (depthOption)}
-					<button
-						type="button"
-						onclick={() => setReceiptDepth(depthOption as ReceiptDepth)}
-						aria-pressed={currentDepth === depthOption}
-						class="min-h-6 rounded px-1.5 font-mono text-[9px] transition-colors {currentDepth === depthOption
-							? 'bg-[var(--state-active)] text-[var(--ink-bright)]'
-							: 'text-[var(--ink-muted)] hover:text-[var(--ink-bright)]'}"
-					>
-						{depthOption}
-					</button>
-				{/each}
-			</div>
+				{wheelHeld ? 'Resume Co-Drive' : 'Take the Wheel'}
+			</button>
 		</div>
 	</div>
 
@@ -628,47 +1178,18 @@
 				class="shrink-0 font-mono text-[9px] opacity-80 hover:opacity-100"
 				aria-label="Dismiss notice"
 			>
-				<svg class="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-					<path d="M4 4l8 8M12 4l-8 8" />
-				</svg>
+				✕
 			</button>
 		</div>
 	{/if}
 
-	<!-- Active Scoped Workflow Grants -->
-	{#if activeScopes.length > 0}
-		<div class="flex flex-col gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-3 py-2">
-			<div class="font-mono text-[9px] uppercase text-[var(--ink-label)]">
-				Active Workflow Scopes
-			</div>
-			{#each activeScopes as scope (scope.id)}
-				<div
-					data-testid="active-scope-pill"
-					class="flex items-center justify-between gap-2 rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2 py-1 text-[10px]"
-				>
-					<div class="min-w-0">
-						<div class="truncate font-medium text-[var(--accent-ready-ink)]">{scope.label}</div>
-						<div class="truncate font-mono text-[9px] text-[var(--ink-muted)]">
-							{scope.usedCalls}/{scope.maxCalls} calls · {formatRemainingMinutes(scope.expiresAt)} left
-						</div>
-					</div>
-					<button
-						type="button"
-						onclick={() => void revokeScope(scope.id)}
-						class="shrink-0 rounded border border-[var(--border-panel)] bg-[var(--bg-body)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
-					>
-						Revoke
-					</button>
-				</div>
-			{/each}
-		</div>
-	{/if}
-
-	<!-- Pending Scoped Approval Cards -->
+	<!-- Pending Scoped Approval Cards (Routed through ExceptionGateDialog) -->
 	{#if pendingScopes.length > 0}
 		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
 			{#each pendingScopes as scope (scope.id)}
-				{const chosenDuration = $derived(selectedScopeDuration[scope.id] ?? Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000))))}
+				{@const chosenDuration =
+					selectedScopeDuration[scope.id] ??
+					Math.max(15, Math.min(60, Math.round(scope.ttlMs / 60_000)))}
 				<div
 					data-testid="scope-approval-card"
 					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-card)] p-2.5"
@@ -692,14 +1213,7 @@
 					</div>
 					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{scope.summary}</p>
 					<div class="mt-1.5 font-mono text-[9px] text-[var(--ink-label)]">
-						Target: {formatScopeTarget(scope.target)} · max {scope.maxCalls} calls · grants workspace writes
-					</div>
-					<div class="mt-1.5 flex flex-wrap gap-1">
-						{#each scope.allowedActions as act (act)}
-							<span class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-active)]">
-								{act}
-							</span>
-						{/each}
+						Target: {formatScopeTarget(scope.target)} · max {scope.maxCalls} calls
 					</div>
 					<div class="mt-2 flex flex-wrap items-center gap-1">
 						{#each [15, 30, 45, 60] as mins (mins)}
@@ -717,10 +1231,10 @@
 					<div class="mt-2 flex flex-wrap items-center gap-1.5">
 						<button
 							type="button"
-							onclick={() => void decideScope(scope.id, 'approved', chosenDuration)}
+							onclick={() => requestScopeApproval(scope, chosenDuration)}
 							class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
 						>
-							Approve Scope ({chosenDuration}m)
+							Review &amp; Approve ({chosenDuration}m)
 						</button>
 						<button
 							type="button"
@@ -735,15 +1249,16 @@
 		</div>
 	{/if}
 
-	<!-- Pending Operator Approval Cards (with Structured Parameter Preview) -->
+	<!-- Pending Operator Approval Cards (Sensitive Approvals Routed via ExceptionGateDialog) -->
 	{#if pendingApprovals.length > 0}
 		<div class="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-body)] px-3 py-2">
 			{#each pendingApprovals as prompt (prompt.id)}
-				<!-- Keep full, argument-bound changes visible even when the compact preview truncates. -->
-				{const edits = $derived(prompt.actionName === 'studio_apply_timeline_edits' && Array.isArray(prompt.argsPreview.edits)
-					? prompt.argsPreview.edits
-					: null)}
-				{const argRows = $derived(previewEntries(prompt.argsPreview).filter(([key]) => !edits || key !== 'edits'))}
+				{@const edits =
+					prompt.actionName === 'studio_apply_timeline_edits' &&
+					Array.isArray(prompt.argsPreview.edits)
+						? prompt.argsPreview.edits
+						: null}
+				{@const argRows = previewEntries(prompt.argsPreview).filter(([key]) => !edits || key !== 'edits')}
 				<div
 					data-testid="approval-card"
 					class="rounded-[6px] border border-[var(--accent-warn-border)] bg-[var(--bg-card)] p-2.5"
@@ -796,7 +1311,7 @@
 						{#if prompt.source === 'mcp'}
 							<button
 								type="button"
-								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', false)}
+								onclick={() => requestApprovalAction(prompt, false)}
 								class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
 							>
 								Approve for Agent
@@ -805,7 +1320,7 @@
 								<button
 									type="button"
 									onclick={() =>
-										decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', false, {
+										requestApprovalAction(prompt, false, {
 											durationMinutes: 45,
 											includeRelated: true
 										})}
@@ -816,7 +1331,7 @@
 							{/if}
 							<button
 								type="button"
-								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}
+								onclick={() => requestApprovalAction(prompt, true)}
 								class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2 py-1 text-[10px] text-[var(--ink-main)] hover:text-[var(--ink-bright)]"
 							>
 								Run Here
@@ -824,15 +1339,15 @@
 						{:else}
 							<button
 								type="button"
-								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}
+								onclick={() => requestApprovalAction(prompt, true)}
 								class="rounded border border-[var(--accent-ready-border)] bg-[var(--accent-ready-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-ready-ink)] hover:brightness-110"
 							>
-								Approve Once
+								{isSensitiveApproval(prompt) ? 'Review & Approve' : 'Approve Once'}
 							</button>
 						{/if}
 						<button
 							type="button"
-							onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'rejected', false)}
+							onclick={() => void decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'rejected', false)}
 							class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
 						>
 							Reject
@@ -860,8 +1375,8 @@
 							<button
 								type="button"
 								disabled={busyChoiceId === choice.id}
-								onclick={() => answerChoice(choice.id, opt.id)}
-								class="flex flex-col items-start rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1.5 text-left transition-colors hover:border-[var(--accent-primary-border)] hover:bg-[var(--state-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] disabled:opacity-50"
+								onclick={() => void answerChoice(choice.id, opt.id)}
+								class="flex flex-col items-start rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2.5 py-1.5 text-left transition-colors hover:border-[var(--accent-primary-border)] hover:bg-[var(--state-hover)] disabled:opacity-50"
 							>
 								<span class="text-[11px] font-medium text-[var(--ink-bright)]">{opt.label}</span>
 								{#if opt.description}
@@ -875,7 +1390,7 @@
 		</div>
 	{/if}
 
-	<!-- Conversation & Receipts Feed -->
+	<!-- Main Feed: Chat | Toolbench | Receipts -->
 	<div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
 		{#if feedTab === 'chat'}
 			{#if messages.length === 0}
@@ -883,9 +1398,9 @@
 					data-testid="codrive-onboarding"
 					class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-[11px] text-[var(--ink-muted)]"
 				>
-					<div class="font-medium text-[var(--ink-active)]">Co-Drive Ready (OAEI 2.0)</div>
+					<div class="font-medium text-[var(--ink-active)]">{activePersonaShort} Ready</div>
 					<p class="mt-1 leading-relaxed">
-						Run offline studio commands at $0, or connect Ollama, 12 BYOK providers, or external MCP clients for multi-step production &amp; CubiCube automation.
+						Run offline studio commands at $0, inspect the Creative Director Toolbench, or connect local Ollama / BYOK providers.
 					</p>
 					<div class="mt-2.5 flex flex-wrap gap-1.5">
 						{#each quickActions as qa (qa.label)}
@@ -941,6 +1456,75 @@
 					{/if}
 				</div>
 			{/each}
+		{:else if feedTab === 'toolbench'}
+			<div data-testid="codrive-toolbench-panel" class="space-y-2.5">
+				<div class="flex items-center justify-between">
+					<span class="font-mono text-[10px] font-semibold uppercase text-[var(--ink-active)]">
+						{toolbenchCatalog?.specialty_title ?? 'Creative Director Toolbench'}
+					</span>
+					<button
+						type="button"
+						onclick={() => void loadToolbench()}
+						class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-bright)]"
+					>
+						{toolbenchLoading ? 'Loading…' : 'Refresh'}
+					</button>
+				</div>
+
+				{#if toolbenchGroups.length === 0}
+					<div class="studio-empty">
+						{toolbenchLoading ? 'Loading Creative Director tools…' : 'No registered studio tools available.'}
+					</div>
+				{:else}
+					{#each toolbenchGroups as grp (grp.name)}
+						{#if grp.tools.length > 0}
+							<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2">
+								<div class="mb-1.5 flex items-center justify-between">
+									<span class="text-[10px] font-semibold text-[var(--ink-bright)]">{grp.name}</span>
+									<span class="font-mono text-[9px] text-[var(--ink-label)]">{grp.tools.length}</span>
+								</div>
+								<div class="space-y-1">
+									{#each grp.tools as tool (tool.name)}
+										<button
+											type="button"
+											onclick={() => seedToolPrompt(tool)}
+											class="flex w-full flex-col gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inspector)] px-2 py-1.5 text-left transition-colors hover:border-[var(--accent-primary-border)] hover:bg-[var(--state-hover)]"
+										>
+											<div class="flex items-center justify-between gap-1.5">
+												<span class="truncate text-[10px] font-medium text-[var(--ink-bright)]">
+													{tool.label}
+												</span>
+												<div class="flex shrink-0 items-center gap-1 font-mono text-[8px] uppercase">
+													{#if tool.supports_dry_run}
+														<span class="rounded border border-[var(--border-panel)] px-1 py-0.5 text-[var(--ink-muted)]">
+															dry-run
+														</span>
+													{/if}
+													{#if tool.taint_blocked}
+														<span class="rounded border border-[var(--accent-warn-border)] bg-[var(--accent-warn-soft)] px-1 py-0.5 text-[var(--accent-warn-ink)]">
+															gated
+														</span>
+													{/if}
+													<span
+														class="rounded px-1 py-0.5 {tool.risk_tier === 'read'
+															? 'bg-[var(--accent-ready-soft)] text-[var(--accent-ready-ink)]'
+															: tool.risk_tier === 'publish' || tool.risk_tier === 'system'
+																? 'bg-[var(--accent-danger-soft)] text-[var(--accent-danger-ink)]'
+																: 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary-ink)]'}"
+													>
+														{tool.risk_tier}
+													</span>
+												</div>
+											</div>
+											<span class="line-clamp-2 text-[9px] text-[var(--ink-muted)]">{tool.description}</span>
+										</button>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					{/each}
+				{/if}
+			</div>
 		{:else}
 			{#if recentReceipts.length === 0}
 				<div class="studio-empty">No OAEI execution receipts recorded yet.</div>
@@ -983,7 +1567,9 @@
 			type="text"
 			aria-label="Co-Drive command prompt"
 			disabled={sending}
-			placeholder={wheelHeld ? 'Operator holds the wheel — type "resume driving"…' : 'Command Co-Drive (e.g. "open timeline")…'}
+			placeholder={wheelHeld
+				? 'Operator holds the wheel — type "resume driving"…'
+				: 'Command Co-Drive (e.g. "open timeline")…'}
 			class="studio-input min-w-0 flex-1 bg-[var(--bg-body)] placeholder:text-[var(--ink-dim)]"
 		/>
 		{#if activeTurn}
@@ -1009,3 +1595,21 @@
 		{/if}
 	</form>
 </aside>
+
+<ExceptionGateDialog
+	open={Boolean(pendingGate)}
+	title={gateDialogMeta.title}
+	subtitle={gateDialogMeta.subtitle}
+	summary={gateDialogMeta.summary}
+	badge={gateDialogMeta.badge}
+	details={gateDialogMeta.details}
+	confirmLabel={gateDialogMeta.confirmLabel}
+	danger={gateDialogMeta.danger}
+	busy={gateBusy}
+	error={gateError}
+	onConfirm={confirmPendingGate}
+	onCancel={() => {
+		pendingGate = null;
+		gateError = null;
+	}}
+/>

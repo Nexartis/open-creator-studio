@@ -59,6 +59,10 @@ import {
 	studioDevVerifyAsync
 } from '$lib/server/agent-os/self-evolution';
 import { listActiveCopilotSkills } from '$lib/server/plugins/manager';
+import {
+	listIncomingPlaylistHandoffs,
+	stagePlaylistHandoff
+} from '$lib/server/playlist-handoff-service';
 import { getStudioStore } from '$lib/server/studio-store';
 
 export {
@@ -912,6 +916,66 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 			expectedTreeSha256: z.string().length(64).optional()
 		}),
 		run: (args) => studioDevCommit(args)
+	}),
+	defineAction({
+		name: 'studio_list_incoming_handoffs',
+		description:
+			'List pending untrusted playlist handoffs from local omarchy mesh.sock and the staged review inbox (read-only).',
+		category: 'collaboration',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		annotations: {
+			readOnlyHint: true,
+			destructiveHint: false,
+			idempotentHint: true,
+			openWorldHint: false
+		},
+		schema: z.object({}),
+		run: async () => {
+			const listed = await listIncomingPlaylistHandoffs();
+			return {
+				ok: true,
+				meshOnline: listed.meshOnline,
+				privacyTier: listed.privacyTier,
+				count: listed.handoffs.length,
+				handoffs: listed.handoffs
+			};
+		}
+	}),
+	defineAction({
+		name: 'studio_stage_playlist_handoff',
+		description:
+			'Stage an omarchy.playlist-handoff/v1 envelope into the local operator review inbox. Never auto-accepts, never opens local paths, and never creates a project without human ExceptionGate confirmation.',
+		category: 'collaboration',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		annotations: {
+			readOnlyHint: false,
+			destructiveHint: false,
+			idempotentHint: true,
+			openWorldHint: false
+		},
+		schema: z.object({
+			handoff: z.record(z.string(), z.unknown())
+		}),
+		run: ({ handoff }) => {
+			const staged = stagePlaylistHandoff(handoff);
+			if (!staged.ok) {
+				throw new Error(staged.error);
+			}
+			return {
+				ok: true,
+				staged: true,
+				duplicate: staged.duplicate,
+				handoffId: staged.envelope.handoff.handoff_id,
+				playlistTitle: staged.envelope.handoff.playlist.title,
+				itemCount: staged.envelope.handoff.playlist.item_count,
+				untrusted: true,
+				requiresHumanOperatorAccept: true
+			};
+		}
 	})
 ];
 
@@ -989,7 +1053,8 @@ const FORBIDDEN_MCP_TOOL_PATTERNS: readonly RegExp[] = [
 	/decide_scope/i,
 	/approve_scope/i,
 	/revoke_scope/i,
-	/grant_scope/i
+	/grant_scope/i,
+	/accept_.*handoff/i
 ];
 
 export function assertNoForbiddenMcpTools(actions: ReadonlyArray<{ name: string }>): void {
@@ -1031,7 +1096,9 @@ const LOCAL_ONLY_TOOLS = new Set([
 	'studio_usb_volumes',
 	'studio_usb_plan',
 	'studio_usb_apply',
-	'cubi_code_validate'
+	'cubi_code_validate',
+	'studio_list_incoming_handoffs',
+	'studio_stage_playlist_handoff'
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set(['studio_gc_media']);

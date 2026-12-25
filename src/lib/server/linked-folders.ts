@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Persistent user-linked local media folders (outside the app bundle, symlink-safe).
+// Persistent user-linked local media folders (outside the app bundle, symlink-safe,
+// unified sensitive-path denylist enforced on both write and load).
 
 import { randomUUID } from 'node:crypto';
 import {
@@ -13,7 +14,12 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
-import { type MediaRootEntry, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
+import {
+	hasSymlinkComponent,
+	isBlockedSensitivePath,
+	type MediaRootEntry,
+	resolveMediaRoots
+} from '@open-creator-studio/desktop-shell';
 import { resolveMediaRoot, resolveStudioDataDir } from './studio-store';
 
 export interface LinkedFolderRecord {
@@ -44,51 +50,25 @@ function expandHomeDir(raw: string): string {
 	return trimmed;
 }
 
-function isBlockedSensitivePath(realPath: string): boolean {
-	const home = homedir();
-	const normalized = realPath.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
-	const homeNorm = home.replace(/\\/g, '/').replace(/\/+$/, '');
-
-	// Never link filesystem root or the entire home directory directly
-	if (normalized === '/' || normalized === homeNorm) return true;
-
-	// Block OS system roots
-	const blockedSystemPrefixes = [
-		'/etc',
-		'/System',
-		'/usr',
-		'/bin',
-		'/sbin',
-		'/var',
-		'/private/etc',
-		'/private/var',
-		'/Library/Keychains',
-		'/proc',
-		'/sys',
-		'/dev'
-	];
-	for (const prefix of blockedSystemPrefixes) {
-		if (normalized === prefix || normalized.startsWith(`${prefix}/`)) return true;
+function isPermittedLinkedFolderOnLoad(rawPath: string): boolean {
+	if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) return false;
+	const abs = resolve(expandHomeDir(rawPath));
+	if (isBlockedSensitivePath(abs)) return false;
+	if (!existsSync(abs)) {
+		// Keep offline non-sensitive entries visible in UI status (marked `online: false`),
+		// never as authorized roots.
+		return true;
 	}
-
-	// Block sensitive credential/config directories inside home
-	const blockedHomeSubdirs = [
-		'.ssh',
-		'.aws',
-		'.gnupg',
-		'.kube',
-		'.config',
-		'.gemini',
-		'.claude',
-		'.openclaw',
-		'Library/Keychains'
-	];
-	for (const sub of blockedHomeSubdirs) {
-		const target = `${homeNorm}/${sub}`;
-		if (normalized === target || normalized.startsWith(`${target}/`)) return true;
+	try {
+		if (hasSymlinkComponent(abs)) return false;
+		const lst = lstatSync(abs);
+		if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+		const real = realpathSync(abs);
+		if (isBlockedSensitivePath(real)) return false;
+		return true;
+	} catch {
+		return false;
 	}
-
-	return false;
 }
 
 function readRawLinkedFolders(): LinkedFolderRecord[] {
@@ -98,7 +78,13 @@ function readRawLinkedFolders(): LinkedFolderRecord[] {
 		const parsed = JSON.parse(readFileSync(file, 'utf8')) as { folders?: LinkedFolderRecord[] };
 		if (!Array.isArray(parsed?.folders)) return [];
 		return parsed.folders.filter((f): f is LinkedFolderRecord =>
-			Boolean(f && typeof f.id === 'string' && typeof f.path === 'string' && f.path.trim())
+			Boolean(
+				f &&
+					typeof f.id === 'string' &&
+					typeof f.path === 'string' &&
+					f.path.trim() &&
+					isPermittedLinkedFolderOnLoad(f.path)
+			)
 		);
 	} catch {
 		return [];
@@ -114,7 +100,17 @@ export function listLinkedFolders(): LinkedFolderStatus[] {
 	return readRawLinkedFolders().map((folder) => {
 		let online = false;
 		try {
-			online = existsSync(folder.path) && statSync(folder.path).isDirectory();
+			const abs = resolve(folder.path);
+			if (
+				!isBlockedSensitivePath(abs) &&
+				existsSync(abs) &&
+				!hasSymlinkComponent(abs) &&
+				!lstatSync(abs).isSymbolicLink() &&
+				statSync(abs).isDirectory()
+			) {
+				const real = realpathSync(abs);
+				online = !isBlockedSensitivePath(real);
+			}
 		} catch {
 			online = false;
 		}
@@ -127,17 +123,38 @@ export function addLinkedFolder(
 	label?: string
 ): { ok: true; folder: LinkedFolderStatus; alreadyLinked: boolean } | { ok: false; error: string } {
 	const expanded = expandHomeDir(rawPath);
-	if (!expanded) {
+	if (!expanded || expanded.includes('\0')) {
 		return { ok: false, error: 'Folder path is required.' };
 	}
 
 	const abs = resolve(expanded);
+	if (isBlockedSensitivePath(abs)) {
+		return {
+			ok: false,
+			error: 'For security, system folders, home root, and credential folders cannot be linked.'
+		};
+	}
+
 	if (!existsSync(abs)) {
 		return { ok: false, error: `Folder does not exist: ${abs}` };
 	}
 
+	if (hasSymlinkComponent(abs)) {
+		return {
+			ok: false,
+			error: 'For security, symlinked folders and symlink path components cannot be linked.'
+		};
+	}
+
 	let real: string;
 	try {
+		const lst = lstatSync(abs);
+		if (lst.isSymbolicLink()) {
+			return {
+				ok: false,
+				error: 'For security, symlinked folders cannot be linked.'
+			};
+		}
 		const st = statSync(abs);
 		if (!st.isDirectory()) {
 			return { ok: false, error: 'Selected path is a file, not a folder.' };
@@ -188,7 +205,7 @@ export function removeLinkedFolder(idOrPath: string): { ok: boolean; removed: bo
 
 /**
  * Returns all authorized MediaRootEntry items: default media root, env OPEN_CREATOR_MEDIA_ROOTS,
- * plus all online user-linked folders persisted in linked-folders.json.
+ * plus all online user-linked folders persisted in linked-folders.json (re-checked on load).
  */
 export function resolveAllAuthorizedMediaRoots(): MediaRootEntry[] {
 	const base = resolveMediaRoots(process.env, resolveMediaRoot());
@@ -199,7 +216,9 @@ export function resolveAllAuthorizedMediaRoots(): MediaRootEntry[] {
 		if (!folder.online) continue;
 		let real: string | undefined;
 		try {
+			if (hasSymlinkComponent(folder.path)) continue;
 			real = realpathSync(folder.path);
+			if (isBlockedSensitivePath(real)) continue;
 		} catch {
 			real = undefined;
 		}
@@ -253,15 +272,10 @@ function resolveCanonicalPathStrict(filePath: string): string | null {
 		try {
 			const st = lstatSync(next);
 			if (st.isSymbolicLink()) {
-				try {
-					current = realpathSync(next);
-				} catch {
-					// Dangling/unresolvable symlink must fail closed.
-					return null;
-				}
-			} else {
-				current = next;
+				// Reject symlink components in linked-folder media paths (Board H6)
+				return null;
 			}
+			current = next;
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
 			if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -272,6 +286,9 @@ function resolveCanonicalPathStrict(filePath: string): string | null {
 		}
 	}
 
+	if (isBlockedSensitivePath(current)) {
+		return null;
+	}
 	return current;
 }
 
@@ -283,7 +300,9 @@ export function isPathInsideLinkedFolder(filePath: string): LinkedFolderStatus |
 		if (!folder.online) continue;
 		let folderReal: string;
 		try {
+			if (hasSymlinkComponent(folder.path)) continue;
 			folderReal = realpathSync(folder.path);
+			if (isBlockedSensitivePath(folderReal)) continue;
 		} catch {
 			continue;
 		}

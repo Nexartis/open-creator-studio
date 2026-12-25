@@ -330,20 +330,145 @@ async function callCubiMcp(
 	}
 }
 
+function parseRetryAfterSeconds(header: string | null): number | undefined {
+	if (!header) return undefined;
+	const trimmed = header.trim();
+	if (!trimmed) return undefined;
+	if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+		const seconds = Math.ceil(Number(trimmed));
+		return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+	}
+	const parsedMs = Date.parse(trimmed);
+	if (Number.isNaN(parsedMs)) return undefined;
+	const deltaMs = parsedMs - Date.now();
+	if (deltaMs < 0) return undefined;
+	return Math.ceil(deltaMs / 1000);
+}
+
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const MAX_ERROR_PREFIX_CHARS = 4096;
+const MAX_ERROR_SNIPPET_CHARS = 500;
+
+function isLikelyMarkupBody(contentType: string, text: string): boolean {
+	if (
+		contentType.includes('text/html') ||
+		contentType.includes('application/xhtml') ||
+		contentType.includes('image/svg+xml') ||
+		contentType.includes('text/xml') ||
+		contentType.includes('application/xml') ||
+		contentType.includes('+xml')
+	) {
+		return true;
+	}
+	return (
+		/^<!doctype\s+/i.test(text) ||
+		/^<\?xml\b/i.test(text) ||
+		/<\/?[a-z][\w:-]*[\s/>]/i.test(text)
+	);
+}
+
+async function readBoundedResponseText(
+	res: Response,
+	maxBytes: number
+): Promise<{ text: string; truncated: boolean }> {
+	if (res.body && typeof res.body.getReader === 'function') {
+		const reader = res.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		let truncated = false;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value || value.byteLength === 0) continue;
+				if (total + value.byteLength > maxBytes) {
+					const remaining = maxBytes - total;
+					if (remaining > 0) {
+						chunks.push(value.subarray(0, remaining));
+						total += remaining;
+					}
+					truncated = true;
+					try {
+						await reader.cancel();
+					} catch {
+						// Ignore stream cancel errors
+					}
+					break;
+				}
+				chunks.push(value);
+				total += value.byteLength;
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return { text: new TextDecoder('utf-8').decode(merged), truncated };
+	}
+	const full = await res.text().catch(() => '');
+	if (full.length > maxBytes) {
+		return { text: full.slice(0, maxBytes), truncated: true };
+	}
+	return { text: full, truncated: false };
+}
+
 async function fetchJsonSafe(
 	url: string,
 	init: RequestInit,
 	fetchImpl: typeof fetch,
 	timeoutMs = 7000,
 	guardOptions?: CubiClientRequestOptions
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+): Promise<{
+	ok: boolean;
+	status: number;
+	data: Record<string, unknown> | null;
+	retryAfterSeconds?: number;
+}> {
 	await assertSafeClientOutboundUrl(url, guardOptions);
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
 		const res = await fetchImpl(url, { ...init, redirect: 'error', signal: ctrl.signal });
-		const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-		return { ok: res.ok, status: res.status, data };
+		const retryAfterSeconds = parseRetryAfterSeconds(res.headers.get('retry-after'));
+		let data: Record<string, unknown> | null = null;
+		if (res.ok) {
+			const parsed: unknown = await res.json().catch(() => null);
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				data = parsed as Record<string, unknown>;
+			}
+		} else {
+			const { text: rawText, truncated } = await readBoundedResponseText(res, MAX_ERROR_BODY_BYTES);
+			if (rawText && !truncated) {
+				try {
+					const parsed: unknown = JSON.parse(rawText);
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+						data = parsed as Record<string, unknown>;
+					}
+				} catch {
+					// Non-JSON body; preserve bounded non-markup plain text below
+				}
+			}
+			if (data === null && rawText) {
+				const prefix = rawText.slice(0, MAX_ERROR_PREFIX_CHARS).trim();
+				const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+				if (prefix && !isLikelyMarkupBody(contentType, prefix)) {
+					const snippet = prefix.replace(/\s+/g, ' ').slice(0, MAX_ERROR_SNIPPET_CHARS).trim();
+					if (snippet) {
+						data = { error: snippet };
+					}
+				}
+			}
+		}
+		return {
+			ok: res.ok,
+			status: res.status,
+			data,
+			...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {})
+		};
 	} catch {
 		return { ok: false, status: 0, data: null };
 	} finally {
@@ -377,7 +502,12 @@ export async function fetchControlPlaneJson(
 	fetchImpl: typeof fetch,
 	timeoutMs = 7000,
 	guardOptions?: CubiClientRequestOptions & { allowCookieFallback?: boolean }
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+): Promise<{
+	ok: boolean;
+	status: number;
+	data: Record<string, unknown> | null;
+	retryAfterSeconds?: number;
+}> {
 	let parsedOrigin = '';
 	try {
 		parsedOrigin = new URL(url).origin;
@@ -1154,13 +1284,182 @@ export async function setCreatorCubiArchetype(
 	return { ok: true, data: result };
 }
 
+export const REQUIRED_DOMAIN_CONTACT_FIELDS = [
+	'firstName',
+	'lastName',
+	'email',
+	'phone',
+	'address1',
+	'city',
+	'state',
+	'zip',
+	'country'
+] as const;
+
+export const domainContactSchema = z.strictObject({
+	firstName: z.string().trim().min(1).max(100),
+	lastName: z.string().trim().min(1).max(100),
+	email: z.string().trim().email().toLowerCase(),
+	phone: z
+		.string()
+		.trim()
+		.min(5)
+		.max(30)
+		.regex(/^\+?[\d\s\-().]+$/, 'Invalid phone number format'),
+	address1: z.string().trim().min(1).max(200),
+	address2: z.string().trim().max(200).optional(),
+	city: z.string().trim().min(1).max(100),
+	state: z.string().trim().min(1).max(100),
+	zip: z.string().trim().min(1).max(20),
+	country: z
+		.string()
+		.trim()
+		.regex(/^[A-Za-z]{2}$/, 'Country must be a 2-letter ISO code')
+		.toUpperCase()
+});
+
+export type DomainContactInput = z.input<typeof domainContactSchema>;
+
+export interface ControlPlaneErrorFields {
+	error: string;
+	code?: string;
+	httpStatus?: number;
+	errorId?: string;
+	details?: Record<string, unknown>;
+	checkoutUrl?: string;
+	checkoutIntentEndpoint?: string;
+	plans?: unknown[];
+	requiresContact?: boolean;
+	retryAfterSeconds?: number;
+}
+
+const ASCII_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+function sanitizeSafeExternalUrl(raw: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || ASCII_CONTROL_CHARS_RE.test(trimmed)) return undefined;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.username || parsed.password) return undefined;
+		if (parsed.protocol === 'https:') return trimmed;
+		if (
+			parsed.protocol === 'http:' &&
+			(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+		) {
+			return trimmed;
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function sanitizeSafeEndpointUrl(raw: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || ASCII_CONTROL_CHARS_RE.test(trimmed)) return undefined;
+	if (/^\/(?!\/)/.test(trimmed)) {
+		return trimmed;
+	}
+	return sanitizeSafeExternalUrl(trimmed);
+}
+
+function isValidHttpStatus(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599;
+}
+
 function extractControlPlaneError(
 	data: Record<string, unknown> | null,
-	fallback: string
-): { error: string; code?: string } {
-	const code = typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : undefined;
-	const error = String(data?.message || data?.error || fallback);
-	return { error, ...(code ? { code } : {}) };
+	fallback: string,
+	status?: number,
+	retryAfterSeconds?: number
+): ControlPlaneErrorFields {
+	const details =
+		data?.details && typeof data.details === 'object' && !Array.isArray(data.details)
+			? (data.details as Record<string, unknown>)
+			: undefined;
+
+	const pickString = (key: string): string | undefined => {
+		const top = data?.[key];
+		if (typeof top === 'string' && top.trim()) return top.trim();
+		const nested = details?.[key];
+		if (typeof nested === 'string' && nested.trim()) return nested.trim();
+		return undefined;
+	};
+
+	const pickNonNegNumber = (key: string): number | undefined => {
+		const top = data?.[key];
+		if (typeof top === 'number' && Number.isFinite(top) && top >= 0) return top;
+		const nested = details?.[key];
+		if (typeof nested === 'number' && Number.isFinite(nested) && nested >= 0) return nested;
+		return undefined;
+	};
+
+	const code = pickString('code');
+	const messageStr =
+		(typeof data?.message === 'string' && data.message.trim()) ||
+		(typeof data?.error === 'string' && data.error.trim()) ||
+		(typeof details?.message === 'string' && details.message.trim()) ||
+		(typeof details?.error === 'string' && details.error.trim()) ||
+		fallback;
+	const httpStatus = isValidHttpStatus(status)
+		? status
+		: isValidHttpStatus(data?.httpStatus)
+			? data.httpStatus
+			: isValidHttpStatus(details?.httpStatus)
+				? details.httpStatus
+				: undefined;
+	const errorId = pickString('errorId');
+	const checkoutUrl = sanitizeSafeExternalUrl(pickString('checkoutUrl'));
+	const checkoutIntentEndpoint = sanitizeSafeEndpointUrl(pickString('checkoutIntentEndpoint'));
+	const plans = Array.isArray(data?.plans)
+		? data.plans
+		: Array.isArray(details?.plans)
+			? details.plans
+			: undefined;
+	const requiresContact =
+		typeof data?.requiresContact === 'boolean'
+			? data.requiresContact
+			: typeof details?.requiresContact === 'boolean'
+				? details.requiresContact
+				: undefined;
+	const resolvedRetryAfter =
+		typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0
+			? retryAfterSeconds
+			: pickNonNegNumber('retryAfterSeconds');
+
+	return {
+		error: messageStr,
+		...(code ? { code } : {}),
+		...(httpStatus !== undefined ? { httpStatus } : {}),
+		...(errorId ? { errorId } : {}),
+		...(details ? { details } : {}),
+		...(checkoutUrl ? { checkoutUrl } : {}),
+		...(checkoutIntentEndpoint ? { checkoutIntentEndpoint } : {}),
+		...(plans ? { plans } : {}),
+		...(requiresContact !== undefined ? { requiresContact } : {}),
+		...(resolvedRetryAfter !== undefined ? { retryAfterSeconds: resolvedRetryAfter } : {})
+	};
+}
+
+function enrichHostingCapacityError(
+	extracted: ControlPlaneErrorFields,
+	status: number,
+	origin: string
+): ControlPlaneErrorFields & { hostingRequired?: boolean; manageHostingUrl?: string } {
+	const isHostingCapacity =
+		status === 409 &&
+		(extracted.code === 'HOSTING_REQUIRED' ||
+			/hosting places are available/i.test(extracted.error));
+	if (!isHostingCapacity) {
+		return extracted;
+	}
+	return {
+		...extracted,
+		hostingRequired: true,
+		manageHostingUrl: `${origin}/cubicubes`
+	};
 }
 
 const SINGLE_LABEL_DNS_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -1858,8 +2157,19 @@ export async function deployIncrementalCubiCube(
 	);
 	if (blocked) return { ok: false, error: blocked };
 	const receipt = { domainId, domainName, cubicubeId, coreCubiId, clientOperationId };
-	if (!response.ok && response.status)
-		return { ...receipt, ok: false, error: `deploy_http_${response.status}` };
+	if (!response.ok && response.status) {
+		const err = enrichHostingCapacityError(
+			extractControlPlaneError(
+				response.data,
+				`deploy_http_${response.status}`,
+				response.status,
+				response.retryAfterSeconds
+			),
+			response.status,
+			origin
+		);
+		return { ...receipt, ok: false, ...err };
+	}
 	const ack = deploymentAcknowledgment.safeParse(response.data);
 	if (!response.ok || !ack.success || ack.data.cubicube_id !== cubicubeId)
 		return { ...receipt, ok: false, error: 'cubicube_deployment_unconfirmed' };
@@ -1910,10 +2220,20 @@ export async function deployFullStackCubiCube(
 	deploymentId?: string;
 	domainName?: string;
 	buildFlowSessionId?: string;
+	resumeUrl?: string;
 	status?: string;
 	message?: string;
 	error?: string;
 	code?: string;
+	httpStatus?: number;
+	errorId?: string;
+	details?: Record<string, unknown>;
+	hostingRequired?: boolean;
+	manageHostingUrl?: string;
+	checkoutUrl?: string;
+	checkoutIntentEndpoint?: string;
+	plans?: unknown[];
+	retryAfterSeconds?: number;
 	agreement?: Record<string, unknown>;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
@@ -1923,6 +2243,11 @@ export async function deployFullStackCubiCube(
 	}
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const jsonHeaders = { 'content-type': 'application/json' };
+	const buildFlowResumeUrl = (sessionId?: string): string | undefined => {
+		const slug = payload.flowSlug?.trim();
+		if (!slug || !sessionId) return undefined;
+		return `${origin}/start/${encodeURIComponent(slug)}?session=${encodeURIComponent(sessionId)}`;
+	};
 
 	let resolvedCoreCubiId = payload.coreCubiId?.trim() || '';
 	let domainId = payload.domainId?.trim() || undefined;
@@ -1966,11 +2291,13 @@ export async function deployFullStackCubiCube(
 			};
 		}
 		if (preflightFlowRes.commerceRequired) {
+			const resumeUrl = buildFlowResumeUrl(preflightFlowRes.session.id);
 			return {
 				ok: false,
 				code: 'COMMERCE_REQUIRED',
 				error: 'Build Flow checkout or plan selection is required before deployment.',
-				buildFlowSessionId: preflightFlowRes.session.id
+				buildFlowSessionId: preflightFlowRes.session.id,
+				...(resumeUrl ? { resumeUrl } : {})
 			};
 		}
 	}
@@ -2093,11 +2420,13 @@ export async function deployFullStackCubiCube(
 			};
 		}
 		if (startRes.commerceRequired) {
+			const resumeUrl = buildFlowResumeUrl(buildFlowSessionId);
 			return {
 				ok: false,
 				code: 'COMMERCE_REQUIRED',
 				error: 'Build Flow checkout or plan selection is required before deployment.',
-				buildFlowSessionId
+				buildFlowSessionId,
+				...(resumeUrl ? { resumeUrl } : {})
 			};
 		}
 
@@ -2111,11 +2440,14 @@ export async function deployFullStackCubiCube(
 		for (let step = 0; step < orderedStages.length; step++) {
 			if (currentStageType === 'building') break;
 			if (currentStageType && blockedStageTypes.has(currentStageType)) {
+				const isAgreement = currentStageType === 'agreement';
+				const resumeUrl = !isAgreement ? buildFlowResumeUrl(buildFlowSessionId) : undefined;
 				return {
 					ok: false,
-					code: currentStageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					code: isAgreement ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
 					error: `Build Flow requires interactive completion of stage "${currentStageType}" before deployment.`,
-					buildFlowSessionId
+					buildFlowSessionId,
+					...(resumeUrl ? { resumeUrl } : {})
 				};
 			}
 			if (!currentStageId) {
@@ -2150,7 +2482,12 @@ export async function deployFullStackCubiCube(
 				if (!saveRes.ok || !saveRes.data?.success) {
 					return {
 						ok: false,
-						...extractControlPlaneError(saveRes.data, `flow_save_prompt_http_${saveRes.status || 'network'}`),
+						...extractControlPlaneError(
+							saveRes.data,
+							`flow_save_prompt_http_${saveRes.status || 'network'}`,
+							saveRes.status,
+							saveRes.retryAfterSeconds
+						),
 						buildFlowSessionId
 					};
 				}
@@ -2167,11 +2504,14 @@ export async function deployFullStackCubiCube(
 			}
 			const nextStage = orderedStages[currentIdx + 1];
 			if (blockedStageTypes.has(nextStage.stageType)) {
+				const isAgreement = nextStage.stageType === 'agreement';
+				const resumeUrl = !isAgreement ? buildFlowResumeUrl(buildFlowSessionId) : undefined;
 				return {
 					ok: false,
-					code: nextStage.stageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					code: isAgreement ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
 					error: `Build Flow requires interactive completion of stage "${nextStage.stageType}" before deployment.`,
-					buildFlowSessionId
+					buildFlowSessionId,
+					...(resumeUrl ? { resumeUrl } : {})
 				};
 			}
 			const advRes = await advanceControlPlaneFlowSession(
@@ -2203,11 +2543,14 @@ export async function deployFullStackCubiCube(
 			currentStageId = advRes.session.currentStageId;
 			currentStageType = orderedStages.find((s) => s.id === currentStageId)?.stageType ?? null;
 			if (currentStageType && blockedStageTypes.has(currentStageType)) {
+				const isAgreement = currentStageType === 'agreement';
+				const resumeUrl = !isAgreement ? buildFlowResumeUrl(buildFlowSessionId) : undefined;
 				return {
 					ok: false,
-					code: currentStageType === 'agreement' ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
+					code: isAgreement ? 'AGREEMENT_REQUIRED' : 'COMMERCE_REQUIRED',
 					error: `Build Flow paused on interactive stage "${currentStageType}".`,
-					buildFlowSessionId
+					buildFlowSessionId,
+					...(resumeUrl ? { resumeUrl } : {})
 				};
 			}
 		}
@@ -2282,9 +2625,19 @@ export async function deployFullStackCubiCube(
 	);
 
 	if (!deployRes.ok || !deployRes.data?.success) {
+		const err = enrichHostingCapacityError(
+			extractControlPlaneError(
+				deployRes.data,
+				`deploy_http_${deployRes.status || 'network'}`,
+				deployRes.status,
+				deployRes.retryAfterSeconds
+			),
+			deployRes.status,
+			origin
+		);
 		return {
 			ok: false,
-			...extractControlPlaneError(deployRes.data, `deploy_http_${deployRes.status || 'network'}`),
+			...err,
 			...(buildFlowSessionId ? { buildFlowSessionId } : {})
 		};
 	}
@@ -2345,6 +2698,9 @@ function flattenDomainCheckItem(
 	};
 }
 
+const DOMAIN_SEARCH_MAX_CONCURRENCY = 4;
+const DOMAIN_SEARCH_FATAL_STATUSES = new Set([401, 403, 429, 503]);
+
 export async function searchControlPlaneDomains(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
@@ -2358,8 +2714,13 @@ export async function searchControlPlaneDomains(
 	ok: boolean;
 	results: Array<Record<string, unknown>>;
 	suggestions?: Array<Record<string, unknown>>;
+	partialErrors?: Array<{ domain: string } & ControlPlaneErrorFields>;
 	error?: string;
 	code?: string;
+	httpStatus?: number;
+	errorId?: string;
+	details?: Record<string, unknown>;
+	retryAfterSeconds?: number;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	await assertSafeClientOutboundUrl(origin, options);
@@ -2394,47 +2755,152 @@ export async function searchControlPlaneDomains(
 			: fetchJsonSafe(url, init, fetchImpl, 12_000, options);
 	};
 
-	const results: Array<Record<string, unknown>> = [];
-	for (const domain of normalizedDomains) {
-		const res = await callJson(`${origin}/api/domains/check`, { domain });
-		if (!res.ok || !res.data) {
-			return {
-				ok: false,
-				results,
-				...extractControlPlaneError(res.data, `domain_check_http_${res.status || 'network'}`)
-			};
-		}
-		if (Array.isArray(res.data.results)) {
-			for (const entry of res.data.results) {
-				if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-					results.push(flattenDomainCheckItem(entry as Record<string, unknown>, domain));
+	const slotResults: Array<Array<Record<string, unknown>> | null> = new Array(
+		normalizedDomains.length
+	).fill(null);
+	const slotFailed: boolean[] = new Array(normalizedDomains.length).fill(false);
+	const slotPartialErrors: Array<({ domain: string } & ControlPlaneErrorFields) | null> = new Array(
+		normalizedDomains.length
+	).fill(null);
+	const searchErrors: {
+		fatal: ControlPlaneErrorFields | null;
+		suggest: ControlPlaneErrorFields | null;
+	} = { fatal: null, suggest: null };
+	let nextIndex = 0;
+
+	const workerCount = Math.min(DOMAIN_SEARCH_MAX_CONCURRENCY, normalizedDomains.length);
+	const runWorker = async (): Promise<void> => {
+		while (true) {
+			if (searchErrors.fatal) return;
+			const idx = nextIndex++;
+			if (idx >= normalizedDomains.length) return;
+			const domain = normalizedDomains[idx];
+			const res = await callJson(`${origin}/api/domains/check`, { domain });
+			if (!res.ok || !res.data) {
+				const extracted = extractControlPlaneError(
+					res.data,
+					`domain_check_http_${res.status || 'network'}`,
+					res.status,
+					res.retryAfterSeconds
+				);
+				if (DOMAIN_SEARCH_FATAL_STATUSES.has(res.status)) {
+					if (!searchErrors.fatal) searchErrors.fatal = extracted;
+					return;
 				}
+				slotFailed[idx] = true;
+				slotPartialErrors[idx] = { domain, ...extracted };
+				slotResults[idx] = [
+					{
+						domain,
+						domainName: domain,
+						available: false,
+						purchasable: false,
+						error: extracted.error,
+						...(extracted.code ? { code: extracted.code } : {}),
+						...(extracted.httpStatus !== undefined ? { httpStatus: extracted.httpStatus } : {})
+					}
+				];
+				continue;
 			}
-		} else {
-			results.push(flattenDomainCheckItem(res.data, domain));
+			if (Array.isArray(res.data.results)) {
+				const items: Array<Record<string, unknown>> = [];
+				for (const entry of res.data.results) {
+					if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+						items.push(flattenDomainCheckItem(entry as Record<string, unknown>, domain));
+					}
+				}
+				slotResults[idx] = items;
+			} else {
+				slotResults[idx] = [flattenDomainCheckItem(res.data, domain)];
+			}
+		}
+	};
+
+	const shouldSuggest = Boolean(payload.includeSuggestions || (query && normalizedDomains.length === 0));
+	let suggestions: Array<Record<string, unknown>> | undefined;
+	const suggestTask = shouldSuggest
+		? (async () => {
+				const suggestInput = query || normalizedDomains[0];
+				const suggestRes = await callJson(`${origin}/api/domains/suggest`, { domain: suggestInput });
+				if (!suggestRes.ok || !suggestRes.data) {
+					const extracted = extractControlPlaneError(
+						suggestRes.data,
+						`domain_suggest_http_${suggestRes.status || 'network'}`,
+						suggestRes.status,
+						suggestRes.retryAfterSeconds
+					);
+					if (DOMAIN_SEARCH_FATAL_STATUSES.has(suggestRes.status)) {
+						if (!searchErrors.fatal) searchErrors.fatal = extracted;
+					} else {
+						searchErrors.suggest = extracted;
+					}
+					return;
+				}
+				suggestions = Array.isArray(suggestRes.data.suggestions)
+					? (suggestRes.data.suggestions as Array<Record<string, unknown>>)
+					: [];
+			})()
+		: Promise.resolve();
+
+	await Promise.all([
+		...Array.from({ length: workerCount }, () => runWorker()),
+		suggestTask
+	]);
+
+	const results: Array<Record<string, unknown>> = [];
+	const partialErrors: Array<{ domain: string } & ControlPlaneErrorFields> = [];
+	let failedCount = 0;
+	for (let i = 0; i < normalizedDomains.length; i++) {
+		const items = slotResults[i];
+		if (items) results.push(...items);
+		if (slotFailed[i]) {
+			failedCount += 1;
+			if (slotPartialErrors[i]) {
+				partialErrors.push(slotPartialErrors[i]!);
+			}
 		}
 	}
 
-	let suggestions: Array<Record<string, unknown>> | undefined;
-	if (payload.includeSuggestions || (query && normalizedDomains.length === 0)) {
-		const suggestInput = query || normalizedDomains[0];
-		const suggestRes = await callJson(`${origin}/api/domains/suggest`, { domain: suggestInput });
-		if (!suggestRes.ok || !suggestRes.data) {
-			return {
-				ok: false,
-				results,
-				...extractControlPlaneError(suggestRes.data, `domain_suggest_http_${suggestRes.status || 'network'}`)
-			};
-		}
-		suggestions = Array.isArray(suggestRes.data.suggestions)
-			? (suggestRes.data.suggestions as Array<Record<string, unknown>>)
-			: [];
+	if (searchErrors.fatal) {
+		return {
+			ok: false,
+			results,
+			...(partialErrors.length > 0 ? { partialErrors } : {}),
+			...searchErrors.fatal
+		};
+	}
+
+	if (normalizedDomains.length > 0 && failedCount === normalizedDomains.length) {
+		const firstErr = partialErrors[0];
+		return {
+			ok: false,
+			results: normalizedDomains.length === 1 ? [] : results,
+			...(partialErrors.length > 0 ? { partialErrors } : {}),
+			error: firstErr?.error ?? 'domain_check_failed',
+			...(firstErr?.code ? { code: firstErr.code } : {}),
+			...(firstErr?.httpStatus !== undefined ? { httpStatus: firstErr.httpStatus } : {}),
+			...(firstErr?.errorId ? { errorId: firstErr.errorId } : {}),
+			...(firstErr?.details ? { details: firstErr.details } : {}),
+			...(firstErr?.retryAfterSeconds !== undefined
+				? { retryAfterSeconds: firstErr.retryAfterSeconds }
+				: {})
+		};
+	}
+
+	if (searchErrors.suggest) {
+		return {
+			ok: false,
+			results,
+			...(partialErrors.length > 0 ? { partialErrors } : {}),
+			...searchErrors.suggest
+		};
 	}
 
 	return {
 		ok: true,
 		results,
-		...(suggestions ? { suggestions } : {})
+		...(suggestions ? { suggestions } : {}),
+		...(partialErrors.length > 0 ? { partialErrors } : {})
 	};
 }
 
@@ -2449,6 +2915,7 @@ export async function purchaseControlPlaneDomain(
 		returnUrl?: string;
 		flowSessionId?: string;
 		autoRegisterIfCoveredByCredits?: boolean;
+		contact?: DomainContactInput;
 	},
 	options?: CubiClientRequestOptions
 ): Promise<{
@@ -2456,18 +2923,30 @@ export async function purchaseControlPlaneDomain(
 	status?: 'preview' | 'checkout_required' | 'registered' | 'ready_to_register';
 	domain?: string;
 	orderId?: string;
+	sessionId?: string;
 	domainId?: string | null;
 	registrarOrderId?: string | null;
 	checkoutUrl?: string;
 	amount?: number;
 	creditApplied?: number;
 	creditsCoverFull?: boolean;
+	allowanceApplied?: boolean | number;
+	domainAllowanceBalance?: number;
+	promoApplied?: unknown;
 	preview?: Record<string, unknown>;
 	pricing?: unknown;
 	setupStatus?: string;
 	message?: string;
+	requiresContact?: boolean;
+	requiredContactFields?: readonly string[];
 	error?: string;
 	code?: string;
+	httpStatus?: number;
+	errorId?: string;
+	details?: Record<string, unknown>;
+	checkoutIntentEndpoint?: string;
+	plans?: unknown[];
+	retryAfterSeconds?: number;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	await assertSafeClientOutboundUrl(origin, options);
@@ -2481,6 +2960,68 @@ export async function purchaseControlPlaneDomain(
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const jsonHeaders = { 'content-type': 'application/json' };
 	const promoCode = payload.promoCode?.trim() || undefined;
+
+	let validatedContact: z.infer<typeof domainContactSchema> | undefined;
+	if (payload.contact !== undefined) {
+		const parsedContact = domainContactSchema.safeParse(payload.contact);
+		if (!parsedContact.success) {
+			const issueSummary = parsedContact.error.issues
+				.map((issue) => `${issue.path.join('.') || 'contact'}: ${issue.message}`)
+				.join('; ');
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: `Invalid domain contact: ${issueSummary}`,
+				details: { issues: parsedContact.error.issues }
+			};
+		}
+		validatedContact = parsedContact.data;
+	}
+
+	let validatedReturnUrl: string | undefined;
+	if (payload.returnUrl?.trim()) {
+		const trimmedReturnUrl = payload.returnUrl.trim();
+		if (ASCII_CONTROL_CHARS_RE.test(trimmedReturnUrl)) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'Invalid returnUrl format.'
+			};
+		}
+		try {
+			const parsedReturn = new URL(trimmedReturnUrl);
+			if (
+				(parsedReturn.protocol !== 'https:' && parsedReturn.protocol !== 'http:') ||
+				parsedReturn.username ||
+				parsedReturn.password
+			) {
+				return {
+					ok: false,
+					code: 'VALIDATION_ERROR',
+					httpStatus: 400,
+					error: 'returnUrl must use http(s) without embedded credentials.'
+				};
+			}
+			if (parsedReturn.origin !== origin) {
+				return {
+					ok: false,
+					code: 'VALIDATION_ERROR',
+					httpStatus: 400,
+					error: `returnUrl origin (${parsedReturn.origin}) must match controlPlaneUrl origin (${origin}).`
+				};
+			}
+			validatedReturnUrl = parsedReturn.toString();
+		} catch {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'Invalid returnUrl format.'
+			};
+		}
+	}
 
 	if (payload.mode === 'preview') {
 		const res = await fetchControlPlaneJson(
@@ -2502,7 +3043,12 @@ export async function purchaseControlPlaneDomain(
 		if (!res.ok || !res.data) {
 			return {
 				ok: false,
-				...extractControlPlaneError(res.data, `domain_preview_http_${res.status || 'network'}`)
+				...extractControlPlaneError(
+					res.data,
+					`domain_preview_http_${res.status || 'network'}`,
+					res.status,
+					res.retryAfterSeconds
+				)
 			};
 		}
 		return {
@@ -2522,8 +3068,9 @@ export async function purchaseControlPlaneDomain(
 				domain,
 				...(promoCode ? { promoCode } : {}),
 				...(payload.useCredits !== undefined ? { useCredits: payload.useCredits } : {}),
-				...(payload.returnUrl?.trim() ? { returnUrl: payload.returnUrl.trim() } : {}),
-				...(payload.flowSessionId?.trim() ? { flowSessionId: payload.flowSessionId.trim() } : {})
+				...(validatedReturnUrl ? { returnUrl: validatedReturnUrl } : {}),
+				...(payload.flowSessionId?.trim() ? { flowSessionId: payload.flowSessionId.trim() } : {}),
+				...(validatedContact ? { contact: validatedContact } : {})
 			})
 		},
 		auth,
@@ -2532,9 +3079,26 @@ export async function purchaseControlPlaneDomain(
 		options
 	);
 	if (!checkoutRes.ok || !checkoutRes.data) {
+		const extracted = extractControlPlaneError(
+			checkoutRes.data,
+			`domain_checkout_http_${checkoutRes.status || 'network'}`,
+			checkoutRes.status,
+			checkoutRes.retryAfterSeconds
+		);
+		const needsContact =
+			checkoutRes.status === 400 &&
+			(extracted.requiresContact === true ||
+				extracted.code === 'CONTACT_REQUIRED' ||
+				/contact information is required/i.test(extracted.error));
 		return {
 			ok: false,
-			...extractControlPlaneError(checkoutRes.data, `domain_checkout_http_${checkoutRes.status || 'network'}`)
+			...extracted,
+			...(needsContact
+				? {
+						requiresContact: true,
+						requiredContactFields: [...REQUIRED_DOMAIN_CONTACT_FIELDS]
+					}
+				: {})
 		};
 	}
 
@@ -2552,6 +3116,15 @@ export async function purchaseControlPlaneDomain(
 				creditsCoverFull: Boolean(checkoutRes.data.creditsCoverFull),
 				...(typeof checkoutRes.data.creditApplied === 'number'
 					? { creditApplied: checkoutRes.data.creditApplied }
+					: {}),
+				...(checkoutRes.data.allowanceApplied !== undefined
+					? { allowanceApplied: checkoutRes.data.allowanceApplied as boolean | number }
+					: {}),
+				...(typeof checkoutRes.data.domainAllowanceBalance === 'number'
+					? { domainAllowanceBalance: checkoutRes.data.domainAllowanceBalance }
+					: {}),
+				...(checkoutRes.data.promoApplied !== undefined
+					? { promoApplied: checkoutRes.data.promoApplied }
 					: {}),
 				...(typeof checkoutRes.data.message === 'string' ? { message: checkoutRes.data.message } : {})
 			};
@@ -2573,7 +3146,12 @@ export async function purchaseControlPlaneDomain(
 				ok: false,
 				orderId,
 				domain,
-				...extractControlPlaneError(regRes.data, `domain_register_http_${regRes.status || 'network'}`)
+				...extractControlPlaneError(
+					regRes.data,
+					`domain_register_http_${regRes.status || 'network'}`,
+					regRes.status,
+					regRes.retryAfterSeconds
+				)
 			};
 		}
 		const regObj =
@@ -2610,11 +3188,17 @@ export async function purchaseControlPlaneDomain(
 		return { ok: false, orderId, error: 'domain_checkout_invalid_url' };
 	}
 
+	const sessionId =
+		typeof checkoutRes.data.sessionId === 'string' && checkoutRes.data.sessionId.trim()
+			? checkoutRes.data.sessionId.trim()
+			: undefined;
+
 	return {
 		ok: true,
 		status: 'checkout_required',
 		domain,
 		...(orderId ? { orderId } : {}),
+		...(sessionId ? { sessionId } : {}),
 		checkoutUrl,
 		...(typeof checkoutRes.data.amount === 'number' ? { amount: checkoutRes.data.amount } : {}),
 		...(typeof checkoutRes.data.creditApplied === 'number'
@@ -2637,8 +3221,20 @@ export async function getControlPlaneDomainOrderStatus(
 	domainName?: string;
 	domainId?: string | null;
 	amountCents?: number | null;
+	orderError?: string;
+	refundedCard?: boolean;
+	creditsRestored?: boolean;
+	invoice?: {
+		number: string | null;
+		hostedInvoiceUrl: string | null;
+		invoicePdf: string | null;
+	} | null;
 	error?: string;
 	code?: string;
+	httpStatus?: number;
+	errorId?: string;
+	details?: Record<string, unknown>;
+	retryAfterSeconds?: number;
 }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	await assertSafeClientOutboundUrl(origin, options);
@@ -2661,16 +3257,38 @@ export async function getControlPlaneDomainOrderStatus(
 	if (!res.ok || !res.data) {
 		return {
 			ok: false,
-			...extractControlPlaneError(res.data, `domain_order_status_http_${res.status || 'network'}`)
+			...extractControlPlaneError(
+				res.data,
+				`domain_order_status_http_${res.status || 'network'}`,
+				res.status,
+				res.retryAfterSeconds
+			)
 		};
 	}
+	const orderError =
+		typeof res.data.error === 'string' && res.data.error.trim() ? res.data.error.trim() : undefined;
+	const rawInvoice =
+		res.data.invoice && typeof res.data.invoice === 'object' && !Array.isArray(res.data.invoice)
+			? (res.data.invoice as Record<string, unknown>)
+			: null;
+	const invoice = rawInvoice
+		? {
+				number: typeof rawInvoice.number === 'string' ? rawInvoice.number : null,
+				hostedInvoiceUrl: sanitizeSafeExternalUrl(rawInvoice.hostedInvoiceUrl) ?? null,
+				invoicePdf: sanitizeSafeExternalUrl(rawInvoice.invoicePdf) ?? null
+			}
+		: null;
 	return {
 		ok: true,
 		orderId: id,
 		status: typeof res.data.status === 'string' ? res.data.status : 'unknown',
 		domainName: typeof res.data.domainName === 'string' ? res.data.domainName : undefined,
 		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : null,
-		amountCents: typeof res.data.amountCents === 'number' ? res.data.amountCents : null
+		amountCents: typeof res.data.amountCents === 'number' ? res.data.amountCents : null,
+		...(orderError ? { orderError } : {}),
+		refundedCard: Boolean(res.data.refundedCard),
+		creditsRestored: Boolean(res.data.creditsRestored),
+		invoice
 	};
 }
 

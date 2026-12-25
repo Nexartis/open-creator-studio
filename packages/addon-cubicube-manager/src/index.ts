@@ -26,6 +26,8 @@ import {
 	deleteDomainDnsRecord,
 	deployFullStackCubiCube,
 	deployIncrementalCubiCube,
+	domainContactSchema,
+	type DomainContactInput,
 	enableDomainWww,
 	fetchControlPlaneFleet,
 	fetchControlPlaneJson,
@@ -783,6 +785,7 @@ export function createCubiCubeManagerPlugin(options?: {
 				mutates: false,
 				authorityTier: 'observe',
 				riskLevel: 'low',
+				defaultTimeoutMs: 45_000,
 				schema: z
 					.object({
 						controlPlaneUrl: z.string().optional(),
@@ -837,7 +840,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			host.registerAction({
 				name: 'cubicube_purchase_domain',
 				description:
-					'Preview pricing, initiate Stripe Checkout, or complete credit/promo-covered domain registration on cubicube.com.',
+					'Initiate Stripe Checkout or complete credit/promo-covered domain registration on cubicube.com. Accepts optional WHOIS/billing contact ({ firstName, lastName, email, phone, address1, address2?, city, state, zip, country } with 2-letter ISO country). For read-only price/credit checks without approval prompts, use cubicube_preview_domain_purchase.',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
@@ -852,7 +855,8 @@ export function createCubiCubeManagerPlugin(options?: {
 					useCredits: z.boolean().optional(),
 					returnUrl: z.string().url().optional(),
 					flowSessionId: z.string().min(1).optional(),
-					autoRegisterIfCoveredByCredits: z.boolean().optional()
+					autoRegisterIfCoveredByCredits: z.boolean().optional(),
+					contact: domainContactSchema.optional()
 				}),
 				run: async (args) => {
 					const state = readFleetState(host);
@@ -1540,6 +1544,19 @@ export function createCubiCubeManagerPlugin(options?: {
 						return { status: 200, body: { ok: true, ...refreshed } };
 					}
 
+					const resolveErrorStatus = (res: { ok?: boolean; httpStatus?: number }): number => {
+						if (res.ok) return 200;
+						if (
+							typeof res.httpStatus === 'number' &&
+							Number.isInteger(res.httpStatus) &&
+							res.httpStatus >= 400 &&
+							res.httpStatus <= 599
+						) {
+							return res.httpStatus;
+						}
+						return 400;
+					};
+
 					if (req.method === 'POST' && routePath === 'deploy') {
 						if ('incremental' in body || 'clientOperationId' in body) {
 							return { status: 400, body: { ok: false, error: 'use_cubicube_deploy_stack' } };
@@ -1598,7 +1615,7 @@ export function createCubiCubeManagerPlugin(options?: {
 							},
 							resolvePluginClientOptions(host)
 						);
-						return { status: res.ok ? 200 : 400, body: res };
+						return { status: resolveErrorStatus(res), body: res };
 					}
 
 					if (req.method === 'GET' && routePath === 'flow-sessions') {
@@ -1659,7 +1676,34 @@ export function createCubiCubeManagerPlugin(options?: {
 							},
 							resolvePluginClientOptions(host)
 						);
-						return { status: res.ok ? 200 : 400, body: res };
+						return { status: resolveErrorStatus(res), body: res };
+					}
+
+					if (req.method === 'POST' && routePath === 'domains/preview') {
+						const state = readFleetState(host);
+						const cpUrl = await assertPluginTargetAllowed(
+							host,
+							typeof body.controlPlaneUrl === 'string' && body.controlPlaneUrl.trim()
+								? body.controlPlaneUrl.trim()
+								: state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+						);
+						const domain = typeof body.domain === 'string' ? body.domain : '';
+						if (!domain.trim()) {
+							return { status: 400, body: { ok: false, error: 'domain is required' } };
+						}
+						const auth = host.getCubiAuth(cpUrl);
+						const res = await purchaseControlPlaneDomain(
+							cpUrl,
+							auth,
+							{
+								domain,
+								mode: 'preview',
+								promoCode: typeof body.promoCode === 'string' ? body.promoCode : undefined,
+								useCredits: typeof body.useCredits === 'boolean' ? body.useCredits : undefined
+							},
+							resolvePluginClientOptions(host)
+						);
+						return { status: resolveErrorStatus(res), body: res };
 					}
 
 					if (req.method === 'POST' && routePath === 'domains/purchase') {
@@ -1680,6 +1724,24 @@ export function createCubiCubeManagerPlugin(options?: {
 								body: { ok: false, error: 'mode must be preview or checkout' }
 							};
 						}
+						let validatedContact: DomainContactInput | undefined;
+						if (body.contact !== undefined) {
+							const parsedContact = domainContactSchema.safeParse(body.contact);
+							if (!parsedContact.success) {
+								return {
+									status: 400,
+									body: {
+										ok: false,
+										code: 'VALIDATION_ERROR',
+										error: `Invalid domain contact: ${parsedContact.error.issues
+											.map((i) => `${i.path.join('.') || 'contact'}: ${i.message}`)
+											.join('; ')}`,
+										details: { issues: parsedContact.error.issues }
+									}
+								};
+							}
+							validatedContact = parsedContact.data;
+						}
 						const auth = host.getCubiAuth(cpUrl);
 						const res = await purchaseControlPlaneDomain(
 							cpUrl,
@@ -1694,15 +1756,16 @@ export function createCubiCubeManagerPlugin(options?: {
 								autoRegisterIfCoveredByCredits:
 									typeof body.autoRegisterIfCoveredByCredits === 'boolean'
 										? body.autoRegisterIfCoveredByCredits
-										: undefined
+										: undefined,
+								...(validatedContact ? { contact: validatedContact } : {})
 							},
 							resolvePluginClientOptions(host)
 						);
-						return { status: res.ok ? 200 : 400, body: res };
+						return { status: resolveErrorStatus(res), body: res };
 					}
 
-					if (req.method === 'GET' && routePath === 'domains/order') {
-						const id = String(req.query.id ?? '').trim();
+					if (req.method === 'GET' && (routePath === 'domains/order' || routePath === 'domains/order-status')) {
+						const id = String(req.query.id ?? req.query.orderId ?? '').trim();
 						const state = readFleetState(host);
 						const cpUrl = await assertPluginTargetAllowed(
 							host,
@@ -1715,7 +1778,7 @@ export function createCubiCubeManagerPlugin(options?: {
 							id,
 							resolvePluginClientOptions(host)
 						);
-						return { status: res.ok ? 200 : 400, body: res };
+						return { status: resolveErrorStatus(res), body: res };
 					}
 
 					if (req.method === 'GET' && routePath === 'deployment') {

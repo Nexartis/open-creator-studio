@@ -131,3 +131,87 @@ test('MCP advertises read-only inspection and returns the same digest as local r
 	});
 	expect(JSON.stringify(valid)).not.toContain(data.playlist.title);
 });
+
+test('refreshes review cards on a connected desk without a reload', async ({ page }) => {
+	await page.addInitScript(() => {
+		const Original = window.EventSource;
+		window.EventSource = class extends Original {
+			constructor(url: string | URL, init?: EventSourceInit) {
+				super(url, init);
+				if (String(url).endsWith('/agent-os/stream')) {
+					this.addEventListener('SNAPSHOT', () => {
+						Object.assign(window, { reviewStream: this });
+					});
+				}
+			}
+		};
+	});
+	await page.goto('/?station=editor');
+	await page.waitForFunction(() => 'reviewStream' in window);
+	const rail = page.getByTestId('agent-codrive-rail');
+	if (!(await rail.isVisible())) {
+		await page.keyboard.press('Control+k');
+		await page.getByTestId('command-palette-input').fill('Open Co-Drive Agent Rail');
+		await page.keyboard.press('Enter');
+	}
+	const panel = rail.getByTestId('playlist-review');
+	await panel.locator('summary').first().click();
+	const sample = JSON.parse(
+		readFileSync('packages/agent-os/vectors/agent_collab_handoff_v1.json', 'utf8')
+	).valid_playlist_handoff_v1;
+	sample.target_app = 'open-creator-studio';
+	sample.target_agent = 'vela';
+	sample.handoff_id = 'pho_' + crypto.randomUUID().replaceAll('-', '');
+	sample.idempotency_key = 'idem_' + crypto.randomUUID().replaceAll('-', '');
+	sample.created_at_utc = new Date().toISOString();
+	sample.playlist.title = 'Connected inbox';
+	for (const item of sample.playlist.items) {
+		delete item.local_path;
+		delete item.sidecar_path;
+	}
+	const stageStatus = await page.evaluate(async (handoff) => {
+		const response = await fetch('/api/local/agent-os/playlist-review', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'stage', handoff })
+		});
+		return response.status;
+	}, sample);
+	expect(stageStatus).toBe(201);
+	const inbox = panel.getByTestId('staged-playlist-inbox');
+	await expect(inbox).toContainText('Connected inbox');
+
+	// Exercise both arrival and removal without making a real delegated request.
+	const notify = (pending: boolean) => page.evaluate((pending) => {
+		const stream: EventSource = Reflect.get(window, 'reviewStream');
+		const type = 'DELEGATED_APPROVAL_UPDATED';
+		const payload = { delegatedApprovals: pending ? [{
+			id: 'fixture', status: 'pending', actionName: 'Inspect fixture', peerApp: 'omarchy-rocks',
+			peerAgent: 'bezz', summary: 'Connected review', requestedScopes: ['inspect'],
+			narrowedScopes: [], chainDepth: 1, maxOps: 1, gateTier: 'ExceptionGate',
+			createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(),
+			decidedAt: null
+		}] : [] };
+		stream.dispatchEvent(new MessageEvent(type, {
+			data: JSON.stringify({ type, seq: pending ? 100000 : 100001, payload })
+		}));
+	}, pending);
+	await notify(true);
+	await expect(rail.getByTestId('delegated-approval-card')).toContainText('Connected review');
+	await notify(false);
+	await expect(rail.getByTestId('delegated-approval-card')).toHaveCount(0);
+	await expect(inbox).toContainText('Connected inbox');
+
+	// End the local fixture's pending state and verify the second live update.
+	const decision = await page.evaluate(async (handoffId: string) => {
+		const response = await fetch('/api/local/agent-os/playlist-review', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'decide', handoffId, decision: 'cancelled' })
+		});
+		return response.status;
+	}, sample.handoff_id);
+	expect(decision).toBe(200);
+	await expect(inbox).toContainText('cancelled');
+	await expect(inbox.getByPlaceholder('Optional review note…')).toHaveCount(0);
+});

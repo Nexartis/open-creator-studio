@@ -387,8 +387,10 @@ export function buildXfadeJoinGraph(
 		.some((s) => s.transitionIn === 'xfade' || s.transitionIn === 'dissolve');
 	if (!hasXfade) return null;
 
-	const lines: string[] = [];
-	let currentLabel = '[0:v]';
+	// concat emits AVTB. Normalize each MP4 input before joining so a later
+	// crossfade always receives matching time bases and zero-based timestamps.
+	const lines = segments.map((_, i) => `[${i}:v]settb=AVTB,setpts=PTS-STARTPTS[part${i}]`);
+	let currentLabel = '[part0]';
 	let cumulativeDur = segments[0].durationSeconds;
 
 	for (let i = 1; i < segments.length; i++) {
@@ -399,11 +401,11 @@ export function buildXfadeJoinGraph(
 			const d = Math.max(0.15, Math.min(xfadeDuration, cumulativeDur * 0.4, seg.durationSeconds * 0.4));
 			const offset = Math.max(0.05, cumulativeDur - d);
 			lines.push(
-				`${currentLabel}[${i}:v]xfade=transition=fade:duration=${d.toFixed(3)}:offset=${offset.toFixed(3)}${nextLabel}`
+				`${currentLabel}[part${i}]xfade=transition=fade:duration=${d.toFixed(3)}:offset=${offset.toFixed(3)}${nextLabel}`
 			);
 			cumulativeDur = cumulativeDur + seg.durationSeconds - d;
 		} else {
-			lines.push(`${currentLabel}[${i}:v]concat=n=2:v=1:a=0${nextLabel}`);
+			lines.push(`${currentLabel}[part${i}]concat=n=2:v=1:a=0${nextLabel}`);
 			cumulativeDur += seg.durationSeconds;
 		}
 		currentLabel = nextLabel;

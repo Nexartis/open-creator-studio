@@ -6,7 +6,8 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { isIP } from 'node:net';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 
@@ -398,30 +399,64 @@ async function saveCheckpoint(filePath: string, dir: string, state: CheckpointSt
 	}
 }
 
+// The private file is a stable lock target, never an ownership flag. An empty
+// SQLite write transaction holds an OS-backed lock until close or process exit.
+// Never unlink a shared lock target while another process may be opening it.
+async function lockCheckpoint(path: string): Promise<DatabaseSync> {
+	// Use SQLite alone to open the file. Closing a separate descriptor in
+	// this process can release another connection's POSIX advisory lock.
+	try {
+		const info = await lstat(path);
+		check(
+			info.isFile() && info.nlink === 1 &&
+				(process.platform === 'win32' || typeof process.getuid !== 'function' || info.uid === process.getuid()),
+			'CHECKPOINT_INVALID'
+		);
+	} catch (err) {
+		if (!isFsCode(err, 'ENOENT')) throw err;
+	}
+	const db = new DatabaseSync(path);
+	try {
+		if (process.platform !== 'win32') await chmod(path, 0o600);
+		db.exec('BEGIN IMMEDIATE');
+		return db;
+	} catch (err) {
+		db.close();
+		if (err instanceof Error && 'errcode' in err && err.errcode === 5) {
+			throw new UploadError('CHECKPOINT_BUSY');
+		}
+		throw err;
+	}
+}
+
 async function loadCheckpoint(
 	filePath: string,
 	o: UploadOwnedMediaOptions,
 	origin: string,
-	partBytes: number
+	partBytes: number,
+	legacy = false
 ): Promise<CheckpointState> {
+	const fresh = (): CheckpointState => ({
+		schema: OWNED_MEDIA_CHECKPOINT_SCHEMA_V1,
+		origin,
+		sha256: o.sha256,
+		name: o.name,
+		size: o.size,
+		partSizeBytes: partBytes,
+		sessionId: '',
+		phase: 'new',
+		count: 0,
+		verified: 0,
+		retryAt: 0
+	});
 	let file: FileHandle;
 	try {
 		file = await open(filePath, READ_FLAGS);
 	} catch (err) {
 		if (!isFsCode(err, 'ENOENT')) throw err;
-		return {
-			schema: OWNED_MEDIA_CHECKPOINT_SCHEMA_V1,
-			origin,
-			sha256: o.sha256,
-			name: o.name,
-			size: o.size,
-			partSizeBytes: partBytes,
-			sessionId: '',
-			phase: 'new',
-			count: 0,
-			verified: 0,
-			retryAt: 0
-		};
+		// A pre-upgrade checkpoint remains authoritative for its original upload.
+		if (legacy) return fresh();
+		return loadCheckpoint(join(o.checkpointDir, `${o.sha256}.json`), o, origin, partBytes, true);
 	}
 	const invalid = 'CHECKPOINT_INVALID';
 	try {
@@ -449,13 +484,17 @@ async function loadCheckpoint(
 			) &&
 				JSON.stringify(data) === text &&
 				data.schema === OWNED_MEDIA_CHECKPOINT_SCHEMA_V1 &&
-				data.origin === origin &&
 				data.sha256 === o.sha256 &&
-				data.name === o.name &&
 				data.size === o.size &&
-				data.partSizeBytes === partBytes,
+				typeof data.origin === 'string' &&
+				typeof data.name === 'string' &&
+				typeof data.partSizeBytes === 'number',
 			invalid
 		);
+		if (data.origin !== origin || data.name !== o.name || data.partSizeBytes !== partBytes) {
+			if (legacy) return fresh();
+			throw new UploadError(invalid);
+		}
 		const { count, verified, retryAt, phase, sessionId } = data;
 		const n = totalPartsFor(o.size, partBytes);
 		check(
@@ -589,7 +628,8 @@ async function sendRequest(
 	let response: Response;
 	try {
 		response = await o.fetch(routePath, init);
-	} catch {
+	} catch (err) {
+		if (err instanceof UploadError && err.code === 'DISPATCH_REFUSED') throw err;
 		assertActive(o);
 		throw new UploadError('TRANSPORT');
 	}
@@ -730,7 +770,8 @@ async function requestWithOptionalRateLimitWait(
 	method: 'GET' | 'POST' | 'PUT',
 	body: string | Uint8Array | undefined,
 	onRateLimitPersist: (retryAfterSec: number) => Promise<void>,
-	budget: RateLimitBudget
+	budget: RateLimitBudget,
+	beforeAttempt?: () => Promise<void>
 ): Promise<{ status: number; body: unknown }> {
 	const sleepFn = o.sleep ?? defaultSleep;
 	const maxSingleWaitMs = Math.min(
@@ -746,6 +787,7 @@ async function requestWithOptionalRateLimitWait(
 		Math.round(o.maxTotalRateLimitWaitMs ?? DEFAULT_MAX_TOTAL_RATE_LIMIT_WAIT_MS)
 	);
 	for (;;) {
+		if (beforeAttempt) await beforeAttempt();
 		try {
 			return await sendRequest(o, origin, endpoint, method, body);
 		} catch (err) {
@@ -792,16 +834,25 @@ async function runTransfer(
 	try {
 		assertActive(o);
 		if (s.phase === 'new') {
-			s.phase = 'starting';
-			await persist();
 			const { status, body } = await requestWithOptionalRateLimitWait(
 				o,
 				origin,
 				'init',
 				'POST',
 				JSON.stringify({ zone: OWNED_MEDIA_ZONE, fileName: name, totalBytes: size, partSizeBytes }),
-				persistRateLimit,
-				rateLimitBudget
+				async (retryAfterSec) => {
+					// A confirmed 429 did not create a session. Keep the full wait
+					// across cancellation or process exit, without blocking a later retry.
+					s.phase = 'new';
+					await persistRateLimit(retryAfterSec);
+				},
+				rateLimitBudget,
+				async () => {
+					assertActive(o);
+					s.phase = 'starting';
+					s.retryAt = 0;
+					await persist();
+				}
 			);
 			check(
 				status === 201 &&
@@ -933,8 +984,9 @@ async function runTransfer(
 	} catch (err) {
 		if (!(err instanceof UploadError)) throw err;
 		if (s.phase === 'starting') {
-			if ([400, 401, 403, 413, 415, 429].includes(err.status)) s.phase = 'new';
-			else throw new UploadError('INIT_UNCONFIRMED', err.status);
+			if (err.code === 'DISPATCH_REFUSED' || [400, 401, 403, 413, 415, 429].includes(err.status)) {
+				s.phase = 'new';
+			} else throw new UploadError('INIT_UNCONFIRMED', err.status);
 		}
 		if (putAttempted && [400, 401, 403, 413, 415, 429].includes(err.status)) {
 			s.phase = 'parts';
@@ -966,14 +1018,11 @@ export async function uploadOwnedMedia(options: UploadOwnedMediaOptions): Promis
 		assertActive(o);
 		const safeCheckpointDir = await ensurePrivateDir(o.checkpointDir);
 		o.checkpointDir = safeCheckpointDir;
-		const checkpointPath = join(safeCheckpointDir, `${o.sha256}.json`);
-		const lockPath = `${checkpointPath}.lock`;
-		const guard = await open(lockPath, 'wx', 0o600).catch((err) => {
-			if (isFsCode(err, 'EEXIST')) throw new UploadError('CHECKPOINT_BUSY');
-			throw err;
-		});
+		const identity = JSON.stringify([origin, o.sha256, o.size, o.name, partBytes]);
+		const key = createHash('sha256').update(identity).digest('hex');
+		const checkpointPath = join(safeCheckpointDir, `${key}.json`);
+		const guard = await lockCheckpoint(`${checkpointPath}.lck`);
 		try {
-			await guard.close();
 			const state = await loadCheckpoint(checkpointPath, o, origin, partBytes);
 			const delaySeconds = Math.ceil((state.retryAt - nowMs()) / 1000);
 			if (delaySeconds > 0) {
@@ -999,7 +1048,7 @@ export async function uploadOwnedMedia(options: UploadOwnedMediaOptions): Promis
 				await file.close();
 			}
 		} finally {
-			await unlink(lockPath);
+			guard.close();
 		}
 	} catch (err) {
 		if (err instanceof UploadError) throw err;

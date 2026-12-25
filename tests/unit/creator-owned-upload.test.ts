@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, renameSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -199,7 +201,8 @@ describe('Hardened Creator Owned-Media Uploader (MIT)', () => {
 		expect(sleeps).toEqual([3000]);
 
 		// Verify checkpoint persisted cleanly as done
-		const cp = JSON.parse(readFileSync(join(checkpointDir, `${sha256}.json`), 'utf8')) as {
+		const [file] = readdirSync(checkpointDir).filter((name) => name.endsWith('.json'));
+		const cp = JSON.parse(readFileSync(join(checkpointDir, file), 'utf8')) as {
 			phase: string;
 			partSizeBytes: number;
 		};
@@ -269,5 +272,131 @@ describe('Hardened Creator Owned-Media Uploader (MIT)', () => {
 			})
 		).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
 		expect(attempts).toBe(3); // 1 initial + 2 retries
+	});
+
+	it('separates upload destinations, names and part sizes and serializes only matching requests', async () => {
+		const dir = makeTempDir();
+		const path = join(dir, 'fixture.mp4');
+		const bytes = makeFakeMp4();
+		writeFileSync(path, bytes);
+		const common = {
+			path, name: 'fixture.mp4', size: bytes.length,
+			sha256: createHash('sha256').update(bytes).digest('hex'),
+			checkpointDir: join(dir, 'cp'), origin: 'https://creator.example.com',
+			nowMs: () => 1000
+		};
+		let requests = 0;
+		const send = async (options: typeof common & { partSizeBytes?: number }) =>
+			uploadOwnedMedia({ ...options, fetch: async (route) => {
+				requests++;
+				const response = Response.json({ ok: false, error: 'rate_limited' }, {
+					status: 429, headers: { 'retry-after': '30' }
+				});
+				Object.defineProperty(response, 'url', { value: options.origin + route });
+				return response;
+			} });
+		for (const options of [
+			common,
+			{ ...common, origin: 'https://second.example.com' },
+			{ ...common, name: 'renamed.mp4' },
+			{ ...common, partSizeBytes: OWNED_MEDIA_LARGE_PART_BYTES }
+		]) {
+			await expect(send(options)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+		}
+		expect(requests).toBe(4);
+		await expect(send(common)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+		expect(requests).toBe(4);
+		const files = readdirSync(common.checkpointDir).filter((name) => name.endsWith('.json'));
+		expect(files).toHaveLength(4);
+		const matching = files.find((name) => {
+			const cp = JSON.parse(readFileSync(join(common.checkpointDir, name), 'utf8'));
+			return cp.origin === common.origin && cp.name === common.name &&
+				cp.partSizeBytes === OWNED_MEDIA_DEFAULT_PART_BYTES;
+		});
+		const file = join(common.checkpointDir, matching!);
+		const guard = new DatabaseSync(file + '.lck');
+		try {
+			guard.exec('BEGIN IMMEDIATE');
+			await expect(send(common)).rejects.toMatchObject({ code: 'CHECKPOINT_BUSY' });
+		} finally {
+			guard.close();
+		}
+		// A process exiting without explicit cleanup must release the OS lock.
+		const crash = spawnSync(process.execPath, ['-e',
+			"new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec('BEGIN IMMEDIATE'); process.exit(7)",
+			file + '.lck'
+		]);
+		expect(crash.status).toBe(7);
+		await expect(send(common)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+		const legacy = join(common.checkpointDir, common.sha256 + '.json');
+		renameSync(file, legacy);
+		await expect(send(common)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+		expect(requests).toBe(4);
+		await expect(send({ ...common, name: 'new.mp4' })).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+		expect(requests).toBe(5);
+	});
+
+	it('permits a retry only when the host refused init before dispatch', async () => {
+		const dir = makeTempDir();
+		const bytes = makeFakeMp4();
+		const path = join(dir, 'fixture.mp4');
+		writeFileSync(path, bytes);
+		let calls = 0;
+		const start = () => uploadOwnedMedia({
+			path, name: 'fixture.mp4', size: bytes.length,
+			sha256: createHash('sha256').update(bytes).digest('hex'),
+			checkpointDir: join(dir, 'cp'), origin: 'https://creator.example.com',
+			fetch: async () => {
+				calls++;
+				if (calls === 1) throw new UploadError('DISPATCH_REFUSED');
+				throw new Error('lost response');
+			}
+		});
+		await expect(start()).rejects.toMatchObject({ code: 'DISPATCH_REFUSED' });
+		await expect(start()).rejects.toMatchObject({ code: 'INIT_UNCONFIRMED' });
+		await expect(start()).rejects.toMatchObject({ code: 'INIT_UNCONFIRMED' });
+		expect(calls).toBe(2);
+	});
+
+	it('keeps confirmed init throttling resumable but never replays a retry with a lost response', async () => {
+		const dir = makeTempDir();
+		const bytes = makeFakeMp4();
+		const path = join(dir, 'throttled.mp4');
+		const checkpointDir = join(dir, 'cp');
+		writeFileSync(path, bytes);
+		const readState = () => {
+			const file = readdirSync(checkpointDir).find((f) => f.endsWith('.json'));
+			return JSON.parse(readFileSync(join(checkpointDir, file!), 'utf8'));
+		};
+		let calls = 0;
+		let clock = 1000;
+		const states: string[] = [];
+		const start = (sleep: (ms: number) => Promise<void>) => uploadOwnedMedia({
+			path, checkpointDir, name: 'throttled.mp4', size: bytes.length,
+			sha256: createHash('sha256').update(bytes).digest('hex'),
+			origin: 'https://creator.example.com', nowMs: () => clock,
+			autoWaitOnRateLimit: true, sleep,
+			fetch: async () => {
+				states.push(readState().phase);
+				if (++calls === 3) throw new Error('lost response');
+				return Response.json({}, { status: 429, headers: { 'retry-after': '30' } });
+			}
+		});
+		await expect(start(async () => {
+			const saved = readState();
+			expect(saved).toMatchObject({ phase: 'new', retryAt: 31000 });
+			throw new UploadError('CANCELLED');
+		})).rejects.toMatchObject({ code: 'CANCELLED' });
+		expect(readState()).toMatchObject({ phase: 'new', retryAt: 31000 });
+		const waits: number[] = [];
+		const wait = async (ms: number) => {
+			waits.push(ms);
+			clock += ms;
+		};
+		await expect(start(wait)).rejects.toMatchObject({ code: 'INIT_UNCONFIRMED' });
+		await expect(start(wait)).rejects.toMatchObject({ code: 'INIT_UNCONFIRMED' });
+		expect(waits).toEqual([30000, 30000]);
+		expect(states).toEqual(['starting', 'starting', 'starting']);
+		expect(calls).toBe(3);
 	});
 });

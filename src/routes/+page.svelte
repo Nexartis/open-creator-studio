@@ -725,6 +725,22 @@
 		}
 		if (!agentSnapshot) return;
 
+		// Only live review frames carry the current, client-safe summaries.
+		// Apply just the relevant field so unrelated UI state stays intact.
+		if (evtType === 'DELEGATED_APPROVAL_UPDATED' || evtType === 'PLAYLIST_REVIEW_UPDATED' ||
+			evtType === 'DOOR_PRESENCE_UPDATE') {
+			if (evt.seq <= scopeSnapshotSeq) return;
+			const update = evt.payload as Partial<AgentOsSnapshot>;
+			if (evtType === 'DELEGATED_APPROVAL_UPDATED' && Array.isArray(update.delegatedApprovals)) {
+				agentSnapshot = { ...agentSnapshot, delegatedApprovals: update.delegatedApprovals };
+			} else if (evtType === 'PLAYLIST_REVIEW_UPDATED' && Array.isArray(update.stagedPlaylistReviews)) {
+				agentSnapshot = { ...agentSnapshot, stagedPlaylistReviews: update.stagedPlaylistReviews };
+			} else if (evtType === 'DOOR_PRESENCE_UPDATE' && update.doorPresence !== undefined) {
+				agentSnapshot = { ...agentSnapshot, doorPresence: update.doorPresence };
+			}
+			return;
+		}
+
 		if (evtType === 'STATE_DELTA') {
 			const delta = (evt.payload.delta ?? evt.payload) as Partial<AgentOsSnapshot>;
 			agentSnapshot = { ...agentSnapshot, ...delta };
@@ -888,6 +904,9 @@
 			'APPROVAL_DECIDED',
 			'APPROVAL_SCOPE_REQUESTED',
 			'APPROVAL_SCOPE_UPDATED',
+			'DELEGATED_APPROVAL_UPDATED',
+			'PLAYLIST_REVIEW_UPDATED',
+			'DOOR_PRESENCE_UPDATE',
 			'CHOICE_REQUESTED',
 			'CHOICE_ANSWERED',
 			'TURN_STATE',

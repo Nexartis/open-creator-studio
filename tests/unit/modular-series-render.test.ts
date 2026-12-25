@@ -45,6 +45,7 @@ import {
 } from '$lib/server/series-service';
 import { createIsolatedStudioStore, getStudioStore, type StudioStore } from '$lib/server/studio-store';
 import {
+	buildXfadeJoinGraph,
 	computeScaledRenderTimeoutMs,
 	MAX_MODULAR_CLIP_DURATION_SEC,
 	MAX_RENDER_TIMEOUT_MS,
@@ -92,6 +93,35 @@ afterEach(() => {
 });
 
 describe('Modular Learning Series Render, Loudness, Captions & VBV Proxy', () => {
+	it('renders a cut followed by a crossfade from MP4 parts on one clock', () => {
+		const dir = createTempDir();
+		const input = join(dir, 'source.mp4');
+		const output = join(dir, 'joined.mp4');
+		const ffmpeg = (path: string, args: string[]) => {
+			const run = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', ...args,
+				'-an', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', path],
+				{ encoding: 'utf8', timeout: 10000 });
+			expect(run.status, run.stderr).toBe(0);
+		};
+		ffmpeg(input, ['-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=60:d=2']);
+		const graph = buildXfadeJoinGraph([
+			{ path: input, durationSeconds: 2, transitionIn: 'cut' },
+			{ path: input, durationSeconds: 2, transitionIn: 'cut' },
+			{ path: input, durationSeconds: 2, transitionIn: 'xfade' }
+		]);
+		expect(graph?.effectiveDuration).toBe(5.55);
+		if (!graph) throw new Error('Expected a mixed join graph');
+		ffmpeg(output, ['-i', input, '-i', input, '-i', input, '-filter_complex_threads', '1',
+			'-filter_complex', graph.filterComplex, '-map', graph.outLabel]);
+		const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+			'-show_entries', 'stream=nb_frames,duration', '-of', 'json', output],
+			{ encoding: 'utf8', timeout: 10000 });
+		expect(probe.status, probe.stderr).toBe(0);
+		const [stream] = JSON.parse(probe.stdout).streams;
+		expect(Number(stream.nb_frames)).toBe(333);
+		expect(Number(stream.duration)).toBeCloseTo(graph.effectiveDuration, 3);
+	}, 35000);
+
 	it('raises clip duration ceiling to 7200s (2h, supporting 3600s 1-hour DJ sets) and rejects invalid/out-of-bounds values', () => {
 		expect(MAX_MODULAR_CLIP_DURATION_SEC).toBe(7200);
 		expect(validateTimelineClipDurationSeconds(600, 'ep-10m')).toBe(600);

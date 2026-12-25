@@ -12,6 +12,7 @@ import {
 	normalizeOwnedMediaOrigin,
 	selectOwnedMediaPartSize,
 	uploadOwnedMedia,
+	UploadError,
 	type OwnedMediaAssetReceipt
 } from '@open-creator-studio/agent-os/creator-owned-upload';
 import {
@@ -19,6 +20,7 @@ import {
 	resolveTrustedCubiSiteOrigin
 } from '$lib/server/creator-cubi-client';
 import { studioJobRunner, type StudioJobRecord } from '$lib/server/job-runner';
+import { assertSafeOutboundUrl } from '$lib/server/net-guard';
 import { streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveStudioDataDir } from '$lib/server/studio-store';
 import { assertSafeMediaPath } from '$lib/server/timeline-render';
@@ -61,10 +63,17 @@ export async function runStudioOwnedMediaUpload(
 	const partSizeBytes = selectOwnedMediaPartSize(st.size, input.partSizeBytes);
 	const checkpointDir = join(resolveStudioDataDir(), 'owned-media-checkpoints');
 
-	const authenticatedFetch = (routePath: string, init: RequestInit): Promise<Response> => {
+	const authenticatedFetch = async (routePath: string, init: RequestInit): Promise<Response> => {
+		const url = await assertSafeOutboundUrl(`${origin}${routePath}`, {
+			resolveDns: true,
+			allowOfflineDnsFailure: false
+		}).catch(() => {
+			throw new UploadError('DISPATCH_REFUSED');
+		});
+		if (url.origin !== origin) throw new UploadError('DISPATCH_REFUSED');
 		const headers = new Headers(init.headers);
 		headers.set('Authorization', `Bearer ${token}`);
-		return fetch(`${origin}${routePath}`, {
+		return fetch(url.href, {
 			...init,
 			headers,
 			redirect: 'error'

@@ -4450,6 +4450,31 @@ export async function uploadAndPublishToOcme(options: {
 		let uploadId = 'existing';
 		let storageKey = reuseStorageKey;
 		const uploadedParts: Array<{ partNumber: number; etag: string }> = [];
+		let multipartAborted = false;
+
+		const abortActiveMultipart = async (): Promise<void> => {
+			if (multipartAborted || !uploadId || uploadId === 'existing' || !storageKey) return;
+			multipartAborted = true;
+			const sendAbort = () =>
+				fetchImpl(`${gateway}/api/upload/abort`, {
+					method: 'POST',
+					redirect: 'error',
+					headers: {
+						'content-type': 'application/json',
+						authorization: `Bearer ${token}`
+					},
+					body: JSON.stringify({ uploadId, storageKey }),
+					signal: AbortSignal.timeout(15_000)
+				});
+			try {
+				let abortRes = await sendAbort();
+				if (abortRes.status === 401 && (await refreshOnUnauthorized())) {
+					abortRes = await sendAbort();
+				}
+			} catch {
+				// Best-effort abort: never mask the primary chunk or finalize failure.
+			}
+		};
 
 		if (!reuseStorageKey) {
 			const sendUploadInit = () =>
@@ -4634,16 +4659,19 @@ export async function uploadAndPublishToOcme(options: {
 									}
 									const batchRes = await fetchPresignedBatch(batch);
 									if (!batchRes.ok) {
+										await abortActiveMultipart();
 										return { ok: false, error: batchRes.error };
 									}
 								}
 
 								const rawPartUrl = urlMap.get(partNumber);
 								if (!rawPartUrl) {
+									await abortActiveMultipart();
 									return { ok: false, error: `r2_chunk_${partNumber}_missing_presigned_url` };
 								}
 								const checkedUrl = validateSafePartUrl(rawPartUrl, partNumber);
 								if (!checkedUrl.ok) {
+									await abortActiveMultipart();
 									return { ok: false, error: checkedUrl.error };
 								}
 
@@ -4667,6 +4695,7 @@ export async function uploadAndPublishToOcme(options: {
 											);
 											continue;
 										}
+										await abortActiveMultipart();
 										return { ok: false, error: lastError };
 									}
 									const etag = (putRes.headers.get('etag') || '').replace(/"/g, '').trim();
@@ -4676,6 +4705,7 @@ export async function uploadAndPublishToOcme(options: {
 											await delayMs(computeChunkRetryDelayMs(attempt, retryBaseDelayMs));
 											continue;
 										}
+										await abortActiveMultipart();
 										return { ok: false, error: lastError };
 									}
 									partEtag = etag;
@@ -4686,10 +4716,12 @@ export async function uploadAndPublishToOcme(options: {
 										await delayMs(computeChunkRetryDelayMs(attempt, retryBaseDelayMs));
 										continue;
 									}
+									await abortActiveMultipart();
 									return { ok: false, error: lastError };
 								}
 							}
 							if (!partEtag) {
+								await abortActiveMultipart();
 								return { ok: false, error: lastError || `r2_chunk_${partNumber}_failed` };
 							}
 							uploadedParts.push({ partNumber, etag: partEtag });
@@ -4735,12 +4767,14 @@ export async function uploadAndPublishToOcme(options: {
 											);
 											continue;
 										}
+										await abortActiveMultipart();
 										return { ok: false, error: lastError };
 									}
 									const etag = String(chunkData.etag ?? '')
 										.replace(/"/g, '')
 										.trim();
 									if (!etag) {
+										await abortActiveMultipart();
 										return { ok: false, error: `proxied_chunk_${partNumber}_missing_etag` };
 									}
 									partEtag = etag;
@@ -4751,12 +4785,20 @@ export async function uploadAndPublishToOcme(options: {
 										await delayMs(computeChunkRetryDelayMs(attempt, retryBaseDelayMs));
 										continue;
 									}
+									await abortActiveMultipart();
 									return { ok: false, error: lastError };
 								}
+							}
+							if (!partEtag) {
+								await abortActiveMultipart();
+								return { ok: false, error: lastError || `proxied_chunk_${partNumber}_failed` };
 							}
 							uploadedParts.push({ partNumber, etag: partEtag });
 						}
 					}
+				} catch (err) {
+					await abortActiveMultipart();
+					throw err;
 				} finally {
 					closeSync(fd);
 				}
@@ -4765,42 +4807,62 @@ export async function uploadAndPublishToOcme(options: {
 		}
 
 		// 4. Finalize multipart upload (RIC Gateway v4.2 sync 200 or async 202 `finalizeJobId` + `pollPath`)
-		const finRes = await fetchImpl(`${gateway}/api/upload/finalize`, {
-			method: 'POST',
-			redirect: 'error',
-			headers: {
-				'content-type': 'application/json',
-				authorization: `Bearer ${token}`
-			},
-			body: JSON.stringify({
-				uploadId,
-				storageKey,
-				parts: uploadId === 'existing' ? [] : uploadedParts,
-				metadata: {
-					title: options.title.trim(),
-					...(options.description?.trim() ? { description: options.description.trim() } : {}),
-					filename,
-					mimeType,
-					fileSize,
-					fileHash,
-					mediaType,
-					genre: options.genre?.trim() || 'music_video',
-					...(options.keywords?.length ? { keywords: options.keywords } : {}),
-					durationSeconds: meta.durationSeconds,
-					...(meta.width > 0 ? { width: meta.width } : {}),
-					...(meta.height > 0 ? { height: meta.height } : {}),
-					...(validatedOriginAttribution ? { originAttribution: validatedOriginAttribution } : {})
-				}
-			})
+		const finalizeBodyJson = JSON.stringify({
+			uploadId,
+			storageKey,
+			parts: uploadId === 'existing' ? [] : uploadedParts,
+			metadata: {
+				title: options.title.trim(),
+				...(options.description?.trim() ? { description: options.description.trim() } : {}),
+				filename,
+				mimeType,
+				fileSize,
+				fileHash,
+				mediaType,
+				genre: options.genre?.trim() || 'music_video',
+				...(options.keywords?.length ? { keywords: options.keywords } : {}),
+				durationSeconds: meta.durationSeconds,
+				...(meta.width > 0 ? { width: meta.width } : {}),
+				...(meta.height > 0 ? { height: meta.height } : {}),
+				...(validatedOriginAttribution ? { originAttribution: validatedOriginAttribution } : {})
+			}
 		});
+		const sendFinalize = () =>
+			fetchImpl(`${gateway}/api/upload/finalize`, {
+				method: 'POST',
+				redirect: 'error',
+				headers: {
+					'content-type': 'application/json',
+					authorization: `Bearer ${token}`
+				},
+				body: finalizeBodyJson
+			});
+
+		let finRes: Response;
+		try {
+			finRes = await sendFinalize();
+			if (finRes.status === 401 && (await refreshOnUnauthorized())) {
+				finRes = await sendFinalize();
+			}
+		} catch (err) {
+			await abortActiveMultipart();
+			return {
+				ok: false,
+				error: `upload_finalize_network_error:${err instanceof Error ? err.message : String(err)}`
+			};
+		}
 		const finBody = (await finRes.json().catch(() => ({}))) as Record<string, unknown>;
 		if ((finRes.status !== 200 && finRes.status !== 202) || finBody.success === false) {
+			await abortActiveMultipart();
 			return {
 				ok: false,
 				error: (typeof finBody.error === 'string' && finBody.error) || `upload_finalize_http_${finRes.status}`
 			};
 		}
 
+		// Once finalize is accepted (200 or 202 with success !== false), never abort on
+		// sync completion, poll URL validation, transient poll errors, or poll timeout;
+		// only abort if the server definitively reports async finalize status === 'failed'.
 		const finData = unwrapGatewayData(finBody);
 		draftDid = String(finData.draftId ?? finData.contentDid ?? finData.did ?? '').trim();
 		mediaDidFromFinalize =
@@ -4831,14 +4893,27 @@ export async function uploadAndPublishToOcme(options: {
 				return { ok: false, error: 'unsafe_finalize_poll_url' };
 			}
 			const pollUrl = parsedPollUrl.toString();
+			const sendPoll = () =>
+				fetchImpl(pollUrl, {
+					redirect: 'error',
+					headers: { authorization: `Bearer ${token}` }
+				});
 			for (let i = 0; i < maxPollAttempts; i++) {
 				if (pollDelayMs > 0) {
 					await new Promise((r) => setTimeout(r, pollDelayMs));
 				}
-				const pollRes = await fetchImpl(pollUrl, {
-					redirect: 'error',
-					headers: { authorization: `Bearer ${token}` }
-				});
+				let pollRes: Response;
+				try {
+					pollRes = await sendPoll();
+					if (pollRes.status === 401 && (await refreshOnUnauthorized())) {
+						pollRes = await sendPoll();
+					}
+				} catch (err) {
+					return {
+						ok: false,
+						error: `async_finalize_poll_network_error:${err instanceof Error ? err.message : String(err)}`
+					};
+				}
 				const pollBody = (await pollRes.json().catch(() => ({}))) as Record<string, unknown>;
 				if (!pollRes.ok || pollBody.success === false) {
 					return {
@@ -4862,6 +4937,7 @@ export async function uploadAndPublishToOcme(options: {
 					break;
 				}
 				if (pollStatus === 'failed') {
+					await abortActiveMultipart();
 					return {
 						ok: false,
 						error: String(pollData.error ?? 'async_finalize_failed')
@@ -4869,7 +4945,9 @@ export async function uploadAndPublishToOcme(options: {
 				}
 			}
 		}
-		if (!draftDid) return { ok: false, error: 'finalize_did_not_return_content_did' };
+		if (!draftDid) {
+			return { ok: false, error: 'finalize_did_not_return_content_did' };
+		}
 	}
 
 	// 5. Publish draft content + mint OCME Split Sheet DID (skip if already canonical did:webvh:)

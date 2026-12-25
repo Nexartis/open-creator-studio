@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { tick, onMount } from 'svelte';
+	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type { AgentOsSnapshot } from '@open-creator-studio/agent-os/types';
 	import type { TimelineAudioClip, TimelineVideoClip, StudioTimeline } from '$lib/studio/types';
 	import {
@@ -387,8 +388,8 @@
 			<button
 				type="button"
 				class={['review', { 'pending': reviews > 0 }]}
-				title="Open Co-Drive for approvals, receipts and operator control"
-				onclick={showReview}>{reviews ? 'Review ' + reviews : 'Co-Drive'} ↗</button
+				title={`Open ${STUDIO_AGENT_IDENTITY.displayName} (Co-Drive) for approvals, receipts and operator control`}
+				onclick={showReview}>{reviews ? 'Review ' + reviews : `${STUDIO_AGENT_IDENTITY.displayName} · Co-Drive`} ↗</button
 			>
 		</nav>
 		{#if tab === 'chat'}
@@ -399,10 +400,10 @@
 						<p>Sketch a sequence or drag on the notes lane to discuss a moment.</p>
 					</div>
 				{:else}
-					<p class="scope">{projectName} · Full thread in Co-Drive</p>
+					<p class="scope">{projectName} · Full thread in {STUDIO_AGENT_IDENTITY.displayName}</p>
 					{#each messages as msg (msg.id)}
 						<article class={{ 'mine': msg.role === 'operator' }}>
-							<small>{msg.role === 'operator' ? 'You' : msg.role === 'agent' ? 'Co-Drive' : 'Studio'}</small>
+							<small>{msg.role === 'operator' ? 'You' : msg.role === 'agent' ? STUDIO_AGENT_IDENTITY.displayName : 'Studio'}</small>
 							<div>{msg.text}</div>
 						</article>
 					{/each}

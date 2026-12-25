@@ -225,6 +225,33 @@ describe('Phase 5: OpenTimelineIO Interchange & Undo/Redo History', () => {
 		expect(restored.audioClips.find((c) => c.bus === 'voice')?.label).toBe('DJ Drop');
 	});
 
+	it.each(['V2', 'Text', 'Overlay'])('preserves video alongside pathless cues on %s', (name) => {
+		const otio = exportTimelineToOtio({
+			id: 'mix', projectId: 'studio', bpm: 110, fps: 30, width: 1280, height: 720,
+			targetLufs: -14, lastMasterPath: null, updatedAt: new Date().toISOString(),
+			videoClips: [{
+				id: 'footage', label: 'Real footage', kind: 'video',
+				sourcePath: '/media/second.mp4', startSeconds: 0, durationSeconds: 2,
+				trimStartSeconds: 1, transitionIn: 'cut', caption: ''
+			}],
+			audioClips: []
+		}, 'Mixed track');
+		const video = otio.tracks.children[0];
+		video.name = name;
+		const first = video.children[0];
+		if (first.OTIO_SCHEMA !== 'Clip.2') throw new Error('missing video fixture');
+		video.children.push({
+			...first, name: 'Closing credits', metadata: {},
+			media_reference: { ...first.media_reference, target_url: '' }
+		});
+
+		const result = importTimelineFromOtio(otio, { projectId: 'studio' });
+		expect(result.videoClips).toMatchObject([{
+			id: 'footage', sourcePath: '/media/second.mp4', trimStartSeconds: 1
+		}]);
+		expect(result.captionCues).toEqual([{ text: 'Closing credits', startMs: 2000, endMs: 4000 }]);
+	});
+
 	it('manages bounded undo/redo command stacks cleanly', () => {
 		const mgr = new UndoRedoManager<number>(10);
 		expect(mgr.canUndo()).toBe(false);

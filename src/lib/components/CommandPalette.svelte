@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import { HOT_STUDIO_SKINS } from '$lib/skins/registry';
 	import type { HotSkinId } from '$lib/skins/types';
 	import {
@@ -144,8 +145,10 @@
 					{
 						id: 'act:codrive',
 						group: 'Actions' as const,
-						label: coDriveOpen ? 'Collapse Co-Drive Agent Rail' : 'Open Co-Drive Agent Rail',
-						hint: 'Live OAEI Co-Drive HUD, Take the Wheel & receipts',
+						label: coDriveOpen
+							? `Collapse Co-Drive Agent Rail (${STUDIO_AGENT_IDENTITY.displayName})`
+							: `Open Co-Drive Agent Rail (${STUDIO_AGENT_IDENTITY.displayName})`,
+						hint: `Live ${STUDIO_AGENT_IDENTITY.displayName} OAEI Co-Drive HUD, Take the Wheel & receipts`,
 						shortcut: 'Ctrl+J',
 						run: onToggleCoDrive
 					}

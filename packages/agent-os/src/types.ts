@@ -72,6 +72,70 @@ export type ApprovalRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
 export type ApprovalScopeStatus = 'pending' | 'active' | 'rejected' | 'revoked' | 'expired';
 
+export interface DelegatedApprovalCardMeta {
+	peerApp: string;
+	peerAgent: string;
+	chainDepth: number;
+	gateTier: 'SessionBatchGrant' | 'ExceptionGate';
+	requestedScopes: string[];
+	narrowedScopes: string[];
+	grantId?: string;
+}
+
+export interface DelegatedApprovalSummary {
+	id: string;
+	peerApp: string;
+	peerAgent: string;
+	gateTier: 'SessionBatchGrant' | 'ExceptionGate';
+	actionName: string;
+	summary: string;
+	requestedScopes: string[];
+	narrowedScopes: string[];
+	chainDepth: number;
+	maxOps: number;
+	status: 'pending' | 'approved' | 'rejected' | 'expired' | 'revoked';
+	createdAt: string;
+	expiresAt: string;
+	decidedAt: string | null;
+	mintedGrantId?: string | null;
+}
+
+export interface StagedPlaylistReviewSummary {
+	handoffId: string;
+	payloadSha256: string;
+	sourceApp: string;
+	sourceAgent: string;
+	targetApp: string;
+	targetAgent: string;
+	playlistTitle: string;
+	itemCount: number;
+	totalBytes: number;
+	privacyTier: 'standard' | 'confidential';
+	status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+	stagedAt: string;
+	decidedAt?: string | null;
+	items: Array<{
+		title: string;
+		assetSha256: string;
+		mediaType: 'video' | 'audio' | 'image';
+		durationSec: number;
+		sizeBytes: number;
+		screeningVerdict: string;
+		inMs?: number;
+		outMs?: number;
+	}>;
+}
+
+export interface DoorPresenceSummary {
+	doorPrincipal: string;
+	activeDoorId: string | null;
+	focused: boolean;
+	privacyTier: 'standard' | 'confidential' | 'local_only' | 'existence_hidden';
+	privacyBlocked: boolean;
+	pendingCount: number;
+	revokedGrantCount: number;
+}
+
 export interface ApprovalPrompt {
 	id: string;
 	actionName: string;
@@ -81,6 +145,7 @@ export interface ApprovalPrompt {
 	riskLevel: ApprovalRiskLevel;
 	source?: 'ui' | 'mcp';
 	agentId?: string;
+	delegation?: DelegatedApprovalCardMeta;
 	status: ApprovalStatus;
 	createdAt: string;
 	expiresAt: string;
@@ -217,6 +282,9 @@ export type AgentOsEventType =
 	| 'APPROVAL_DECIDED'
 	| 'APPROVAL_SCOPE_REQUESTED'
 	| 'APPROVAL_SCOPE_UPDATED'
+	| 'DOOR_PRESENCE_UPDATE'
+	| 'DELEGATED_APPROVAL_UPDATED'
+	| 'PLAYLIST_REVIEW_UPDATED'
 	| 'CHOICE_REQUESTED'
 	| 'CHOICE_ANSWERED'
 	| 'TURN_STATE'
@@ -249,6 +317,9 @@ export interface AgentOsSnapshot {
 	activeTurn: ActiveTurnState | null;
 	pendingApprovals: ApprovalPrompt[];
 	approvalScopes?: ApprovalScopeGrant[];
+	delegatedApprovals?: DelegatedApprovalSummary[];
+	stagedPlaylistReviews?: StagedPlaylistReviewSummary[];
+	doorPresence?: DoorPresenceSummary | null;
 	pendingChoices: InteractiveChoicePrompt[];
 	recentReceipts: OaeiReceipt[];
 	messages: CoDriveMessage[];

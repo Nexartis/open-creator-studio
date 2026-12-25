@@ -21,13 +21,17 @@ import {
 	listActiveCopilotSkills,
 	listInstalledPlugins
 } from '$lib/server/plugins/manager';
+import {
+	RESERVED_STUDIO_AGENT_IDS,
+	STUDIO_AGENT_IDENTITY
+} from '@open-creator-studio/agent-os/agent-identity';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const MCP_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const RESERVED_MCP_SESSION_IDS = new Set(['studio-codrive', 'ui', 'operator']);
+const RESERVED_MCP_SESSION_IDS = RESERVED_STUDIO_AGENT_IDS;
 const MAX_ISSUED_MCP_SESSIONS = 256;
 
 const issuedMcpSessions = new Map<string, number>();
@@ -101,12 +105,12 @@ const MCP_PROMPTS = [
 ] as const;
 
 const MCP_INSTRUCTIONS = [
-	'Open Creator Studio (OAEI 2.0) local-first media production & CubiCube full-stack MCP server.',
+	`${STUDIO_AGENT_IDENTITY.fullName} (OAEI 2.0, agent ID: ${STUDIO_AGENT_IDENTITY.id}) local-first media production & CubiCube full-stack MCP server.`,
 	'Always call `initialize` once and send the returned `Mcp-Session-Id` header on every subsequent request so approval cards and scoped grants stay bound to your agent session.',
 	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, pending approvals, and active scope grants.',
 	'Use `studio_search_tools` to discover core and add-on tools (including CubiCube full-stack manager tools when activated).',
 	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
-	'For multi-step workflows, prefer calling `studio_codrive_request_scope` once with an explicit domain/project target and waiting via `studio_codrive_wait_signal` (`types: ["APPROVAL_SCOPE_UPDATED"]`). For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
+	'For multi-step workflows, prefer calling `studio_codrive_request_scope` once with an explicit domain/project target and waiting via `studio_codrive_wait_signal` (`types: ["APPROVAL_SCOPE_UPDATED"]`). For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Vela (Studio Co-Drive) and retry the exact same arguments with `_approvalPromptId`.'
 ].join(' ');
 
 const MCP_RESOURCES = [
@@ -395,7 +399,9 @@ export const POST: RequestHandler = async ({ request }) => {
 				},
 				instructions: MCP_INSTRUCTIONS,
 				serverInfo: {
-					name: 'open-creator-studio',
+					name: STUDIO_AGENT_IDENTITY.mcpServerName,
+					agentId: STUDIO_AGENT_IDENTITY.id,
+					agentName: STUDIO_AGENT_IDENTITY.displayName,
 					version: STUDIO_VERSION,
 					toolSurfaceFingerprint: fingerprint
 				}

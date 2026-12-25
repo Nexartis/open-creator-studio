@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
+import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
 import { listAllStudioActions, } from '$lib/server/agent-os/studio-actions';
 import { studioRegistries } from '$lib/server/plugins/registry';
@@ -358,7 +359,11 @@ export async function runScopedAgyAcpTurn(
 			method: 'initialize',
 			params: {
 				protocolVersion: 1,
-				clientInfo: { name: 'open-creator-studio', version: STUDIO_VERSION }
+				clientInfo: {
+				name: STUDIO_AGENT_IDENTITY.appId,
+				agentId: STUDIO_AGENT_IDENTITY.id,
+				version: STUDIO_VERSION
+			}
 			}
 		});
 		sendJsonRpc({
@@ -405,12 +410,12 @@ export function routeLocalDeterministicCommand(rawInput: string): DeterministicR
 		};
 	}
 
-	if (/^(resume driving|resume agent|hand back|co-?drive resume)$/i.test(lower)) {
+	if (/^(resume driving|resume agent|hand back|(?:vela|co-?drive)\s+resume)$/i.test(lower)) {
 		return {
 			matched: true,
 			intent: 'resume_wheel',
 			args: {},
-			reply: 'Co-Drive resumed. Ready for your next cue.'
+			reply: `${STUDIO_AGENT_IDENTITY.displayName} resumed. Ready for your next cue.`
 		};
 	}
 
@@ -513,8 +518,7 @@ export function routeLocalDeterministicCommand(rawInput: string): DeterministicR
 			matched: true,
 			intent: 'status',
 			args: {},
-			reply:
-				'Offline Co-Drive router ready. Try: "open timeline", "skin cobalt-broadcast", "play", "seek 12s", "observe mode", or "take the wheel".'
+			reply: `${STUDIO_AGENT_IDENTITY.displayName} offline router ready. Try: "open timeline", "skin cobalt-broadcast", "play", "seek 12s", "observe mode", or "take the wheel".`
 		};
 	}
 

@@ -11,7 +11,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
+import {
+	AgentOsConsentStore,
+	AgentOsSessionHub,
+	STUDIO_AGENT_IDENTITY
+} from '@open-creator-studio/agent-os';
 import {
 	deriveMcpToolAnnotations,
 	executeStudioAction,
@@ -28,16 +32,16 @@ import { STUDIO_VERSION } from '../src/lib/server/version';
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 
 const MCP_INSTRUCTIONS = [
-	'Open Creator Studio (OAEI 2.0) local-first media production & CubiCube full-stack MCP server.',
+	`${STUDIO_AGENT_IDENTITY.fullName} (OAEI 2.0, agent ID: ${STUDIO_AGENT_IDENTITY.id}) local-first media production & CubiCube full-stack MCP server.`,
 	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, pending approvals, and active scope grants.',
 	'Use `studio_search_tools` to discover core and add-on tools (including CubiCube full-stack manager tools when activated).',
 	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
-	'For multi-step workflows, prefer `studio_codrive_request_scope` with an explicit domain/project target instead of prompting step-by-step. For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Studio Co-Drive and retry the exact same arguments with `_approvalPromptId`.'
+	'For multi-step workflows, prefer `studio_codrive_request_scope` with an explicit domain/project target instead of prompting step-by-step. For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Vela (Studio Co-Drive) and retry the exact same arguments with `_approvalPromptId`.'
 ].join(' ');
 
 const server = new McpServer(
 	{
-		name: 'open-creator-studio',
+		name: STUDIO_AGENT_IDENTITY.mcpServerName,
 		version: STUDIO_VERSION
 	},
 	{
@@ -94,10 +98,15 @@ async function ensureDaemonMcpSessionId(
 	return initPromise;
 }
 
-// Fallback embedded hub when the Studio desktop daemon is not running locally.
-const stdioHub = new AgentOsSessionHub({ initialMode: 'autopilot' });
+// Fail-closed embedded hub when the Studio desktop daemon (`127.0.0.1:5185`) is not running.
+// NEVER falls back to `autopilot` or grants `safe_local_writes`: read-only `observe` mode only.
+const stdioHub = new AgentOsSessionHub({
+	agentName: STUDIO_AGENT_IDENTITY.fullName,
+	initialMode: 'observe'
+});
 const stdioConsent = new AgentOsConsentStore(null);
-stdioConsent.setConsent('safe_local_writes', true);
+stdioConsent.setConsent('safe_local_writes', false);
+let warnedEmbeddedFallback = false;
 
 export function resolveLoopbackStudioBaseUrl(rawOverride?: string): string | null {
 	if (rawOverride === undefined && process.env.OPEN_CREATOR_MCP_FORCE_EMBEDDED === '1') return null;
@@ -481,6 +490,13 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 			delete cleanedArgs._approvalPromptId;
 			delete cleanedArgs._approvalScopeId;
 
+			if (!warnedEmbeddedFallback) {
+				warnedEmbeddedFallback = true;
+				console.warn(
+					'[open-creator-studio/mcp] Studio daemon unreachable; falling back to fail-closed read-only observe mode (safe_local_writes=false). Start Open Creator Studio on 127.0.0.1:5185 for interactive approvals and writes.'
+				);
+			}
+
 			const res = await executeStudioAction(action.name, cleanedArgs, {
 				signal,
 				hub: stdioHub,
@@ -492,10 +508,13 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 			});
 
 			const enriched =
-				res.blockedBy === 'approval_required'
+				res.blockedBy === 'approval_required' ||
+				res.blockedBy === 'observe_mode' ||
+				res.blockedBy === 'consent_required'
 					? {
 							...res,
-							hint: 'Start Open Creator Studio (`http://127.0.0.1:5185`) so approval cards appear interactively in the Co-Drive rail and can be confirmed in 1 click.'
+							fallbackMode: 'observe_fail_closed',
+							hint: 'Open Creator Studio daemon (http://127.0.0.1:5185) is not reachable, so stdio MCP is running in fail-closed read-only observe mode (safe_local_writes=false). Start Open Creator Studio to enable interactive Vela approvals and local writes.'
 						}
 					: res;
 

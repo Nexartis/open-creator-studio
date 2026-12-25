@@ -5,6 +5,12 @@ All notable changes to **Open Creator Studio** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Import video on V2 and text tracks alongside captions without losing footage. Timeline renders release their project lock even when scratch directory setup or cleanup fails.
+- Check Vela presence with `studio_door_status` and submit requests with `studio_door_request_approval`. For delegated approval updates, `studio_codrive_wait_signal` reports only the event type, sequence number and timestamp. Only the operator receives a signed grant.
+- After restarting Studio, submit the original pending playlist review again under the same identity and privacy tier. Completed decisions remain final. The private playlist ledger keeps its own Drizzle journal without storing playlist contents or file paths.
+
 ## [0.5.0] - 2026-12-23
 
 ### Editing and delivery

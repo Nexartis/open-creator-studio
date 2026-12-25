@@ -22,6 +22,7 @@ import {
 	MAX_HANDOFF_BYTES
 } from '@open-creator-studio/agent-os/playlist-handoff';
 import {
+	DELEGATED_APPROVAL_REQUEST_SCHEMA_V1,
 	redactScopeAgentId,
 	deploymentWindowSchema,
 	MAX_DEPLOYMENT_MINUTES,
@@ -36,8 +37,10 @@ import {
 	type ApprovalRiskLevel,
 	type ApprovalScopeGrant,
 	type ApprovalScopeTarget,
+	type DelegatedApprovalRequestV1,
 	type OaeiReceipt
 } from '@open-creator-studio/agent-os';
+import { getAgentOsDoorRouter } from '$lib/server/agent-os/hub';
 import { z } from 'zod';
 import { ARCHIVE_STUDIO_ACTIONS } from '$lib/server/actions/archive-actions';
 import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
@@ -234,6 +237,14 @@ export function buildRelatedScopeSuggestion(
 		label = 'OCME Upload & Publish';
 		summary = 'Allow uploading and registering media from this project onto OCME.';
 		allowedActions = ['studio_ocme_upload_publish'];
+		rawTarget = {
+			...(projectId ? { projectId } : {}),
+			...(siteUrl ? { siteUrl } : {})
+		};
+	} else if (actionName === 'studio_upload_owned_media') {
+		label = 'Private Owned-Media Upload Batch';
+		summary = 'Allow uploading private unregistered MP4 masters to this paired Creator Cubi library.';
+		allowedActions = ['studio_upload_owned_media'];
 		rawTarget = {
 			...(projectId ? { projectId } : {}),
 			...(siteUrl ? { siteUrl } : {})
@@ -467,6 +478,9 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 						'WHEEL_STATE',
 						'MODE_CHANGED',
 						'TELEMETRY_UPDATE',
+						'DOOR_PRESENCE_UPDATE',
+						'DELEGATED_APPROVAL_UPDATED',
+						'PLAYLIST_REVIEW_UPDATED',
 						'SIGNAL'
 					])
 				)
@@ -706,6 +720,86 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				scope: redactScopeAgentId(scope),
 				waitHint:
 					'Operator can now approve this scope in Studio Co-Drive. Wait via `studio_codrive_wait_signal` (types: ["APPROVAL_SCOPE_UPDATED"]), then call the allowed tools directly (matching target + same Mcp-Session-Id) or pass `_approvalScopeId`.'
+			};
+		}
+	}),
+	defineAction({
+		name: 'studio_door_status',
+		description:
+			'Inspect the active HITL Door presence, Privacy Shield state, Ed25519 Door public key, and pending cross-app delegated approval count.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'observe',
+		riskLevel: 'low',
+		schema: z.object({}),
+		run: () => getAgentOsDoorRouter().getStatus()
+	}),
+	defineAction({
+		name: 'studio_door_request_approval',
+		description:
+			'Submit a delegated approval request for operator review in Vela. The wait signal provides a notification only. Only the operator receives a signed grant.',
+		category: 'navigation',
+		mutates: false,
+		authorityTier: 'codrive_safe',
+		riskLevel: 'low',
+		annotations: {
+			readOnlyHint: false,
+			destructiveHint: false,
+			idempotentHint: false,
+			openWorldHint: false
+		},
+		schema: z.object({
+			request_id: z.string().min(6).max(80).optional(),
+			peer_app: z.string().min(1).max(64),
+			peer_agent: z.string().min(1).max(64),
+			delegate_principal: z.string().min(1).max(160),
+			audience: z.string().min(1).max(160),
+			gate_tier: z.enum(['SessionBatchGrant', 'ExceptionGate']),
+			action_name: z.string().min(1).max(96),
+			summary: z.string().min(1).max(400),
+			requested_scopes: z.array(z.string().min(1).max(120)).min(1).max(32),
+			max_ops: z.number().int().min(1).max(100).optional(),
+			ttl_ms: z.number().int().min(60_000).max(7_200_000).optional(),
+			privacy_tier: z.enum(['standard', 'confidential', 'local_only', 'existence_hidden']).optional(),
+			txn_context_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+			coar_assurance_rung: z.number().int().min(0).max(4).optional(),
+			delegation_chain: z.array(z.record(z.string(), z.unknown())).max(10).optional()
+		}),
+		run: (args, { hub }) => {
+			const router = getAgentOsDoorRouter();
+			const payload: DelegatedApprovalRequestV1 = {
+				schema: DELEGATED_APPROVAL_REQUEST_SCHEMA_V1,
+				request_id: args.request_id,
+				peer_app: args.peer_app,
+				peer_agent: args.peer_agent,
+				delegate_principal: args.delegate_principal,
+				audience: args.audience,
+				gate_tier: args.gate_tier,
+				action_name: args.action_name,
+				summary: args.summary,
+				requested_scopes: args.requested_scopes,
+				max_ops: args.max_ops,
+				ttl_ms: args.ttl_ms,
+				privacy_tier: args.privacy_tier,
+				txn_context_hash: args.txn_context_hash,
+				coar_assurance_rung: args.coar_assurance_rung,
+				delegation_chain: args.delegation_chain as DelegatedApprovalRequestV1['delegation_chain']
+			};
+			const res = router.submitDelegatedApproval(payload);
+			if (!res.ok) {
+				throw new Error(`${res.errorCode}:${res.reason}`);
+			}
+			hub.emitDoorEvent('DELEGATED_APPROVAL_UPDATED', {
+				requestId: res.record.id,
+				status: res.record.status,
+				peerApp: res.record.peerApp,
+				peerAgent: res.record.peerAgent
+			});
+			return {
+				ok: true,
+				record: res.record,
+				waitHint:
+					'Use `studio_codrive_wait_signal` with DELEGATED_APPROVAL_UPDATED to detect updates. Each event includes the type, sequence number and timestamp only. It cannot identify a request, confirm approval or grant execution authority.'
 			};
 		}
 	}),
@@ -1028,7 +1122,15 @@ const FORBIDDEN_MCP_TOOL_PATTERNS: readonly RegExp[] = [
 	/decide_scope/i,
 	/approve_scope/i,
 	/revoke_scope/i,
-	/grant_scope/i
+	/grant_scope/i,
+	/decide_delegated/i,
+	/door_decide/i,
+	/revoke_grant/i,
+	/revoke_delegation/i,
+	/decide_playlist_review/i,
+	/playlist_review_decide/i,
+	/set_privacy_tier/i,
+	/mint_grant/i
 ];
 
 export function assertNoForbiddenMcpTools(actions: ReadonlyArray<{ name: string }>): void {
@@ -1043,6 +1145,7 @@ const UI_SIDE_EFFECT_TOOLS = new Set([
 	'studio_codrive_say',
 	'studio_codrive_ask',
 	'studio_codrive_request_scope',
+	'studio_door_request_approval',
 	'studio_codrive_player',
 	'studio_navigate_station',
 	'studio_switch_skin',
@@ -1239,9 +1342,9 @@ export async function executeStudioAction(
 		};
 	}
 
-	// 3. Observe Mode blocks all mutations
+	// 3. Observe Mode blocks all mutations and state-changing door intake
 	const mode = hub.getMode();
-	if (mode === 'observe' && def.mutates) {
+	if (mode === 'observe' && (def.mutates || actionName === 'studio_door_request_approval')) {
 		const receipt = hub.recordReceipt({
 			actionName,
 			ok: false,

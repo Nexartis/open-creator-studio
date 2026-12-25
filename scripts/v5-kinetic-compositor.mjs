@@ -28,7 +28,7 @@ import {
 import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1891,14 +1891,19 @@ window.runStream = async () => {
 
 	// Optional auto-register rendered film + assets in Studio DB
 	if (manifest.autoRegisterStudio === true) {
-		try {
-			const { registerManifestInStudio } = await import('./register-studio-film.mjs');
-			const reg = await registerManifestInStudio(args.manifest);
-			console.log(
-				`[v5] Auto-registered in Studio DB: set=${reg.setId} chapters=${reg.chapters} receipts+=${reg.receiptsAdded} assets+=${reg.assetsAdded}`
-			);
-		} catch (regErr) {
-			console.warn(`[v5] Studio auto-register warning: ${regErr?.message || regErr}`);
+		const registrarPath = resolve(dirname(fileURLToPath(import.meta.url)), 'register-studio-film.mjs');
+		if (existsSync(registrarPath)) {
+			try {
+				const { registerManifestInStudio } = await import(pathToFileURL(registrarPath).href);
+				const reg = await registerManifestInStudio(args.manifest);
+				console.log(
+					`[v5] Auto-registered in Studio DB: set=${reg.setId} chapters=${reg.chapters} receipts+=${reg.receiptsAdded} assets+=${reg.assetsAdded}`
+				);
+			} catch (regErr) {
+				console.warn(`[v5] Studio auto-register warning: ${regErr?.message || regErr}`);
+			}
+		} else {
+			console.warn('[v5] Studio auto-register skipped: register-studio-film.mjs not present in scripts/.');
 		}
 	}
 

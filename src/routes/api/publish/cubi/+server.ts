@@ -39,6 +39,7 @@ import {
 	validateRemixMediaUrl
 } from '$lib/server/ocme-remix-catalog';
 import { type CanonicalOriginAttribution, validateOriginAttribution } from '$lib/server/origin-attribution';
+import { runStudioOwnedMediaUpload } from '$lib/server/owned-media-upload';
 import {
 	completeCubiPairingHandoff,
 	consumeAutoConnectBootstrapFile
@@ -944,6 +945,33 @@ export const POST: RequestHandler = async (event) => {
 			});
 		} catch (err) {
 			return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+		}
+	}
+
+	if (action === 'upload_owned_media') {
+		const siteUrl = String(body.siteUrl ?? '').trim();
+		const localFilePath = String(body.localFilePath ?? body.filePath ?? '').trim();
+		if (!siteUrl || !localFilePath) {
+			return json({ ok: false, error: 'siteUrl and localFilePath are required' }, { status: 400 });
+		}
+		try {
+			const res = await runStudioOwnedMediaUpload({
+				siteUrl,
+				localFilePath,
+				fileName: typeof body.fileName === 'string' ? body.fileName : undefined,
+				projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+				partSizeBytes:
+					typeof body.partSizeBytes === 'number' && Number.isFinite(body.partSizeBytes)
+						? body.partSizeBytes
+						: undefined,
+				autoWaitOnRateLimit: body.autoWaitOnRateLimit === true,
+				async: body.async !== false
+			});
+			return json(res, { status: res.async ? 202 : 200 });
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			const status = message.includes('auth_required') ? 401 : 400;
+			return json({ ok: false, error: message }, { status });
 		}
 	}
 

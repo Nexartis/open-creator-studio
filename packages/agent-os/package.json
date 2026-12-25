@@ -7,11 +7,16 @@
 	"description": "Open Agent Experience Interface (OAEI) Co-Drive session hub, human-priority preemption, consent store, and operator telemetry.",
 	"exports": {
 		".": "./src/index.ts",
+		"./agent-identity": "./src/agent-identity.ts",
 		"./types": "./src/types.ts",
 		"./session-hub": "./src/session-hub.ts",
 		"./consent": "./src/consent.ts",
 		"./client-telemetry": "./src/client-telemetry.ts",
-		"./playlist-handoff": "./src/playlist-handoff.ts"
+		"./playlist-handoff": "./src/playlist-handoff.ts",
+		"./delegation-chain": "./src/delegation-chain.ts",
+		"./door-router": "./src/door-router.ts",
+		"./playlist-review-ledger": "./src/playlist-review-ledger.ts",
+		"./creator-owned-upload": "./src/creator-owned-upload.ts"
 	},
 	"dependencies": {
 		"zod": "4.6.7"

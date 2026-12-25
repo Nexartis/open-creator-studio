@@ -9,6 +9,7 @@ import {
 } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
+import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -28,8 +29,12 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	return json(
 		{
 			schema: 'https://ocmeregistry.com/schemas/agent-card/v1',
-			name: 'Open Creator Studio',
-			serverName: 'open-creator-studio',
+			name: STUDIO_AGENT_IDENTITY.fullName,
+			agentId: STUDIO_AGENT_IDENTITY.id,
+			agentDisplayName: STUDIO_AGENT_IDENTITY.displayName,
+			legacyAgentIds: [...STUDIO_AGENT_IDENTITY.legacyAgentIds],
+			role: STUDIO_AGENT_IDENTITY.role,
+			serverName: STUDIO_AGENT_IDENTITY.mcpServerName,
 			version: STUDIO_VERSION,
 			license: 'MIT',
 			url: origin,
@@ -58,8 +63,11 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				curatedToolSurface: true
 			},
 			codrive: {
+				agentId: STUDIO_AGENT_IDENTITY.id,
+				displayName: STUDIO_AGENT_IDENTITY.displayName,
 				contract: 'oaei-codrive/v1',
 				riskContract: 'agentic-ui-contract/v1',
+				doorRoutingContract: 'approval-door-routing/v1',
 				humanPriorityLaw: true,
 				modes: ['observe', 'codrive', 'autopilot'],
 				approvalPolicy: 'single-use-argument-bound-human-confirm'

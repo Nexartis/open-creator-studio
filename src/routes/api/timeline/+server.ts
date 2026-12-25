@@ -36,6 +36,26 @@ const AudioClipSchema = z.object({
 	muted: z.boolean().default(false)
 });
 
+const TimelineChapterSchema = z
+	.object({
+		title: z.string().trim().min(1).max(200),
+		startMs: z.coerce.number().int().min(0).max(86_400_000),
+		endMs: z.coerce.number().int().min(1).max(86_400_000),
+		moduleType: z.string().max(64).optional(),
+		language: z.string().max(16).optional()
+	})
+	.refine((ch) => ch.endMs > ch.startMs, 'chapter endMs must exceed startMs');
+
+const TimelineCaptionCueSchema = z
+	.object({
+		startMs: z.coerce.number().int().min(0).max(86_400_000),
+		endMs: z.coerce.number().int().min(1).max(86_400_000),
+		text: z.string().trim().min(1).max(500),
+		language: z.string().max(16).optional(),
+		speaker: z.string().max(80).optional()
+	})
+	.refine((cue) => cue.endMs > cue.startMs, 'caption cue endMs must exceed startMs');
+
 const TimelineSchema = z.object({
 	id: z.string().min(1).max(120),
 	projectId: z.string().min(1).max(120),
@@ -48,6 +68,8 @@ const TimelineSchema = z.object({
 	shaderPreset: z.string().max(120).nullable().optional(),
 	videoClips: z.array(VideoClipSchema).max(500),
 	audioClips: z.array(AudioClipSchema).max(500),
+	chapters: z.array(TimelineChapterSchema).max(1000).optional(),
+	captionCues: z.array(TimelineCaptionCueSchema).max(2000).optional(),
 	lastMasterPath: z.string().max(1024).nullable().optional().default(null),
 	updatedAt: z.string().optional().default(() => new Date().toISOString())
 });

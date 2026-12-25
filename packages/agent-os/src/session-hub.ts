@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve as resolvePath } from 'node:path';
+import { STUDIO_AGENT_IDENTITY } from './agent-identity.ts';
 import type {
 	ActiveTurnState,
 	AgentOsEvent,
@@ -18,14 +19,17 @@ import type {
 	ApprovalRiskLevel,
 	ApprovalScopeGrant,
 	ApprovalScopeTarget,
-	DeploymentWindow,
 	AutonomyMode,
 	CoDriveMessage,
+	DelegatedApprovalSummary,
+	DeploymentWindow,
+	DoorPresenceSummary,
 	InteractiveChoiceOption,
 	InteractiveChoicePrompt,
 	OaeiReceipt,
 	OperatorTelemetry,
 	ReceiptDepth,
+	StagedPlaylistReviewSummary,
 	TurnPhase,
 	TurnStepRecord
 } from './types.ts';
@@ -612,6 +616,9 @@ export class AgentOsSessionHub {
 	private readonly approvalScopes = new Map<string, ApprovalScopeGrant>();
 	private readonly consumedPromptIds = new Map<string, number>();
 	private readonly choices = new Map<string, InteractiveChoicePrompt>();
+	private delegatedApprovalsProvider: (() => DelegatedApprovalSummary[]) | null = null;
+	private stagedPlaylistReviewsProvider: (() => StagedPlaylistReviewSummary[]) | null = null;
+	private doorPresenceProvider: (() => DoorPresenceSummary | null) | null = null;
 	private readonly receipts: OaeiReceipt[] = [];
 	private readonly messages: CoDriveMessage[] = [];
 	private readonly eventHistory: AgentOsEvent[] = [];
@@ -634,8 +641,8 @@ export class AgentOsSessionHub {
 		this.persistence = options?.persistence ?? null;
 
 		this.presence = {
-			agentId: 'studio-codrive',
-			name: options?.agentName ?? 'Studio Co-Drive',
+			agentId: STUDIO_AGENT_IDENTITY.id,
+			name: options?.agentName ?? STUDIO_AGENT_IDENTITY.fullName,
 			status: 'idle',
 			activeTool: null,
 			message: null,
@@ -1736,8 +1743,34 @@ export class AgentOsSessionHub {
 		});
 	}
 
+	setLiveContextProviders(providers: {
+		delegatedApprovals?: () => DelegatedApprovalSummary[];
+		stagedPlaylistReviews?: () => StagedPlaylistReviewSummary[];
+		doorPresence?: () => DoorPresenceSummary | null;
+	}): void {
+		if (providers.delegatedApprovals) {
+			this.delegatedApprovalsProvider = providers.delegatedApprovals;
+		}
+		if (providers.stagedPlaylistReviews) {
+			this.stagedPlaylistReviewsProvider = providers.stagedPlaylistReviews;
+		}
+		if (providers.doorPresence) {
+			this.doorPresenceProvider = providers.doorPresence;
+		}
+	}
+
+	emitDoorEvent(
+		kind: 'DOOR_PRESENCE_UPDATE' | 'DELEGATED_APPROVAL_UPDATED' | 'PLAYLIST_REVIEW_UPDATED',
+		payload: Record<string, unknown>
+	): AgentOsEvent {
+		return this.emit(kind, payload);
+	}
+
 	getSnapshot(): AgentOsSnapshot {
 		const wheelHeld = this.isWheelHeldByOperator();
+		const delegatedApprovals = this.delegatedApprovalsProvider?.() ?? [];
+		const stagedPlaylistReviews = this.stagedPlaylistReviewsProvider?.() ?? [];
+		const doorPresence = this.doorPresenceProvider?.() ?? null;
 		return {
 			sessionId: this.sessionId,
 			mode: this.mode,
@@ -1753,6 +1786,9 @@ export class AgentOsSessionHub {
 			activeTurn: this.getActiveTurn(),
 			pendingApprovals: this.listPendingApprovals(),
 			approvalScopes: this.listVisibleApprovalScopes(),
+			delegatedApprovals,
+			stagedPlaylistReviews,
+			doorPresence,
 			pendingChoices: this.listPendingChoices(),
 			recentReceipts: [...this.receipts],
 			messages: [...this.messages]

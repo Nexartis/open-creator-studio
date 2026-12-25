@@ -9,6 +9,7 @@ import {
 } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
+import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 import { STUDIO_VERSION } from '$lib/server/version';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -36,9 +37,9 @@ export const GET: RequestHandler = async ({ request, url }) => {
 		.map(([category, names]) => `- ${category} (${names.length}): ${names.join(', ')}`);
 
 	const body = [
-		`# Open Creator Studio (v${STUDIO_VERSION})`,
+		`# ${STUDIO_AGENT_IDENTITY.fullName} (v${STUDIO_VERSION})`,
 		'',
-		'> Local-first MIT desktop media production studio with OAEI 2.0 Co-Drive, MCP 2025-06-18, WebMCP, OCME RIC Gateway v4.2, and CubiCube full-stack management.',
+		`> Local-first MIT desktop media production studio with ${STUDIO_AGENT_IDENTITY.displayName} (agent ID: \`${STUDIO_AGENT_IDENTITY.id}\`, OAEI 2.0 Co-Drive), MCP 2025-06-18, WebMCP, OCME RIC Gateway v4.2, and CubiCube full-stack management.`,
 		'',
 		'## Discovery & Endpoints',
 		`- MCP Streamable HTTP Endpoint: ${origin}/api/mcp (POST JSON-RPC 2.0, DELETE session, OPTIONS preflight; GET returns 405)`,

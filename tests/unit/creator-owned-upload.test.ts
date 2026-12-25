@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -19,7 +19,7 @@ import {
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix = 'ocs-owned-upload-'): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 	tempDirs.push(dir);
 	return dir;
 }
@@ -206,19 +206,21 @@ describe('Hardened Creator Owned-Media Uploader (MIT)', () => {
 		expect(cp.phase).toBe('done');
 		expect(cp.partSizeBytes).toBe(OWNED_MEDIA_DEFAULT_PART_BYTES);
 
-		// Verify checkpoint dir permissions failure if loosened
-		chmodSync(checkpointDir, 0o755);
-		await expect(
-			uploadOwnedMedia({
-				origin,
-				path: mp4Path,
-				size: mp4Bytes.length,
-				sha256,
-				name: 'live-set-01.mp4',
-				checkpointDir,
-				fetch: mockFetch
-			})
-		).rejects.toMatchObject({ code: 'CHECKPOINT_DIRECTORY' });
+		// Verify checkpoint dir permissions failure if loosened (POSIX only)
+		if (process.platform !== 'win32') {
+			chmodSync(checkpointDir, 0o755);
+			await expect(
+				uploadOwnedMedia({
+					origin,
+					path: mp4Path,
+					size: mp4Bytes.length,
+					sha256,
+					name: 'live-set-01.mp4',
+					checkpointDir,
+					fetch: mockFetch
+				})
+			).rejects.toMatchObject({ code: 'CHECKPOINT_DIRECTORY' });
+		}
 	});
 
 	it('exposes the 256 MiB rolling SHA-256 verification window constant', () => {

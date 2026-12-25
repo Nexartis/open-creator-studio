@@ -389,7 +389,7 @@
 				type="button"
 				class={['review', { 'pending': reviews > 0 }]}
 				title={`Open ${STUDIO_AGENT_IDENTITY.displayName} (Co-Drive) for approvals, receipts and operator control`}
-				onclick={showReview}>{reviews ? 'Review ' + reviews : STUDIO_AGENT_IDENTITY.displayName} ↗</button
+				onclick={showReview}>{reviews ? 'Review ' + reviews : `${STUDIO_AGENT_IDENTITY.displayName} · Co-Drive`} ↗</button
 			>
 		</nav>
 		{#if tab === 'chat'}

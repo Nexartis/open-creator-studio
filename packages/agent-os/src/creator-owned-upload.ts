@@ -6,9 +6,9 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 export const OWNED_MEDIA_MULTIPART_ROUTE = '/api/workspace/upload/multipart/';
 export const OWNED_MEDIA_ZONE = 'owned_asset';
@@ -350,20 +350,25 @@ function isFsCode(err: unknown, code: string): boolean {
 	return Boolean(err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === code);
 }
 
-async function ensurePrivateDir(dir: string): Promise<void> {
+async function ensurePrivateDir(dir: string): Promise<string> {
 	try {
 		await mkdir(dir, { mode: 0o700 });
 	} catch (err) {
 		if (!isFsCode(err, 'EEXIST')) throw err;
 	}
-	const info = await stat(dir);
-	check(
-		(await realpath(dir)) === dir &&
-			info.isDirectory() &&
-			(typeof process.getuid !== 'function' || info.uid === process.getuid()) &&
-			(info.mode & 0o777) === 0o700,
-		'CHECKPOINT_DIRECTORY'
-	);
+	const linfo = await lstat(dir);
+	check(!linfo.isSymbolicLink() && linfo.isDirectory(), 'CHECKPOINT_DIRECTORY');
+	const realDir = await realpath(dir);
+	const expectedReal = join(await realpath(dirname(dir)), basename(dir));
+	check(realDir === expectedReal, 'CHECKPOINT_DIRECTORY');
+	if (process.platform !== 'win32') {
+		check(
+			(typeof process.getuid !== 'function' || linfo.uid === process.getuid()) &&
+				(linfo.mode & 0o777) === 0o700,
+			'CHECKPOINT_DIRECTORY'
+		);
+	}
+	return realDir;
 }
 
 async function saveCheckpoint(filePath: string, dir: string, state: CheckpointState): Promise<void> {
@@ -383,11 +388,13 @@ async function saveCheckpoint(filePath: string, dir: string, state: CheckpointSt
 		await unlink(next).catch(() => {});
 		throw err;
 	}
-	const folder = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-	try {
-		await folder.sync();
-	} finally {
-		await folder.close();
+	if (process.platform !== 'win32') {
+		const folder = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+		try {
+			await folder.sync();
+		} finally {
+			await folder.close();
+		}
 	}
 }
 
@@ -421,10 +428,11 @@ async function loadCheckpoint(
 		const info = await file.stat();
 		check(
 			info.isFile() &&
-				(typeof process.getuid !== 'function' || info.uid === process.getuid()) &&
-				(info.mode & 0o777) === 0o600 &&
 				info.nlink === 1 &&
-				info.size <= 4096,
+				info.size <= 4096 &&
+				(process.platform === 'win32' ||
+					((typeof process.getuid !== 'function' || info.uid === process.getuid()) &&
+						(info.mode & 0o777) === 0o600)),
 			invalid
 		);
 		const text = await file.readFile('utf8');
@@ -956,8 +964,9 @@ export async function uploadOwnedMedia(options: UploadOwnedMediaOptions): Promis
 		const { origin, partBytes } = validateInputs(o);
 		const nowMs = o.nowMs ?? (() => Date.now());
 		assertActive(o);
-		await ensurePrivateDir(o.checkpointDir);
-		const checkpointPath = join(o.checkpointDir, `${o.sha256}.json`);
+		const safeCheckpointDir = await ensurePrivateDir(o.checkpointDir);
+		o.checkpointDir = safeCheckpointDir;
+		const checkpointPath = join(safeCheckpointDir, `${o.sha256}.json`);
 		const lockPath = `${checkpointPath}.lock`;
 		const guard = await open(lockPath, 'wx', 0o600).catch((err) => {
 			if (isFsCode(err, 'EEXIST')) throw new UploadError('CHECKPOINT_BUSY');
@@ -977,8 +986,13 @@ export async function uploadOwnedMedia(options: UploadOwnedMediaOptions): Promis
 				}
 			}
 			state.retryAt = 0;
-			check((await realpath(o.path)) === o.path, 'SOURCE_PATH');
-			const file = await open(o.path, READ_FLAGS);
+			const srcLstat = await lstat(o.path);
+			check(!srcLstat.isSymbolicLink() && srcLstat.isFile(), 'SOURCE_PATH');
+			const realSourcePath = await realpath(o.path);
+			const expectedRealSource = join(await realpath(dirname(o.path)), basename(o.path));
+			check(realSourcePath === expectedRealSource, 'SOURCE_PATH');
+			o.path = realSourcePath;
+			const file = await open(realSourcePath, READ_FLAGS);
 			try {
 				return await runTransfer(o, origin, file, state, checkpointPath);
 			} finally {

@@ -121,7 +121,7 @@
 			if (!result.ok) {
 				message =
 					result.error === 'wrong_destination'
-						? `Choose a Bezz selection addressed to ${STUDIO_AGENT_IDENTITY.fullName}.`
+						? `Choose a Bezz selection addressed to Open Creator Studio (${STUDIO_AGENT_IDENTITY.displayName}).`
 						: result.error === 'local_paths_not_permitted'
 							? 'Export a selection without local file paths from Rocks.'
 							: 'Check the playlist format and time range, then export it again.';

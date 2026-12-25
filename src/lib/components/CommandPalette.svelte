@@ -146,8 +146,8 @@
 						id: 'act:codrive',
 						group: 'Actions' as const,
 						label: coDriveOpen
-							? `Collapse ${STUDIO_AGENT_IDENTITY.displayName} Co-Drive Rail`
-							: `Open ${STUDIO_AGENT_IDENTITY.displayName} Co-Drive Rail`,
+							? `Collapse Co-Drive Agent Rail (${STUDIO_AGENT_IDENTITY.displayName})`
+							: `Open Co-Drive Agent Rail (${STUDIO_AGENT_IDENTITY.displayName})`,
 						hint: `Live ${STUDIO_AGENT_IDENTITY.displayName} OAEI Co-Drive HUD, Take the Wheel & receipts`,
 						shortcut: 'Ctrl+J',
 						run: onToggleCoDrive

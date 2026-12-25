@@ -164,7 +164,7 @@ function reviewInput(input: unknown, peer: PlaylistPeerContext | null) {
 
 /**
  * Non-executing, local decision ledger. Supply a private, persistent, operator-scoped
- * database shared by all reviewers. No paths, playlist contents or peer names are stored.
+ * database with the playlist-review migrations applied, shared by all reviewers. No paths, playlist contents or peer names are stored.
  * Keep terminal entries for the lifetime of the replay domain.
  */
 export class PlaylistReviewLedger {
@@ -175,12 +175,6 @@ export class PlaylistReviewLedger {
 		this.#db = db;
 		this.#host = host;
 		this.#assertAutocommit();
-		db.exec(`CREATE TABLE IF NOT EXISTS main.playlist_review_v1 (
-			handoff_id TEXT PRIMARY KEY,
-			key_hash TEXT NOT NULL UNIQUE,
-			binding TEXT NOT NULL,
-			status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'cancelled'))
-		) STRICT`);
 	}
 
 	// Never issue a receipt for a transition that its caller can roll back.
@@ -196,7 +190,7 @@ export class PlaylistReviewLedger {
 		}
 	}
 
-	stage(input: unknown): PlaylistReviewReceipt {
+	stage(input: unknown, options?: { resumePending?: boolean }): PlaylistReviewReceipt {
 		const { receipt, binding, key } = reviewInput(input, this.#host.currentPeer());
 		this.#assertAutocommit();
 		const result = this.#db
@@ -207,7 +201,15 @@ export class PlaylistReviewLedger {
 			)
 			.run(receipt.handoff_id, key, binding);
 		if (result.changes !== 1 && result.changes !== 1n) {
-			throw new Error('playlist_review: replay');
+			// A restarted host can restore the in-memory review from the original input.
+			// Reattachment never changes the durable decision or grants consent.
+			const pending = options?.resumePending === true && this.#db
+				.prepare(
+					`SELECT 1 FROM main.playlist_review_v1
+					WHERE handoff_id = ? AND key_hash = ? AND binding = ? AND status = 'pending'`
+				)
+				.get(receipt.handoff_id, key, binding);
+			if (!pending) throw new Error('playlist_review: replay');
 		}
 		return receipt;
 	}

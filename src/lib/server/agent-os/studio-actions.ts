@@ -737,7 +737,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_door_request_approval',
 		description:
-			'Submit an inbound DelegatedApprovalRequestV1 (optionally carrying a verified AuthorityGrantV1 chain) to the Active HITL Door for single-click operator approval and attenuated grant handback.',
+			'Submit a delegated approval request for operator review in Vela. The wait signal provides a notification only. Only the operator receives a signed grant.',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'codrive_safe',
@@ -799,7 +799,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				ok: true,
 				record: res.record,
 				waitHint:
-					'Operator can now approve or reject this delegated request in Vela. Wait via `studio_codrive_wait_signal` (types: ["DELEGATED_APPROVAL_UPDATED"]).'
+					'Use `studio_codrive_wait_signal` with DELEGATED_APPROVAL_UPDATED to detect updates. Each event includes the type, sequence number and timestamp only. It cannot identify a request, confirm approval or grant execution authority.'
 			};
 		}
 	}),

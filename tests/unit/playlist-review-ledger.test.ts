@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
-import Database from 'better-sqlite3';
-import { describe, expect, it } from 'vitest';
+import { openPlaylistReviewDatabase } from '$lib/server/db/playlist-review';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	PLAYLIST_HANDOFF_SCHEMA_V1,
 	PlaylistReviewLedger,
@@ -108,7 +111,7 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 	});
 
 	it('stages and decides reviews in SQLite PlaylistReviewLedger with replay protection and privacy gate', () => {
-		const db = new Database(':memory:');
+		const db = openPlaylistReviewDatabase(':memory:');
 		let peer: PlaylistPeerContext | null = {
 			authenticated: true,
 			sameHost: true,
@@ -143,6 +146,13 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 		// Replay must fail closed
 		expect(() => ledger.stage(handoff)).toThrow(/replay/);
 
+		const original = peer;
+		peer = { ...original, principal: 'another-peer' };
+		expect(() => ledger.stage(handoff, { resumePending: true })).toThrow(/replay/);
+		peer = { ...original, hostTier: 'confidential' };
+		expect(() => ledger.stage(handoff, { resumePending: true })).toThrow(/replay/);
+		peer = original;
+
 		// Deciding without operator consent must fail
 		expect(() => ledger.decide(handoff, 'approved')).toThrow(/explicit operator decision required/);
 
@@ -165,6 +175,68 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 		expect(() => ledger.stage(nextHandoff)).toThrow(/privacy policy denied/);
 
 		db.close();
+	});
+
+	it('reconnects only the exact pending handoff after restarting, without extending approval', async () => {
+		const { stageLocalPlaylistReview, decideLocalPlaylistReview, resetAgentOsSingletons } =
+			await import('$lib/server/agent-os/hub');
+		// Exercise the file-backed ledger inside a dedicated test directory.
+		const sandbox = mkdtempSync(join(tmpdir(), 'studio-review-'));
+		vi.stubEnv('OPEN_CREATOR_DATA_DIR', sandbox);
+		vi.stubEnv('VITEST', 'false');
+		try {
+			resetAgentOsSingletons();
+			const doc = makeMultiClipHandoff();
+			const staged = stageLocalPlaylistReview(doc);
+			expect(() => stageLocalPlaylistReview(doc)).toThrow(/replay/);
+			resetAgentOsSingletons();
+			expect(() => stageLocalPlaylistReview({ ...doc, intent_brief: 'different' })).toThrow(/replay/);
+			expect(() => stageLocalPlaylistReview({ ...doc, idempotency_key: 'idem_new_request' })).toThrow(/replay/);
+			expect(stageLocalPlaylistReview(doc).receipt).toEqual(staged.receipt);
+			expect(() => stageLocalPlaylistReview(doc)).toThrow(/replay/);
+			const result = await decideLocalPlaylistReview(doc.handoff_id, 'cancelled');
+			expect(result.receipt).toMatchObject({ status: 'cancelled', executed: false });
+			resetAgentOsSingletons();
+			expect(() => stageLocalPlaylistReview(doc)).toThrow(/replay/);
+		} finally {
+			resetAgentOsSingletons();
+			vi.unstubAllEnvs();
+			rmSync(sandbox, { recursive: true, force: true });
+		}
+	});
+
+	it('describes delegated approval signals as notifications without request or grant details', async () => {
+		const { resetAgentOsSingletons } = await import('$lib/server/agent-os/hub');
+		const { executeStudioAction, getStudioAction } = await import('$lib/server/agent-os/studio-actions');
+		const { hub, consent } = resetAgentOsSingletons();
+		try {
+			const submitted = await executeStudioAction('studio_door_request_approval', {
+				peer_app: 'omarchy-rocks',
+				peer_agent: 'bezz',
+				delegate_principal: 'did:key:bezz',
+				audience: 'did:web:studio.local',
+				gate_tier: 'SessionBatchGrant',
+				action_name: 'studio_render_timeline',
+				summary: 'Review a local request',
+				requested_scopes: ['studio:render']
+			}, { hub, consent });
+			expect(submitted.ok).toBe(true);
+			const { record, waitHint } = submitted.data as { record: { id: string }; waitHint: string };
+			const event = hub.emitDoorEvent('DELEGATED_APPROVAL_UPDATED', {
+				requestId: record.id, status: 'approved', grantId: 'operator-only'
+			});
+			const signal = await executeStudioAction('studio_codrive_wait_signal', {
+				types: ['DELEGATED_APPROVAL_UPDATED'], sinceSeq: event.seq - 1, timeoutMs: 250
+			}, { hub, consent });
+			expect(signal.ok).toBe(true);
+			expect((signal.data as { events: unknown[] }).events).toEqual([
+				{ type: event.type, seq: event.seq, timestamp: event.timestamp }
+			]);
+			expect(waitHint).toContain('type, sequence number and timestamp only');
+			expect(getStudioAction('studio_door_request_approval')?.description).toContain('notification only');
+		} finally {
+			resetAgentOsSingletons();
+		}
 	});
 
 	it('blocks forbidden door/playlist decision tools in WebMCP and MCP and blocks studio_door_request_approval in observe mode', async () => {
@@ -193,6 +265,7 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 		}
 
 		const doorReqDef = getStudioAction('studio_door_request_approval')!;
+		expect(doorReqDef.description).toContain('Only the operator receives a signed grant');
 		const ann = deriveMcpToolAnnotations(doorReqDef);
 		expect(ann.readOnlyHint).toBe(false);
 		expect(ann.idempotentHint).toBe(false);

@@ -842,23 +842,6 @@ export async function renderProjectTimeline(
 	);
 	const renderTimeoutMs = computeScaledRenderTimeoutMs(targetAudioDuration);
 
-	const lockName = `timeline-render:${project.id}`;
-	const lock = acquireRuntimeLock(lockName, renderTimeoutMs, store);
-	if (!lock.acquired) {
-		throw new Error(`timeline_render_already_in_progress:${project.id}`);
-	}
-
-	const mediaRoot = resolveMediaRoot();
-	const scratchParent = resolveRenderScratchRoot(project.slug, mediaRoot);
-	mkdirSync(scratchParent, { recursive: true });
-	const scratch = await mkdtemp(join(scratchParent, '.tmp-render-'));
-	const outDir = join(mediaRoot, 'projects', project.slug, 'renders');
-	mkdirSync(outDir, { recursive: true });
-	const runId = `master-${Date.now()}`;
-	const outMp4 = join(outDir, `${runId}.mp4`);
-	const outM4a = join(outDir, `${runId}.m4a`);
-	const outPeaks = join(outDir, `${runId}.peaks.json`);
-
 	const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
 	const codecArgs =
 		encoder === 'h264_videotoolbox'
@@ -892,7 +875,26 @@ export async function renderProjectTimeline(
 		'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'
 	];
 
+	const lockName = `timeline-render:${project.id}`;
+	const lock = acquireRuntimeLock(lockName, renderTimeoutMs, store);
+	if (!lock.acquired) {
+		throw new Error(`timeline_render_already_in_progress:${project.id}`);
+	}
+
+	let scratchPath: string | undefined;
 	try {
+		const mediaRoot = resolveMediaRoot();
+		const scratchParent = resolveRenderScratchRoot(project.slug, mediaRoot);
+		mkdirSync(scratchParent, { recursive: true });
+		const scratch = await mkdtemp(join(scratchParent, '.tmp-render-'));
+		scratchPath = scratch;
+		const outDir = join(mediaRoot, 'projects', project.slug, 'renders');
+		mkdirSync(outDir, { recursive: true });
+		const runId = `master-${Date.now()}`;
+		const outMp4 = join(outDir, `${runId}.mp4`);
+		const outM4a = join(outDir, `${runId}.m4a`);
+		const outPeaks = join(outDir, `${runId}.peaks.json`);
+
 		// =========================================================================
 		// STAGE 1 (AUDIO-FIRST): Mix A1/A2/A3 buses & apply 2-Pass EBU R128 loudnorm
 		// =========================================================================
@@ -1708,7 +1710,10 @@ export async function renderProjectTimeline(
 		});
 		return { receipt, timeline: savedTimeline, qc };
 	} finally {
-		rmSync(scratch, { recursive: true, force: true });
-		releaseRuntimeLock(lockName, lock.ownerId, store);
+		try {
+			if (scratchPath) rmSync(scratchPath, { recursive: true, force: true });
+		} finally {
+			releaseRuntimeLock(lockName, lock.ownerId, store);
+		}
 	}
 }

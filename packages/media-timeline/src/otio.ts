@@ -459,7 +459,8 @@ export function importTimelineFromOtio(
 					? Math.max(0, clipMeta.startSeconds)
 					: Number(cursor.toFixed(4));
 
-			if (isOverlayTrack) {
+			// A V2 or text-named track can mix footage with pathless overlay cues.
+			if (isOverlayTrack && !sourcePath) {
 				const startMs =
 					typeof clipMeta.startMs === 'number' && Number.isFinite(clipMeta.startMs)
 						? Math.max(0, Math.round(clipMeta.startMs))

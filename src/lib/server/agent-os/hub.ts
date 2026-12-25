@@ -2,7 +2,8 @@
 // Singleton server-side AgentOsSessionHub, AgentOsConsentStore, DoorRouter,
 // and local PlaylistReviewLedger for Open Creator Studio (Vela).
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openPlaylistReviewDatabase } from '$lib/server/db/playlist-review';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { getStudioStore, resolveStudioDataDir } from '$lib/server/studio-store';
@@ -102,7 +103,7 @@ function createReviewLedgerHost(dbPath: string): ReviewLedgerHostState {
 	if (dbPath !== ':memory:') {
 		mkdirSync(resolveStudioDataDir(), { recursive: true, mode: 0o700 });
 	}
-	const db = new Database(dbPath);
+	const db = openPlaylistReviewDatabase(dbPath);
 	const state: ReviewLedgerHostState = {
 		db,
 		ledger: null as unknown as PlaylistReviewLedger,
@@ -242,7 +243,9 @@ export function stageLocalPlaylistReview(
 	host.currentPeer = peer;
 	let receipt: PlaylistReviewReceipt;
 	try {
-		receipt = host.ledger.stage(rawHandoff);
+		receipt = host.ledger.stage(rawHandoff, {
+			resumePending: !host.entries.has(inspected.value.handoff_id)
+		});
 	} finally {
 		host.currentPeer = null;
 	}

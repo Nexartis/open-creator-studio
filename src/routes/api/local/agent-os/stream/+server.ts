@@ -75,7 +75,24 @@ export const GET: RequestHandler = async ({ request }) => {
 			}
 
 			unsubscribe = hub.subscribe((event) => {
-				sendRaw(formatSseEvent(redactEventForClient(event)));
+				const frame = redactEventForClient(event);
+				// Keep summaries out of the shared event history. Reconnect already sends
+				// a current snapshot, so replayed notifications need no additional data.
+				if (
+					event.type === 'DELEGATED_APPROVAL_UPDATED' ||
+					event.type === 'PLAYLIST_REVIEW_UPDATED' ||
+					event.type === 'DOOR_PRESENCE_UPDATE'
+				) {
+					const snapshot = redactSnapshotForClient(hub.getSnapshot());
+					if (event.type === 'PLAYLIST_REVIEW_UPDATED') {
+						frame.payload.stagedPlaylistReviews = snapshot.stagedPlaylistReviews;
+					} else if (event.type === 'DELEGATED_APPROVAL_UPDATED') {
+						frame.payload.delegatedApprovals = snapshot.delegatedApprovals;
+					} else {
+						frame.payload.doorPresence = snapshot.doorPresence;
+					}
+				}
+				sendRaw(formatSseEvent(frame));
 			});
 
 			heartbeat = setInterval(() => {

@@ -112,6 +112,7 @@ describe('External Add-On Package Manager & @open-creator-studio/addon-cubicube-
 			'cubicube_prepare_subdomain',
 			'cubicube_enable_www',
 			'cubicube_purchase_domain',
+			'cubicube_open_billing_portal',
 			'cubicube_create_dns_record',
 			'cubicube_delete_dns_record'
 		]) {
@@ -3035,7 +3036,7 @@ describe('Pegasus incremental deployments', () => {
 			httpStatus: 409,
 			errorId: 'err_host_409',
 			hostingRequired: true,
-			manageHostingUrl: `${controlPlaneUrl}/cubicubes`,
+			manageHostingUrl: `${controlPlaneUrl}/pricing`,
 			checkoutUrl: 'https://cubicube.com/billing/hosting',
 			checkoutIntentEndpoint: '/api/billing/checkout-intent',
 			plans: [{ id: 'plan-creator-5', places: 5, priceCents: 1900 }]
@@ -3379,7 +3380,7 @@ describe('Phase 1 MCP Payment Flow UX & addon-cubicube-manager hardening', () =>
 			code: 'HOSTING_REQUIRED',
 			httpStatus: 409,
 			hostingRequired: true,
-			manageHostingUrl: 'https://cubicube.com/cubicubes',
+			manageHostingUrl: 'https://cubicube.com/pricing',
 			checkoutUrl: 'https://cubicube.com/billing/upgrade',
 			checkoutIntentEndpoint: '/api/billing/checkout-intent',
 			plans: [{ id: 'pro-10', places: 10 }]
@@ -3691,7 +3692,7 @@ describe('Phase 1 MCP Payment Flow UX & addon-cubicube-manager hardening', () =>
 			code: 'HOSTING_REQUIRED',
 			httpStatus: 409,
 			hostingRequired: true,
-			manageHostingUrl: 'https://cubicube.com/cubicubes'
+			manageHostingUrl: 'https://cubicube.com/pricing'
 		});
 		expect(deployHostile.checkoutUrl).toBeUndefined();
 		expect(deployHostile.checkoutIntentEndpoint).toBeUndefined();

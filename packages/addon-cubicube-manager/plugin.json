@@ -70,7 +70,8 @@
 			"cubicube_search_domains",
 			"cubicube_preview_domain_purchase",
 			"cubicube_purchase_domain",
-			"cubicube_get_domain_order_status"
+			"cubicube_get_domain_order_status",
+			"cubicube_open_billing_portal"
 		],
 		"skills": ["cubicube-fullstack-builder"]
 	}

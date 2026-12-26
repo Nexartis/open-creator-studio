@@ -147,6 +147,34 @@ export function sanitizeSafeDomainCheckoutUrl(raw: unknown, controlPlaneUrl?: un
 	}
 }
 
+export function sanitizeSafeBillingPortalUrl(raw: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	if (DOMAIN_CHECKOUT_CONTROL_CHARS_RE.test(raw)) return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
+	if (beforeQueryOrHash.includes('\\')) return undefined;
+	const schemeMatch = /^https:\/\/([^/]+)(.*)$/i.exec(beforeQueryOrHash);
+	if (!schemeMatch) return undefined;
+	const rawAuthority = schemeMatch[1] ?? '';
+	if (rawAuthority.includes('@')) return undefined;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.username || parsed.password) return undefined;
+		if (
+			parsed.protocol === 'https:' &&
+			parsed.hostname === 'billing.stripe.com' &&
+			parsed.port === '' &&
+			parsed.origin === 'https://billing.stripe.com'
+		) {
+			return parsed.toString();
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 const VALID_LOOPBACK_REVIEW_BASE_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/;
 
 export function resolveStudioReviewBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
@@ -181,7 +209,8 @@ const DOMAIN_RESULT_ENVELOPE_ACTIONS = new Set([
 	'cubicube_purchase_domain',
 	'cubicube_preview_domain_purchase',
 	'cubicube_search_domains',
-	'cubicube_get_domain_order_status'
+	'cubicube_get_domain_order_status',
+	'cubicube_open_billing_portal'
 ]);
 
 const CONTROL_PLANE_SCOPED_ACTIONS = new Set([
@@ -1582,11 +1611,26 @@ export async function executeStudioAction(
 					const purchaseMode = validatedArgs.mode === 'preview' ? 'preview' : 'checkout';
 					const useCredits =
 						typeof validatedArgs.useCredits === 'boolean' ? String(validatedArgs.useCredits) : 'default';
+					const savedCardSummary =
+						validatedArgs.useSavedCard === true
+							? ` · useSavedCard=true${typeof validatedArgs.expectedAmountCents === 'number' ? ` · expectedAmountCents=${validatedArgs.expectedAmountCents}` : ''}`
+							: '';
 					const cpUrl =
 						typeof validatedArgs.controlPlaneUrl === 'string' && validatedArgs.controlPlaneUrl.trim()
 							? validatedArgs.controlPlaneUrl.trim()
 							: 'default';
-					summary = `${def.name}: Purchase domain ${domain || '(unspecified)'} · mode=${purchaseMode} · useCredits=${useCredits} · controlPlaneUrl=${cpUrl}`;
+					summary = `${def.name}: Purchase domain ${domain || '(unspecified)'} · mode=${purchaseMode} · useCredits=${useCredits}${savedCardSummary} · controlPlaneUrl=${cpUrl}`;
+				}
+				if (actionName === 'cubicube_open_billing_portal') {
+					const flow =
+						typeof validatedArgs.flow === 'string' && validatedArgs.flow.trim()
+							? validatedArgs.flow.trim()
+							: 'default';
+					const cpUrl =
+						typeof validatedArgs.controlPlaneUrl === 'string' && validatedArgs.controlPlaneUrl.trim()
+							? validatedArgs.controlPlaneUrl.trim()
+							: 'default';
+					summary = `${def.name}: Open Stripe Billing Portal · flow=${flow} · controlPlaneUrl=${cpUrl}`;
 				}
 				if (actionName === 'studio_generate_cloud_clip') {
 					const { reviewId: _old, ...args } = validatedArgs;
@@ -1798,7 +1842,9 @@ export async function executeStudioAction(
 			data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
 		const isDomainPurchaseCheckout =
 			actionName === 'cubicube_purchase_domain' && ok && rawDataObj?.status === 'checkout_required';
+		const isBillingPortalResult = actionName === 'cubicube_open_billing_portal' && ok;
 		let validatedCheckoutUrl: string | undefined;
+		let validatedPortalUrl: string | undefined;
 		let outputData: unknown = data;
 		if (isDomainPurchaseCheckout && rawDataObj) {
 			validatedCheckoutUrl = sanitizeSafeDomainCheckoutUrl(
@@ -1816,15 +1862,39 @@ export async function executeStudioAction(
 				};
 			}
 		}
+		if (isBillingPortalResult) {
+			validatedPortalUrl = rawDataObj ? sanitizeSafeBillingPortalUrl(rawDataObj.url) : undefined;
+			if (!validatedPortalUrl) {
+				ok = false;
+				dataErrorMessage = 'Invalid Stripe Billing Portal URL returned by control plane';
+				const safeRest = rawDataObj
+					? (({ url: _droppedUrl, portalUrl: _droppedPortalUrl, ...rest }) => rest)(rawDataObj)
+					: {};
+				outputData = {
+					...safeRest,
+					ok: false,
+					code: 'UNSAFE_PORTAL_URL',
+					error: 'Invalid Stripe Billing Portal URL returned by control plane'
+				};
+			} else if (rawDataObj) {
+				outputData = {
+					...rawDataObj,
+					url: validatedPortalUrl
+				};
+			}
+		}
+		const elevatedReviewUrl = validatedCheckoutUrl ?? validatedPortalUrl;
 		const summary = deployed
 			? ok
 				? 'Pegasus accepted the deployment request.'
 				: 'Pegasus did not confirm deployment acceptance.'
 			: validatedCheckoutUrl
 				? 'Stripe Checkout session created. Open checkoutUrl to complete domain purchase.'
-				: ok
-					? `${actionName} completed cleanly.`
-					: `${actionName} failed: ${dataErrorMessage ?? 'upstream_error'}`;
+				: validatedPortalUrl
+					? 'Stripe Billing Portal session created. Open reviewUrl to manage saved cards, invoices, or subscription.'
+					: ok
+						? `${actionName} completed cleanly.`
+						: `${actionName} failed: ${dataErrorMessage ?? 'upstream_error'}`;
 		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
 			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
 		}
@@ -1848,9 +1918,8 @@ export async function executeStudioAction(
 				riskLevel: def.riskLevel,
 				authorityTier: def.authorityTier,
 				...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
-				...(validatedCheckoutUrl
-					? { checkoutUrl: validatedCheckoutUrl, reviewUrl: validatedCheckoutUrl }
-					: {})
+				...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl } : {}),
+				...(elevatedReviewUrl ? { reviewUrl: elevatedReviewUrl } : {})
 			}
 		});
 		persistReceiptBestEffort(receipt);
@@ -1858,7 +1927,8 @@ export async function executeStudioAction(
 			actionName,
 			ok,
 			receiptId: receipt.id,
-			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl, reviewUrl: validatedCheckoutUrl } : {})
+			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl } : {}),
+			...(elevatedReviewUrl ? { reviewUrl: elevatedReviewUrl } : {})
 		});
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
@@ -1867,7 +1937,8 @@ export async function executeStudioAction(
 			...(!ok ? { error: deployed ? summary : (dataErrorMessage ?? summary) } : {}),
 			actionName,
 			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
-			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl, reviewUrl: validatedCheckoutUrl } : {}),
+			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl } : {}),
+			...(elevatedReviewUrl ? { reviewUrl: elevatedReviewUrl } : {}),
 			data: outputData,
 			receipt
 		};

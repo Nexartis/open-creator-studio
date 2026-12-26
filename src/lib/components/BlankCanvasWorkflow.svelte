@@ -21,7 +21,7 @@
 		scopeMinutes, durationOptions, durationLabel,
 		formatScopeTarget
 	} from '$lib/studio/format';
-	import type { LocalAssetRecord } from '$lib/studio/types';
+	import type { LocalAssetRecord, RenderCueSheet, RenderReceipt, StudioTimeline } from '$lib/studio/types';
 	import {
 		type BatchShowrunnersDispatchOutcome,
 		dispatchBatchPublishShowrunners,
@@ -173,6 +173,8 @@
 		projectsLoading = false,
 		activeSceneId = null,
 		focusedApprovalId = null,
+		onMasterRendered,
+		onAutoCutFailure,
 		onAssetGenerated
 	}: {
 		projectBriefs: Map<string, BriefCut>;
@@ -230,6 +232,8 @@
 		activeProjectTitle?: string | null;
 		projectsLoading?: boolean;
 		activeSceneId?: string | null;
+		onAutoCutFailure?: (id: string) => void;
+		onMasterRendered?: (result: { timeline: StudioTimeline; receipt: RenderReceipt; cueSheet?: RenderCueSheet }) => void;
 		onAssetGenerated?: (asset: LocalAssetRecord) => void;
 	} = $props();
 
@@ -964,6 +968,9 @@
 						? res.durationSeconds
 						: totalDuration;
 			if (res?.ok && outPath) {
+				if (timelineObj?.projectId === projectId && receiptObj?.projectId === projectId) {
+					onMasterRendered?.(res);
+				}
 				autoCutResult = {
 					outputPath: outPath,
 					audioProxyPath: typeof receiptObj?.audioProxyPath === 'string' ? receiptObj.audioProxyPath : typeof res.audioProxyPath === 'string' ? res.audioProxyPath : null,
@@ -995,6 +1002,8 @@
 		} catch (err) {
 			autoCutError = err instanceof Error ? err.message : 'Auto-cut render failed.';
 		} finally {
+			// Inline assembly can save the timeline before encoding fails.
+			if (autoCutError) onAutoCutFailure?.(projectId);
 			autoCutRunning = false;
 		}
 	}

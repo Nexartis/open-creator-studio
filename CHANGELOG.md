@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Review a local timeline master’s picture and sound cues in the editor. Compare the planned cut with measured stream lengths and draft a permission request privately.
+- Calculate attribution for newly rendered Studio masters with render timing, including dissolves and the end of the picture. Muted, late and unused imports no longer receive credit on these masters. Conflicting source bounds or ambiguous import matches stop automatic attribution.
+
 - Use the Human Creativity Studio display name throughout the launch and editing interface. Existing project storage, package names, Vela and export identifiers stay unchanged.
 - Choose a [local CH01 sponsor brief](docs/SPONSOR_BRIEFS.md) manually or from a production brief JSON file. The cut choice stays in memory for the current window. Launch uses bundled fonts without a web font request.
 

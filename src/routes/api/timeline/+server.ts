@@ -6,7 +6,14 @@ import { getStudioStore } from '$lib/server/studio-store';
 import { renderProjectTimeline } from '$lib/server/timeline-render';
 import type { StudioTimeline } from '$lib/studio/types';
 
+// Keep declared edit bounds through saves, even when a trim needs human review.
+// These are timeline values only. They carry no provenance or grant authority.
+const sourceBounds = {
+	sourceStartMs: z.number().int().nonnegative().optional(),
+	sourceEndMs: z.number().int().positive().optional()
+};
 const VideoClipSchema = z.object({
+	...sourceBounds,
 	id: z.string().min(1).max(80),
 	label: z.string().max(160),
 	sourcePath: z.string().min(1).max(1024),
@@ -23,6 +30,7 @@ const VideoClipSchema = z.object({
 });
 
 const AudioClipSchema = z.object({
+	...sourceBounds,
 	id: z.string().min(1).max(80),
 	bus: z.enum(['music', 'voice', 'sfx']),
 	label: z.string().max(160),
@@ -138,6 +146,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			});
 		}
 		const result = await renderProjectTimeline(projectId, {
+			includeCueSheet: true,
 			customShaderPath: body.customShaderPath,
 			visualizerOverlay: body.visualizerOverlay,
 			runMasterQc: body.runMasterQc

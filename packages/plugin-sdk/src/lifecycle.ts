@@ -71,7 +71,7 @@ export interface PluginHostContext {
 	getMeta: (key: string) => string | null;
 	setMeta: (key: string, value: string) => void;
 	getCubiAuth: (siteUrl?: string) => PluginCubiAuthContext;
-	saveCubiAuth?: (next: { token: string; refreshToken?: string | null }) => void;
+	saveCubiAuth?: (next: { token: string; refreshToken?: string | null; siteUrl?: string }) => void;
 	getActiveCubiSiteUrl: () => string;
 	registerStation: (station: Omit<StationPlugin, 'source' | 'pluginId'>) => void;
 	registerSkill: (skill: Omit<CopilotSkillPlugin, 'source' | 'pluginId'>) => void;

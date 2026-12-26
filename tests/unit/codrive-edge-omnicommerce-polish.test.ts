@@ -569,18 +569,19 @@ describe('OpenCode & Pi external MCP connectors', () => {
 			expect(piJson.mcpServers['open-creator-studio']).toEqual({ url: endpoint });
 
 			// Optional stdio transport entries
+			const stdioScript = join(fakeHome, 'run-mcp.mjs');
 			expect(
-				buildConnectorEntry('opencode', endpoint, { transport: 'stdio', stdioScriptPath: '/opt/ocs/run-mcp.mjs' })
+				buildConnectorEntry('opencode', endpoint, { transport: 'stdio', stdioScriptPath: stdioScript })
 			).toEqual({
 				type: 'local',
-				command: ['node', '/opt/ocs/run-mcp.mjs'],
+				command: ['node', stdioScript],
 				enabled: true
 			});
 			expect(
-				buildConnectorEntry('pi', endpoint, { transport: 'stdio', stdioScriptPath: '/opt/ocs/run-mcp.mjs' })
+				buildConnectorEntry('pi', endpoint, { transport: 'stdio', stdioScriptPath: stdioScript })
 			).toEqual({
 				command: 'node',
-				args: ['/opt/ocs/run-mcp.mjs']
+				args: [stdioScript]
 			});
 
 			const list = listExternalConnectors({ homeDir: fakeHome, endpointUrl: endpoint });

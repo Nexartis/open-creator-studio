@@ -12,6 +12,7 @@
 		"./session-hub": "./src/session-hub.ts",
 		"./consent": "./src/consent.ts",
 		"./client-telemetry": "./src/client-telemetry.ts",
+		"./collab-contracts": "./src/collab-contracts.ts",
 		"./playlist-handoff": "./src/playlist-handoff.ts",
 		"./delegation-chain": "./src/delegation-chain.ts",
 		"./door-router": "./src/door-router.ts",

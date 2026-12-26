@@ -13,7 +13,7 @@ import { appendBoundedTail, defaultFfmpegMemoryCap } from '../../src/lib/server/
 import { AETHR_CONNECT_URL, AETHR_MCP_ENDPOINT, resolveAethrToken } from '../../src/lib/server/aethr-client';
 import { DEFAULT_CUBI_SITE_URL } from '../../src/lib/studio/config';
 
-describe('Open Creator Studio core', () => {
+describe('Human Creativity Studio core', () => {
 	it('seeds Creator v2 Launch Session (4 scenes) and enforces 409 optimistic revision fencing', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'open-creator-test-'));
 		let store: ReturnType<typeof createIsolatedStudioStore> | null = null;
@@ -77,7 +77,7 @@ describe('Open Creator Studio core', () => {
 			});
 			expect(ass).toContain('[Events]');
 			expect(ass).toContain('AI MUSIC VIDEO OPENER');
-			expect(ass).toContain('OPEN CREATOR STUDIO');
+			expect(ass).toContain('HUMAN CREATIVITY STUDIO');
 		} finally {
 			store?.close();
 			rmSync(dir, { recursive: true, force: true });

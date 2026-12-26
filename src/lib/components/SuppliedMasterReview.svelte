@@ -110,7 +110,7 @@
 					<summary>SHA-256 · {selected.file.sha256.slice(0, 12)}</summary>
 					<code>{selected.file.sha256}</code>
 				</details>
-				<p>Unmute to check the spoken disclosure. Check the on-screen label and captions. Measure loudness and peak separately.</p>
+				<p>Unmute for the spoken disclosure. Enter the version to check levels, captions and permissions.</p>
 			</div>
 		</div>
 		{#if canReview}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Open Creator Studio — Native Cross-Platform Desktop Shell (macOS Apple Silicon + Linux Omarchy ARM64/x86_64)
+// Human Creativity Studio — Native Cross-Platform Desktop Shell (macOS Apple Silicon + Linux Omarchy ARM64/x86_64)
 // Uses Deno.serve loopback gateway + Deno.BrowserWindow.navigate so `deno desktop --backend webview`
 // always attaches cleanly with zero "Server not ready" / Connection refused states.
 import { readDesktopProfile } from './src/profile-reader.ts';
@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { probeHttpOrigin } from './src/attach.ts';
 
 export const WINDOW_CONFIG = {
-	title: 'V2 Creator Studio',
+	title: 'Human Creativity Studio',
 	width: 1440,
 	height: 920
 };

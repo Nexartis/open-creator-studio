@@ -1,21 +1,18 @@
 <!-- SPDX-License-Identifier: MIT -->
 <div align="center">
 
-<a href="https://nexartis.github.io/open-creator-studio/">
-  <img src="./docs/assets/hero-banner.png" alt="Open Creator Studio — Local-first music & video studio" width="100%" />
-</a>
+# Human Creativity Studio
 
-<br />
-<br />
+**Where human creativity meets AI technology.**
 
-# Open Creator Studio
+[Human Creativity Studio](https://nexartis.github.io/open-creator-studio/) is the new name for Open Creator Studio. Keep using your existing projects, installation paths and `open-creator-studio` commands.
 
 **A free, MIT-licensed, local-first cross-platform desktop music & video studio for macOS (Apple Silicon), Linux / Omarchy (ARM64 & x86_64), and Windows 11.**
 
 Start with **free built-in engines and a catalog of optional local models**, co-drive via **MCP & MIT Agent-OS**, assemble and master multitrack timelines with **EBU R128 + C2PA 2.4**, compute exact **10,000-bps Hamilton split sheets**, and publish directly to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
 [![MIT License](https://img.shields.io/badge/License-MIT-38bdf8?style=flat-square)](./LICENSE)
-[![Open Creator Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=prod)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
+[![Human Creativity Studio CI](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml/badge.svg?branch=prod)](https://github.com/Nexartis/open-creator-studio/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Nexartis/open-creator-studio?style=flat-square&color=c9973b)](https://github.com/Nexartis/open-creator-studio/releases/latest)
 [![MCP Surface](https://img.shields.io/badge/MCP-Co--Drive-468be8?style=flat-square)](./docs/MCP_AND_AGENTS.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-22c55e?style=flat-square)](./CONTRIBUTING.md)
@@ -126,7 +123,7 @@ Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback 
 
 ### Install via Your AI Agent (No Terminal Experience Needed)
 
-Let **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS** install and wire Open Creator Studio for you using the copy-paste prompts in [**`docs/AI_AGENT_INSTALL_PROMPT.md`**](./docs/AI_AGENT_INSTALL_PROMPT.md).
+Let **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS** install and wire Human Creativity Studio for you using the copy-paste prompts in [**`docs/AI_AGENT_INSTALL_PROMPT.md`**](./docs/AI_AGENT_INSTALL_PROMPT.md).
 
 ### Run From Source
 
@@ -184,7 +181,7 @@ pnpm run new:exporter -- archive-tar   # <mediaRoot>/plugins/archive-tar/
 
 ## Companion Creator Cubi v2 & OCME Ecosystem
 
-Open Creator Studio pairs natively with **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**:
+Human Creativity Studio pairs natively with **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**:
 
 - [**Creator Cubi v2 (`creatorcubi.link`)**](https://creatorcubi.link) — Flagship creator home & storefront (composable archetypes, Stripe Connect v2 commerce, R2 multipart ingest, GPX/GoPro Telemetry HUD, Crew Review Rooms, Remote MCP, WebMCP & x402).
 - [**Showrunner Media Studio**](https://nexartis.github.io/showrunner-media-studio/) — 24/7 OCME broadcast channel programming, FFmpeg QC, and Show Wheel compilation.
@@ -198,7 +195,7 @@ Open Creator Studio pairs natively with **Creator Cubi v2** and the **Open Comme
 
 ## Credits & License
 
-**Open Creator Studio** is licensed under the [MIT License](./LICENSE).
+**Human Creativity Studio** is licensed under the [MIT License](./LICENSE).
 
 - **Initial Codebase Production:** DJ Squircle & Tony Rose
 - **Organizations:** The AI Music Studios, LLC & Nexartis, LLC

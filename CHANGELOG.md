@@ -1,11 +1,15 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
-All notable changes to **Open Creator Studio** are documented in this file.
+All notable changes to **Human Creativity Studio** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+- Use Human Creativity Studio across the dashboard, desktop titles and agent handoff. Existing package names and project locations stay the same.
+- Choose the CH01 sponsor target to measure a finished export. Compare local reports for supplied masters and check playback against the intended placement in [Sponsor brief](docs/SPONSOR_BRIEFS.md).
+- Check the [local Bezz receipt](docs/playlist-review.md) with the original selection after an interrupted reply or restart. Looking up a result does not repeat the decision.
 
 - Preview a supplied MP4 or WebM privately, compare a saved Sponsor check and review the supplier’s version. Check expiry for each permission on both supplied and rendered cuts.
 - Leave unavailable loudness and peak measurements empty in new timeline sidecars.

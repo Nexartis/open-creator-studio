@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { openPlaylistReviewDatabase } from '$lib/server/db/playlist-review';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -137,7 +137,15 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 		});
 
 		const handoff = makeMultiClipHandoff('co-drive'); // legacy agent dual-accepted!
-		const staged = ledger.stage(handoff);
+		expect(ledger.lookup(handoff)).toBeNull();
+		const changed = structuredClone(handoff);
+		changed.playlist.title += '\u200b';
+		for (const input of [changed, JSON.stringify(changed), new TextEncoder().encode(JSON.stringify(changed))]) {
+			expect(() => ledger.stage(input)).toThrow(/invalid_playlist_handoff/);
+			expect(ledger.lookup(handoff)).toBeNull();
+		}
+		const staged = ledger.stage(JSON.stringify(handoff));
+		expect(ledger.lookup(handoff)).toEqual(staged);
 		expect(staged.status).toBe('pending');
 		expect(staged.target_app).toBe('open-creator-studio');
 		expect(staged.untrusted).toBe(true);
@@ -148,8 +156,10 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 
 		const original = peer;
 		peer = { ...original, principal: 'another-peer' };
+		expect(ledger.lookup(handoff)).toBeNull();
 		expect(() => ledger.stage(handoff, { resumePending: true })).toThrow(/replay/);
 		peer = { ...original, hostTier: 'confidential' };
+		expect(ledger.lookup(handoff)).toBeNull();
 		expect(() => ledger.stage(handoff, { resumePending: true })).toThrow(/replay/);
 		peer = original;
 
@@ -158,8 +168,14 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 
 		// Deciding with operator consent succeeds once
 		operatorApproved = true;
+		expect(ledger.lookup(handoff)).toEqual(staged);
+		expect(operatorApproved).toBe(true);
 		const approved = ledger.decide(handoff, 'approved');
 		expect(approved.status).toBe('approved');
+		expect(ledger.lookup(handoff)).toEqual(approved);
+		db.exec('BEGIN');
+		expect(() => ledger.lookup(handoff)).toThrow(/autocommit required/);
+		db.exec('ROLLBACK');
 
 		// Double decide fails
 		operatorApproved = true;
@@ -176,6 +192,53 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 
 		db.close();
 	});
+
+	it.each(['approved', 'rejected', 'cancelled'] as const)(
+		'reads %s after restart without creating a ledger or reviving the review',
+		async (decision) => {
+			const {
+				lookupLocalPlaylistReview,
+				stageLocalPlaylistReview,
+				decideLocalPlaylistReview,
+				listStagedPlaylistReviews,
+				resetAgentOsSingletons
+			} = await import('$lib/server/agent-os/hub');
+			const sandbox = mkdtempSync(join(tmpdir(), 'studio-status-'));
+			vi.stubEnv('OPEN_CREATOR_DATA_DIR', sandbox);
+			vi.stubEnv('VITEST', 'false');
+			try {
+				resetAgentOsSingletons();
+				const doc = makeMultiClipHandoff();
+				expect(lookupLocalPlaylistReview(doc)).toBeNull();
+				expect(readdirSync(sandbox)).toEqual([]);
+				const pending = stageLocalPlaylistReview(doc);
+				expect(lookupLocalPlaylistReview(doc)).toEqual(pending.receipt);
+				const result = await decideLocalPlaylistReview(doc.handoff_id, decision);
+				const { doorRouter, hub } = resetAgentOsSingletons();
+				const seq = hub.getLatestSeq();
+				expect(lookupLocalPlaylistReview(doc)).toEqual(result.receipt);
+				expect(lookupLocalPlaylistReview({ ...doc, intent_brief: 'changed' })).toBeNull();
+				expect(lookupLocalPlaylistReview({ ...doc, idempotency_key: 'idem_other' })).toBeNull();
+				const modified = structuredClone(doc);
+				modified.playlist.title += '\u200b';
+				expect(lookupLocalPlaylistReview(modified)).toBeNull();
+				for (const tier of ['confidential', 'local_only', 'existence_hidden'] as const) {
+					doorRouter.setHostPrivacyTier(tier);
+					expect(lookupLocalPlaylistReview(doc)).toBeNull();
+				}
+				doorRouter.setHostPrivacyTier('standard');
+				expect(lookupLocalPlaylistReview(doc)).toEqual(result.receipt);
+				expect(hub.getLatestSeq()).toBe(seq);
+				expect(listStagedPlaylistReviews()).toEqual([]);
+				await expect(decideLocalPlaylistReview(doc.handoff_id, decision)).rejects.toThrow(/no matching pending/);
+				expect(() => stageLocalPlaylistReview(doc)).toThrow(/replay/);
+			} finally {
+				resetAgentOsSingletons();
+				vi.unstubAllEnvs();
+				rmSync(sandbox, { recursive: true, force: true });
+			}
+		}
+	);
 
 	it('reconnects only the exact pending handoff after restarting, without extending approval', async () => {
 		const { stageLocalPlaylistReview, decideLocalPlaylistReview, resetAgentOsSingletons } =
@@ -214,7 +277,7 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 				peer_app: 'omarchy-rocks',
 				peer_agent: 'bezz',
 				delegate_principal: 'did:key:bezz',
-				audience: 'did:web:studio.local',
+				audience: 'did:web:studio.example',
 				gate_tier: 'SessionBatchGrant',
 				action_name: 'studio_render_timeline',
 				summary: 'Review a local request',
@@ -278,7 +341,7 @@ describe('Vela agent identity, BOM stripping & PlaylistReviewLedger', () => {
 				peer_app: 'omarchy-rocks',
 				peer_agent: 'bezz',
 				delegate_principal: 'did:key:nabu',
-				audience: 'did:web:studio.local',
+				audience: 'did:web:studio.example',
 				gate_tier: 'SessionBatchGrant',
 				action_name: 'studio_render_timeline',
 				summary: 'Blocked in observe mode',

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// 1-Click Browser -> Open Creator Studio AEAD Pairing Client.
+// 1-Click Browser -> Human Creativity Studio AEAD Pairing Client.
 // Exchanges a single-use 60s pairing code server-to-server against an operator-approved Creator Cubi V2
 // origin, decrypts the AES-256-GCM payload using the ephemeral #fragment key (never logged),
 // enforces fail-closed origin & freshness binding, stores Sentinel tokens strictly in the OS Keyring,
@@ -305,7 +305,7 @@ export async function completeCubiPairingHandoff(options: {
 		return {
 			ok: false,
 			siteUrl: normalizedOrigin,
-			error: 'Pairing handoff payload is expired or has invalid timestamp. Click Pair Open Creator Studio again.'
+			error: 'Pairing handoff payload is expired or has invalid timestamp. Start pairing again from Creator Cubi.'
 		};
 	}
 

@@ -210,10 +210,42 @@ test('a supplied master stays private and requires a fresh review for a new vers
 	await expect(panel.getByText(/cannot confirm the version/)).toBeVisible();
 	await expect(panel).not.toContainText('Private example');
 	await version.fill('2');
+	const master = panel.getByTestId('sponsor-check');
+	const openLevels = (value: unknown) =>
+		attach('Replace measurements', 'application/json', Buffer.from(JSON.stringify(value)));
+	const levels = {
+		schema: 'studio.sponsor-measurement/v1',
+		master: report.master,
+		integratedLufs: -16,
+		truePeakDbtp: -1.5
+	};
+	await master.locator('summary').click();
+	await attach('Open measurements', 'application/json', Buffer.from(JSON.stringify(report)));
+	await expect(master.getByText(/Choose a Studio measurement/)).toBeVisible();
+	await openLevels({ ...levels, master: { ...report.master, sizeBytes: video.length + 1 } });
+	await expect(master.getByText(/another file/)).toBeVisible();
+	await openLevels({ ...levels, integratedLufs: null, truePeakDbtp: null });
+	await expect(master.getByText(/Missing readings/)).toBeVisible();
+	await openLevels({ ...levels, truePeakDbtp: -1.49 });
+	await expect(master.getByText(/Too high/)).toBeVisible();
+	await openLevels(levels);
+	await expect(master.getByText(/In range/)).toHaveCount(2);
+	await expect(master.getByText(/reported levels/)).toBeVisible();
+	const spoken = master.getByLabel(/I heard/);
+	await spoken.check();
+	await master.getByLabel(/I saw/).check();
+	await expect(master.getByText(/Finish the playback/)).toBeVisible();
+	await master.getByLabel(/I checked the captions/).check();
+	await expect(master.getByText(/Complete the rights worksheet/)).toBeVisible();
+	await openLevels({ ...levels, integratedLufs: -18 });
+	await expect(spoken).not.toBeChecked();
+	await expect(master.getByText(/Out of range/)).toBeVisible();
 	const worksheet = panel.getByTestId('cue-rights');
 	await worksheet.locator('summary').click();
 	await worksheet.getByLabel('Client code').fill('private-client');
 	await version.fill('3');
+	await expect(master.getByText(/Out of range/)).toHaveCount(0);
+	await expect(master.getByText('Unknown')).toHaveCount(2);
 	await expect(worksheet.getByLabel('Client code')).toHaveValue('');
 	await worksheet.locator('summary').click();
 	await worksheet.getByLabel('Client code').fill('private-client');

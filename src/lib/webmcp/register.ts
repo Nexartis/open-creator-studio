@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Browser WebMCP (`navigator.modelContext`) registration for Open Creator Studio.
+// Browser WebMCP (`navigator.modelContext`) registration for Human Creativity Studio.
 // Mirrors Creator Cubi v2's curated WebMCP surface, backed by local loopback POST /api/mcp
 // with strict anti-self-approval blocking.
 
@@ -34,13 +34,13 @@ export interface BrowserModelContext {
 export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 	{
 		name: 'studio_health',
-		description: 'Check Open Creator Studio local runtime health, media root, and Cubi auth status.',
+		description: 'Check Human Creativity Studio local runtime health, media root, and Cubi auth status.',
 		inputSchema: { type: 'object', properties: {} },
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	},
 	{
 		name: 'studio_list_projects',
-		description: 'List local Open Creator Studio projects, scenes, and revisions.',
+		description: 'List local Human Creativity Studio projects, scenes, and revisions.',
 		inputSchema: { type: 'object', properties: {} },
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	},
@@ -123,7 +123,7 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 	},
 	{
 		name: 'studio_search_tools',
-		description: 'Search registered core and add-on Open Creator Studio tools and Copilot skills.',
+		description: 'Search registered core and add-on Human Creativity Studio tools and Copilot skills.',
 		inputSchema: {
 			type: 'object',
 			properties: {

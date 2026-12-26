@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Generates a copy-paste / downloadable skill file (`open-creator-studio-skill.md`)
 // and one-click prompt so any external AI agent (Claude, ChatGPT, Antigravity, Cursor, Codex)
-// can immediately drive this local Open Creator Studio desktop instance over MCP.
+// can immediately drive this local Human Creativity Studio desktop instance over MCP.
 
 export interface StudioAgentSkillInput {
 	mcpEndpointUrl?: string | null;
@@ -23,9 +23,9 @@ export function buildDesktopAgentSkillMarkdown(input: StudioAgentSkillInput = {}
 	const project = cleanText(input.projectTitle, 'active Studio project');
 
 	return [
-		'# V2 Creator Studio — Desktop Agent Skill',
+		'# Human Creativity Studio — Desktop Agent Skill',
 		'',
-		'Use this skill to drive the creator’s local **V2 Creator Studio** desktop app directly over MCP so they never have to babysit uploads, encoding, or Showrunner distribution pipelines manually.',
+		'Use this skill to drive the creator’s local **Human Creativity Studio** desktop app directly over MCP so they never have to babysit uploads, encoding, or Showrunner distribution pipelines manually.',
 		'',
 		'## Local Studio Connection',
 		`- **Local MCP Endpoint (Streamable HTTP):** \`${endpoint}\``,
@@ -63,7 +63,7 @@ export function buildDesktopAgentHandoffPrompt(input: StudioAgentSkillInput = {}
 	const request = (input.userRequest ?? '').trim();
 
 	const lines = [
-		`Connect to my local V2 Creator Studio MCP server at ${endpoint} (connected domain: ${domain}).`,
+		`Connect to my local Human Creativity Studio MCP server at ${endpoint} (connected domain: ${domain}).`,
 		'First call `studio_health` and `studio_cloud_snapshot` (or `cubicube_list_fleet`) so you know my local assets, connected Cubi domains, and available Showrunner channels.'
 	];
 

@@ -2,8 +2,8 @@
 import { z } from 'zod';
 import { BRIEF_BYTE_LIMIT, BRIEF_CUTS, briefEnvelope, type BriefCut } from './local-project-brief';
 
-const fileLimit = 64 * 1024 * 1024;
-const measurements = z.strictObject({
+export const fileLimit = 64 * 1024 * 1024;
+export const measurements = z.strictObject({
 	sha256: z.string().regex(/^[0-9a-f]{64}$/),
 	sizeBytes: z.int().positive().max(fileLimit),
 	durationMs: z.int().positive(),
@@ -13,6 +13,16 @@ const measurements = z.strictObject({
 
 export type MasterMeasurements = z.infer<typeof measurements>;
 export type SuppliedCut = { cut: BriefCut; version: number; file: MasterMeasurements };
+
+export function sameMaster(a: MasterMeasurements, b: MasterMeasurements): boolean {
+	return (
+		a.sha256 === b.sha256 &&
+		a.sizeBytes === b.sizeBytes &&
+		a.durationMs === b.durationMs &&
+		a.width === b.width &&
+		a.height === b.height
+	);
+}
 
 // "Save local check" adds these two fields to the production brief. It contains no version or authority.
 const savedCheck = briefEnvelope.extend({ master: measurements, sidecarMatched: z.boolean() });
@@ -33,12 +43,7 @@ export async function compareSponsorCheck(
 			return 'different-cut';
 		}
 		const master = saved.master;
-		return master.sha256 === actual.sha256 &&
-			master.sizeBytes === actual.sizeBytes &&
-			master.durationMs === actual.durationMs &&
-			master.durationMs === expected.seconds * 1000 &&
-			master.width === actual.width &&
-			master.height === actual.height
+		return sameMaster(master, actual) && master.durationMs === expected.seconds * 1000
 			? 'match'
 			: 'different-file';
 	} catch {

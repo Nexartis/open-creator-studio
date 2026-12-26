@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { SvelteMap } from 'svelte/reactivity';
+	import { SPOKEN_EDU_PROFILE } from '@open-creator-studio/media-engine/loudness';
 	import type { BriefCut } from '$lib/studio/local-project-brief';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount, untrack } from 'svelte';
@@ -1544,7 +1545,11 @@
 			const res = await fetch('/api/timeline', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ projectId: tl.projectId, expectedRevision: cut.revision })
+				body: JSON.stringify({
+					projectId: cut.projectId,
+					expectedRevision: cut.revision,
+					runMasterQc: cut.targetLufs === SPOKEN_EDU_PROFILE.targetLufs
+				})
 			}).then((r) => r.json());
 			if (!res.ok) {
 				renderError = res.message ?? res.error ?? 'timeline_render_failed';
@@ -1553,7 +1558,7 @@
 				showToast(
 					res.timeline.lastMasterPath !== res.receipt.outputPath
 						? 'Earlier cut rendered. Your latest edits are still in Live Cut.'
-						: `Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · ${tl.targetLufs} LUFS)`
+						: `Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · target ${cut.targetLufs} LUFS)`
 				);
 				await loadAll();
 			}

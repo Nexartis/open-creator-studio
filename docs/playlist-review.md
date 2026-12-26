@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Review a Bezz playlist
 
-Open the timeline editor, press **Ctrl+K**, and choose **Open Co-Drive Agent Rail**. Under **Review a Bezz playlist**, choose a small playlist JSON exported for Open Creator Studio. Keep the original recording in its library.
+Open the timeline editor, press **Ctrl+K**, and choose **Open Co-Drive Agent Rail**. Under **Review a Bezz playlist**, choose a small playlist JSON exported for Human Creativity Studio. Keep the original recording in its library.
 
 1. Select a clip. The displayed range and screening marks use time in the source file. **Reported screening** is the sender's label. Rights and sender identity are unverified.
 2. Expand **Check file and selection digests** to compare the claimed file hash with an independent inventory and the selection hash with the sender's receipt. Studio has only the JSON and cannot verify the underlying media.
@@ -16,6 +16,14 @@ omarchy-rocks-review --check-note /absolute/current-selection.json < /absolute/n
 ```
 
 A match reports the source position, reply digest and an unverified state. It applies no edit. Select a new original after a recut. This check cannot discover an independent change in the player library.
+
+## Recover a lost local decision
+
+If a reply was interrupted or Studio restarted, reopen **Review a Bezz playlist** in the same local Studio profile. Choose the original pathless selection. Studio refuses new ledger entries when text cleanup would change the selection. Export a clean selection from Rocks if needed. Picking a file performs no lookup. Choose **Check local receipt** to compare that selection’s metadata with the operator ledger on this device. Media, draft notes and file paths stay out of this request.
+
+A matching result reports the local status at the time of the check. Approved, rejected and cancelled decisions remain terminal. Pending means the ledger recorded no final answer at that time. The lookup cannot restore an inbox, consume consent or execute a decision. A missing result, different selection or changed privacy context must be resolved with the original operator. Do not repeat an action based on an unavailable reply.
+
+The operator-only `POST /api/local/agent-os/playlist-review` request uses `action` set to `status` and the original `handoff` object. The local runtime checks its own principal and privacy policy. The handoff ID alone is insufficient. The response never establishes sender identity, an active external grant, delivery to a peer or authority to use the media. Local lookup does not expose a new agent tool.
 
 ## Scope and interoperability
 

@@ -276,6 +276,8 @@ export interface RenderCueSheet {
 	plannedMs: number;
 	videoMs: number | null;
 	audioMs: number | null;
+	// Available only in the local render response. No file paths or permission data.
+	measurement?: import('./sponsor-measurement').SponsorMeasurement;
 	cues: RenderCue[];
 }
 

@@ -494,7 +494,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	}),
 	defineAction({
 		name: 'studio_list_projects',
-		description: 'List local Open Creator Studio projects, scenes, and revisions.',
+		description: 'List local Human Creativity Studio projects, scenes, and revisions.',
 		category: 'project',
 		mutates: false,
 		authorityTier: 'observe',
@@ -1034,7 +1034,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_install_connector',
 		description:
-			'Register Open Creator Studio MCP into an external agent client config with atomic .bak backup.',
+			'Register Human Creativity Studio MCP into an external agent client config with atomic .bak backup.',
 		category: 'connectors',
 		mutates: true,
 		authorityTier: 'operator_confirm',

@@ -106,20 +106,17 @@
 </script>
 
 <div class="launch" data-testid="studio-launch">
-	<h1 class="sr-only" data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
-
-	<!-- Single Unified Container: V2 + Floating Goggles Stage above Workflow Cards -->
 	<section class="studio-hub" aria-label="Studio workflows">
 		<div
-			class="v2-stage"
+			class="hcs-stage"
 			bind:this={stageEl}
 			onpointermove={handlePointerMove}
 			onpointerleave={handlePointerLeave}
 			aria-hidden="true"
 		>
-			<!-- Brushed Metallic V2 Wordmark -->
-			<div class="v2-wordmark" style:transform={wordmarkTransform}>
-				<svg viewBox="0 0 1100 540" preserveAspectRatio="xMidYMid meet" class="v2-svg">
+			<!-- Brushed Metallic HCS Wordmark -->
+			<div class="hcs-wordmark" style:transform={wordmarkTransform}>
+				<svg viewBox="0 0 1100 540" preserveAspectRatio="xMidYMid meet" class="hcs-svg">
 					<defs>
 						<linearGradient id="ocs-launch-metal-base" x1="0%" y1="0%" x2="0%" y2="100%">
 							<stop offset="0%" stop-color="#3e3c39" />
@@ -177,26 +174,26 @@
 						</pattern>
 					</defs>
 
-					<text x="550" y="456" text-anchor="middle" class="v2-text" fill="url(#ocs-launch-metal-base)">
-						V2
+					<text x="550" y="422" text-anchor="middle" class="hcs-text" fill="url(#ocs-launch-metal-base)">
+						HCS
 					</text>
 					<text
 						x="550"
-						y="456"
+						y="422"
 						text-anchor="middle"
-						class="v2-text"
+						class="hcs-text"
 						fill="url(#ocs-launch-brushed-grain)"
 					>
-						V2
+						HCS
 					</text>
 					<text
 						x="550"
-						y="456"
+						y="422"
 						text-anchor="middle"
-						class="v2-text"
+						class="hcs-text"
 						fill="url(#ocs-launch-specular-sweep)"
 					>
-						V2
+						HCS
 					</text>
 				</svg>
 			</div>
@@ -214,7 +211,7 @@
 			</div>
 		</div>
 
-		<!-- Workflow Tabs & Quick Actions Docked Inside the Same Container -->
+		<h1 data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
 		<div class="workflows-dock">
 			<div class="dock-bar">
 				<div class="dock-left">
@@ -326,11 +323,11 @@
 		border-color: rgba(255, 255, 255, 0.11);
 	}
 
-	/* Pure V2 + Goggles Visual Stage */
-	.v2-stage {
+	/* Pure HCS + Goggles Visual Stage */
+	.hcs-stage {
 		position: relative;
 		width: 100%;
-		height: clamp(235px, 35vh, 330px);
+		height: clamp(204px, 31vh, 300px);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -339,7 +336,7 @@
 		overflow: hidden;
 	}
 
-	.v2-stage::before {
+	.hcs-stage::before {
 		content: '';
 		position: absolute;
 		inset: 0;
@@ -352,7 +349,7 @@
 		z-index: 0;
 	}
 
-	.v2-wordmark {
+	.hcs-wordmark {
 		position: absolute;
 		inset: 10px 6%;
 		z-index: 1;
@@ -363,7 +360,7 @@
 		will-change: transform;
 	}
 
-	.v2-svg {
+	.hcs-svg {
 		width: 100%;
 		height: 100%;
 		max-width: 720px;
@@ -371,9 +368,9 @@
 		filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.56));
 	}
 
-	.v2-text {
+	.hcs-text {
 		font-family: var(--font-display, var(--font-sans));
-		font-size: 470px;
+		font-size: 420px;
 		font-weight: 900;
 		letter-spacing: -0.045em;
 		paint-order: stroke fill;
@@ -409,7 +406,17 @@
 		filter: drop-shadow(0 28px 34px rgba(0, 0, 0, 0.68)) drop-shadow(0 6px 14px rgba(0, 0, 0, 0.4));
 	}
 
-	/* Workflow Tabs Docked Directly Below V2 + Goggles */
+	h1 {
+		position: relative;
+		margin: 0 12px 16px;
+		text-align: center;
+		font-family: var(--font-display, var(--font-sans));
+		font-size: clamp(21px, 3.2cqi, 30px);
+		font-weight: 700;
+		letter-spacing: -0.035em;
+		line-height: 1.2;
+	}
+
 	.workflows-dock {
 		border-top: 1px solid rgba(255, 255, 255, 0.06);
 		padding: clamp(14px, 1.8cqw, 20px) clamp(16px, 2cqw, 24px) clamp(18px, 2.2cqw, 24px);
@@ -595,8 +602,8 @@
 	}
 
 	@container (max-width: 560px) {
-		.v2-stage {
-			height: 210px;
+		.hcs-stage {
+			height: 184px;
 		}
 		.visor-rig {
 			width: clamp(180px, 64%, 260px);

@@ -44,13 +44,15 @@ export type ExternalConnectorId =
 	| 'cursor'
 	| 'antigravity'
 	| 'windsurf'
-	| 'vscode';
+	| 'vscode'
+	| 'opencode'
+	| 'pi';
 
 export interface ExternalConnectorStatus {
 	id: ExternalConnectorId;
 	name: string;
 	format: 'json' | 'toml';
-	rootKey: 'mcpServers' | 'servers' | 'mcp_servers';
+	rootKey: 'mcpServers' | 'servers' | 'mcp_servers' | 'mcp';
 	configPath: string;
 	detected: boolean;
 	installed: boolean;

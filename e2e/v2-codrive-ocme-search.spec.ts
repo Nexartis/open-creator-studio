@@ -11,7 +11,9 @@ const EXPECTED_CONNECTORS = [
 	'Cursor',
 	'Antigravity',
 	'Windsurf',
-	'VS Code'
+	'VS Code',
+	'OpenCode',
+	'Pi'
 ] as const;
 
 const LOOPBACK_MCP_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\/api\/mcp$/;
@@ -214,7 +216,7 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		}
 	});
 
-	test('Connect Agent Modal & Connectors: renders all 8 external MCP IDE connectors with loopback http:// endpoint and closes on Escape', async ({
+	test('Connect Agent Modal & Connectors: renders all 10 external MCP IDE connectors with loopback http:// endpoint and closes on Escape', async ({
 		page,
 		request
 	}) => {
@@ -227,7 +229,7 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 		};
 		expect(apiBody.ok).toBe(true);
 		expect(apiBody.endpointUrl).toMatch(LOOPBACK_MCP_RE);
-		expect(apiBody.connectors).toHaveLength(8);
+		expect(apiBody.connectors).toHaveLength(10);
 		for (const conn of apiBody.connectors) {
 			expect(conn.endpointUrl).toMatch(LOOPBACK_MCP_RE);
 		}

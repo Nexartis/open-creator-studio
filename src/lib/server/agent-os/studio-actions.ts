@@ -58,6 +58,7 @@ import {
 	listExternalConnectors
 } from '$lib/server/agent-os/agent-connectors';
 import { collectStudioLiveContext } from '$lib/server/agent-os/context-builder';
+import { notifyMcpApprovalRequested } from '$lib/server/agent-os/desktop-notify';
 import { getAgentOsConsentStore, getAgentOsHub } from '$lib/server/agent-os/hub';
 import {
 	studioDevApplyPatch,
@@ -95,8 +96,38 @@ export interface StudioActionResult {
 	approvalPrompt?: ApprovalPrompt;
 	approvalScope?: ApprovalScopeGrant;
 	approvalScopeId?: string;
+	reviewUrl?: string;
 	retryWith?: Record<string, unknown>;
 	receipt?: OaeiReceipt;
+}
+
+const VALID_LOOPBACK_REVIEW_BASE_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/;
+
+export function resolveStudioReviewBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+	const explicit = env.OPEN_CREATOR_STUDIO_URL?.trim().replace(/\/+$/, '');
+	if (explicit && !/["'\\\r\n\0-\x1f\x7f]/.test(explicit)) {
+		const m = VALID_LOOPBACK_REVIEW_BASE_RE.exec(explicit);
+		if (m) {
+			if (m[2] === undefined) return explicit;
+			const port = Number(m[2]);
+			if (Number.isInteger(port) && port >= 1 && port <= 65535) return explicit;
+		}
+	}
+	const rawHost = env.HOST?.trim().toLowerCase() ?? '';
+	const host =
+		rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '[::1]'
+			? rawHost
+			: rawHost === '::1'
+				? '[::1]'
+				: '127.0.0.1';
+	const parsedPort = Number(env.PORT);
+	const port =
+		Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 5185;
+	return `http://${host}:${port}`;
+}
+
+export function buildApprovalReviewUrl(approvalId: string, env: NodeJS.ProcessEnv = process.env): string {
+	return `${resolveStudioReviewBaseUrl(env)}/?codrive=1&approval=${encodeURIComponent(approvalId)}`;
 }
 
 export const NON_BUNDLEABLE_ACTIONS = new Set(INDIVIDUAL_APPROVAL_ACTIONS);
@@ -467,13 +498,15 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_codrive_wait_signal',
 		description:
-			'Wait for the next Co-Drive operator event, approval decision, choice answer, or UI signal (long-poll up to 25s).',
+			'Wait for the next Co-Drive operator event, approval decision, choice answer, or UI signal (long-poll up to 120s).',
 		category: 'navigation',
 		mutates: false,
 		authorityTier: 'observe',
 		riskLevel: 'low',
+		defaultTimeoutMs: 130_000,
+		maxTimeoutMs: 135_000,
 		schema: z.object({
-			timeoutMs: z.number().int().min(250).max(25_000).optional(),
+			timeoutMs: z.number().int().min(250).max(120_000).optional(),
 			sinceSeq: z.number().int().min(0).optional(),
 			types: z
 				.array(
@@ -493,11 +526,12 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				)
 				.optional()
 		}),
-		run: async (args, { hub }) => {
+		run: async (args, { hub, signal }) => {
 			const res = await hub.waitForSignal({
 				timeoutMs: args.timeoutMs ?? 10_000,
 				sinceSeq: args.sinceSeq,
-				types: args.types
+				types: args.types,
+				signal
 			});
 			return {
 				timedOut: res.timedOut,
@@ -723,10 +757,18 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				source: approvalSource ?? 'ui',
 				agentId
 			});
+			if (approvalSource === 'mcp') {
+				notifyMcpApprovalRequested({
+					kind: 'scope',
+					label: args.label,
+					actionCount: normalizedActions.length
+				});
+			}
 			return {
 				scope: redactScopeAgentId(scope),
+				reviewUrl: buildApprovalReviewUrl(scope.id),
 				waitHint:
-					'Operator can now approve this scope in Studio Co-Drive. Wait via `studio_codrive_wait_signal` (types: ["APPROVAL_SCOPE_UPDATED"]), then call the allowed tools directly (matching target + same Mcp-Session-Id) or pass `_approvalScopeId`.'
+					'Operator can now approve this scope in Studio Co-Drive. Wait via `studio_codrive_wait_signal` (types: ["APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000), then call the allowed tools directly (matching target + same Mcp-Session-Id) or pass `_approvalScopeId`.'
 			};
 		}
 	}),
@@ -897,7 +939,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_list_connectors',
 		description:
-			'Inspect detected external MCP desktop/CLI clients (Claude, Codex, Gemini, Cursor, Antigravity, Windsurf, VS Code).',
+			'Inspect detected external MCP desktop/CLI clients (Claude, Codex, Gemini, Cursor, Antigravity, Windsurf, VS Code, OpenCode, Pi).',
 		category: 'connectors',
 		mutates: false,
 		authorityTier: 'observe',
@@ -924,7 +966,9 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				'cursor',
 				'antigravity',
 				'windsurf',
-				'vscode'
+				'vscode',
+				'opencode',
+				'pi'
 			])
 		}),
 		run: (args) => installExternalConnector(args.connectorId as ExternalConnectorId)
@@ -1469,6 +1513,15 @@ export async function executeStudioAction(
 						batch.expectedRevision +
 						'. One undo step. Render again after editing.';
 				}
+				if (actionName === 'studio_pair_owned_site') {
+					const siteUrl = typeof validatedArgs.siteUrl === 'string' ? validatedArgs.siteUrl.trim() : '';
+					const domainId = typeof validatedArgs.domainId === 'string' ? validatedArgs.domainId.trim() : '';
+					const cpUrl =
+						typeof validatedArgs.controlPlaneUrl === 'string' && validatedArgs.controlPlaneUrl.trim()
+							? validatedArgs.controlPlaneUrl.trim()
+							: 'https://cubicube.com';
+					summary = `${def.name}: Pair owned site ${siteUrl || '(unspecified)'} · domainId=${domainId || '(unspecified)'} · controlPlaneUrl=${cpUrl}`;
+				}
 				if (actionName === 'cubicube_purchase_domain') {
 					const domain = typeof validatedArgs.domain === 'string' ? validatedArgs.domain.trim() : '';
 					const purchaseMode = validatedArgs.mode === 'preview' ? 'preview' : 'checkout';
@@ -1511,6 +1564,13 @@ export async function executeStudioAction(
 					source: options?.approvalSource ?? 'ui',
 					agentId: options?.agentId
 				});
+				if (options?.approvalSource === 'mcp') {
+					notifyMcpApprovalRequested({
+						kind: 'approval',
+						actionName
+					});
+				}
+				const reviewUrl = buildApprovalReviewUrl(prompt.id);
 				return {
 					ok: false,
 					actionName,
@@ -1519,9 +1579,10 @@ export async function executeStudioAction(
 						actionName === 'studio_generate_cloud_clip'
 							? 'Review the quote in Studio, then pass retryWith including reviewId and _approvalPromptId within five minutes.'
 							: isIndividualConfirmationForced(actionName, validatedArgs)
-								? 'Individual approval required. Review this action in Studio Co-Drive and retry the same arguments with _approvalPromptId.'
-								: 'Operator confirmation required before executing this action. After the operator approves the card (or allows a workflow scope) in Studio Co-Drive, retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
+								? 'Individual approval required. Review this action in Studio Co-Drive, block on studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 }), and retry the same arguments with _approvalPromptId.'
+								: 'Operator confirmation required before executing this action. Block on studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 }) until the operator approves in Studio Co-Drive, then retry with `_approvalPromptId` or request a bundle via `studio_codrive_request_scope`.',
 					approvalPrompt: prompt,
+					reviewUrl,
 					retryWith: {
 						...Object.fromEntries(Object.entries(validatedArgs).filter(([key]) => key !== 'agentToken')),
 						_approvalPromptId: prompt.id

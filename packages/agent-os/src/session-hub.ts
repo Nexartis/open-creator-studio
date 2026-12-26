@@ -1170,10 +1170,15 @@ export class AgentOsSessionHub {
 		timeoutMs?: number;
 		types?: AgentOsEventType[];
 		sinceSeq?: number;
+		signal?: AbortSignal;
 	}): Promise<{ timedOut: boolean; events: AgentOsEvent[]; latestSeq: number }> {
-		const timeoutMs = Math.max(250, Math.min(30_000, options?.timeoutMs ?? 10_000));
+		const timeoutMs = Math.max(250, Math.min(120_000, options?.timeoutMs ?? 10_000));
 		const typeFilter = options?.types && options.types.length > 0 ? new Set(options.types) : null;
 		const sinceSeq = typeof options?.sinceSeq === 'number' ? options.sinceSeq : this.seq;
+
+		if (options?.signal?.aborted) {
+			return Promise.resolve({ timedOut: true, events: [], latestSeq: this.seq });
+		}
 
 		const existing = this.getEventsSince(sinceSeq).filter((evt) =>
 			typeFilter ? typeFilter.has(evt.type) : true
@@ -1184,10 +1189,21 @@ export class AgentOsSessionHub {
 
 		return new Promise((resolve) => {
 			let settled = false;
+			const cleanup = () => {
+				clearTimeout(timer);
+				unsubscribe();
+				options?.signal?.removeEventListener('abort', onAbort);
+			};
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolve({ timedOut: true, events: [], latestSeq: this.seq });
+			};
 			const timer = setTimeout(() => {
 				if (settled) return;
 				settled = true;
-				unsubscribe();
+				cleanup();
 				resolve({ timedOut: true, events: [], latestSeq: this.seq });
 			}, timeoutMs);
 
@@ -1196,10 +1212,11 @@ export class AgentOsSessionHub {
 				if (evt.seq <= sinceSeq) return;
 				if (typeFilter && !typeFilter.has(evt.type)) return;
 				settled = true;
-				clearTimeout(timer);
-				unsubscribe();
+				cleanup();
 				resolve({ timedOut: false, events: [evt], latestSeq: this.seq });
 			});
+
+			options?.signal?.addEventListener('abort', onAbort, { once: true });
 		});
 	}
 

@@ -6,6 +6,7 @@ export const INDIVIDUAL_APPROVAL_ACTIONS = Object.freeze([
 	'cubicube_receive_handoff',
 	'cubicube_report_handoff',
 	'studio_apply_timeline_edits',
+	'studio_pair_owned_site',
 	'studio_pair_owned_creator_site',
 	'studio_pair_owned_creator_fork',
 	'cubicube_verify_reserved_subdomain',

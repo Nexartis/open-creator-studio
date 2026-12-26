@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // 1-Click External MCP Auto-Installer & Atomic `.bak` Config Merger for:
-// Claude Desktop, Claude Code, Gemini CLI, Codex CLI, Cursor, Antigravity, Windsurf, and VS Code.
+// Claude Desktop, Claude Code, Gemini CLI, Codex CLI, Cursor, Antigravity, Windsurf, VS Code, OpenCode, and Pi.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { ExternalConnectorId, ExternalConnectorStatus } from '$lib/studio/dto';
 
 export type { ExternalConnectorId, ExternalConnectorStatus };
@@ -24,7 +24,7 @@ interface ConnectorSpec {
 	id: ExternalConnectorId;
 	name: string;
 	format: 'json' | 'toml';
-	rootKey: 'mcpServers' | 'servers' | 'mcp_servers';
+	rootKey: 'mcpServers' | 'servers' | 'mcp_servers' | 'mcp';
 	resolvePath: (home: string, platform: NodeJS.Platform) => string;
 }
 
@@ -96,6 +96,20 @@ const CONNECTOR_SPECS: readonly ConnectorSpec[] = [
 			platform === 'darwin'
 				? join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json')
 				: join(home, '.config', 'Code', 'User', 'mcp.json')
+	},
+	{
+		id: 'opencode',
+		name: 'OpenCode',
+		format: 'json',
+		rootKey: 'mcp',
+		resolvePath: (home) => join(home, '.config', 'opencode', 'opencode.json')
+	},
+	{
+		id: 'pi',
+		name: 'Pi',
+		format: 'json',
+		rootKey: 'mcpServers',
+		resolvePath: (home) => join(home, '.pi', 'agent', 'mcp.json')
 	}
 ];
 
@@ -130,7 +144,7 @@ export function resolveStudioMcpEndpoint(customOrigin?: string): string {
 	return assertValidStudioMcpEndpoint(`${base}/api/mcp`);
 }
 
-function isInstalledInJson(content: string, rootKey: 'mcpServers' | 'servers'): boolean {
+function isInstalledInJson(content: string, rootKey: 'mcpServers' | 'servers' | 'mcp'): boolean {
 	try {
 		const parsed = JSON.parse(content) as Record<string, unknown>;
 		const bucket = parsed[rootKey];
@@ -152,10 +166,34 @@ export function buildCursorDeepLink(endpointUrl: string): string {
 
 export function buildConnectorEntry(
 	id: ExternalConnectorId,
-	endpointUrl: string
+	endpointUrl: string,
+	options?: { transport?: 'http' | 'stdio'; stdioScriptPath?: string }
 ): Record<string, unknown> {
+	const transport = options?.transport === 'stdio' ? 'stdio' : 'http';
+	if (transport === 'stdio') {
+		const scriptPath = resolve(options?.stdioScriptPath ?? join(process.cwd(), 'scripts', 'run-mcp.mjs'));
+		if (/[\r\n\0-\x1f\x7f]/.test(scriptPath)) {
+			throw new Error('invalid_stdio_script_path');
+		}
+		if (id === 'opencode') {
+			return {
+				type: 'local',
+				command: ['node', scriptPath],
+				enabled: true
+			};
+		}
+		return {
+			command: 'node',
+			args: [scriptPath]
+		};
+	}
+
 	const safeUrl = assertValidStudioMcpEndpoint(endpointUrl);
 	switch (id) {
+		case 'opencode':
+			return { type: 'remote', url: safeUrl, enabled: true };
+		case 'pi':
+			return { url: safeUrl };
 		case 'gemini-cli':
 			return { httpUrl: safeUrl };
 		case 'antigravity':
@@ -196,7 +234,7 @@ export function listExternalConnectors(options?: {
 				installed =
 					spec.format === 'toml'
 						? isInstalledInToml(text)
-						: isInstalledInJson(text, spec.rootKey === 'servers' ? 'servers' : 'mcpServers');
+						: isInstalledInJson(text, spec.rootKey === 'mcp_servers' ? 'mcpServers' : spec.rootKey);
 			} catch {
 				installed = false;
 			}
@@ -251,6 +289,8 @@ export function installExternalConnector(
 		homeDir?: string;
 		platform?: NodeJS.Platform;
 		endpointUrl?: string;
+		transport?: 'http' | 'stdio';
+		stdioScriptPath?: string;
 	}
 ): ConnectorMutationResult {
 	const spec = CONNECTOR_SPECS.find((s) => s.id === id);
@@ -292,13 +332,16 @@ export function installExternalConnector(
 			}
 		}
 
-		const bucketKey = spec.rootKey === 'servers' ? 'servers' : 'mcpServers';
+		const bucketKey = spec.rootKey === 'mcp_servers' ? 'mcpServers' : spec.rootKey;
 		const existingBucket =
 			parsed[bucketKey] && typeof parsed[bucketKey] === 'object' && !Array.isArray(parsed[bucketKey])
 				? { ...(parsed[bucketKey] as Record<string, unknown>) }
 				: {};
 
-		existingBucket[SERVER_KEY] = buildConnectorEntry(spec.id, endpointUrl);
+		existingBucket[SERVER_KEY] = buildConnectorEntry(spec.id, endpointUrl, {
+			transport: options?.transport,
+			stdioScriptPath: options?.stdioScriptPath
+		});
 
 		parsed[bucketKey] = existingBucket;
 		const backupPath = atomicWriteWithBackup(configPath, `${JSON.stringify(parsed, null, 2)}\n`);
@@ -350,7 +393,7 @@ export function uninstallExternalConnector(
 		}
 
 		const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
-		const bucketKey = spec.rootKey === 'servers' ? 'servers' : 'mcpServers';
+		const bucketKey = spec.rootKey === 'mcp_servers' ? 'mcpServers' : spec.rootKey;
 		if (parsed[bucketKey] && typeof parsed[bucketKey] === 'object') {
 			const nextBucket = { ...(parsed[bucketKey] as Record<string, unknown>) };
 			delete nextBucket[SERVER_KEY];

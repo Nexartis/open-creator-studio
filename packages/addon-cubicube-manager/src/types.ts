@@ -8,6 +8,7 @@ export type CubiCubeStackRole =
 	| 'creator-v2'
 	| 'showrunner-v2'
 	| 'broadcaster-v2'
+	| 'edge-omnicommerce'
 	| 'fullstack-sveltekit'
 	| 'unknown';
 
@@ -49,6 +50,18 @@ export interface CubiCubeStackReadiness {
 	commerceMode?: string | null;
 	sentinelConfigured?: boolean | null;
 	siteOwnerConfigured?: boolean | null;
+	stockLockDoOk?: boolean | null;
+	aiBound?: boolean | null;
+	deploymentMode?: string | null;
+	stripeReady?: boolean | null;
+}
+
+export interface UntrustedCustomDomainSummary {
+	domainId: string | null;
+	domainName: string;
+	origin: string;
+	coreCubiId: string | null;
+	templateName: string | null;
 }
 
 export interface CubiCubeProposalSummary {
@@ -105,6 +118,7 @@ export interface HydratedCubiCubeRecord {
 	siteDid?: string | null;
 	source: 'control-plane' | 'manual' | 'active-project';
 	domainId?: string | null;
+	coreCubiId?: string | null;
 	repoUrl?: string | null;
 	branchName?: string | null;
 	deploymentCount?: number;
@@ -115,6 +129,10 @@ export interface HydratedCubiCubeRecord {
 	releasesCount?: number;
 	channelsCount?: number;
 	playlistsCount?: number;
+	catalogCount?: number;
+	ordersCount?: number;
+	pendingIntakeCount?: number;
+	deploymentMode?: string | null;
 	mcpTools: Array<{ name: string; description?: string }>;
 	pendingProposals: CubiCubeProposalSummary[];
 	lastDeployment?: CubiCubeDeploymentSummary | null;
@@ -140,6 +158,7 @@ export interface CubiCubeFleetState {
 	lastFleetHydrationAt: string | null;
 	lastControlPlaneError?: string | null;
 	cubicubes: HydratedCubiCubeRecord[];
+	untrustedCustomDomains?: UntrustedCustomDomainSummary[];
 	activeDeployments: CubiCubeDeploymentSummary[];
 	templates: CubiCubeTemplateSummary[];
 }

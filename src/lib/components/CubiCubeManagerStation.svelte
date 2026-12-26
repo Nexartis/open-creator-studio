@@ -34,6 +34,7 @@
 		'creator-v2': 'Creator v2',
 		'showrunner-v2': 'Showrunner v2',
 		'broadcaster-v2': 'Broadcaster v2',
+		'edge-omnicommerce': 'Edge Omnicommerce',
 		'fullstack-sveltekit': 'Full-Stack Worker',
 		unknown: 'Unprobed'
 	};
@@ -57,6 +58,7 @@
 	let inspectingOrigin = $state<string | null>(null);
 	let savingArchetype = $state(false);
 	let deploying = $state(false);
+	let trustingOrigin = $state<string | null>(null);
 	let pollingDeploymentId = $state<string | null>(null);
 
 	let fleet = $state<CubiCubeFleetState>({
@@ -66,6 +68,7 @@
 		lastFleetHydrationAt: null,
 		lastControlPlaneError: null,
 		cubicubes: [],
+		untrustedCustomDomains: [],
 		activeDeployments: [],
 		templates: []
 	});
@@ -92,11 +95,31 @@
 
 	// Inline Build New Full-Stack CubiCube drawer
 	let buildPanelOpen = $state(false);
+	let deployTargetMode = $state<'platform' | 'custom-subdomain'>('platform');
 	let deploySubdomain = $state('');
 	let deployPlatformDomain = $state<'cubicube.com' | 'cubicubes.ai'>('cubicube.com');
+	let deployParentDomainName = $state('');
 	let deployCoreCubiId = $state('core-cubi-creator-v2');
 	let deployAiPrompt = $state('');
 	let latestQueuedDeployment = $state<CubiCubeDeploymentSummary | null>(null);
+
+	let ownedParentDomains = $derived.by(() => {
+		const seen = new Map<string, { domainId: string | null; domainName: string }>();
+		const addCandidate = (domainName: string, domainId: string | null) => {
+			const clean = domainName.trim().toLowerCase();
+			if (!clean || clean.endsWith('.cubicube.com') || clean.endsWith('.cubicubes.ai')) return;
+			const parts = clean.split('.');
+			const apex = parts.length >= 2 ? parts.slice(-2).join('.') : clean;
+			if (!seen.has(apex)) {
+				seen.set(apex, { domainId: clean === apex ? domainId : null, domainName: apex });
+			} else if (clean === apex && domainId && !seen.get(apex)?.domainId) {
+				seen.set(apex, { domainId, domainName: apex });
+			}
+		};
+		for (const c of fleet.cubicubes) addCandidate(c.domainName, c.domainId ?? null);
+		for (const u of fleet.untrustedCustomDomains ?? []) addCandidate(u.domainName, u.domainId ?? null);
+		return Array.from(seen.values()).sort((a, b) => a.domainName.localeCompare(b.domainName));
+	});
 
 	// Creator v2 Archetype editor draft
 	let draftArchetypeId = $state<CreatorArchetypeId>('universal');
@@ -361,18 +384,73 @@
 		}
 	}
 
+	async function trustAndHydrateCustomDomain(origin: string, domainName: string) {
+		if (trustingOrigin) return;
+		trustingOrigin = origin;
+		feedback = null;
+		try {
+			const trustRes = await fetch('/api/publish/cubi', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'trust_paired_site', siteUrl: origin })
+			});
+			const trustData = (await trustRes.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+			if (!trustRes.ok || !trustData.ok) {
+				feedback = { tone: 'error', text: trustData.error || `Failed to trust ${domainName}.` };
+				return;
+			}
+			const connRes = await fetch('/api/plugins/cubicube-manager/connect', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ siteUrl: origin })
+			});
+			const connData = (await connRes.json().catch(() => ({}))) as {
+				ok?: boolean;
+				record?: HydratedCubiCubeRecord;
+				state?: CubiCubeFleetState;
+				error?: string;
+			};
+			if (!connRes.ok || !connData.ok || !connData.state || !connData.record) {
+				feedback = {
+					tone: 'warn',
+					text: connData.error || `Trusted ${domainName}; click Hydrate My CubiCubes to refresh.`
+				};
+				return;
+			}
+			fleet = connData.state;
+			selectedOrigin = connData.record.origin;
+			feedback = {
+				tone: 'info',
+				text: `Trusted & hydrated ${connData.record.domainName} (${STACK_ROLE_LABELS[connData.record.stackRole] ?? connData.record.stackRole}).`
+			};
+			onToast(`Trusted & hydrated ${connData.record.domainName}`);
+		} finally {
+			trustingOrigin = null;
+		}
+	}
+
 	async function queueFullStackDeploy() {
 		if (!deploySubdomain.trim() || deploying) return;
+		if (deployTargetMode === 'custom-subdomain' && !deployParentDomainName.trim()) return;
 		deploying = true;
 		feedback = null;
 		try {
+			const matchedParent =
+				deployTargetMode === 'custom-subdomain'
+					? ownedParentDomains.find((d) => d.domainName === deployParentDomainName.trim().toLowerCase())
+					: null;
 			const res = await fetch('/api/plugins/cubicube-manager/deploy', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					controlPlaneUrl: controlPlaneInput.trim() || 'https://cubicube.com',
 					subdomainName: deploySubdomain.trim(),
-					platformDomain: deployPlatformDomain,
+					...(deployTargetMode === 'custom-subdomain'
+						? {
+								...(matchedParent?.domainId ? { parentDomainId: matchedParent.domainId } : {}),
+								parentDomainName: deployParentDomainName.trim().toLowerCase()
+							}
+						: { platformDomain: deployPlatformDomain }),
 					coreCubiId: deployCoreCubiId,
 					aiPrompt: deployAiPrompt.trim() || undefined
 				})
@@ -431,7 +509,7 @@
 <div class="space-y-4" data-testid="station-cubicubes-root" data-oaei-target="station-cubicubes">
 	<StationHeader
 		title="CubiCubes · Full-Stack Manager"
-		subtitle="Connect, hydrate, inspect, and deploy full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, and custom SvelteKit Workers) via the default-installed external add-on."
+		subtitle="Connect, hydrate, inspect, and deploy full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, Edge Omnicommerce v1, and custom SvelteKit Workers) via the default-installed external add-on."
 	>
 		{#snippet badges()}
 			<span class="studio-pill studio-pill-accent">Add-On: @open-creator-studio/addon-cubicube-manager</span>
@@ -555,24 +633,50 @@
 				</span>
 			</div>
 
-			<div class="grid gap-3 md:grid-cols-3">
+			<div class="grid gap-3 md:grid-cols-4">
+				<label class="space-y-1">
+					<span class="block text-[10px] font-medium text-[var(--ink-label)]">Domain Target</span>
+					<select bind:value={deployTargetMode} class="studio-select w-full">
+						<option value="platform">Platform Subdomain</option>
+						<option value="custom-subdomain">Owned Custom Domain</option>
+					</select>
+				</label>
+
 				<label class="space-y-1">
 					<span class="block text-[10px] font-medium text-[var(--ink-label)]">Subdomain</span>
 					<input
 						type="text"
 						bind:value={deploySubdomain}
-						placeholder="my-studio-stack"
+						placeholder="shop"
 						class="studio-input w-full font-mono text-[11px]"
 					/>
 				</label>
 
-				<label class="space-y-1">
-					<span class="block text-[10px] font-medium text-[var(--ink-label)]">Platform Domain</span>
-					<select bind:value={deployPlatformDomain} class="studio-select w-full">
-						<option value="cubicube.com">.cubicube.com</option>
-						<option value="cubicubes.ai">.cubicubes.ai</option>
-					</select>
-				</label>
+				{#if deployTargetMode === 'platform'}
+					<label class="space-y-1">
+						<span class="block text-[10px] font-medium text-[var(--ink-label)]">Platform Domain</span>
+						<select bind:value={deployPlatformDomain} class="studio-select w-full">
+							<option value="cubicube.com">.cubicube.com</option>
+							<option value="cubicubes.ai">.cubicubes.ai</option>
+						</select>
+					</label>
+				{:else}
+					<label class="space-y-1">
+						<span class="block text-[10px] font-medium text-[var(--ink-label)]">Owned Parent Domain</span>
+						<input
+							type="text"
+							bind:value={deployParentDomainName}
+							list="owned-parent-domains"
+							placeholder="mybrand.com"
+							class="studio-input w-full font-mono text-[11px]"
+						/>
+						<datalist id="owned-parent-domains">
+							{#each ownedParentDomains as parent (parent.domainName)}
+								<option value={parent.domainName}></option>
+							{/each}
+						</datalist>
+					</label>
+				{/if}
 
 				<label class="space-y-1">
 					<span class="block text-[10px] font-medium text-[var(--ink-label)]">Core Cubi Full-Stack Base</span>
@@ -583,6 +687,7 @@
 							{/each}
 						{:else}
 							<option value="core-cubi-creator-v2">Creator Cubi v2 (Worker + D1 + R2 + OCME + MCP)</option>
+							<option value="core-cubi-edge-omnicommerce-v1">Edge Omnicommerce v1 (Storefront + StockLock DO + Stripe + AI + MCP)</option>
 							<option value="core-cubi-showrunner-v2">Showrunner Cubi v2 (Curation + HLS + MCP)</option>
 							<option value="core-cubi-broadcaster-v2">Broadcaster Cubi v2 (Linear HLS + Go Live + MCP)</option>
 							<option value="core-cubi-sveltekit-v1">Full-Stack SvelteKit v1 Starter</option>
@@ -607,12 +712,17 @@
 				<div class="text-[11px] text-[var(--ink-muted)]">
 					Target URL:
 					<span class="font-mono text-[var(--ink-bright)]">
-						https://{(deploySubdomain.trim() || 'your-subdomain').toLowerCase()}.{deployPlatformDomain}
+						https://{(deploySubdomain.trim() || 'your-subdomain').toLowerCase()}.{deployTargetMode === 'custom-subdomain'
+							? (deployParentDomainName.trim() || 'your-domain.com').toLowerCase()
+							: deployPlatformDomain}
 					</span>
 				</div>
 				<button
 					type="button"
-					disabled={!deploySubdomain.trim() || deploying || !effectiveAuthConfigured}
+					disabled={!deploySubdomain.trim() ||
+						(deployTargetMode === 'custom-subdomain' && !deployParentDomainName.trim()) ||
+						deploying ||
+						!effectiveAuthConfigured}
 					onclick={queueFullStackDeploy}
 					class="studio-btn studio-btn-sm studio-btn-primary"
 				>
@@ -730,6 +840,47 @@
 					{/each}
 				{/if}
 			</div>
+
+			{#if (fleet.untrustedCustomDomains ?? []).length > 0}
+				<div
+					data-testid="untrusted-custom-domains"
+					class="border-t border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3 space-y-2"
+				>
+					<div class="flex items-center justify-between gap-2">
+						<span class="text-[10px] font-semibold uppercase tracking-wide text-[var(--accent-warn-ink)]">
+							Owned Custom Domains ({fleet.untrustedCustomDomains?.length ?? 0})
+						</span>
+						<span class="font-mono text-[9px] text-[var(--ink-label)]">Not yet trusted</span>
+					</div>
+					<p class="text-[10px] leading-relaxed text-[var(--ink-muted)]">
+						Pair an owned custom domain to trust it for authenticated MCP hydration in Studio.
+					</p>
+					<div class="space-y-1.5">
+						{#each fleet.untrustedCustomDomains ?? [] as item (item.origin)}
+							<div class="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-body)] px-2.5 py-1.5">
+								<div class="min-w-0">
+									<div class="truncate font-mono text-[10px] font-medium text-[var(--ink-bright)]">
+										{item.domainName}
+									</div>
+									{#if item.templateName || item.coreCubiId}
+										<div class="truncate font-mono text-[9px] text-[var(--ink-label)]">
+											{item.templateName ?? item.coreCubiId}
+										</div>
+									{/if}
+								</div>
+								<button
+									type="button"
+									disabled={Boolean(trustingOrigin)}
+									onclick={() => void trustAndHydrateCustomDomain(item.origin, item.domainName)}
+									class="studio-btn studio-btn-sm studio-btn-accent shrink-0"
+								>
+									{trustingOrigin === item.origin ? 'Trusting…' : 'Trust & Hydrate'}
+								</button>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
 		</div>
 
 		<!-- Right: Selected CubiCube Full-Stack Inspector -->
@@ -843,34 +994,87 @@
 									</dd>
 								</div>
 								<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
-									<dt class="text-[10px] text-[var(--ink-label)]">R2 Media Bucket</dt>
+									<dt class="text-[10px] text-[var(--ink-label)]">
+										{selectedCubi.stackRole === 'edge-omnicommerce' ? 'StockLock DO' : 'R2 Media Bucket'}
+									</dt>
 									<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)]">
-										{selectedCubi.readiness.r2Bound === true
-											? 'Bound'
-											: selectedCubi.readiness.r2Bound === false
-												? 'Unbound'
-												: 'Active'}
-									</dd>
-								</div>
-								<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
-									<dt class="text-[10px] text-[var(--ink-label)]">MCP Protocol</dt>
-									<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)] tabular-nums">
-										{selectedCubi.mcpProtocolVersion || 'Not advertised'}
+										{#if selectedCubi.stackRole === 'edge-omnicommerce'}
+											{selectedCubi.readiness.stockLockDoOk === true
+												? 'Ready'
+												: selectedCubi.readiness.stockLockDoOk === false
+													? 'Degraded'
+													: 'Bound'}
+										{:else}
+											{selectedCubi.readiness.r2Bound === true
+												? 'Bound'
+												: selectedCubi.readiness.r2Bound === false
+													? 'Unbound'
+													: 'Active'}
+										{/if}
 									</dd>
 								</div>
 								<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
 									<dt class="text-[10px] text-[var(--ink-label)]">
-										{selectedCubi.stackRole === 'showrunner-v2' ? 'Channels / Playlists' : 'Collections / Releases'}
+										{selectedCubi.stackRole === 'edge-omnicommerce' ? 'Deployment Mode' : 'MCP Protocol'}
+									</dt>
+									<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)] tabular-nums">
+										{#if selectedCubi.stackRole === 'edge-omnicommerce'}
+											{selectedCubi.deploymentMode || selectedCubi.readiness.deploymentMode || 'standard'}
+										{:else}
+											{selectedCubi.mcpProtocolVersion || 'Not advertised'}
+										{/if}
+									</dd>
+								</div>
+								<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
+									<dt class="text-[10px] text-[var(--ink-label)]">
+										{selectedCubi.stackRole === 'showrunner-v2'
+											? 'Channels / Playlists'
+											: selectedCubi.stackRole === 'edge-omnicommerce'
+												? 'Catalog / Orders'
+												: 'Collections / Releases'}
 									</dt>
 									<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)] tabular-nums">
 										{#if selectedCubi.stackRole === 'showrunner-v2'}
 											{selectedCubi.channelsCount ?? 0} / {selectedCubi.playlistsCount ?? 0}
+										{:else if selectedCubi.stackRole === 'edge-omnicommerce'}
+											{selectedCubi.catalogCount ?? 0} / {selectedCubi.ordersCount ?? 0}
 										{:else}
 											{selectedCubi.collectionsCount ?? 0} / {selectedCubi.releasesCount ?? 0}
 										{/if}
 									</dd>
 								</div>
 							</dl>
+
+							{#if selectedCubi.stackRole === 'edge-omnicommerce'}
+								<dl class="grid grid-cols-3 gap-3">
+									<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
+										<dt class="text-[10px] text-[var(--ink-label)]">Stripe Checkout</dt>
+										<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)]">
+											{selectedCubi.readiness.stripeReady === true
+												? 'Ready'
+												: selectedCubi.readiness.stripeReady === false
+													? 'Not Configured'
+													: 'Unknown'}
+										</dd>
+									</div>
+									<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
+										<dt class="text-[10px] text-[var(--ink-label)]">Workers AI</dt>
+										<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)]">
+											{selectedCubi.readiness.aiBound === true
+												? 'Bound'
+												: selectedCubi.readiness.aiBound === false
+													? 'Unbound'
+													: 'Unknown'}
+										</dd>
+									</div>
+									<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-body)] p-2.5">
+										<dt class="text-[10px] text-[var(--ink-label)]">Pending Proposals</dt>
+										<dd class="mt-1 font-mono text-[12px] font-semibold text-[var(--ink-bright)] tabular-nums">
+											{selectedCubi.pendingIntakeCount ?? selectedCubi.pendingProposals.length}
+										</dd>
+									</div>
+								</dl>
+							{/if}
 
 							<div class="grid gap-2 text-[11px] sm:grid-cols-2">
 								<div class="flex justify-between gap-2 border-b border-[var(--border-subtle)] py-1.5">

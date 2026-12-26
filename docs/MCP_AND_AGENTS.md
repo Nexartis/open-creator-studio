@@ -42,7 +42,8 @@ From the Open Creator Studio header, click **Connect Agent** to:
    - Unambiguous key prefixes (`sk-ant-`, `AIza`, `sk-or-`, `xai-`, `gsk_`, `fw_`, `sk-proj-`) auto-detect your provider and fetch live `/models` catalogs.
    - Keys are stored strictly in your OS Keyring (`Keychain` / `secret-tool` / `Windows DPAPI`), never in SQLite or logs.
 2. **Install 1-Click CLI & MCP Configs:**
-   - Auto-detects and configures **Antigravity** (`~/.gemini/config/mcp_config.json` / legacy path), **Claude Code**, **Codex**, **Cursor**, **Windsurf**, and **Omarchy Agent OS**.
+   - Auto-detects and configures **Antigravity** (`~/.gemini/config/mcp_config.json` / legacy path), **Claude Desktop**, **Claude Code**, **Gemini CLI**, **Codex CLI**, **Cursor**, **Windsurf**, **VS Code**, **OpenCode** (`~/.config/opencode/opencode.json`), and **Pi** (`~/.pi/agent/mcp.json`).
+   - Connect Agent opens directly on the **1-Click CLI & MCP** tab so terminal and desktop agents can connect in one click.
 
 Manual stdio configuration example for any MCP client:
 
@@ -71,7 +72,7 @@ Every agent session operates under **Human Priority Law**:
 
 - **Observe:** Read-only project, timeline, asset, QC, and catalog inspection.
 - **Co-Drive:** Safe local edits and media generation alongside you; the agent yields immediately whenever you interact with the UI.
-- **Autopilot** can execute multiple steps. High-risk actions require operator approval. An active approval scope may authorize a matching call within its limits. Actions marked individual-only and stack replacement require a separate confirmation. Check mode, consent and scope on the connected Studio session before acting.
+- **Autopilot** can execute multiple steps. High-risk actions require operator approval. An active approval scope may authorize a matching call within its limits. Actions marked individual-only (such as `studio_pair_owned_site` and `cubicube_purchase_domain`) and stack replacement require a separate confirmation. When a tool returns `blockedBy: "approval_required"`, Studio auto-opens Co-Drive, returns a direct `reviewUrl` (`/?codrive=1&approval=<id>`), and agents should block on `studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 })` and retry immediately once approved. Check mode, consent and scope on the connected Studio session before acting.
 
 ---
 
@@ -80,5 +81,5 @@ Every agent session operates under **Human Priority Law**:
 - **Projects, Scenes & Assets:** Project creation, scene sequencing, local asset generation, voice/music/stem pipelines (`ACE-Music V1 Flash`, `ACE-Step`, `Kokoro`, `Qwen3-TTS`, `Audio AI`), and take hearting.
 - **Timeline & Mastering (`OTIO` + FFmpeg):** Clip placement, beat-synced FX, EBU R128 mastering, Master QC, C2PA 2.4 claim inspection, and `.otio` import/export.
 - **Splits & OCME Publishing:** 10,000-bps split sheet calculation, federated OCME Remix Catalog search/import, Creator Cubi v2 uploads, multi-Showrunner batch dispatch, and Studio Sync (`studio_sync_*`).
-- **CubiCube Manager add-on** covers account inventory, store submissions, seller inbox, fleet hydration, stack inspection, archetype config, Pegasus deploy, Build Flow sessions, domain availability/purchase, HTTPS URL forwarding, and HITL-gated `cubi_code_rollback`.
+- **CubiCube Manager add-on** covers account inventory, store submissions, seller inbox, fleet hydration (including `untrustedCustomDomains` surfacing and first-class `edge-omnicommerce` stack KPIs/proposals), generalized owned-site pairing (`studio_pair_owned_site`), stack inspection, archetype config, Pegasus deploy (including inline `parentDomainId` + `subdomainName` custom subdomains), Build Flow sessions, domain availability/WHOIS preflight/purchase, HTTPS URL forwarding, and HITL-gated `cubi_code_rollback`.
 - **Self-Evolution (`studio_dev_*`):** Isolated git-worktree branches with mandatory `pnpm run validate` verification digest and MIT SPDX gating.

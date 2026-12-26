@@ -24,6 +24,7 @@
 	import StationSplitSheet from '$lib/components/StationSplitSheet.svelte';
 	import StationOcmeCloud from '$lib/components/StationOcmeCloud.svelte';
 	import StationAudioMastering from '$lib/components/StationAudioMastering.svelte';
+	import RenderCueReview from '$lib/components/RenderCueReview.svelte';
 	import ScreeningRoomReview from '$lib/components/ScreeningRoomReview.svelte';
 	import AgentCoDriveRail from '$lib/components/AgentCoDriveRail.svelte';
 	import AgentPresenceOverlay from '$lib/components/AgentPresenceOverlay.svelte';
@@ -63,6 +64,7 @@
 		type LocalAssetRecord,
 		type OpenToolboxStatus,
 		type PalettePreset,
+		type RenderCueSheet,
 		type RenderReceipt,
 		type SplitCollaborator,
 		type StationId,
@@ -248,6 +250,7 @@
 	// Render & Timeline state
 	let renderingProof = $state(false);
 	let renderingTimeline = $state(false);
+	let review = $state<{ sheet: RenderCueSheet; path: string; revision: number } | null>(null);
 	let workbench = $state<{ openSong: () => void; pauseAndSeek: (seconds?: number) => number }>();
 	let renderError = $state<string | null>(null);
 	let statusToast = $state<string | null>(null);
@@ -1382,7 +1385,7 @@
 	}
 
 	// MCP saves arrive over SSE. Do not roll back newer revisions or switch projects on a late response.
-	async function refreshEditorCut(id: string) {
+	async function refreshEditorCut(id: string, message = 'Timeline updated by Co-Drive.') {
 		try {
 			const res = await fetch('/api/timeline?projectId=' + encodeURIComponent(id), { cache: 'no-store' });
 			const { timeline: next } = (await res.json()) as { timeline?: StudioTimeline };
@@ -1390,7 +1393,7 @@
 			if (selectedProjectId !== id || timeline?.projectId !== id) return;
 			if ((next.revision ?? 0) > (timeline.revision ?? 0)) {
 				timeline = next;
-				showToast('Timeline updated by Co-Drive.');
+				showToast(message);
 			}
 		} catch {
 			if (selectedProjectId === id) showToast('Unable to refresh the cut. Reopen the project to see changes.');
@@ -1491,6 +1494,21 @@
 		if (await saveTimeline(next)) showToast(`Added "${asset.engine}" take to Timeline`);
 	}
 
+	function adoptMaster(result: { timeline: StudioTimeline; receipt: RenderReceipt; cueSheet?: RenderCueSheet }) {
+		const { timeline: next, receipt, cueSheet } = result;
+		if (next.projectId !== selectedProjectId || receipt.projectId !== next.projectId) return;
+		adoptTimeline(next);
+		if (
+			cueSheet?.projectId === next.projectId &&
+			cueSheet.sha256 === receipt.sha256 &&
+			next.revision === cueSheet.inputRevision + 1 &&
+			timeline?.revision === next.revision &&
+			timeline.lastMasterPath === receipt.outputPath
+		) {
+			review = { sheet: cueSheet, path: receipt.outputPath, revision: next.revision };
+		}
+	}
+
 	async function renderTimelineMaster(tl: StudioTimeline) {
 		renderingTimeline = true;
 		renderError = null;
@@ -1506,7 +1524,7 @@
 			if (!res.ok) {
 				renderError = res.message ?? res.error ?? 'timeline_render_failed';
 			} else {
-				adoptTimeline(res.timeline);
+				adoptMaster(res);
 				showToast(
 					res.timeline.lastMasterPath !== res.receipt.outputPath
 						? 'Earlier cut rendered. Your latest edits are still in Live Cut.'
@@ -2718,6 +2736,11 @@
 				activeProjectTitle={activeProject?.title ?? null}
 				projectsLoading={initialLoading}
 				activeSceneId={activeScene?.id ?? null}
+				onMasterRendered={adoptMaster}
+				onAutoCutFailure={(id) => {
+					if (review?.sheet.projectId === id) review = null;
+					if (id === selectedProjectId) void refreshEditorCut(id, 'Auto-Cut saved edits before rendering stopped.');
+				}}
 				onAssetGenerated={(asset) => {
 					assets = [asset, ...assets];
 					showToast(`Generated ${asset.kind} take (${asset.engine})`);
@@ -2886,6 +2909,12 @@
 							/>
 							{/key}
 						</div>
+
+						{#if review && review.sheet.projectId === activeProject.id && timeline?.projectId === activeProject.id && timeline.revision === review.revision && timeline.lastMasterPath === review.path}
+							{#key review}
+								<RenderCueReview sheet={review.sheet} />
+							{/key}
+						{/if}
 
 						<!-- Keyboard Screening Room & Packet-Exact Layer Review -->
 						<ScreeningRoomReview receipts={projectReceipts} />

@@ -45,6 +45,7 @@ import {
 } from '$lib/server/origin-attribution';
 import { streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
+import { conflictsWithSource, planContributions, renderTimingKey } from '$lib/server/timeline-cues';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 
 const KEYRING_SERVICE = 'open-creator-studio-cubi';
@@ -3951,16 +3952,20 @@ function resolveClipSourceWindowMs(
 
 export function resolveProjectAttributionLineage(
 	projectId: string,
-	store: StudioStore
+	store: StudioStore,
+	master?: { canonicalPath: string; sha256: string }
 ): {
 	derivations: CanonicalOcmeDerivationWire[];
 	attributionSegments: CanonicalOcmeAttributionSegmentWire[];
 } {
+	const binding = master ? store.getMeta(renderTimingKey(projectId, master.canonicalPath)) : null;
 	const joined = store.listProjectAttributionWithAssets(projectId);
-	if (joined.length === 0) return { derivations: [], attributionSegments: [] };
-
+	if (binding === null && joined.length === 0) return { derivations: [], attributionSegments: [] };
 	const grants = joined.map((j) => j.grant);
 	const timeline = store.getTimeline(projectId);
+	if (binding !== null && binding !== `${timeline.revision}:${master?.sha256}`) {
+		throw new Error('The selected timeline master or cut changed. Render again before attribution.');
+	}
 
 	const derivationsByPair = new Map<string, CanonicalOcmeDerivationWire>();
 	const attributionSegments: CanonicalOcmeAttributionSegmentWire[] = [];
@@ -4012,10 +4017,10 @@ export function resolveProjectAttributionLineage(
 		});
 	};
 
-	const grantsByPath = new Map<string, { grant: (typeof grants)[number]; sourceDurationMs: number | null }>();
+	const grantsByPath = new Map<string, { grant: (typeof grants)[number]; sourceDurationMs: number | null } | null>();
 	for (const { grant, assetOutputPath, assetDurationSeconds } of joined) {
 		if (assetOutputPath) {
-			grantsByPath.set(assetOutputPath, {
+			grantsByPath.set(assetOutputPath, grantsByPath.has(assetOutputPath) ? null : {
 				grant,
 				sourceDurationMs:
 					typeof assetDurationSeconds === 'number' &&
@@ -4027,58 +4032,65 @@ export function resolveProjectAttributionLineage(
 		}
 	}
 
-	for (const clip of timeline.videoClips) {
-		const entry = grantsByPath.get(clip.sourcePath);
-		if (!entry) continue;
-		const { grant: g, sourceDurationMs } = entry;
-		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
-		const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
-		const { sourceStartMs, sourceEndMs } = resolveClipSourceWindowMs(
-			clip as ClipSourceWindowInput,
-			durationMs,
-			sourceDurationMs
-		);
-		addDerivation(g, 'music_video_sync', durationMs, { sourceStartMs, sourceEndMs });
-		attributionSegments.push({
-			sourceContentDid: g.contentDid,
-			derivationType: 'music_video_sync',
-			derivedStartMs: startMs,
-			derivedEndMs: startMs + durationMs,
-			sourceStartMs,
-			sourceEndMs,
-			channelLayer: 'V1',
-			detectionMethod: 'daw_edl'
-		});
-	}
-
-	for (const clip of timeline.audioClips) {
-		if (clip.muted) continue;
-		const entry = grantsByPath.get(clip.sourcePath);
-		if (!entry) continue;
-		const { grant: g, sourceDurationMs } = entry;
-		const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
-		const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
-		const { sourceStartMs, sourceEndMs } = resolveClipSourceWindowMs(
-			clip as ClipSourceWindowInput,
-			durationMs,
-			sourceDurationMs
-		);
-		addDerivation(g, 'dj_set_mix', durationMs, { sourceStartMs, sourceEndMs });
-		attributionSegments.push({
-			sourceContentDid: g.contentDid,
-			derivationType: 'dj_set_mix',
-			derivedStartMs: startMs,
-			derivedEndMs: startMs + durationMs,
-			sourceStartMs,
-			sourceEndMs,
-			channelLayer: 'A1',
-			detectionMethod: 'daw_edl'
-		});
-	}
-
-	// If no timeline clips matched directly, still preserve project-level imported grants as derivations
-	if (derivationsByPair.size === 0) {
-		for (const g of grants) addDerivation(g, 'dj_set_mix');
+	if (binding !== null) {
+		const { rows } = planContributions(timeline);
+		for (const row of rows) {
+			if (conflictsWithSource(row)) {
+				throw new Error('Invalid clip source window: explicit bounds disagree with the render plan.');
+			}
+			const entry = grantsByPath.get(row.clip.sourcePath);
+			if (entry === null) throw new Error('Ambiguous attribution records for a contributing clip.');
+			if (!entry) continue;
+			const { grant, sourceDurationMs } = entry;
+			const { sourceStartMs, sourceEndMs } = row;
+			if (sourceEndMs != null && sourceDurationMs != null && sourceEndMs > sourceDurationMs) {
+				throw new Error(
+					`Invalid clip source window: sourceEndMs (${sourceEndMs}) exceeds source durationMs (${sourceDurationMs}).`
+				);
+			}
+			const sourceWindow = sourceStartMs != null && sourceEndMs != null
+				? { sourceStartMs, sourceEndMs }
+				: undefined;
+			const visual = row.lane === 'video' || row.lane === 'image';
+			const derivationType = visual ? 'music_video_sync' : 'dj_set_mix';
+			addDerivation(grant, derivationType, row.endMs - row.startMs, sourceWindow);
+			attributionSegments.push({
+				sourceContentDid: grant.contentDid,
+				derivationType,
+				derivedStartMs: row.startMs,
+				derivedEndMs: row.endMs,
+				...sourceWindow,
+				channelLayer: visual ? 'V1' : 'A1',
+				detectionMethod: 'daw_edl'
+			});
+		}
+	} else {
+		// Legacy and supplied files use the external edit list, including independent
+		// start offsets and explicit archive ranges. Never assume a Studio render.
+		for (const clip of [...timeline.videoClips, ...timeline.audioClips]) {
+			const visual = 'kind' in clip;
+			if (!visual && clip.muted) continue;
+			const entry = grantsByPath.get(clip.sourcePath);
+			if (entry === null) throw new Error('Ambiguous attribution records for a contributing clip.');
+			if (!entry) continue;
+			const startMs = Math.max(0, Math.round(clip.startSeconds * 1000));
+			const durationMs = Math.max(1, Math.round(clip.durationSeconds * 1000));
+			const source = resolveClipSourceWindowMs(clip, durationMs, entry.sourceDurationMs);
+			const derivationType = visual ? 'music_video_sync' : 'dj_set_mix';
+			addDerivation(entry.grant, derivationType, durationMs, source);
+			attributionSegments.push({
+				sourceContentDid: entry.grant.contentDid,
+				derivationType,
+				derivedStartMs: startMs,
+				derivedEndMs: startMs + durationMs,
+				...source,
+				channelLayer: visual ? 'V1' : 'A1',
+				detectionMethod: 'daw_edl'
+			});
+		}
+		if (derivationsByPair.size === 0) {
+			for (const g of grants) addDerivation(g, 'dj_set_mix');
+		}
 	}
 
 	return {
@@ -4363,10 +4375,11 @@ export async function uploadAndPublishToOcme(options: {
 		}
 	}
 
+	const fileHash = await streamSha256File(filePath);
 	const store = options.store ?? (options.projectId ? getStudioStore() : null);
 	const autoLineage =
 		options.projectId && store
-			? resolveProjectAttributionLineage(options.projectId, store)
+			? resolveProjectAttributionLineage(options.projectId, store, { canonicalPath: filePath, sha256: fileHash })
 			: { derivations: [], attributionSegments: [] };
 
 	const { derivations: mergedDerivations, attributionSegments: mergedAttributionSegments } =
@@ -4379,7 +4392,6 @@ export async function uploadAndPublishToOcme(options: {
 	const filename = basename(filePath);
 	const mimeType = detectOcmeMimeType(filePath);
 	const mediaType = detectOcmeMediaType(mimeType);
-	const fileHash = await streamSha256File(filePath);
 	const meta = probeMediaMetadata(filePath);
 
 	let refreshAttempted = false;

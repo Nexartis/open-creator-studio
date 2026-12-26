@@ -62,3 +62,30 @@ it('matches clip gain, fade, mute and boundary behavior in live audio', () => {
 	expect(previewGain(clip, 12)).toBe(0);
 	expect(previewGain({ ...clip, muted: true }, 3)).toBe(0);
 });
+
+it('round-trips source bounds on both tracks even when a new trim disagrees', async () => {
+	const store = getStudioStore();
+	const tl = store.getTimeline(projectId);
+	const bounds = { sourceStartMs: 500, sourceEndMs: 12500 };
+	const picture = {
+		id: 'archive',
+		sourcePath: '/fixture/clip.mp4',
+		label: 'Archive',
+		kind: 'video',
+		transitionIn: 'cut',
+		startSeconds: 0,
+		durationSeconds: 12,
+		trimStartSeconds: 1,
+		...bounds
+	};
+	const response = await call('PUT', {
+		timeline: { ...tl, videoClips: [picture], audioClips: [{ ...clip, ...bounds }] }
+	});
+	expect(response.status).toBe(200);
+	const saved = store.getTimeline(projectId);
+	expect(saved.videoClips[0]).toMatchObject(picture);
+	expect(saved.audioClips[0]).toMatchObject(bounds);
+	const bad = { ...picture, sourceStartMs: -1 };
+	expect((await call('POST', { projectId, timeline: { ...saved, videoClips: [bad] } })).status).toBe(400);
+	expect(store.getTimeline(projectId).revision).toBe(saved.revision);
+});

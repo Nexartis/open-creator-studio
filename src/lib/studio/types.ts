@@ -254,6 +254,28 @@ export interface StudioTimeline {
 	updatedAt: string;
 }
 
+/** Local editorial review only. These rows confer no license or publishing authority. */
+export interface RenderCue {
+	lane: 'video' | 'image' | 'music' | 'voice' | 'sfx' | 'generated';
+	index: number;
+	startMs: number;
+	endMs: number;
+	sourceStartMs: number | null;
+	sourceEndMs: number | null;
+	record: 'none' | 'single' | 'multiple' | 'generated';
+	rangeConflict: boolean;
+}
+
+export interface RenderCueSheet {
+	projectId: string;
+	inputRevision: number;
+	sha256: string;
+	plannedMs: number;
+	videoMs: number | null;
+	audioMs: number | null;
+	cues: RenderCue[];
+}
+
 export interface RenderReceipt {
 	id: string;
 	projectId: string;

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 name: Bug Report
-description: Report a bug in Open Creator Studio (macOS, Linux/Omarchy, or Windows 11)
+description: Report a bug in Human Creativity Studio (macOS, Linux/Omarchy, or Windows 11)
 labels: ["bug"]
 body:
   - type: textarea
@@ -32,7 +32,7 @@ body:
     attributes:
       label: Reproduction Steps
       placeholder: |
-        1. Launch Open Creator Studio
+        1. Launch Human Creativity Studio
         2. Go to Station ...
         3. Observe ...
     validations:

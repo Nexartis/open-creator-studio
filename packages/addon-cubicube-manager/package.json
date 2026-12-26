@@ -4,7 +4,7 @@
 	"license": "MIT",
 	"private": true,
 	"type": "module",
-	"description": "Default-installed Open Creator Studio add-on package for connecting, hydrating, and managing full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, and custom SvelteKit stacks).",
+	"description": "Default-installed Human Creativity Studio add-on package for connecting, hydrating, and managing full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, and custom SvelteKit stacks).",
 	"exports": {
 		".": "./src/index.ts",
 		"./types": "./src/types.ts",

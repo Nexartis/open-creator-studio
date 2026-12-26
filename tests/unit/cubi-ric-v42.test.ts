@@ -253,7 +253,6 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 
 		const published = await publishContentToOcmeShowrunnerTarget({
 			siteUrl: 'https://creatorcubi.link',
-			gatewayUrl: 'https://gateway.theric.link',
 			contentDid: 'did:webvh:ocmeregistry.com:content:1',
 			siteDid: 'did:webvh:ocmeregistry.com:showrunner:aimvc:site:main',
 			action: 'publish',

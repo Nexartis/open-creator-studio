@@ -46,8 +46,8 @@ import {
 
 export type SeriesDbInput = StudioDatabaseHandle | StudioStore | null | undefined;
 
-export const KOKORO_EN_VOICES = ['af_heart', 'am_michael'] as const;
-export const KOKORO_ES_VOICES = ['ef_dora', 'em_alex', 'em_santa'] as const;
+const KOKORO_EN_VOICES = ['af_heart', 'am_michael'] as const;
+const KOKORO_ES_VOICES = ['ef_dora', 'em_alex', 'em_santa'] as const;
 export const KOKORO_ALLOWED_VOICES = [...KOKORO_EN_VOICES, ...KOKORO_ES_VOICES] as const;
 export type KokoroVoiceId = (typeof KOKORO_ALLOWED_VOICES)[number];
 
@@ -397,18 +397,7 @@ export function getEpisode(
 	};
 }
 
-export function listSeriesEpisodes(dbInput: SeriesDbInput, seriesId: string): EpisodeRecord[] {
-	const { db } = resolveSeriesDb(dbInput);
-	return db
-		.select()
-		.from(schema.episodes)
-		.where(eq(schema.episodes.seriesId, seriesId))
-		.orderBy(asc(schema.episodes.seasonNumber), asc(schema.episodes.episodeNumber))
-		.all()
-		.map(mapEpisodeRow);
-}
-
-export function updateEpisode(
+function updateEpisode(
 	dbInput: SeriesDbInput,
 	episodeId: string,
 	patch: {
@@ -451,7 +440,7 @@ export function deleteEpisode(dbInput: SeriesDbInput, episodeId: string): boolea
 	return res.changes > 0;
 }
 
-export interface EpisodeArchiveClipInput {
+interface EpisodeArchiveClipInput {
 	archiveSourceId?: string;
 	archiveSegmentId?: string;
 	sourceStartMs?: number;
@@ -462,7 +451,7 @@ export interface EpisodeArchiveClipInput {
 	transitionIn?: TimelineVideoClip['transitionIn'];
 }
 
-export interface EpisodeModuleAssemblyInput {
+interface EpisodeModuleAssemblyInput {
 	position?: number;
 	moduleType: string;
 	title: string;
@@ -1111,7 +1100,7 @@ export interface BatchSeriesRenderPublishInput {
 	runMasterQc?: boolean;
 }
 
-export interface PreparedEpisodeBatchItem {
+interface PreparedEpisodeBatchItem {
 	episodeId: string;
 	episodeNumber: number;
 	seasonNumber: number;

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Open Creator Studio CI
+name: Human Creativity Studio CI
 
 on:
   push:
@@ -63,6 +63,9 @@ jobs:
 
       - name: Architecture boundary check
         run: pnpm run check:boundaries
+
+      - name: Unused files, dependencies and exports
+        run: pnpm run check:deadcode
 
       - name: Typecheck & Svelte check
         run: pnpm run check

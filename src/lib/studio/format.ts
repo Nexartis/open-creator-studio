@@ -76,7 +76,7 @@ export function shortHash(hash: string | null | undefined, length = 12): string 
 	return hash.slice(0, length);
 }
 
-export function formatDuration(seconds: number | null | undefined): string {
+function formatDuration(seconds: number | null | undefined): string {
 	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '0:00';
 	const total = Math.round(seconds);
 	const mins = Math.floor(total / 60);
@@ -84,7 +84,7 @@ export function formatDuration(seconds: number | null | undefined): string {
 	return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export function slugify(input: string, maxLength = 48): string {
+function slugify(input: string, maxLength = 48): string {
 	return (
 		input
 			.toLowerCase()

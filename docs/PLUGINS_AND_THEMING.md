@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Plugins, Custom Shaders, Skins & Exporters
 
-Open Creator Studio is built around `@open-creator-studio/plugin-sdk`, exposing **7 runtime-extensible registries** with Zod-validated manifests, explicit capability permissions, JSON Schemas (`schemas/*.schema.json`), and hot-reloadable directories under `<mediaRoot>/`.
+Human Creativity Studio is built around `@open-creator-studio/plugin-sdk`, exposing **7 runtime-extensible registries** with Zod-validated manifests, explicit capability permissions, JSON Schemas (`schemas/*.schema.json`), and hot-reloadable directories under `<mediaRoot>/`.
 
 ---
 
@@ -50,6 +50,6 @@ Every plugin directory ships a `plugin.json` validated against [`schemas/plugin.
 
 ## 4. Sharing Your Extension
 
-Ready to share a skin, shader, or engine with the Open Creator Studio community?
+Ready to share a skin, shader, or engine with the Human Creativity Studio community?
 1. Confirm `pnpm run audit:oss` passes with `SPDX-License-Identifier: MIT`.
 2. Open a [**Plugin Submission**](https://github.com/Nexartis/open-creator-studio/issues/new?template=plugin_submission.yml) issue or a pull request against `examples/` or `packages/`.

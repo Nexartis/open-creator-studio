@@ -2,16 +2,14 @@
 // Cross-platform Desktop Installer for Human Creativity Studio (Linux Omarchy ARM64/x86_64 + macOS Apple Silicon).
 import { spawnSync } from 'node:child_process';
 import {
-	chmodSync,
 	existsSync,
-	lstatSync,
 	mkdirSync,
-	readFileSync,
 	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync
 } from 'node:fs';
+import { saveCubiSite } from './studio-site-config.mjs';
 import { homedir, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,38 +40,6 @@ function parseCubiUrlArg(argv) {
 	return null;
 }
 
-function validateCubiUrl(url) {
-	const httpsRe = /^https:\/\/[^\s"'`\\$;]+$/u;
-	const loopbackRe = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[^\s"'`\\$;]*)?$/u;
-	if (!httpsRe.test(url) && !loopbackRe.test(url)) {
-		throw new Error('--cubi-url must start with https:// or be a loopback http://127.0.0.1 / http://localhost URL');
-	}
-	return url;
-}
-
-function saveCubiUrlEnv(url) {
-	const configHome = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
-	const configDir = join(configHome, 'open-creator-studio');
-	const envFile = join(configDir, 'env');
-	mkdirSync(configDir, { recursive: true, mode: 0o700 });
-	chmodSync(configDir, 0o700);
-	let existingLines = [];
-	if (existsSync(envFile)) {
-		const st = lstatSync(envFile);
-		if (st.isFile() && !st.isSymbolicLink()) {
-			existingLines = readFileSync(envFile, 'utf8')
-				.split('\n')
-				.filter((line) => line.trim().length > 0 && !line.startsWith('OPEN_CREATOR_STUDIO_CUBI_URL='));
-		}
-	}
-	existingLines.push(`OPEN_CREATOR_STUDIO_CUBI_URL="${url}"`);
-	const tmpEnv = `${envFile}.${process.pid}.tmp`;
-	writeFileSync(tmpEnv, `${existingLines.join('\n')}\n`, { mode: 0o600 });
-	chmodSync(tmpEnv, 0o600);
-	renameSync(tmpEnv, envFile);
-	console.log(`✓ Saved Creator Cubi v2 URL to ${envFile} (chmod 600)`);
-}
-
 const rawArgs = process.argv.slice(2);
 const action = (rawArgs.find((a) => !a.startsWith('-')) || 'install').toLowerCase();
 const cubiUrlArg = parseCubiUrlArg(rawArgs);
@@ -87,18 +53,13 @@ if (currentPlatform === 'darwin') {
 if (currentPlatform === 'win32') {
 	console.log('=== Installing Human Creativity Studio (Windows 11) ===');
 	if (cubiUrlArg) {
-		const validUrl = validateCubiUrl(cubiUrlArg);
 		const localAppData = process.env.LOCALAPPDATA?.trim() || join(homedir(), 'AppData', 'Local');
 		const cfgDir = join(localAppData, 'Open Creator Studio');
-		mkdirSync(cfgDir, { recursive: true });
-		writeFileSync(join(cfgDir, 'env'), `OPEN_CREATOR_STUDIO_CUBI_URL="${validUrl}"\n`, 'utf8');
+		saveCubiSite(cfgDir, cubiUrlArg);
 		console.log(`✓ Saved Creator Cubi v2 URL to ${join(cfgDir, 'env')}`);
 	}
 	run(process.execPath, [join(REPO, 'scripts/desktop-runtime.mjs'), '--verify']);
-	const localAppData = process.env.LOCALAPPDATA?.trim() || join(homedir(), 'AppData', 'Local');
-	const winInstallDir = join(localAppData, 'Programs', 'Open Creator Studio');
-	mkdirSync(winInstallDir, { recursive: true });
-	console.log(`✓ Staged Windows StudioRuntime. Run 'pnpm run package:windows' or launch packaging/windows/open-creator-studio.ps1`);
+	console.log('✓ Staged Windows StudioRuntime. Run pnpm run package:windows to build the installer.');
 	process.exit(0);
 }
 
@@ -117,7 +78,8 @@ const destBinary = join(installRoot, 'bin/Open-Creator-Studio');
 if (action === 'install') {
 	console.log('=== Installing Human Creativity Studio (Linux / Omarchy) ===');
 	if (cubiUrlArg) {
-		saveCubiUrlEnv(validateCubiUrl(cubiUrlArg));
+		const configHome = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
+		saveCubiSite(join(configHome, 'open-creator-studio'), cubiUrlArg);
 	}
 	run('node', [join(REPO, 'scripts/desktop-runtime.mjs'), '--verify']);
 
@@ -178,6 +140,8 @@ CONFIG_HOME="\${XDG_CONFIG_HOME:-$HOME/.config}"
 ENV_FILE="\${CONFIG_HOME}/open-creator-studio/env"
 if [[ -f "\${ENV_FILE}" && ! -L "\${ENV_FILE}" && -O "\${ENV_FILE}" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="\${line#$'\\xEF\\xBB\\xBF'}"
+    line="\${line%$'\\r'}"
     [[ -z "$line" || "$line" == \\#* ]] && continue
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       key="\${BASH_REMATCH[1]}"

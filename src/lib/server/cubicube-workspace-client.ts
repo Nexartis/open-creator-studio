@@ -31,8 +31,8 @@ import { z } from 'zod';
 export type WorkspaceTrackMode = 'managed_core_cubi' | 'universal_app';
 
 export const DEFAULT_CUBICUBE_CONTROL_PLANE = 'https://cubicube.com';
-export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
-export const MAX_R2_ASSET_BYTES = 25 * 1024 * 1024; // 25 MiB (Cloudflare Workers Assets limit)
+const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
+const MAX_R2_ASSET_BYTES = 25 * 1024 * 1024; // 25 MiB (Cloudflare Workers Assets limit)
 const MAX_CODE_FILES = 2500;
 const MAX_TOTAL_CODE_BYTES = 50 * 1024 * 1024;
 const MAX_TOTAL_ASSETS = 20_000;
@@ -154,7 +154,7 @@ const metaSchema = pullSchema
 	.refine((meta) => hasSourcePins(meta) && (!meta.source || !!meta.r2Assets));
 export type WorkspaceSyncMeta = z.infer<typeof metaSchema>;
 
-export interface LocalScannedTextFile {
+interface LocalScannedTextFile {
 	path: string;
 	kind: 'text';
 	content: string;
@@ -172,7 +172,7 @@ export interface LocalScannedBinaryAsset {
 	contentType: string;
 }
 
-export type LocalScannedFile = LocalScannedTextFile | LocalScannedBinaryAsset;
+type LocalScannedFile = LocalScannedTextFile | LocalScannedBinaryAsset;
 
 export interface WorkspaceValidateResult {
 	ok: boolean;
@@ -193,7 +193,7 @@ function sha256Hex(buf: Buffer | string): string {
 const SAFE_WORKSPACE_SEGMENT_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const ALLOWED_PREVIEW_TICKET_SUFFIXES = ['creatorcubi.link', 'cubicube.com', 'cubicubes.ai', 'cubisync.link'];
 
-export function assertSafeWorkspaceSegmentId(raw: string, fieldName: 'domainId' | 'previewId'): string {
+function assertSafeWorkspaceSegmentId(raw: string, fieldName: 'domainId' | 'previewId'): string {
 	const trimmed = typeof raw === 'string' ? raw.trim() : '';
 	if (
 		!trimmed ||
@@ -370,7 +370,7 @@ function resolveAgentToken(explicit?: string, controlPlaneUrl?: string): string 
 	return token;
 }
 
-export function sanitizeSlug(input: string): string {
+function sanitizeSlug(input: string): string {
 	return (
 		input
 			.toLowerCase()
@@ -380,7 +380,7 @@ export function sanitizeSlug(input: string): string {
 	);
 }
 
-export function defaultWorkspaceDirForDomain(domainNameOrId: string, baseDir?: string): string {
+function defaultWorkspaceDirForDomain(domainNameOrId: string, baseDir?: string): string {
 	const root = baseDir ? resolve(baseDir) : join(homedir(), 'Cubicubes');
 	return join(root, sanitizeSlug(domainNameOrId));
 }

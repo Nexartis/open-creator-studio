@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
 
-export const devRevision = z.object({
+const devRevision = z.object({
 	generation: z.number().int().nonnegative(),
 	activity: z.number().int().nonnegative(),
 	releaseId: z.string().min(1).nullable(),

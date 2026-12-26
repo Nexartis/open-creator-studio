@@ -25,7 +25,7 @@ export class AppError extends Error {
 export const badRequest = (code: string, message?: string, details?: ApiErrorDetail[]) =>
 	new AppError(code, message ?? code, 400, details);
 
-export const forbidden = (code: string, message?: string) =>
+const forbidden = (code: string, message?: string) =>
 	new AppError(code, message ?? code, 403);
 
 export const notFound = (code: string, message?: string) =>
@@ -33,9 +33,6 @@ export const notFound = (code: string, message?: string) =>
 
 export const conflict = (code: string, message?: string) =>
 	new AppError(code, message ?? code, 409);
-
-export const unprocessable = (code: string, message?: string, details?: ApiErrorDetail[]) =>
-	new AppError(code, message ?? code, 422, details);
 
 export async function parseJsonBody<T extends z.ZodTypeAny>(
 	request: Request,

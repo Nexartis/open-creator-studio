@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { type MediaRootEntry, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { resolveMediaRoot, resolveStudioDataDir } from './studio-store';
 
-export interface LinkedFolderRecord {
+interface LinkedFolderRecord {
 	id: string;
 	path: string;
 	label: string;

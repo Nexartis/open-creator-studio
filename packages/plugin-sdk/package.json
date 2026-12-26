@@ -4,7 +4,7 @@
 	"license": "MIT",
 	"private": true,
 	"type": "module",
-	"description": "Open Creator Studio extension SDK: Zod plugin manifests, capability permissions, and 7 extensible studio registries.",
+	"description": "Human Creativity Studio extension SDK: Zod plugin manifests, capability permissions, and 7 extensible studio registries.",
 	"exports": {
 		".": "./src/index.ts",
 		"./manifest": "./src/manifest.ts",

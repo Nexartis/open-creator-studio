@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { BRIEF_BYTE_LIMIT, BRIEF_CUTS, briefEnvelope, type BriefCut } from './local-project-brief';
 
-export const fileLimit = 64 * 1024 * 1024;
+const fileLimit = 64 * 1024 * 1024;
 export const measurements = z.strictObject({
 	sha256: z.string().regex(/^[0-9a-f]{64}$/),
 	sizeBytes: z.int().positive().max(fileLimit),

@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Preserve unrelated profile settings when changing the Creator site in the Windows bundle or source installer. Quick-start commands leave pairing unchanged.
+
+- Use Human Creativity Studio in Vela discovery, plugin descriptions, installer help and the developer guides. Keep the [existing machine identifiers](docs/COMPATIBILITY.md).
+- Remove the unused launch reel, unused internal helpers and the ignored `gatewayUrl` option on the internal Creator publish-target client. Publishing still uses the paired Creator site.
+- Check for unused files, exports and dependencies in local validation and CI. The check generates SvelteKit types for clean checkouts.
+
 - Use Human Creativity Studio across the dashboard, desktop titles and agent handoff. Existing package names and project locations stay the same.
 - Choose the CH01 sponsor target to measure a finished export. Compare local reports for supplied masters and check playback against the intended placement in [Sponsor brief](docs/SPONSOR_BRIEFS.md).
 - Check the [local Bezz receipt](docs/playlist-review.md) with the original selection after an interrupted reply or restart. Looking up a result does not repeat the decision.

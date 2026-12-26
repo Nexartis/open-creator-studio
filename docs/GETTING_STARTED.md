@@ -1,34 +1,46 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Getting Started with Open Creator Studio
+# Getting Started with Human Creativity Studio
 
-Welcome to **Open Creator Studio** — a free, MIT-licensed, local-first desktop studio for creating music and video with open-weight local models, assembling multitrack timelines, mastering to broadcast loudness with C2PA 2.4 claims, calculating exact 10,000-bps split sheets, and publishing to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
+Welcome to **Human Creativity Studio** — a free, MIT-licensed, local-first desktop studio for creating music and video with open-weight local models, assembling multitrack timelines, mastering to broadcast loudness with C2PA 2.4 claims, calculating exact 10,000-bps split sheets, and publishing to **Creator Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
 ---
 
-## 1. Install Open Creator Studio
+## 1. Install Human Creativity Studio
 
-### Option A: Prebuilt Release Bundles (Fastest, No Node.js Required)
+### Published desktop builds
 
-Download the latest release for your OS from [**GitHub Releases**](https://github.com/Nexartis/open-creator-studio/releases/latest) along with `SHA256SUMS.txt`:
+Check the [release tag](https://github.com/Nexartis/open-creator-studio/releases/latest) and [compatibility notes](COMPATIBILITY.md) first. Features in the unreleased section of the [change log](../CHANGELOG.md) require current source. Keep the previous installer and a backup of your profile.
 
-- **macOS (Apple Silicon):** Open `open-creator-studio-macos-arm64.dmg` and drag **Open Creator Studio** to `/Applications`.
-- **Linux / Omarchy (ARM64 or x86_64):**
-  ```bash
-  tar -xzf open-creator-studio-linux-arm64.tar.gz   # or open-creator-studio-linux-x64.tar.gz
-  cd open-creator-studio-*-linux-*
-  ./install.sh
-  ```
-- **Windows 11 (x64):** Unzip `open-creator-studio-win32-x64.zip` and run `Open-Creator-Studio.cmd` or `.\install.ps1`.
-- **Arch Linux / Omarchy (`PKGBUILD`):** `cd packaging/arch && makepkg -si`.
+| Platform | Download | Launch |
+|---|---|---|
+| Linux ARM64 | `open-creator-studio-linux-arm64.tar.gz` | Extract into an empty directory and run `./install.sh` inside the versioned folder. |
+| Linux x86_64 | `open-creator-studio-linux-x64.tar.gz` | Use the same steps with the x64 archive. |
+| macOS Apple Silicon | `open-creator-studio-macos-arm64.dmg` | Open the disk image and keep `Open Creator Studio.app` in Applications. |
+| Windows 11 x64 | `open-creator-studio-win32-x64.zip` | Extract into a new directory. Open the versioned folder and run `Open-Creator-Studio.cmd` or `install.ps1`. |
 
-> **Prerequisite for Rendering & Mastering:** Ensure `ffmpeg` and `ffprobe` are available on your `PATH` (`brew install ffmpeg`, `sudo apt install ffmpeg`, `sudo pacman -S ffmpeg`, or `winget install Gyan.FFmpeg`).
+Download `SHA256SUMS.txt` from the same tag. Before opening the archive, run the command for your platform in the downloads directory. Substitute the exact asset name if you chose the x64 Linux build.
 
-### Option B: Run From Source
+```sh
+# Linux
+sha256sum open-creator-studio-linux-arm64.tar.gz
+# macOS
+shasum -a 256 open-creator-studio-macos-arm64.dmg
+```
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\open-creator-studio-win32-x64.zip
+```
+
+Compare the entire digest with the entry for that exact filename. Letter case does not affect the hexadecimal value. Stop if the entry is absent or differs. Follow your operating system's publisher checks too. Install FFmpeg and FFprobe for local export and measurement.
+
+### Run from source
+
+Use Node.js 22.17 or later and pnpm 10. Deno 2 is needed for desktop tests.
 
 ```bash
-git clone https://github.com/Nexartis/open-creator-studio.git
+git clone --branch prod https://github.com/Nexartis/open-creator-studio.git
 cd open-creator-studio
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run doctor   # Verify Node >=22.17, FFmpeg encoders, OS keyring, and media roots
 pnpm run dev      # Opens at http://127.0.0.1:5185
 ```
@@ -37,7 +49,7 @@ pnpm run dev      # Opens at http://127.0.0.1:5185
 
 ## 2. Your First 5 Minutes in the Blank Canvas Workspace
 
-When Open Creator Studio launches, it opens on the **Blank Canvas Workflow Shell**:
+When Human Creativity Studio launches, it opens on the **Blank Canvas Workflow Shell**:
 
 1. **Choose a Common Workflow (or Reveal Tools):**
    - Expand **Common Workflows** for guided flows (generate & animate stills, compose music/audio, assemble & master a timeline, split sheets & OCME publish, or connect CubiCubes).
@@ -47,7 +59,7 @@ When Open Creator Studio launches, it opens on the **Blank Canvas Workflow Shell
    - Drag and drop local audio, video, or image files (`+ Files`, `+ Folder`, or `Scan`), heart (`★`) favorite takes, or send clips straight to **+ Timeline** or **Animate**.
    - All local media stays strictly on your machine until you explicitly choose to publish.
 3. **Generate Local Takes (`$0` Built-In + 15 Curated Open-Weight Engines):**
-   - Out of the box, Open Creator Studio includes zero-cost built-in engines (Sharp/SVG 16:9 keyframes, FFmpeg Ken Burns BT.709 motion, beat-locked stereo WAV synthesis).
+   - Out of the box, Human Creativity Studio includes zero-cost built-in engines (Sharp/SVG 16:9 keyframes, FFmpeg Ken Burns BT.709 motion, beat-locked stereo WAV synthesis).
    - Auto-detected local AI engines include `ACE-Music V1 Flash`, `ACE-Step 1.5`, `stable-diffusion.cpp`, `Wan 2.2 / 2.1`, `Stable Audio 3`, `Kokoro-82M` TTS, `Qwen3-TTS`, `ComfyUI`, `Ollama`, and `ncnn-vulkan`.
    - Optionally connect your own `fal` API key in the OS Keyring (protected by a configurable daily USD spend cap) for cloud image-to-video animation.
 4. **Assemble & Master on the NLE Timeline:**
@@ -71,6 +83,8 @@ When Open Creator Studio launches, it opens on the **Blank Canvas Workflow Shell
 ---
 
 ## 4. Next Steps
+
+- Prepare a [private sponsor brief](SPONSOR_BRIEFS.md), compare a supplied master or [recover a Bezz review](playlist-review.md).
 
 - Connect your coding/creative AI agent via MCP: [`docs/MCP_AND_AGENTS.md`](./MCP_AND_AGENTS.md)
 - Build custom engines, shaders, skins, or exporters: [`docs/PLUGINS_AND_THEMING.md`](./PLUGINS_AND_THEMING.md)

@@ -132,7 +132,7 @@ function save(expected: number, key: string) {
 	return store.runTransaction(() => {
 		const s = load();
 		if (disabled() || s.revision !== intent.revision || s.retired[0] !== id) return conflict();
-		const saved = setKeyringSecret(service, id, key, { ...strict, label: 'Open Creator Studio · Vivix' });
+		const saved = setKeyringSecret(service, id, key, { ...strict, label: 'Human Creativity Studio · Vivix' });
 		if (!saved.ok || getKeyringSecret(service, id, strict).secret !== key) {
 			// A timeout can happen after a successful OS write. Only verified cleanup retires the slot.
 			if (deleteKeyringSecret(service, id, strict).ok && !getKeyringSecret(service, id, strict).secret)

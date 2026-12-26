@@ -37,15 +37,10 @@ import type {
 	OcmeRemixRevShareMode
 } from '$lib/studio/dto';
 
-export type {
-	OcmeRemixCatalogItem,
-	OcmeRemixLicenseRule,
-	OcmeRemixPurpose,
-	OcmeRemixRevShareMode
-};
+export type { OcmeRemixCatalogItem, OcmeRemixPurpose };
 
-export const OCME_REMIX_CATALOG_SCHEMA = 'ocme-remix-catalog-v1';
-export const OCME_REMIX_POLICY_VERSION = 'ocme-license-v1';
+const OCME_REMIX_CATALOG_SCHEMA = 'ocme-remix-catalog-v1';
+const OCME_REMIX_POLICY_VERSION = 'ocme-license-v1';
 
 export interface SearchOcmeRemixCatalogOptions {
 	query?: string;

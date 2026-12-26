@@ -100,7 +100,7 @@ export function saveAethrToken(rawToken: string): { ok: boolean; store: string; 
 				'secret-tool',
 				[
 					'store',
-					'--label=Open Creator Studio (AethrMusik)',
+					'--label=Human Creativity Studio (AethrMusik)',
 					'service',
 					KEYRING_SERVICE,
 					'account',
@@ -135,7 +135,7 @@ function parseSseOrJson(raw: string): Record<string, unknown> {
 	throw new Error(`Unexpected AethrMusik response: ${trimmed.slice(0, 180)}`);
 }
 
-export async function callAethrMcp(
+async function callAethrMcp(
 	method: string,
 	params: Record<string, unknown> = {}
 ): Promise<{ ok: boolean; result?: unknown; error?: string }> {

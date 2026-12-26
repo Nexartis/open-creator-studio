@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Client-safe helpers for Showrunner batch dispatch response handling and sync summaries.
 
-export interface BatchShowrunnerDispatchItem {
+interface BatchShowrunnerDispatchItem {
 	contentDid: string;
 	siteDid: string;
 	ok: boolean;

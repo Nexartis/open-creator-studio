@@ -41,7 +41,7 @@
 		"format": "biome format --write src packages mcp scripts tests e2e",
 		"format:check": "biome format src packages mcp scripts tests e2e",
 		"check:boundaries": "svelte-kit sync && depcruise --config .dependency-cruiser.cjs src packages",
-		"check:deadcode": "knip --no-exit-code",
+		"check:deadcode": "svelte-kit sync && knip",
 		"doctor": "node scripts/studio-doctor.mjs",
 		"new:engine": "node scripts/scaffold.mjs engine",
 		"new:shader": "node scripts/scaffold.mjs shader",
@@ -64,7 +64,7 @@
 		"package:linux": "node scripts/package-linux.mjs",
 		"package:macos": "bash packaging/macos/build-dmg.sh",
 		"package:windows": "node scripts/package-windows.mjs",
-		"validate": "pnpm run audit:oss && pnpm run lint && pnpm run check:boundaries && pnpm run check && pnpm run test:unit && pnpm run test:desktop"
+		"validate": "pnpm run audit:oss && pnpm run lint && pnpm run check:boundaries && pnpm run check:deadcode && pnpm run check && pnpm run test:unit && pnpm run test:desktop"
 	},
 	"dependencies": {
 		"@modelcontextprotocol/sdk": "1.32.3",

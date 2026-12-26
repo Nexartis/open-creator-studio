@@ -10,17 +10,17 @@ import type {
 } from '@open-creator-studio/agent-os';
 import type { ScopedToolDescriptor } from '$lib/server/agent-os/agent-backend';
 
-export type ActionAuthorityTier = 'observe' | 'codrive_safe' | 'operator_confirm';
-export type ActionConfirmationClass = 'none' | 'contextual' | 'explicit' | 'two-party';
+type ActionAuthorityTier = 'observe' | 'codrive_safe' | 'operator_confirm';
+type ActionConfirmationClass = 'none' | 'contextual' | 'explicit' | 'two-party';
 
-export interface StudioActionAnnotations {
+interface StudioActionAnnotations {
 	readOnlyHint?: boolean;
 	destructiveHint?: boolean;
 	idempotentHint?: boolean;
 	openWorldHint?: boolean;
 }
 
-export interface ActionRunContext {
+interface ActionRunContext {
 	hub: AgentOsSessionHub;
 	consent: AgentOsConsentStore;
 	agentId?: string;

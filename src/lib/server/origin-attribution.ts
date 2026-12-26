@@ -16,15 +16,13 @@ export const ALLOWED_ORIGIN_LICENSE_CODES = [
 	'OCME-STUDIO-ORIGINAL'
 ] as const;
 
-export type OriginLicenseCode = (typeof ALLOWED_ORIGIN_LICENSE_CODES)[number];
-
 export const ORIGIN_CUSTODIAN_ROLES = [
 	'archivist_custodian',
 	'curated_remix_custodian',
 	'first_party_studio_custodian'
 ] as const;
 
-export type OriginCustodianRole = (typeof ORIGIN_CUSTODIAN_ROLES)[number];
+type OriginCustodianRole = (typeof ORIGIN_CUSTODIAN_ROLES)[number];
 
 const ASCII_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const ORIGIN_SOURCE_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;

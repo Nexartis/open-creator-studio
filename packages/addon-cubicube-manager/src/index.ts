@@ -78,8 +78,8 @@ export const CUBICUBE_MANAGER_MANIFEST = PluginManifestSchema.parse({
 	apiVersion: '1.0',
 	license: 'MIT',
 	description:
-		'Connect, hydrate, inspect, and deploy your full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, Edge Omnicommerce v1, and custom SvelteKit Workers) directly from Open Creator Studio.',
-	author: 'Nexartis Open Creator Studio',
+		'Connect, hydrate, inspect, and deploy your full-stack CubiCubes (Creator v2, Showrunner v2, Broadcaster v2, Edge Omnicommerce v1, and custom SvelteKit Workers) directly from Human Creativity Studio.',
+	author: 'Nexartis Human Creativity Studio',
 	packageName: '@open-creator-studio/addon-cubicube-manager',
 	entry: './src/index.ts',
 	defaultEnabled: true,
@@ -523,7 +523,7 @@ export function createCubiCubeManagerPlugin(options?: {
 				id: 'cubicube-fullstack-builder',
 				name: 'CubiCube Full-Stack Manager & Builder',
 				description:
-					'End-to-end operator and agent workflows for connecting, hydrating, configuring, and deploying full-stack CubiCubes from Open Creator Studio.',
+					'End-to-end operator and agent workflows for connecting, hydrating, configuring, and deploying full-stack CubiCubes from Human Creativity Studio.',
 				stationIds: ['cubicubes', 'publish'],
 				keywords: [
 					'cubicube',

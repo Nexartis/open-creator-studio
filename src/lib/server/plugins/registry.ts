@@ -327,7 +327,7 @@ export function listAllSkins(mediaRoot = resolveMediaRoot()): {
 	return { skins: Array.from(merged.values()), errors: custom.errors };
 }
 
-export function discoverInstalledPlugins(mediaRoot = resolveMediaRoot()): PluginDiscoveryReport {
+function discoverInstalledPlugins(mediaRoot = resolveMediaRoot()): PluginDiscoveryReport {
 	return discoverPluginManifests(join(mediaRoot, 'plugins'));
 }
 

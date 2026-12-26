@@ -8,8 +8,8 @@ import { getStudioStore, type StudioStore } from './studio-store';
 import * as schema from './db/schema';
 import { studioLog } from './logger';
 
-export type JobLane = 'gpu' | 'ffmpeg' | 'default';
-export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+type JobLane = 'gpu' | 'ffmpeg' | 'default';
+type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export interface StudioJobRecord {
 	id: string;

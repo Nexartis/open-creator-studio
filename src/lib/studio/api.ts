@@ -43,10 +43,3 @@ export function postJson<T = Record<string, unknown>>(
 		body: JSON.stringify(body)
 	});
 }
-
-export function postCubiAction<T = Record<string, unknown>>(
-	action: string,
-	payload: Record<string, unknown> = {}
-): Promise<ApiResponse<T>> {
-	return postJson<T>('/api/publish/cubi', { action, ...payload });
-}

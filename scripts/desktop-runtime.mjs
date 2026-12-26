@@ -14,7 +14,7 @@ const OUT = join(REPO, 'desktop', 'package', 'runtime');
 const VERIFY = process.argv.includes('--verify');
 const NATIVE_PACKAGES = ['better-sqlite3', 'sharp', 'drizzle-orm', 'zod'];
 
-console.log('== 1. Building Open Creator Studio (adapter-node) ==');
+console.log('== 1. Building Human Creativity Studio (adapter-node) ==');
 const build = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build'], {
 	cwd: REPO,
 	stdio: 'inherit',

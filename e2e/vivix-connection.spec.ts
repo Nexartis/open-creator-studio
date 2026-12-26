@@ -34,6 +34,10 @@ async function openPanel(page: Page, failLedger = false) {
 		return route.fulfill({ json: overview });
 	});
 	await page.getByTestId('preset-generate-new-media').click();
+	// The asynchronous tool status inserts a row above the provider controls.
+	await expect(
+		page.getByTestId('direct-generate-panel').getByRole('button', { name: /Model Lab/ })
+	).toBeVisible();
 	await page.getByTestId('workflow-prompt-input').fill('A private draft');
 	await page.getByRole('button', { name: 'Cloud video', exact: true }).click();
 	if (failLedger) {
@@ -120,9 +124,16 @@ test('can disable and remove a saved key even if the generation ledger fails', a
 	const section = await openPanel(page, true);
 	await expect(section).toContainText('Checks off');
 	await expect(section.getByLabel('Vivix API key')).toHaveCount(0);
-	await section.getByRole('button', { name: 'Disable Vivix' }).click();
+	const disable = section.getByRole('button', { name: 'Disable Vivix' });
+	await disable.click();
+	// With checks off, the disable action disappears when its response is applied.
+	await expect(disable).toHaveCount(0);
+	expect(actions).toEqual(['disable']);
 	page.on('dialog', (dialog) => dialog.accept());
-	await section.getByRole('button', { name: 'Remove from Studio' }).click();
+	const remove = section.getByRole('button', { name: 'Remove from Studio' });
+	await expect(remove).toBeVisible();
+	await expect(remove).toBeEnabled();
+	await remove.click();
 	await expect(section).toContainText('Removed locally');
 	expect(actions).toEqual(['disable', 'remove']);
 });

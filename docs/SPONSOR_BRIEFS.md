@@ -5,14 +5,24 @@ Open **Human Creativity Studio**, choose a project and expand **Sponsor brief** 
 
 1. Choose **Birthday card** (6 seconds), **Series opener** (6 seconds) or **Closing spot** (15 seconds). If you have a production brief from Sponsor Studio, use **Open brief JSON** to select the matching cut.
 2. Review the cut requirements, including the spoken and visible disclosure, captions and permission to use every asset in advertising.
-3. Choose **Open editor** to work on your timeline. The checklist leaves its duration and content unchanged. If you already have a master, choose **I have a finished master** for the manual review steps.
+3. Choose **Open editor** to work on your timeline. The checklist leaves its duration and content unchanged. If you already have a master, choose **I have a finished master** for the private file review.
 4. Return to the same project in the same window to revisit the choice. **Clear brief** removes it for this project. Reloading or closing the window clears all choices.
 
 ## What stays local
 
 Studio reads a single CH01 production brief JSON file up to 16 KiB. The supported schema is `ch01.production-brief/v1` with a local rehearsal purpose, required approval and upload disabled. Studio validates the cut, product and duration, then retains only the template choice in memory. The checklist comes from Studio. Imported text and file names are excluded from the project, agent prompts and media exports.
 
-A completed media check, sidecar or order is a different document. If a file cannot be opened, keep your current choice, select a cut manually or use the original production brief. No file upload, booking, rights clearance, purchase or publication occurs through this panel.
+A saved Sponsor check has its own comparison button. A sidecar or order cannot be opened as a production brief. If a file cannot be opened, keep your current choice, select a cut manually or use the original production brief. No file upload, booking, rights clearance, purchase or publication occurs through this panel.
+
+## Check a finished file
+
+1. Select the matching birthday card, series opener or closing spot. Choose **I have a finished master**, then **Choose video**. Use a standalone MP4 or WebM up to 64 MiB in a codec supported by your browser. The preview uses a snapshot in memory. A file dropped on the private brief stays out of the project.
+2. Read the dimensions and duration. Expand **SHA-256** for the complete digest. The video must have the chosen duration to the nearest millisecond. Unmute the preview to check the spoken disclosure. Check the visible label, captions, picture and sound independently.
+3. If a partner used **Save local check** in Sponsor Studio, choose **Compare Sponsor check** and select that JSON file (up to 16 KiB). Studio compares the cut, product, duration, dimensions, byte count and digest. A mismatch blocks this review until you select the matching pair or start again. The report supplies no version, rights decision or proof that the file is still current.
+4. Confirm the supplier’s version separately and enter its positive number. Open **Check evidence** and reference all picture, recording and composition rights across the entire file, including underlying contributions. Keep the supplier’s cue sheet separately. Studio has no edit list for this file.
+5. Changing the version, replacing the video or comparing another report clears the entries even when the bytes are identical. Choosing **Clear file** or **Hide master checklist**, collapsing **Sponsor brief**, changing the cut or project, or leaving this workspace clears the preview and notes. Reopen the file to check a later change on disk.
+
+No file is uploaded or added to the asset library by these controls. Pasting a filename into the editor or dropping files elsewhere on the canvas is a separate workflow. Do not enter personal names or contact details.
 
 ## Existing installations
 
@@ -30,7 +40,7 @@ Choose **Assemble & Master Timeline** and open **Review sources** below the edit
 
 Choose **CH01 advertising** and expand **Check evidence**. Enter a client code, placement, territory and start and end dates. The end date must be today or later in UTC. Use short references to evidence you keep separately. Keep names, contact information and documents out of this window.
 
-1. Enter a permission reference and credit for each picture. Check each recording and its composition separately, even on a voice or effects track. Document the reason if a composition does not apply.
+1. Enter the permission reference, credit and last covered day for each contribution. Use **No expiry** only when the record explicitly has no end date. A permission ending before the final day leaves the entry open. Verify the start date and all other terms against the original. Check each recording and its composition separately, even on a voice or effects track. Document the reason if a composition does not apply.
 2. Check that the references cover this edit, advertising use, voices, likenesses and logos. The worksheet can be complete for independent review only when the timing and source checks also pass. A generated fallback bed needs separate review.
 3. Mark a withdrawn permission to erase that entry. Changing any entry clears your confirmation. Changing the use details clears all entries. **Keep private**, leaving the editor, changing the cut or reloading clears the worksheet.
 4. **Draft permission request** shows a template with placeholders. Nothing is sent. The worksheet stays out of the project, media metadata and agent requests.
@@ -38,6 +48,8 @@ Choose **CH01 advertising** and expand **Check evidence**. Enter a client code, 
 A complete worksheet records what you checked in this window. It cannot verify a license, change split agreements, approve an ad or authorize delivery. Recheck the exact master and current permissions before any later use.
 
 ## How Studio checks a new master
+
+A new timeline export writes the integrated loudness and true peak measured during optional final-file quality control. Unmeasured or silent files have null values for these fields. A preset describes an intended level. Older exports may show preset values instead of readings. Measure final files independently before delivery.
 
 Studio streams each distinct contributing file before and after rendering. This adds local reads, particularly on large or linked media. No additional media copy is required. The observations can detect changes between reads. They do not freeze files during rendering or prove what every encoded frame contains.
 

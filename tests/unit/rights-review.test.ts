@@ -27,7 +27,13 @@ const sheet: RenderCueSheet = {
 const notes = Object.fromEntries(
 	evidenceRows(sheet).map(({ key }) => [
 		key,
-		{ reference: 'ref-' + key, credit: 'credit-' + key, withdrawn: false }
+		{
+			reference: 'ref-' + key,
+			credit: 'credit-' + key,
+			through: scope.until,
+			noExpiry: false,
+			withdrawn: false
+		}
 	])
 );
 
@@ -80,4 +86,33 @@ it('holds conflicting sources, generated audio and uncertain stream lengths even
 	]) {
 		expect(reviewProgress({ ...sheet, ...overrides }, notes, scope, true).complete).toBe(false);
 	}
+});
+
+it('holds an expired or missing permission even with a reference, and accepts the last covered day', () => {
+	const first = evidenceRows(sheet)[0].key;
+	for (const through of ['', '2098-02-30', '2098-12-30']) {
+		const changed = { ...notes, [first]: { ...notes[first], through } };
+		expect(reviewProgress(sheet, changed, scope, true).complete).toBe(false);
+		expect(reviewProgress(sheet, changed, scope, true).pending[0].key).toBe(first);
+	}
+	const perpetual = { ...notes, [first]: { ...notes[first], through: '', noExpiry: true } };
+	expect(reviewProgress(sheet, perpetual, scope, true).complete).toBe(true);
+});
+
+it('checks whole-file coverage without inventing source clips or importing a previous review', () => {
+	const supplied = {
+		cut: 'open' as const,
+		version: 3,
+		file: { durationMs: 6000, width: 320, height: 240, sha256: 'd'.repeat(64), sizeBytes: 1024 }
+	};
+	const rows = evidenceRows(supplied);
+	expect(rows.map((r) => [r.right, r.startMs, r.endMs])).toEqual([
+		['Picture', 0, 6000],
+		['Recording', 0, 6000],
+		['Composition', 0, 6000]
+	]);
+	expect(reviewProgress(supplied, notes, scope, true).pending).toHaveLength(3);
+	const suppliedNotes = Object.fromEntries(rows.map(({ key }) => [key, notes['0-Picture']]));
+	expect(reviewProgress(supplied, suppliedNotes, scope, true).complete).toBe(true);
+	expect(reviewProgress({ ...supplied, cut: 'close' }, suppliedNotes, scope, true).complete).toBe(false);
 });

@@ -71,8 +71,6 @@ import {
 } from '$lib/server/timeline-cues';
 
 export {
-	type ClipTimelineWindow,
-	computeClipTimelineWindows,
 	MAX_MODULAR_CLIP_DURATION_SEC,
 	validateTimelineClipDurationSeconds
 } from '$lib/server/timeline-cues';
@@ -172,7 +170,7 @@ export function buildShowfreqsVisualizerFilter(options: {
 
 let cachedLibplaceboAvailable: boolean | null = null;
 
-export function probeLibplaceboFilter(): boolean {
+function probeLibplaceboFilter(): boolean {
 	if (cachedLibplaceboAvailable !== null) return cachedLibplaceboAvailable;
 	const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 	try {
@@ -322,8 +320,8 @@ function findFontFile(): string | null {
 	return null;
 }
 
-export type ExtendedVideoFx = NonNullable<TimelineVideoClip['fx']> | 'stage3d' | (string & {});
-export type ExtendedTransition = TimelineVideoClip['transitionIn'] | 'xfade' | 'dissolve';
+type ExtendedVideoFx = NonNullable<TimelineVideoClip['fx']> | 'stage3d' | (string & {});
+type ExtendedTransition = TimelineVideoClip['transitionIn'] | 'xfade' | 'dissolve';
 
 export type ExtendedTimelineVideoClip = Omit<TimelineVideoClip, 'fx' | 'transitionIn'> & {
 	fx?: ExtendedVideoFx;
@@ -440,10 +438,10 @@ export function buildXfadeJoinGraph(
 }
 
 export const MAX_MODULAR_TIMELINE_DURATION_SEC = 7200;
-export const MODULAR_GOP_SECONDS = 3;
+const MODULAR_GOP_SECONDS = 3;
 export const MAX_RENDER_TIMEOUT_MS = 14_400_000;
 
-export function resolveRenderScratchRoot(
+function resolveRenderScratchRoot(
 	projectSlug: string,
 	mediaRoot = resolveMediaRoot()
 ): string {
@@ -455,13 +453,13 @@ export function resolveRenderScratchRoot(
 	return join(mediaRoot, 'projects', safeSlug);
 }
 
-export const MAX_LOWER_THIRD_DRAWTEXT_FILTERS = 64;
+const MAX_LOWER_THIRD_DRAWTEXT_FILTERS = 64;
 
 /**
  * Builds safely escaped FFmpeg `drawtext` filters with `enable='between(t,s,e)'`
  * for timecoded lower-third chapter titles and caption cues.
  */
-export function buildLowerThirdDrawtextFilters(options: {
+function buildLowerThirdDrawtextFilters(options: {
 	chapters?: readonly TimelineChapter[];
 	captionCues?: readonly TimelineCaptionCue[];
 	width: number;
@@ -519,7 +517,7 @@ export function buildLowerThirdDrawtextFilters(options: {
 	return filters;
 }
 
-export function isGopAlignedOffset(offsetSec: number, gopSec = MODULAR_GOP_SECONDS): boolean {
+function isGopAlignedOffset(offsetSec: number, gopSec = MODULAR_GOP_SECONDS): boolean {
 	if (!Number.isFinite(offsetSec) || offsetSec < 0 || gopSec <= 0) return false;
 	const nearest = Math.round(offsetSec / gopSec) * gopSec;
 	return Math.abs(offsetSec - nearest) <= 0.025;
@@ -532,7 +530,7 @@ export function computeScaledRenderTimeoutMs(durationSec: number): number {
 	return Math.min(MAX_RENDER_TIMEOUT_MS, Math.max(240_000, Math.round(durationSec * 1500)));
 }
 
-export interface ModularAssemblySegmentPlan {
+interface ModularAssemblySegmentPlan {
 	id: string;
 	index: number;
 	title: string;

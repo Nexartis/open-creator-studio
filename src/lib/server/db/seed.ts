@@ -4,7 +4,7 @@
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 import type { CreatorProject } from '$lib/studio/types';
 
-export const STARTER_PROJECT_ID = 'proj-creator-launch';
+const STARTER_PROJECT_ID = 'proj-creator-launch';
 
 export function buildStarterProject(): CreatorProject {
 	return {

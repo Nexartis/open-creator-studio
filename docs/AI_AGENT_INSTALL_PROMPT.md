@@ -1,70 +1,44 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Build & Install Open Creator Studio with Your AI Agent
+# Install Human Creativity Studio with an agent
 
-Not a developer? You do not need to learn terminal commands to install, customize, or build **Open Creator Studio** from source.
+Choose one prompt. A Creator Cubi account is optional. Keep your password, email sign-in link and private keys out of the prompt.
 
-Copy either prompt below into **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Omarchy Agent OS**, replace `https://YOUR-CUBI-URL` with your Creator Cubi v2 website (or delete the `--cubi-url` line if you just want to try the studio offline first), and press Enter.
+## Install a published desktop build
 
----
+```text
+Install Human Creativity Studio from the official release page.
+https://github.com/Nexartis/open-creator-studio/releases/latest
 
-## Option A — Fast Binary Install (Recommended for Most Creators)
+Check my OS and CPU and identify the release tag. Use the matching asset.
+- macOS Apple Silicon uses open-creator-studio-macos-arm64.dmg
+- Linux ARM64 uses open-creator-studio-linux-arm64.tar.gz
+- Linux x86_64 uses open-creator-studio-linux-x64.tar.gz
+- Windows 11 x64 uses open-creator-studio-win32-x64.zip
 
-> **Copy & paste into your AI agent:**
->
-> ```text
-> Please install the latest release of Open Creator Studio for my computer from:
-> https://github.com/Nexartis/open-creator-studio/releases/latest
->
-> 1. Detect my operating system and CPU architecture:
->    - macOS Apple Silicon: download `open-creator-studio-macos-arm64.dmg`
->    - Linux / Omarchy ARM64: download `open-creator-studio-linux-arm64.tar.gz`
->    - Linux / Omarchy x86_64: download `open-creator-studio-linux-x64.tar.gz`
-> 2. Also download `SHA256SUMS.txt` and verify the SHA-256 checksum of the archive before installing.
-> 3. On Linux / Omarchy: extract the `.tar.gz` archive and run:
->      ./install.sh --cubi-url https://YOUR-CUBI-URL
->    (If I didn't provide a Cubi URL, run `./install.sh` with no flags.)
->    On macOS: mount the `.dmg`, copy `Open Creator Studio.app` to `/Applications`, and save
->    `OPEN_CREATOR_STUDIO_CUBI_URL="https://YOUR-CUBI-URL"` in `~/.config/open-creator-studio/env` (chmod 600) if provided.
-> 4. Check whether `ffmpeg` is installed (and offer to install it if missing so local BT.709 rendering & EBU R128 mastering work).
-> 5. Tell me how to launch Open Creator Studio from my app launcher or terminal.
-> ```
+Download SHA256SUMS.txt from the same release. Match the exact filename and
+verify its SHA-256 before opening it. Stop on an absent or mismatched digest.
+Respect publisher and OS checks. Preserve my projects, settings and prior
+installation. Check for an existing profile before installing.
 
----
-
-## Option B — Build From Source & Connect MCP Co-Drive
-
-Use this if you want the full editable source code (for custom Skins, GLSL shaders, `@open-creator-studio/plugin-sdk` extensions, self-evolution, or connecting your AI agent directly to Open Creator Studio's unified MCP registry).
-
-> **Copy & paste into your AI agent:**
->
-> ```text
-> Please clone and install Open Creator Studio from source on my machine:
-> https://github.com/Nexartis/open-creator-studio
->
-> 1. Check prerequisites:
->    - Node.js >= 22.17 (`node --version`)
->    - pnpm (`pnpm --version`)
->    - FFmpeg (`ffmpeg -version`)
->    If any are missing, guide me or install them cleanly using my OS package manager.
-> 2. Clone the repository into `~/Projects/open-creator-studio` (or extract `open-creator-studio-source.zip` if I already downloaded it).
-> 3. Run the turnkey installer paired to my Creator Cubi v2 site:
->      ./install-studio.sh --cubi-url https://YOUR-CUBI-URL
->    (Omit `--cubi-url` if I haven't deployed a Creator Cubi v2 yet.)
-> 4. Run `pnpm run validate` to confirm the MIT open-source audit, typecheck, unit tests, and desktop shell tests all pass.
-> 5. Optionally register Open Creator Studio's unified stdio MCP server (`pnpm run mcp`) or Streamable HTTP endpoint (`/api/mcp`) in my AI agent / IDE configuration so we can co-drive media generation, multitrack timeline mastering, 10,000-bps split sheets, federated OCME Remix Search, and Creator Cubi v2 publishing together.
-> 6. Summarize what was installed and how to launch Open Creator Studio.
-> ```
-
----
-
-## Updating Your Paired Creator Cubi v2 URL Later
-
-You can change or add your paired Creator Cubi v2 URL at any time without reinstalling:
-
-```bash
-mkdir -p ~/.config/open-creator-studio && chmod 700 ~/.config/open-creator-studio
-printf 'OPEN_CREATOR_STUDIO_CUBI_URL="https://your-cubi-domain.example"\n' > ~/.config/open-creator-studio/env
-chmod 600 ~/.config/open-creator-studio/env
+On Linux extract into an empty directory and run ./install.sh inside the
+extracted folder. On macOS keep Open Creator Studio.app in /Applications.
+On Windows extract into a new folder and run Open-Creator-Studio.cmd from
+inside the versioned directory. Check for FFmpeg and FFprobe.
+Tell me the version, how to launch it and which features require newer source.
+Leave paired accounts, agents and publishing settings unchanged.
 ```
 
-The desktop launcher reads `~/.config/open-creator-studio/env` automatically on startup.
+## Run current source
+
+```text
+Run Human Creativity Studio locally from the prod branch of
+https://github.com/Nexartis/open-creator-studio.git in a separate checkout.
+Record the commit. Use Node.js 22.17 or later, pnpm 10, FFmpeg and FFprobe.
+Deno 2 is required for desktop checks. Run pnpm install --frozen-lockfile,
+pnpm run doctor and pnpm run validate. Report any failed checks.
+Launch pnpm run dev on loopback. Tell me the address and how to stop it.
+Do not register an MCP server, connect an account or change a shared
+configuration unless I ask for that step.
+```
+
+For an existing site, open **Connect Cubi** and complete sign-in in the browser. Preserve existing configuration entries when changing the site URL. Use the [compatibility guide](COMPATIBILITY.md) for profile and command names and the [MCP guide](MCP_AND_AGENTS.md) for optional integration.

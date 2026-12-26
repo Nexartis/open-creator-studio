@@ -69,7 +69,7 @@ addCheck(
 	'pnpm',
 	pnpmRes.ok ? 'pass' : 'warn',
 	pnpmRes.ok ? `pnpm v${pnpmRes.stdout}` : 'pnpm not found in PATH',
-	pnpmRes.ok ? null : 'Install pnpm 10+ (corepack enable && corepack prepare pnpm@latest --activate)'
+	pnpmRes.ok ? null : 'Install pnpm 10.x and confirm with pnpm --version'
 );
 
 // 3. FFmpeg + hardware encoders
@@ -209,7 +209,7 @@ if (bundlePath) {
 if (asJson) {
 	console.log(JSON.stringify(report, null, 2));
 } else {
-	console.log('=== Open Creator Studio Doctor ===');
+	console.log('=== Human Creativity Studio Doctor ===');
 	for (const c of checks) {
 		const icon = c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✗';
 		console.log(` ${icon} [${c.id}] ${c.detail}`);

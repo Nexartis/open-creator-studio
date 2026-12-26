@@ -90,7 +90,7 @@ if (kind === 'skin') {
 				$schema: 'https://raw.githubusercontent.com/Nexartis/open-creator-studio/main/schemas/skin.schema.json',
 				id: slug,
 				name: title,
-				tagline: `Custom Open Creator Studio skin (${title})`,
+				tagline: `Custom Human Creativity Studio skin (${title})`,
 				accentHex: '#38bdf8',
 				surfacePreview: ['#070b12', '#101826', '#38bdf8'],
 				defaultShader: null,
@@ -153,7 +153,7 @@ const manifest = {
 	description: isExporter
 		? `Custom export target plugin (${title})`
 		: `Custom local media engine plugin (${title})`,
-	author: 'Open Creator Studio Community',
+	author: 'Human Creativity Studio Community',
 	entry: './index.mjs',
 	capabilities: isExporter
 		? ['media:read', 'exporter:register', 'mcp:tool']

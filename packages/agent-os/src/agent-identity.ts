@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Centralized studio copilot agent identity (`Vela`) for Open Creator Studio.
+// Centralized studio copilot agent identity (`Vela`) for Human Creativity Studio.
 // Dual-accepts legacy agent identifiers (`co-drive`, `studio-codrive`) on inbound handoffs
 // while emitting canonical `vela` outbound across MCP, A2A, well-known discovery, and UI.
 
 export const STUDIO_AGENT_IDENTITY = Object.freeze({
 	id: 'vela',
 	displayName: 'Vela',
-	fullName: 'Vela — Open Creator Studio',
+	fullName: 'Vela — Human Creativity Studio',
 	legacyAgentIds: Object.freeze(['co-drive', 'studio-codrive'] as const),
 	appId: 'open-creator-studio',
 	mcpServerName: 'open-creator-studio',
@@ -29,7 +29,7 @@ export const RESERVED_STUDIO_AGENT_IDS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
- * Returns true if `agentId` refers to this Open Creator Studio copilot (`vela`)
+ * Returns true if `agentId` refers to this Human Creativity Studio copilot (`vela`)
  * or any of its legacy identifiers (`co-drive`, `studio-codrive`).
  */
 export function isCurrentStudioAgentId(agentId: unknown): boolean {

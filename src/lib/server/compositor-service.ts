@@ -18,10 +18,10 @@ import { appendBoundedTail, streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
 
 export const DEFAULT_DIRECTOR_CUT_FPS = 15;
-export const DEFAULT_DIRECTOR_CUT_TIMEOUT_MS = 600_000;
+const DEFAULT_DIRECTOR_CUT_TIMEOUT_MS = 600_000;
 export type DirectorCutRenderPreset = 'fast' | 'master';
 
-export interface DirectorCutClip {
+interface DirectorCutClip {
 	file: string;
 	duration: number;
 	trimStart?: number;
@@ -30,7 +30,7 @@ export interface DirectorCutClip {
 	transitionDuration?: number;
 }
 
-export interface DirectorCutCaption {
+interface DirectorCutCaption {
 	start: number;
 	end: number;
 	text: string;
@@ -38,13 +38,13 @@ export interface DirectorCutCaption {
 	style?: 'massive' | 'split' | 'keycap' | 'hud' | 'invert' | 'lyric';
 }
 
-export interface DirectorCutVoiceCue {
+interface DirectorCutVoiceCue {
 	name: string;
 	file: string;
 	start: number;
 }
 
-export interface DirectorCutSfxCue {
+interface DirectorCutSfxCue {
 	file: string;
 	start: number;
 	duration?: number;
@@ -520,8 +520,4 @@ export function startDirectorCutJob(
 
 export function getDirectorCutJob(jobId: string, store?: StudioStore): StudioJobRecord | null {
 	return studioJobRunner.getJob(jobId, store);
-}
-
-export function listDirectorCutJobs(projectId?: string, limit = 25, store?: StudioStore): StudioJobRecord[] {
-	return studioJobRunner.listJobs(projectId, limit, store);
 }

@@ -18,8 +18,8 @@ import {
 import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 
-export const OMARCHY_SCREENING_MARKER_SCHEMA_V1 = 'omarchy.screening-marker/v1' as const;
-export const OMARCHY_VERIFIED_MASTER_PULL_SCHEMA_V1 = 'omarchy.verified-master-pull/v1' as const;
+const OMARCHY_SCREENING_MARKER_SCHEMA_V1 = 'omarchy.screening-marker/v1' as const;
+const OMARCHY_VERIFIED_MASTER_PULL_SCHEMA_V1 = 'omarchy.verified-master-pull/v1' as const;
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const MARKER_ID_RE = /^sm_[A-Za-z0-9_-]{8,64}$/;
@@ -78,8 +78,8 @@ const MAX_PULL_RECORDS = 1000;
 const MAX_LEDGER_BYTES = 4 * 1024 * 1024;
 const LOCK_STALE_MS = 30_000;
 
-export type ScreeningMarkerCategory = 'audio' | 'visual' | 'cut' | 'pacing' | 'metadata' | 'legal' | 'general';
-export type ScreeningMarkerVerdict = 'approved' | 'needs_fix' | 'rejected' | 'note';
+type ScreeningMarkerCategory = 'audio' | 'visual' | 'cut' | 'pacing' | 'metadata' | 'legal' | 'general';
+type ScreeningMarkerVerdict = 'approved' | 'needs_fix' | 'rejected' | 'note';
 export type ScreeningTargetStudioApp = 'open-creator-studio' | 'showrunner-media-studio';
 
 export interface OmarchyScreeningMarkerV1 {
@@ -176,7 +176,7 @@ function readNullableString(
 	return { ok: true, value };
 }
 
-export function isSafeRelativeMediaPath(relPath: string): boolean {
+function isSafeRelativeMediaPath(relPath: string): boolean {
 	if (
 		typeof relPath !== 'string' ||
 		!relPath ||

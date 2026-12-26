@@ -57,6 +57,7 @@ copyFileSync(
 	join(REPO, 'packaging', 'windows', 'open-creator-studio.ps1'),
 	join(stageRoot, 'open-creator-studio.ps1')
 );
+copyFileSync(join(REPO, 'scripts', 'studio-site-config.mjs'), join(stageRoot, 'studio-site-config.mjs'));
 copyFileSync(join(REPO, 'LICENSE'), join(stageRoot, 'LICENSE'));
 copyFileSync(join(REPO, 'NOTICE'), join(stageRoot, 'NOTICE'));
 copyFileSync(join(REPO, 'README.md'), join(stageRoot, 'README.md'));
@@ -87,12 +88,10 @@ New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 Copy-Item -Path (Join-Path $SrcDir "*") -Destination $InstallDir -Recurse -Force
 
 if ($CubiUrl -ne "") {
-  $validCubi = ($CubiUrl -match '^https://[^\\s"\`$;]+$') -or ($CubiUrl -match '^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/[^\\s"\`$;]*)?$')
-  if (-not $validCubi) {
-    Write-Error "CubiUrl must be an https:// origin or loopback http://127.0.0.1 URL without whitespace or shell characters"
-    exit 1
-  }
-  Set-Content -Path (Join-Path $ConfigDir "env") -Value "OPEN_CREATOR_STUDIO_CUBI_URL=\`"$CubiUrl\`"" -Encoding UTF8
+  $Node = Join-Path $SrcDir "runtime\\node.exe"
+  if (-not (Test-Path -LiteralPath $Node -PathType Leaf)) { throw "Packaged Node runtime is missing." }
+  & $Node (Join-Path $SrcDir "studio-site-config.mjs") $ConfigDir $CubiUrl
+  if ($LASTEXITCODE -ne 0) { throw "Could not update the Creator site." }
 }
 
 $WshShell = New-Object -ComObject WScript.Shell

@@ -58,7 +58,7 @@ export function resolveToolboxRoot(): string {
 	return resolveToolboxRoots()[0];
 }
 
-export function resolveModelsRoot(): string {
+function resolveModelsRoot(): string {
 	return resolveModelsRoots()[0];
 }
 

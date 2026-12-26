@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Open Creator Studio Release
+name: Human Creativity Studio Release
 
 on:
   push:
@@ -297,7 +297,7 @@ jobs:
           )
 
           cat > release-notes.md <<'NOTES'
-          ## Open Creator Studio
+          ## Human Creativity Studio
 
           Create local songs, compare takes and review timeline edits in Collab. Connect a Creator Cubi, preview its homepage and verify a reserved subdomain. Large media transfers now stream and renew expiring upload URLs.
 
@@ -315,7 +315,7 @@ jobs:
           | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Self-contained bundle (portable Node.js included — no Node/pnpm needed) |
           | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
           | **Complete Source Code** | `open-creator-studio-source.zip` | Reproducible MIT-audited source snapshot |
-          | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt` |
+          | **Checksums** | `SHA256SUMS.txt` | Verify the selected filename and digest using the [download guide](https://github.com/Nexartis/open-creator-studio/blob/prod/docs/GETTING_STARTED.md) |
 
           ### Quick Install
 
@@ -323,17 +323,17 @@ jobs:
           ```bash
           tar -xzf open-creator-studio-linux-arm64.tar.gz   # or linux-x64
           cd open-creator-studio-*-linux-*
-          ./install.sh --cubi-url https://your-cubi-domain.example
+          ./install.sh
           ```
 
           **Windows 11 (PowerShell):**
           ```powershell
           Expand-Archive open-creator-studio-win32-x64.zip -DestinationPath .\open-creator-studio
           cd .\open-creator-studio\open-creator-studio-*
-          .\install.ps1 -CubiUrl https://your-cubi-domain.example
+          .\install.ps1
           ```
 
-          ### Want Your AI Agent to Install or Extend Open Creator Studio?
+          ### Want Your AI Agent to Install or Extend Human Creativity Studio?
 
           See [`AGENTS.md`](https://github.com/Nexartis/open-creator-studio/blob/prod/AGENTS.md), [`ARCHITECTURE.md`](https://github.com/Nexartis/open-creator-studio/blob/prod/ARCHITECTURE.md), and [`docs/AI_AGENT_INSTALL_PROMPT.md`](https://github.com/Nexartis/open-creator-studio/blob/prod/docs/AI_AGENT_INSTALL_PROMPT.md).
           NOTES
@@ -354,7 +354,7 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Open Creator Studio ${{ env.RELEASE_TAG }}
+          name: Human Creativity Studio ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
           generate_release_notes: true
           files: release-assets/*

@@ -5,7 +5,7 @@
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 
-export const FORBIDDEN_WEBMCP_TOOL_RE =
+const FORBIDDEN_WEBMCP_TOOL_RE =
 	/(?:decide_approval|decide_scope|approve_scope|revoke_scope|grant_scope|decide_delegated|door_decide|revoke_grant|revoke_delegation|decide_playlist_review|playlist_review_decide|set_privacy_tier|mint_grant|(?:commit|approve)_proposal)/i;
 
 export interface WebMcpToolSpec {
@@ -20,7 +20,7 @@ export interface WebMcpToolSpec {
 	};
 }
 
-export interface BrowserModelContextTool extends WebMcpToolSpec {
+interface BrowserModelContextTool extends WebMcpToolSpec {
 	execute: (input: Record<string, unknown>) => Promise<unknown>;
 }
 

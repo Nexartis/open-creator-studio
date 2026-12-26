@@ -1,7 +1,7 @@
 {
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://raw.githubusercontent.com/Nexartis/open-creator-studio/main/schemas/preset.schema.json",
-	"title": "Open Creator Studio Loudness Mastering Preset",
+	"title": "Human Creativity Studio Loudness Mastering Preset",
 	"type": "object",
 	"required": ["id", "label", "targetLufs", "maxTruePeakDbtp", "targetLraLu"],
 	"properties": {

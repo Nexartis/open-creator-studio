@@ -51,8 +51,6 @@ import { ARCHIVE_STUDIO_ACTIONS } from '$lib/server/actions/archive-actions';
 import { CREATIVE_STUDIO_ACTIONS } from '$lib/server/actions/creative-actions';
 import { SERIES_STUDIO_ACTIONS } from '$lib/server/actions/series-actions';
 import {
-	type ActionAuthorityTier,
-	type ActionRunContext,
 	defineAction,
 	type StudioActionDefinition,
 	type StudioActionSpec
@@ -78,13 +76,7 @@ import {
 import { listActiveCopilotSkills } from '$lib/server/plugins/manager';
 import { getStudioStore } from '$lib/server/studio-store';
 
-export {
-	type ActionAuthorityTier,
-	type ActionRunContext,
-	defineAction,
-	type StudioActionDefinition,
-	type StudioActionSpec
-};
+export type { StudioActionDefinition, StudioActionSpec };
 
 export interface StudioActionResult {
 	ok: boolean;

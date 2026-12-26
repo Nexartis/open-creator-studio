@@ -59,27 +59,17 @@ done
 
 echo "=== Human Creativity Studio — Turnkey Setup (${OS} / $(uname -m)) ==="
 
+command -v node >/dev/null 2>&1 || { echo "Error: Node.js >= 22.17 is required (https://nodejs.org)." >&2; exit 1; }
 if [[ -n "$CUBI_URL" ]]; then
   validate_cubi_url "$CUBI_URL"
   CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
   CONFIG_DIR="${CONFIG_HOME}/open-creator-studio"
   ENV_FILE="${CONFIG_DIR}/env"
-  mkdir -p "${CONFIG_DIR}"
-  chmod 700 "${CONFIG_DIR}"
-  tmp_env="${ENV_FILE}.$$.tmp"
-  if [[ -f "${ENV_FILE}" && ! -L "${ENV_FILE}" && -O "${ENV_FILE}" ]]; then
-    grep -v '^OPEN_CREATOR_STUDIO_CUBI_URL=' "${ENV_FILE}" > "${tmp_env}" || true
-  else
-    : > "${tmp_env}"
-  fi
-  printf 'OPEN_CREATOR_STUDIO_CUBI_URL="%s"\n' "${CUBI_URL}" >> "${tmp_env}"
-  chmod 600 "${tmp_env}"
-  mv "${tmp_env}" "${ENV_FILE}"
+  node "$REPO_ROOT/scripts/studio-site-config.mjs" "$CONFIG_DIR" "$CUBI_URL"
   export OPEN_CREATOR_STUDIO_CUBI_URL="${CUBI_URL}"
   echo "✓ Saved Creator Cubi v2 URL to ${ENV_FILE} (chmod 600)"
 fi
 
-command -v node >/dev/null 2>&1 || { echo "Error: Node.js >= 22.17 is required (https://nodejs.org)." >&2; exit 1; }
 command -v pnpm >/dev/null 2>&1 || { echo "Error: pnpm is required (https://pnpm.io)." >&2; exit 1; }
 command -v ffmpeg >/dev/null 2>&1 || { echo "Warning: ffmpeg not found on PATH. Install ffmpeg for local rendering." >&2; }
 

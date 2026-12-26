@@ -10,14 +10,14 @@ import {
 import type { OcmeSplitRole, SplitCollaborator } from './types';
 
 export const OCME_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export const OCME_DID_RE = /^did:[a-z0-9]+:[A-Za-z0-9._:%-]+$/i;
+const OCME_DID_RE = /^did:[a-z0-9]+:[A-Za-z0-9._:%-]+$/i;
 
 export function isValidOcmeEmail(email: string | undefined | null): boolean {
 	if (typeof email !== 'string') return false;
 	return OCME_EMAIL_RE.test(email.trim().toLowerCase());
 }
 
-export function isValidOcmeDid(did: string | undefined | null): boolean {
+function isValidOcmeDid(did: string | undefined | null): boolean {
 	if (typeof did !== 'string') return false;
 	return OCME_DID_RE.test(did.trim());
 }
@@ -92,7 +92,7 @@ export interface OcmePublishAllocation {
 	role: OcmeSplitRole;
 }
 
-export interface InvalidSplitCollaborator {
+interface InvalidSplitCollaborator {
 	id: string;
 	label: string;
 	email: string;

@@ -25,9 +25,9 @@ import { openStudioDatabase, type StudioDrizzleDb } from './db/connection';
 import * as schema from './db/schema';
 import { buildStarterProject } from './db/seed';
 
-export type { AttributionGrantRecord, PublishedReleaseRecord };
+export type { AttributionGrantRecord };
 
-export interface OcmeCatalogSiteRecord {
+interface OcmeCatalogSiteRecord {
 	id: string;
 	origin: string;
 	label: string;
@@ -37,7 +37,7 @@ export interface OcmeCatalogSiteRecord {
 	createdAt: string;
 }
 
-export interface ProjectEventRecord {
+interface ProjectEventRecord {
 	id: number;
 	projectId: string;
 	entityKind: string;
@@ -48,7 +48,7 @@ export interface ProjectEventRecord {
 	createdAt: string;
 }
 
-export interface ListPaginationOptions {
+interface ListPaginationOptions {
 	limit?: number;
 	offset?: number;
 }

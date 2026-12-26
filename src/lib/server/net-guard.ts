@@ -3,12 +3,10 @@
 
 import {
 	assertSafeOutboundUrl,
-	type DnsLookupFn,
-	isPrivateOrMetadataHostname,
-	isPrivateOrMetadataIp
+	isPrivateOrMetadataHostname
 } from '@open-creator-studio/plugin-sdk';
 
-export { assertSafeOutboundUrl, type DnsLookupFn, isPrivateOrMetadataHostname, isPrivateOrMetadataIp };
+export { assertSafeOutboundUrl, isPrivateOrMetadataHostname };
 
 export function isLoopbackHostname(hostname: string): boolean {
 	const norm = hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();

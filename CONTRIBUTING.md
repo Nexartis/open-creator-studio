@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Contributing to Open Creator Studio
+# Contributing to Human Creativity Studio
 
 We welcome pull requests, bug reports, packaging improvements, custom skins, GLSL shaders, and new visual/audio engines!
 
@@ -11,14 +11,14 @@ Whether you are submitting a typo fix, a new `@open-creator-studio/plugin-sdk` e
 
 ### Prerequisites
 - **Node.js** `>= 22.17`
-- **pnpm** `10+`
+- **pnpm** `10.x`
 - **FFmpeg / FFprobe** on `PATH`
 - **Deno** `v2.x` (required for `pnpm run test:desktop` and the native WebView shell)
 
 ```bash
 git clone https://github.com/Nexartis/open-creator-studio.git
 cd open-creator-studio
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run doctor   # verify local environment
 pnpm run dev      # starts at http://127.0.0.1:5185
 ```
@@ -36,7 +36,7 @@ pnpm run dev      # starts at http://127.0.0.1:5185
 | `packages/platform-ports/` | Exact 10,000-bps Hamilton split allocator, RFC 8949 CBOR & C2PA 2.4 claims |
 | `packages/agent-os/` | Human-Priority Co-Drive hub, single-use approvals, consent ledger & SSE replay |
 | `packages/desktop-shell/` | Cross-platform media-root confinement, GPU probe & safe path guards |
-| `packages/addon-cubicube-manager/` | Built-in CubiCube Manager add-on plugin (14 MCP actions + CubiCubes station) |
+| `packages/addon-cubicube-manager/` | Built-in CubiCube Manager add-on plugin (MCP actions and the CubiCubes station) |
 | `src/lib/components/` | Svelte 5 Runes UI (Blank Canvas Workflow Shell, Assets Tray, Stations, Modals) |
 | `src/lib/server/` | SQLite WAL persistence (Drizzle ORM), job runner, FFmpeg/AI engines, MCP actions |
 | `desktop/` | Deno native WebView shell & loopback security gateway |
@@ -74,6 +74,10 @@ Want to submit your plugin for community discovery? Use the **Plugin Submission*
 ---
 
 ## 5. Verification Checklist Before Opening a PR
+
+Use `pnpm run check:deadcode` to generate SvelteKit types and run Knip. This also runs in validation and CI. The separate playlist schema is a Drizzle entry point. FFmpeg, FFprobe, the desktop database updater, systemd, Secret Service and platform library inspectors are host utilities. Knip checks package references while Doctor and platform tests check runtime prerequisites.
+
+Keep the [compatibility rules](docs/COMPATIBILITY.md) in new checkout and upgrade tests. When a name changes, verify agent discovery, profile lookup and the original command together.
 
 Run the full local validation suite (matches CI across Linux, macOS, and Windows):
 

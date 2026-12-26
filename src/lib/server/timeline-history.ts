@@ -11,7 +11,7 @@ export interface TimelineProjectEventLike {
 	inverse: unknown;
 }
 
-export interface TimelineHistoryEntry {
+interface TimelineHistoryEntry {
 	action: string;
 	before: StudioTimeline;
 	after: StudioTimeline;

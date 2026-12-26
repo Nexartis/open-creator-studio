@@ -539,6 +539,11 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		expect(cardRes.status).toBe(200);
 		const card = (await cardRes.json()) as Record<string, any>;
 		expect(card.schema).toBe('https://ocmeregistry.com/schemas/agent-card/v1');
+		expect(card.name).toBe('Vela — Human Creativity Studio');
+		expect(card.agentId).toBe('vela');
+		expect(card.agentDisplayName).toBe('Vela');
+		expect(card.serverName).toBe('open-creator-studio');
+		expect(card.legacyAgentIds).toEqual(['co-drive', 'studio-codrive']);
 		expect(card.mcp.endpoint).toBe('http://127.0.0.1:5185/api/mcp');
 		expect(card.webmcp.enabled).toBe(true);
 		expect(card.codrive.humanPriorityLaw).toBe(true);
@@ -557,7 +562,7 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		expect(llmsRes.status).toBe(200);
 		expect(llmsRes.headers.get('content-type')).toContain('text/plain');
 		const llmsText = await llmsRes.text();
-		expect(llmsText).toContain('Open Creator Studio');
+		expect(llmsText).toContain(`# ${card.name} (v${card.version})`);
 		expect(llmsText).toContain('/.well-known/agent-card.json');
 		expect(llmsText).toContain('Human Priority Law');
 

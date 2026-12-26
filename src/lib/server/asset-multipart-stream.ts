@@ -110,7 +110,7 @@ async function finalizeWriteStream(ws: ReturnType<typeof createWriteStream>): Pr
 	});
 }
 
-export interface StreamedMultipartAsset {
+interface StreamedMultipartAsset {
 	fields: Record<string, string>;
 	file: {
 		originalName: string;
@@ -136,7 +136,7 @@ class MultipartHttpError extends Error {
  * Incrementally streams a `multipart/form-data` request directly to a `.part` file
  * in `stagingDir` without buffering the uploaded media in RAM.
  */
-export async function streamMultipartAssetUpload(
+async function streamMultipartAssetUpload(
 	request: Request,
 	options: {
 		stagingDir: string;

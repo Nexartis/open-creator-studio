@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Getting Support
 
-Thank you for using **Open Creator Studio**! Here is the fastest path to help depending on what you need:
+Thank you for using **Human Creativity Studio**! Here is the fastest path to help depending on what you need:
 
 ## 1. Run the Built-in Environment Doctor
 

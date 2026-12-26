@@ -628,7 +628,7 @@ export function createPluginHostContextForTests(manifest: PluginManifest): {
 	};
 }
 
-export function getManagedPluginView(pluginId: string): ManagedPluginView | undefined {
+function getManagedPluginView(pluginId: string): ManagedPluginView | undefined {
 	return listInstalledPlugins().find((p) => p.id === pluginId);
 }
 

@@ -134,17 +134,7 @@ echo "=== Installing Human Creativity Studio v${version} (Linux / Omarchy ${arch
 mkdir -p "\${INSTALL_ROOT}" "\${BIN_DIR}" "\${APPS_DIR}" "\${ICON_DIR}"
 
 if [[ -n "$CUBI_URL" ]]; then
-  mkdir -p "\${CONFIG_DIR}"
-  chmod 700 "\${CONFIG_DIR}"
-  tmp_env="\${ENV_FILE}.$$.tmp"
-  if [[ -f "\${ENV_FILE}" && ! -L "\${ENV_FILE}" && -O "\${ENV_FILE}" ]]; then
-    grep -v '^OPEN_CREATOR_STUDIO_CUBI_URL=' "\${ENV_FILE}" > "\${tmp_env}" || true
-  else
-    : > "\${tmp_env}"
-  fi
-  printf 'OPEN_CREATOR_STUDIO_CUBI_URL="%s"\\n' "\${CUBI_URL}" >> "\${tmp_env}"
-  chmod 600 "\${tmp_env}"
-  mv "\${tmp_env}" "\${ENV_FILE}"
+  "$BUNDLE_DIR/StudioRuntime/node" "$BUNDLE_DIR/studio-site-config.mjs" "$CONFIG_DIR" "$CUBI_URL"
   echo "✓ Saved Creator Cubi v2 URL to \${ENV_FILE}"
 fi
 
@@ -170,6 +160,8 @@ ENV_FILE="\${CONFIG_HOME}/open-creator-studio/env"
 
 if [[ -f "\${ENV_FILE}" && ! -L "\${ENV_FILE}" && -O "\${ENV_FILE}" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="\${line#$'\\xEF\\xBB\\xBF'}"
+    line="\${line%$'\\r'}"
     [[ -z "$line" || "$line" == \\#* ]] && continue
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       key="\${BASH_REMATCH[1]}"
@@ -376,6 +368,7 @@ async function main() {
 		throw new Error(`Missing brand icon SVG: ${iconSrc}`);
 	}
 	copyFileSync(iconSrc, join(bundleDir, 'icon', 'open-creator-studio.svg'));
+	copyFileSync(join(REPO, 'scripts', 'studio-site-config.mjs'), join(bundleDir, 'studio-site-config.mjs'));
 	copyFileSync(join(REPO, 'LICENSE'), join(bundleDir, 'LICENSE'));
 	copyFileSync(join(REPO, 'NOTICE'), join(bundleDir, 'NOTICE'));
 
@@ -416,6 +409,7 @@ async function main() {
 		`${bundleName}/StudioRuntime/studio-linux-shell.mjs`,
 		`${bundleName}/icon/open-creator-studio.svg`,
 		`${bundleName}/install.sh`,
+		`${bundleName}/studio-site-config.mjs`,
 		`${bundleName}/uninstall.sh`,
 		`${bundleName}/LICENSE`,
 		`${bundleName}/NOTICE`,

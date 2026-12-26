@@ -10,7 +10,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in **Open Creator Studio**, please report it privately rather than opening a public GitHub issue or discussion:
+If you discover a security vulnerability in **Human Creativity Studio**, please report it privately rather than opening a public GitHub issue or discussion:
 
 - **GitHub:** Use [**Security Advisories → Report a vulnerability**](https://github.com/Nexartis/open-creator-studio/security/advisories/new) on this repository.
 - **Email:** `security@nexartis.com`

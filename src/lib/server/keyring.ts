@@ -163,7 +163,7 @@ export function setKeyringSecret(
 					return { ok: true, store: 'macos-keychain' };
 				}
 			} else if (process.platform === 'linux') {
-				const label = options?.label ?? `Open Creator Studio (${safeService})`;
+				const label = options?.label ?? `Human Creativity Studio (${safeService})`;
 				const res = spawnSync(
 					'secret-tool',
 					['store', `--label=${label}`, 'service', safeService, 'account', safeAccount],

@@ -42,7 +42,7 @@ const CANONICAL_VECTOR_MARKER = {
 
 const CANONICAL_VECTOR_SHA256 = '137298431ac260b8907a59b1491c40cab23b8d6f35147f29d8fb23943c264d8e';
 
-describe('Open Creator Studio inbound omarchy.screening-marker/v1 receiver', () => {
+describe('Human Creativity Studio inbound omarchy.screening-marker/v1 receiver', () => {
 	it('matches the canonical omarchy-kit JCS SHA-256 test vector byte-for-byte', () => {
 		const parsed = parseScreeningMarkerV1(CANONICAL_VECTOR_MARKER, {
 			expectedStudioApp: 'open-creator-studio'
@@ -99,7 +99,7 @@ describe('Open Creator Studio inbound omarchy.screening-marker/v1 receiver', () 
 	});
 });
 
-describe('Open Creator Studio verified master pull provenance ledger', () => {
+describe('Human Creativity Studio verified master pull provenance ledger', () => {
 	it('verifies on-disk SHA-256 for Voyager Vault & OCME Registry pulls and rejects symlinks/missing receipts', () => {
 		const root = mkdtempSync(join(tmpdir(), 'ocs-pulls-'));
 		tempDirs.push(root);

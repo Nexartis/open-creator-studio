@@ -16,14 +16,14 @@ const SAFE_ACTION_RE = /[^a-zA-Z0-9_.:-]/g;
 const MAX_ACTION_CHARS = 64;
 const MAX_LABEL_CHARS = 80;
 
-export function sanitizeNotificationAction(actionName: string): string {
+function sanitizeNotificationAction(actionName: string): string {
 	const cleaned = String(actionName ?? '')
 		.replace(SAFE_ACTION_RE, '')
 		.slice(0, MAX_ACTION_CHARS);
 	return cleaned || 'studio_action';
 }
 
-export function sanitizeNotificationLabel(rawLabel?: string): string {
+function sanitizeNotificationLabel(rawLabel?: string): string {
 	if (typeof rawLabel !== 'string') return '';
 	// Strip ASCII control chars, whitespace runs, URLs, JWTs, and common token/secret patterns.
 	const stripped = rawLabel

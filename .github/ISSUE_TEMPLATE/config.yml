@@ -3,7 +3,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Documentation & Getting Started
     url: https://nexartis.github.io/open-creator-studio/
-    about: Browse the Open Creator Studio showcase, installation guides, and architecture overview.
+    about: Browse the Human Creativity Studio showcase, installation guides, and architecture overview.
   - name: GitHub Discussions (Q&A & Ideas)
     url: https://github.com/Nexartis/open-creator-studio/discussions
     about: Ask questions, share custom skins/shaders/plugins, and discuss new ideas with the community.

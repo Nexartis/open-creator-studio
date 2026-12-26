@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
 	import DeploymentWindow from './DeploymentWindow.svelte';
 	import PlaylistReview from './PlaylistReview.svelte';
-	import { cubiApproval, requiresAgentSession } from '$lib/studio/cubi-approval';
+	import { cubiApproval } from '$lib/studio/cubi-approval';
 	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type {
 		ActiveTurnState,
@@ -26,6 +26,7 @@
 	let {
 		dock = $bindable<'side' | 'bottom'>('side'),
 		snapshot = $bindable<AgentOsSnapshot | null>(null),
+		focusedApprovalId = null,
 		connected = false,
 		activeStation = 'lab',
 		selfDevBranch = null,
@@ -38,6 +39,7 @@
 	}: {
 		dock?: 'side' | 'bottom';
 		snapshot?: AgentOsSnapshot | null;
+		focusedApprovalId?: string | null;
 		connected?: boolean;
 		activeStation?: string;
 		selfDevBranch?: string | null;
@@ -48,6 +50,8 @@
 		onOpenConnectModal?: () => void;
 		onClose?: () => void;
 	} = $props();
+
+	let railEl = $state<HTMLElement | null>(null);
 
 	let draft = $state('');
 	let sending = $state(false);
@@ -426,6 +430,20 @@
 	let activeScopes = $derived(
 		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'active')
 	);
+
+	$effect(() => {
+		const targetId = focusedApprovalId;
+		const _approvalsCount = pendingApprovals.length;
+		const _scopesCount = pendingScopes.length;
+		if (!targetId || !railEl || (_approvalsCount === 0 && _scopesCount === 0)) return;
+		void tick().then(() => {
+			const card = railEl?.querySelector<HTMLElement>('[data-focused-approval="true"]');
+			if (card) {
+				card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+				card.querySelector<HTMLButtonElement>('button')?.focus();
+			}
+		});
+	});
 	let pendingChoices = $derived<InteractiveChoicePrompt[]>(
 		(snapshot?.pendingChoices ?? []).filter((c) => c.status === 'pending')
 	);
@@ -456,6 +474,7 @@
 </script>
 
 <aside
+	bind:this={railEl}
 	data-oaei-ignore="true"
 	data-oaei-target="codrive-rail"
 	data-testid="agent-codrive-rail"
@@ -786,7 +805,11 @@
 				{const chosenDuration = $derived(selectedScopeDuration[scope.id] ?? scopeMinutes(scope))}
 				<div
 					data-testid="scope-approval-card"
-					class="rounded-[6px] border border-[var(--accent-primary-border)] bg-[var(--bg-card)] p-2.5"
+					data-approval-id={scope.id}
+					data-focused-approval={focusedApprovalId === scope.id ? 'true' : undefined}
+					class="rounded-[6px] border bg-[var(--bg-card)] p-2.5 {focusedApprovalId === scope.id
+						? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]'
+						: 'border-[var(--accent-primary-border)]'}"
 				>
 					<div class="flex items-center justify-between gap-2">
 						<span class="truncate text-[11px] font-semibold text-[var(--ink-bright)]">
@@ -865,7 +888,11 @@
 				{const argRows = $derived(previewEntries(prompt.argsPreview).filter(([key]) => !edits || key !== 'edits'))}
 				<div
 					data-testid="approval-card"
-					class="rounded-[6px] border border-[var(--accent-warn-border)] bg-[var(--bg-card)] p-2.5"
+					data-approval-id={prompt.id}
+					data-focused-approval={focusedApprovalId === prompt.id ? 'true' : undefined}
+					class="rounded-[6px] border bg-[var(--bg-card)] p-2.5 {focusedApprovalId === prompt.id
+						? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]'
+						: 'border-[var(--accent-warn-border)]'}"
 				>
 					<div class="flex items-center justify-between gap-2">
 						<span class="truncate font-mono text-[10px] font-semibold text-[var(--accent-warn-ink)]">
@@ -934,13 +961,6 @@
 									Approve + Allow 45m
 								</button>
 							{/if}
-							{#if !requiresAgentSession(prompt.actionName)}<button
-								type="button"
-								onclick={() => decideApproval(prompt.id, prompt.actionName, prompt.argsPreview, 'approved', true)}
-								class="rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2 py-1 text-[10px] text-[var(--ink-main)] hover:text-[var(--ink-bright)]"
-							>
-								Run Here
-							</button>{/if}
 						{:else}
 							<button
 								type="button"

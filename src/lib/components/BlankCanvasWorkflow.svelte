@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { tick } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
 	import DeploymentWindow from './DeploymentWindow.svelte';
 	import { cubiApproval } from '$lib/studio/cubi-approval';
@@ -167,11 +168,13 @@
 		activeProjectTitle = null,
 		projectsLoading = false,
 		activeSceneId = null,
+		focusedApprovalId = null,
 		onAssetGenerated
 	}: {
 		workflowTitle?: string;
 		messages?: CoDriveMessage[];
 		snapshot?: AgentOsSnapshot | null;
+		focusedApprovalId?: string | null;
 		connected?: boolean;
 		sending?: boolean;
 		agentLabel?: string;
@@ -233,6 +236,20 @@
 	let dragActive = $state(false);
 	let scrollContainer = $state<HTMLElement | null>(null);
 	let multiFileInputEl = $state<HTMLInputElement | null>(null);
+
+	$effect(() => {
+		const targetId = focusedApprovalId;
+		const approvalsLen = snapshot?.pendingApprovals?.length ?? 0;
+		const scopesLen = snapshot?.approvalScopes?.length ?? 0;
+		if (!targetId || !scrollContainer || (approvalsLen === 0 && scopesLen === 0)) return;
+		void tick().then(() => {
+			const card = scrollContainer?.querySelector<HTMLElement>('[data-focused-approval="true"]');
+			if (card) {
+				card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+				card.querySelector<HTMLButtonElement>('button')?.focus();
+			}
+		});
+	});
 	let folderInputEl = $state<HTMLInputElement | null>(null);
 	let singleAudioInputEl = $state<HTMLInputElement | null>(null);
 	let singleVideoInputEl = $state<HTMLInputElement | null>(null);
@@ -2659,7 +2676,11 @@
 							{const mins = $derived(selectedScopeDurations[scope.id] ?? scopeMinutes(scope))}
 							<div
 								data-testid="workflow-scope-card"
-								class="space-y-4 border border-[#333333] bg-[#0e0e0e] p-6"
+								data-approval-id={scope.id}
+								data-focused-approval={focusedApprovalId === scope.id ? 'true' : undefined}
+								class="space-y-4 border bg-[#0e0e0e] p-6 {focusedApprovalId === scope.id
+									? 'border-white ring-2 ring-white/70'
+									: 'border-[#333333]'}"
 							>
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<span class="bc-caption text-white">Allow Workflow Scope · {scope.label}</span>
@@ -2713,7 +2734,13 @@
 					{#if pendingApprovals.length > 0}
 						{#each pendingApprovals as approval (approval.id)}
 							{const copy = $derived(humanizeApproval(approval.actionName, approval.summary))}
-							<div class="space-y-4 border border-[#222222] bg-[#0e0e0e] p-6">
+							<div
+								data-approval-id={approval.id}
+								data-focused-approval={focusedApprovalId === approval.id ? 'true' : undefined}
+								class="space-y-4 border bg-[#0e0e0e] p-6 {focusedApprovalId === approval.id
+									? 'border-white ring-2 ring-white/70'
+									: 'border-[#222222]'}"
+							>
 								<span class="bc-caption text-white">Confirm Action · {copy.title}</span>
 								<p class="bc-body text-[#d4d4d4]">{copy.body}</p>
 {#if cubiApproval(approval.actionName,approval.argsPreview)}<p class="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--ink-main)]" dir="ltr">{cubiApproval(approval.actionName,approval.argsPreview)}</p>{/if}

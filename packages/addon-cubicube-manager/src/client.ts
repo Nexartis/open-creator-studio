@@ -31,6 +31,11 @@ const CREATOR_V2_MARKER_TOOLS = new Set([
 	'cubi_list_releases',
 	'cubi_list_collections'
 ]);
+const EDGE_OMNICOMMERCE_MARKER_TOOLS = new Set([
+	'omni_get_workspace_status',
+	'inventory_search_catalog',
+	'inventory_list_intake_queue'
+]);
 
 export interface CubiClientRequestOptions {
 	fetchImpl?: typeof fetch;
@@ -99,11 +104,38 @@ export function detectStackRole(
 	const serverName = String(mcpDiscovery?.serverName ?? mcpDiscovery?.name ?? '').toLowerCase();
 	const template = String(versionInfo?.template ?? '').toLowerCase();
 	const service = String(healthInfo?.service ?? '').toLowerCase();
+	const coreCubiId = String(
+		versionInfo?.coreCubiId ?? healthInfo?.coreCubiId ?? mcpDiscovery?.coreCubiId ?? ''
+	).toLowerCase();
 	const isLocalStudio =
 		serverName === 'open-creator-studio' ||
 		service === 'open-creator-studio' ||
 		toolNames.some((t) => t === 'studio_codrive_get_state' || t === 'studio_render_timeline');
 
+	if (
+		!isLocalStudio &&
+		(serverName.includes('edge-omnicommerce') ||
+			serverName.includes('omnicommerce') ||
+			template.includes('edge-omnicommerce') ||
+			template.includes('core-cubi-edge-omnicommerce-v1') ||
+			coreCubiId === 'cc-edge-omnicommerce-v1' ||
+			coreCubiId.includes('edge-omnicommerce') ||
+			service.includes('edge-omnicommerce') ||
+			service.includes('omnicommerce') ||
+			toolNames.some(
+				(t) =>
+					EDGE_OMNICOMMERCE_MARKER_TOOLS.has(t) ||
+					t.startsWith('omni_') ||
+					t.startsWith('inventory_')
+			))
+	) {
+		return {
+			role: 'edge-omnicommerce',
+			templateName: versionInfo?.template
+				? String(versionInfo.template)
+				: 'core-cubi-edge-omnicommerce-v1'
+		};
+	}
 	if (
 		!isLocalStudio &&
 		(serverName.includes('creator') ||
@@ -160,7 +192,12 @@ function unwrapOaeiEnvelope(raw: Record<string, unknown>): Record<string, unknow
 
 function parseMcpBody(body: Record<string, unknown>): Record<string, unknown> | null {
 	const result = body.result as
-		| { content?: Array<{ text?: string }>; structuredContent?: unknown; isError?: boolean }
+		| {
+				content?: Array<{ text?: string }>;
+				contents?: Array<{ text?: string }>;
+				structuredContent?: unknown;
+				isError?: boolean;
+		  }
 		| undefined;
 	if (!result || result.isError) return null;
 	if (
@@ -170,11 +207,16 @@ function parseMcpBody(body: Record<string, unknown>): Record<string, unknown> | 
 	) {
 		return unwrapOaeiEnvelope(result.structuredContent as Record<string, unknown>);
 	}
-	const text = result.content?.find((c) => typeof c.text === 'string')?.text;
+	const text =
+		result.content?.find((c) => typeof c.text === 'string')?.text ??
+		result.contents?.find((c) => typeof c.text === 'string')?.text;
 	if (!text) return typeof result === 'object' ? unwrapOaeiEnvelope(result as Record<string, unknown>) : null;
 	try {
 		const parsed = JSON.parse(text);
-		return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+		if (Array.isArray(parsed)) {
+			return { items: parsed };
+		}
+		return parsed && typeof parsed === 'object'
 			? unwrapOaeiEnvelope(parsed as Record<string, unknown>)
 			: null;
 	} catch {
@@ -641,6 +683,18 @@ function parseReadiness(
 			: {};
 	const dbObj =
 		readiness.db && typeof readiness.db === 'object' ? (readiness.db as Record<string, unknown>) : {};
+	const stockLockObj =
+		readiness.stockLockDo && typeof readiness.stockLockDo === 'object'
+			? (readiness.stockLockDo as Record<string, unknown>)
+			: null;
+	const aiObj =
+		readiness.ai && typeof readiness.ai === 'object'
+			? (readiness.ai as Record<string, unknown>)
+			: null;
+	const stripeObj =
+		readiness.stripe && typeof readiness.stripe === 'object'
+			? (readiness.stripe as Record<string, unknown>)
+			: null;
 	return {
 		status,
 		version:
@@ -673,7 +727,43 @@ function parseReadiness(
 		sentinelConfigured:
 			typeof readiness.sentinelConfigured === 'boolean' ? readiness.sentinelConfigured : null,
 		siteOwnerConfigured:
-			typeof readiness.siteOwnerConfigured === 'boolean' ? readiness.siteOwnerConfigured : null
+			typeof readiness.siteOwnerConfigured === 'boolean' ? readiness.siteOwnerConfigured : null,
+		stockLockDoOk:
+			typeof readiness.stockLockDoOk === 'boolean'
+				? readiness.stockLockDoOk
+				: typeof stockLockObj?.ok === 'boolean'
+					? stockLockObj.ok
+					: typeof health.stockLockDoOk === 'boolean'
+						? health.stockLockDoOk
+						: null,
+		aiBound:
+			typeof readiness.aiBound === 'boolean'
+				? readiness.aiBound
+				: typeof aiObj?.bound === 'boolean'
+					? aiObj.bound
+					: typeof aiObj?.ok === 'boolean'
+						? aiObj.ok
+						: typeof health.aiBound === 'boolean'
+							? health.aiBound
+							: null,
+		deploymentMode:
+			typeof readiness.deploymentMode === 'string'
+				? readiness.deploymentMode
+				: typeof health.deploymentMode === 'string'
+					? health.deploymentMode
+					: null,
+		stripeReady:
+			typeof readiness.stripeReady === 'boolean'
+				? readiness.stripeReady
+				: typeof stripeObj?.ready === 'boolean'
+					? stripeObj.ready
+					: typeof stripeObj?.configured === 'boolean'
+						? stripeObj.configured
+						: typeof readiness.stripeConfigured === 'boolean'
+							? readiness.stripeConfigured
+							: typeof health.stripeReady === 'boolean'
+								? health.stripeReady
+								: null
 	};
 }
 
@@ -683,29 +773,52 @@ function extractProposals(
 	template?: string | null
 ): CubiCubeProposalSummary[] {
 	if (!raw) return [];
-	const list = Array.isArray(raw.proposals) ? raw.proposals : Array.isArray(raw.items) ? raw.items : [];
+	const list = Array.isArray(raw.proposals)
+		? raw.proposals
+		: Array.isArray(raw.items)
+			? raw.items
+			: Array.isArray(raw.queue)
+				? raw.queue
+				: Array.isArray(raw.pending)
+					? raw.pending
+					: [];
 	const out: CubiCubeProposalSummary[] = [];
 	for (const item of list) {
 		if (!item || typeof item !== 'object') continue;
 		const rec = item as Record<string, unknown>;
-		const proposalId = String(rec.proposalId ?? rec.id ?? '').trim();
+		const proposalId = String(rec.proposalId ?? rec.intakeId ?? rec.id ?? '').trim();
 		if (!proposalId) continue;
+		const rawApprovalUrl = typeof rec.approvalUrl === 'string' ? rec.approvalUrl.trim() : '';
+		const validatedApprovalUrl = rawApprovalUrl
+			? sanitizeSafeExternalUrl(
+					/^\/(?!\/)/.test(rawApprovalUrl) ? `${origin}${rawApprovalUrl}` : rawApprovalUrl
+				)
+			: undefined;
+		const fallbackTemplateUrl = template
+			? sanitizeSafeExternalUrl(
+					/^\/(?!\/)/.test(template)
+						? `${origin}${template.replace('{proposalId}', encodeURIComponent(proposalId))}`
+						: template.replace('{proposalId}', encodeURIComponent(proposalId))
+				)
+			: undefined;
 		const approvalUrl =
-			typeof rec.approvalUrl === 'string' && rec.approvalUrl.trim()
-				? rec.approvalUrl.trim()
-				: template
-					? template.replace('{proposalId}', encodeURIComponent(proposalId))
-					: `${origin}/workspace/proposals/${encodeURIComponent(proposalId)}`;
+			validatedApprovalUrl ??
+			fallbackTemplateUrl ??
+			`${origin}/workspace/proposals/${encodeURIComponent(proposalId)}`;
 		out.push({
 			proposalId,
-			actionName: String(rec.actionName ?? rec.action ?? 'proposal'),
+			actionName: String(rec.actionName ?? rec.action ?? rec.kind ?? 'proposal'),
 			status: String(rec.status ?? 'pending'),
 			summary:
 				typeof rec.previewSummary === 'string' && rec.previewSummary.trim()
 					? rec.previewSummary.trim()
-					: typeof rec.summary === 'string'
-						? rec.summary
-						: undefined,
+					: typeof rec.summary === 'string' && rec.summary.trim()
+						? rec.summary.trim()
+						: typeof rec.title === 'string' && rec.title.trim()
+							? rec.title.trim()
+							: typeof rec.sku === 'string' && rec.sku.trim()
+								? `SKU ${rec.sku.trim()}`
+								: undefined,
 			approvalUrl,
 			createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : undefined
 		});
@@ -782,7 +895,15 @@ export async function hydrateSingleCubiCube(
 	let releasesCount = options?.existing?.releasesCount;
 	let channelsCount = options?.existing?.channelsCount;
 	let playlistsCount = options?.existing?.playlistsCount;
+	let catalogCount = options?.existing?.catalogCount;
+	let ordersCount = options?.existing?.ordersCount;
+	let pendingIntakeCount = options?.existing?.pendingIntakeCount;
+	let deploymentMode = options?.existing?.deploymentMode ?? null;
 	let pendingProposals: CubiCubeProposalSummary[] = [];
+	const readiness = parseReadiness(health, versionInfo);
+	if (readiness.deploymentMode && !deploymentMode) {
+		deploymentMode = readiness.deploymentMode;
+	}
 
 	if (liveAuth.token && mcpTools.length > 0) {
 		if (detected.role === 'creator-v2') {
@@ -956,10 +1077,110 @@ export async function hydrateSingleCubiCube(
 				siteDid = info.broadcasterDid.trim();
 			releasesCount = Array.isArray(catalog?.items) ? catalog.items.length : 0;
 			pendingProposals = extractProposals(props, origin, proposalTemplate);
+		} else if (detected.role === 'edge-omnicommerce') {
+			const [wsStatus, intakeToolRes] = await Promise.all([
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'omni_get_workspace_status', arguments: {} },
+					fetchImpl,
+					8000,
+					options
+				),
+				callCubiMcp(
+					origin,
+					liveAuth,
+					'tools/call',
+					{ name: 'inventory_list_intake_queue', arguments: { status: 'pending' } },
+					fetchImpl,
+					8000,
+					options
+				)
+			]);
+			const intakeData =
+				intakeToolRes ??
+				(await callCubiMcp(
+					origin,
+					liveAuth,
+					'resources/read',
+					{ uri: 'inv://intake/pending' },
+					fetchImpl,
+					8000,
+					options
+				));
+			const pickFiniteCount = (...values: unknown[]): number | undefined => {
+				for (const value of values) {
+					if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+						return Math.trunc(value);
+					}
+				}
+				return undefined;
+			};
+			if (wsStatus) {
+				const storeName =
+					(typeof wsStatus.storeName === 'string' && wsStatus.storeName.trim()) ||
+					(typeof wsStatus.siteTitle === 'string' && wsStatus.siteTitle.trim()) ||
+					(typeof wsStatus.name === 'string' && wsStatus.name.trim()) ||
+					'';
+				if (storeName) title = storeName;
+				const storeDesc =
+					(typeof wsStatus.tagline === 'string' && wsStatus.tagline.trim()) ||
+					(typeof wsStatus.description === 'string' && wsStatus.description.trim()) ||
+					'';
+				if (storeDesc) description = storeDesc;
+				if (typeof wsStatus.deploymentMode === 'string' && wsStatus.deploymentMode.trim()) {
+					deploymentMode = wsStatus.deploymentMode.trim();
+					if (!readiness.deploymentMode) readiness.deploymentMode = deploymentMode;
+				}
+				if (typeof wsStatus.stripeReady === 'boolean' && readiness.stripeReady === null) {
+					readiness.stripeReady = wsStatus.stripeReady;
+				}
+				if (typeof wsStatus.stockLockDoOk === 'boolean' && readiness.stockLockDoOk === null) {
+					readiness.stockLockDoOk = wsStatus.stockLockDoOk;
+				}
+				if (typeof wsStatus.aiBound === 'boolean' && readiness.aiBound === null) {
+					readiness.aiBound = wsStatus.aiBound;
+				}
+				const countsObj =
+					wsStatus.counts && typeof wsStatus.counts === 'object'
+						? (wsStatus.counts as Record<string, unknown>)
+						: {};
+				const statsObj =
+					wsStatus.stats && typeof wsStatus.stats === 'object'
+						? (wsStatus.stats as Record<string, unknown>)
+						: {};
+				catalogCount = pickFiniteCount(
+					wsStatus.publicCatalogCount,
+					wsStatus.catalogCount,
+					countsObj.publicCatalog,
+					countsObj.catalog,
+					statsObj.publicCatalogCount,
+					statsObj.catalogCount,
+					catalogCount
+				);
+				ordersCount = pickFiniteCount(
+					wsStatus.ordersCount,
+					countsObj.orders,
+					statsObj.ordersCount,
+					ordersCount
+				);
+				pendingIntakeCount = pickFiniteCount(
+					wsStatus.pendingProposalsCount,
+					wsStatus.pendingIntakeCount,
+					countsObj.pendingProposals,
+					countsObj.pendingIntake,
+					statsObj.pendingProposalsCount,
+					statsObj.pendingIntakeCount
+				);
+			}
+			pendingProposals = extractProposals(intakeData, origin, proposalTemplate);
+			if (pendingIntakeCount === undefined) {
+				pendingIntakeCount = pendingProposals.length;
+			}
 		}
 	}
 
-	const readiness = parseReadiness(health, versionInfo);
 	const hydrationError =
 		!mcpDisc && !health && !versionInfo
 			? `Unable to reach ${origin} (/.well-known/mcp.json and /api/health unreachable)`
@@ -980,6 +1201,11 @@ export async function hydrateSingleCubiCube(
 		siteDid,
 		source: options?.source ?? options?.existing?.source ?? 'manual',
 		domainId: options?.existing?.domainId ?? null,
+		coreCubiId:
+			(typeof versionInfo?.coreCubiId === 'string' && versionInfo.coreCubiId) ||
+			(typeof health?.coreCubiId === 'string' && health.coreCubiId) ||
+			options?.existing?.coreCubiId ||
+			null,
 		repoUrl: options?.existing?.repoUrl ?? null,
 		branchName: options?.existing?.branchName ?? null,
 		deploymentCount: options?.existing?.deploymentCount,
@@ -990,6 +1216,10 @@ export async function hydrateSingleCubiCube(
 		releasesCount,
 		channelsCount,
 		playlistsCount,
+		catalogCount,
+		ordersCount,
+		pendingIntakeCount,
+		deploymentMode,
 		mcpTools,
 		pendingProposals,
 		lastDeployment: options?.existing?.lastDeployment ?? null,
@@ -1162,6 +1392,20 @@ export async function fetchControlPlaneFleet(
 				origin: siteOrigin,
 				domainName: isDevControlPlane ? liveHost : domainName,
 				domainId: typeof rec.domainId === 'string' ? rec.domainId : null,
+				coreCubiId:
+					typeof rec.coreCubiId === 'string'
+						? rec.coreCubiId
+						: typeof rec.core_cubi_id === 'string'
+							? rec.core_cubi_id
+							: null,
+				templateName:
+					typeof rec.templateName === 'string'
+						? rec.templateName
+						: typeof rec.deployedTemplate === 'string'
+							? rec.deployedTemplate
+							: typeof rec.templateSlug === 'string'
+								? rec.templateSlug
+								: null,
 				title: String(rec.cubiTitle ?? domainName),
 				description: typeof rec.cubiDescription === 'string' ? rec.cubiDescription : undefined,
 				deploymentCount: typeof rec.deploymentCount === 'number' ? rec.deploymentCount : undefined,
@@ -1200,6 +1444,22 @@ export async function fetchControlPlaneFleet(
 				origin: siteOrigin,
 				domainName: isDevControlPlane ? liveHost : domainName,
 				domainId: prev?.domainId ?? (typeof rec.domainId === 'string' ? rec.domainId : null),
+				coreCubiId:
+					prev?.coreCubiId ??
+					(typeof rec.coreCubiId === 'string'
+						? rec.coreCubiId
+						: typeof rec.core_cubi_id === 'string'
+							? rec.core_cubi_id
+							: null),
+				templateName:
+					prev?.templateName ??
+					(typeof rec.templateName === 'string'
+						? rec.templateName
+						: typeof rec.deployedTemplate === 'string'
+							? rec.deployedTemplate
+							: typeof rec.templateSlug === 'string'
+								? rec.templateSlug
+								: null),
 				repoUrl: typeof rec.repoUrl === 'string' ? rec.repoUrl : (prev?.repoUrl ?? null),
 				branchName: typeof rec.branchName === 'string' ? rec.branchName : (prev?.branchName ?? null),
 				deploymentCount:
@@ -3051,11 +3311,22 @@ export async function purchaseControlPlaneDomain(
 				)
 			};
 		}
+		const requiresContact =
+			typeof res.data.requiresContact === 'boolean' ? res.data.requiresContact : undefined;
+		const requiredContactFields = Array.isArray(res.data.requiredContactFields)
+			? res.data.requiredContactFields.filter(
+					(field): field is string => typeof field === 'string' && field.trim().length > 0
+				)
+			: requiresContact === true
+				? [...REQUIRED_DOMAIN_CONTACT_FIELDS]
+				: undefined;
 		return {
 			ok: true,
 			status: 'preview',
 			domain,
-			preview: res.data
+			preview: res.data,
+			...(requiresContact !== undefined ? { requiresContact } : {}),
+			...(requiredContactFields !== undefined ? { requiredContactFields } : {})
 		};
 	}
 

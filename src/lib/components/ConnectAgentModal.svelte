@@ -22,7 +22,7 @@
 		onClose: () => void;
 	} = $props();
 
-	let activeTab = $state<'connectors' | 'backend' | 'consent'>('backend');
+	let activeTab = $state<'connectors' | 'backend' | 'consent'>('connectors');
 	let loading = $state(false);
 	let statusNotice = $state<string | null>(null);
 	let connectors = $state<ExternalConnectorStatus[]>([]);
@@ -398,8 +398,8 @@
 			<!-- Minimal Hairline Tabs -->
 			<div class="flex items-center gap-6 border-b border-[#1e1e1e] px-6">
 				{#each [
-					{ id: 'backend', label: 'AI Providers' },
 					{ id: 'connectors', label: '1-Click CLI & MCP' },
+					{ id: 'backend', label: 'AI Providers' },
 					{ id: 'consent', label: 'Permissions' }
 				] as tab (tab.id)}
 					<button
@@ -680,8 +680,8 @@
 				{:else if activeTab === 'connectors'}
 					<div class="space-y-4">
 						<p class="text-[13px] leading-relaxed text-[#9a9a9a]">
-							Connect your terminal or desktop coding agent (Claude Code, Gemini CLI, Codex, Cursor,
-							Antigravity) directly to Open Creator Studio over local MCP.
+							Connect your terminal or desktop coding agent (Claude Code, Gemini CLI, Codex, OpenCode,
+							Pi, Cursor, Antigravity) directly to Open Creator Studio over local MCP.
 						</p>
 						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 							{#each connectors as conn (conn.id)}

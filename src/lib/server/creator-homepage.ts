@@ -6,7 +6,8 @@ import {
 	listTrustedPairedCubiOrigins,
 	normalizeCubiOrigin,
 	registerTrustedCubiOrigin,
-	resolveCubiBearerToken
+	resolveCubiBearerToken,
+	resolveCubiPlane
 } from '$lib/server/creator-cubi-client';
 import { cubiCodeStatus, DEFAULT_CUBICUBE_CONTROL_PLANE } from '$lib/server/cubicube-workspace-client';
 import { assertSafeOutboundUrl } from '$lib/server/net-guard';
@@ -208,6 +209,114 @@ export const pairCreatorSchema = z.strictObject({
 	expectedCommitSha: z.string().regex(/^[a-f0-9]{40}$/),
 	artifactSha256: z.string().regex(/^[a-f0-9]{64}$/)
 });
+
+export const pairOwnedSiteSchema = z.strictObject({
+	siteUrl: z
+		.string()
+		.max(261)
+		.refine((value) => value.startsWith('https://') && hostname.safeParse(value.slice(8)).success),
+	permission: z.literal('Remember this origin for future authenticated Studio requests'),
+	controlPlaneUrl: z.enum([plane, 'https://dev.cubicube.com']).default(plane),
+	domainId: creatorHomepageSchema.shape.domainId
+});
+
+export async function pairOwnedSite(
+	input: z.input<typeof pairOwnedSiteSchema>,
+	caller?: AbortSignal
+): Promise<{
+	ok: boolean;
+	origin?: string;
+	domainId?: string;
+	domainName?: string;
+	mode?: string | null;
+	templateName?: string | null;
+	coreCubiId?: string | null;
+	trusted?: boolean;
+	paired?: boolean;
+	code?: string;
+}> {
+	const deadline = AbortSignal.timeout(12_000);
+	const signal = caller ? AbortSignal.any([deadline, caller]) : deadline;
+	try {
+		signal.throwIfAborted();
+		const args = pairOwnedSiteSchema.parse(input);
+		const cpUrl = args.controlPlaneUrl;
+		const origin = normalizeCubiOrigin(args.siteUrl);
+		if (origin !== args.siteUrl) return { ok: false, code: 'ownership_mismatch' };
+		if (resolveCubiPlane(origin) !== resolveCubiPlane(cpUrl)) {
+			return { ok: false, code: 'plane_mismatch' };
+		}
+		const account = resolveCubiBearerToken(cpUrl).token;
+		if (!account) return { ok: false, code: 'authentication_required' };
+
+		const state = await cubiCodeStatus({
+			controlPlaneUrl: cpUrl,
+			domainId: args.domainId,
+			agentToken: account,
+			signal
+		});
+		const expectedHostname = args.siteUrl.slice(8);
+		const stateDomain = typeof state.domainName === 'string' ? state.domainName.trim().toLowerCase() : '';
+		let stateWorkerOrigin: string | null = null;
+		if (typeof state.workerUrl === 'string' && state.workerUrl.startsWith('https://')) {
+			try {
+				stateWorkerOrigin = normalizeCubiOrigin(state.workerUrl);
+			} catch {
+				stateWorkerOrigin = null;
+			}
+		}
+		const hostnameMatches =
+			stateDomain === expectedHostname ||
+			(cpUrl === 'https://dev.cubicube.com' &&
+				stateWorkerOrigin === args.siteUrl &&
+				expectedHostname.endsWith('.cubicubes.ai'));
+		const modeValid =
+			state.mode === undefined ||
+			state.mode === 'managed_core_cubi' ||
+			state.mode === 'universal_app';
+		if (
+			state.domainId !== args.domainId ||
+			state.domainStatus !== 'active' ||
+			!hostnameMatches ||
+			!modeValid
+		) {
+			return { ok: false, code: 'ownership_mismatch' };
+		}
+
+		await assertSafeOutboundUrl(origin, dns);
+		signal.throwIfAborted();
+		if (account !== resolveCubiBearerToken(cpUrl).token) {
+			return { ok: false, code: 'operator_changed' };
+		}
+
+		const saved = listTrustedPairedCubiOrigins();
+		const paired = saved.includes(origin);
+		if (!paired) {
+			if (saved.length >= 32) return { ok: false, code: 'paired_sites_full' };
+			registerTrustedCubiOrigin(origin);
+		}
+		if (!listTrustedPairedCubiOrigins().includes(origin) || !isTrustedCubiTokenOrigin(origin)) {
+			return { ok: false, code: 'trust_not_saved' };
+		}
+		const lineage =
+			state.lineage && typeof state.lineage === 'object'
+				? (state.lineage as Record<string, unknown>)
+				: null;
+		return {
+			ok: true,
+			origin,
+			domainId: args.domainId,
+			domainName: stateDomain || expectedHostname,
+			mode: typeof state.mode === 'string' ? state.mode : null,
+			templateName: typeof lineage?.templateRepoName === 'string' ? lineage.templateRepoName : null,
+			coreCubiId: typeof lineage?.coreCubiId === 'string' ? lineage.coreCubiId : null,
+			trusted: true,
+			paired: true
+		};
+	} catch {
+		return { ok: false, code: signal.aborted ? 'cancelled' : 'pairing_checks_failed' };
+	}
+}
 
 export const creatorForkSchema = pairCreatorSchema
 	.omit({ artifactSha256: true })

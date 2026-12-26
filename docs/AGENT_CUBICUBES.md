@@ -51,7 +51,22 @@ A pull stages files separately. Refreshing a matching directory moves its previo
 
 Review the exact hostname, changes, preview ID, SHA-256 artifact digest and recovery plan. When authorized, call `cubi_code_promote_preview({domainId, previewId, artifactSha256})`. Follow Studio’s approval prompt. A queued job only confirms dispatch. Read `cubi_code_status` until the new active release points to the reviewed preview and digest. Verify the serving site and managed Git commit. Pause if any evidence disagrees.
 
-For a promoted Creator v2 site, match the active release to the approved commit and artifact digest. Use `cubi_code_verify_homepage({controlPlaneUrl, domainId, expectedHostname, expectedLiterals})` with one to six public text markers. The check compares the public HTML and deployment. It does not execute the page in a browser. To remember the exact origin, use `studio_pair_owned_creator_site` with `siteUrl`, `controlPlaneUrl`, `domainId`, `expectedCommitSha`, `artifactSha256` and the permission statement shown by the schema. Confirm the exact site in Co-Drive. A first fork without a managed release uses [the fork process](#pair-a-completed-creator-v2-fork).
+For a promoted Creator v2 site, match the active release to the approved commit and artifact digest. Use `cubi_code_verify_homepage({controlPlaneUrl, domainId, expectedHostname, expectedLiterals})` with one to six public text markers. The check compares the public HTML and deployment. It does not execute the page in a browser. To remember the exact origin of a pinned Creator v2 release, use `studio_pair_owned_creator_site` with `siteUrl`, `controlPlaneUrl`, `domainId`, `expectedCommitSha`, `artifactSha256` and the permission statement shown by the schema. Confirm the exact site in Co-Drive. A first fork without a managed release uses [the fork process](#pair-a-completed-creator-v2-fork).
+
+### Pair any owned CubiCube domain or custom subdomain
+
+When `cubicube_hydrate_fleet` reports `untrustedCustomDomains`, or after deploying a custom domain/subdomain (`core-cubi-edge-omnicommerce-v1`, `showrunner-v2`, `broadcaster-v2`, or a universal app), use `studio_pair_owned_site({controlPlaneUrl, domainId, siteUrl, permission})` to add that exact HTTPS origin to Studio's trusted paired origins. Studio verifies live control-plane ownership and requires a non-bundleable individual approval card in Co-Drive before persisting trust.
+
+### Purchase a domain and deploy onto an inline subdomain
+
+1. Check availability and retail pricing with `cubicube_search_domains`.
+2. Run `cubicube_preview_domain_purchase({domain, promoCode?, useCredits?})` first to inspect pricing and WHOIS contact preflight (`requiresContact` and `requiredContactFields`).
+3. Call `cubicube_purchase_domain` (with `contact` if required) and wait for individual Co-Drive approval. Track checkout/registration completion with `cubicube_get_domain_order_status({orderId})`.
+4. To provision a stack onto a custom-domain subdomain in one step (for example `shop.mybrand.com` running `core-cubi-edge-omnicommerce-v1`), call `cubicube_deploy_stack` with `parentDomainId` (or `parentDomainName`), `subdomainName`, and `coreCubiId`.
+
+### Inspect an Edge Omnicommerce stack
+
+Trusted `core-cubi-edge-omnicommerce-v1` sites are recognized as first-class `edge-omnicommerce` stacks during `cubicube_hydrate_fleet` and `cubicube_inspect_stack`. Hydration reads `/api/health` (`stockLockDoOk`, `aiBound`, `deploymentMode`, `stripeReady`), calls `omni_get_workspace_status` for deployment mode and catalog/order KPIs, and lists pending HITL intake proposals via `inventory_list_intake_queue` (or `inv://intake/pending`).
 
 For Creator v2, check the public showcase and the owner view separately. Use `cubicube_inspect_stack({siteUrl})` and `studio_cubi_probe({siteUrl})` on a trusted, connected origin. Check `studio_search_ocme_catalog({sites: [siteUrl], cubiSiteUrl: siteUrl, limit: 1})` separately. A successful health check can coexist with a missing catalog. Verify Sentinel, Database, CubiSync, creator identity, MCP discovery and the OCME remix catalog. Check a public work's DID, provenance and credited splits against the Registry. Confirm private releases stay private and an empty catalog still works. Keep music, media and license decisions separate from a template release.
 
@@ -123,7 +138,7 @@ Use an up-to-date Studio and a CubiCube deployment that supports the owner regis
 | Only an older manifest or scaffold is available | A latest manifest may come from a failed build. Use an independent inspection folder. Never promote it as verified source. `auto` can return a scaffold. |
 | Tree mismatch or stale base | Stop uploads. Keep the local diff. Compare the preview, deployment, branch and release identifiers. Pull verified source into a fresh directory after the conflict is resolved. |
 | Timeout, failed dispatch or lost response | Inspect status and the existing preview or submission first. Never retry an external action blindly. |
-| Approval required | Keep the same MCP session. Review the prompt in Studio and retry identical arguments with the returned `_approvalPromptId` after approval. Never approve on the operator’s behalf. |
+| Approval required | Keep the same MCP session. Share `reviewUrl` (`/?codrive=1&approval=<id>`) if helpful, block on `studio_codrive_wait_signal({types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000})`, and immediately retry identical arguments with the returned `_approvalPromptId` once approved in Vela (Studio Co-Drive). Never approve on the operator’s behalf. |
 
 ### One Pegasus maintenance window for multiple sites
 

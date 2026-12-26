@@ -309,8 +309,10 @@ export function resolveOcmePublishAllocations(options: {
 }
 
 export interface RawExplicitOcmeAllocation {
-	creatorEmail: string;
+	creatorEmail?: string;
+	email?: string;
 	creatorName?: string;
+	label?: string;
 	creatorDid?: string;
 	role?: OcmeSplitRole;
 	basisPoints?: number;
@@ -398,12 +400,12 @@ export function validateExplicitOcmeAllocations(
 	const seenDids = new Set<string>();
 	for (let idx = 0; idx < rawAllocations.length; idx++) {
 		const row = rawAllocations[idx];
-		const email = (row.creatorEmail ?? '').trim().toLowerCase();
+		const email = (row.creatorEmail ?? row.email ?? '').trim().toLowerCase();
 		const resolvedDid = (row.creatorDid ?? '').trim();
 		const bps = allHaveBps
 			? (row.shares ?? row.basisPoints ?? 0)
 			: (hamiltonFromPct?.[idx]?.basisPoints ?? 0);
-		const label = row.creatorName?.trim() || `Allocation #${idx + 1}`;
+		const label = row.creatorName?.trim() || row.label?.trim() || `Allocation #${idx + 1}`;
 
 		if (bps <= 0) {
 			return {

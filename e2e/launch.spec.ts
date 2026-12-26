@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { expect, test } from '@playwright/test';
 
-test('launch opens projects, local import, and the Collab editor directly', async ({ page }) => {
+test('launch opens projects, local import, agent handoff, and the Collab editor directly', async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
-	await page.addInitScript(() => sessionStorage.setItem('ocs.launch.seen.v1', '1'));
 	await page.goto('/');
-	const intro = page.getByTestId('launch-motion');
-	await expect(intro).toHaveText('Replay intro');
-	await intro.click();
-	await page.getByRole('button', { name: 'Skip intro' }).click();
-	await expect(intro).toHaveText('Replay intro');
-	await page.getByRole('button', { name: 'Getting started' }).click();
-	await expect(page.getByText(/Choose a project using the folder/)).toBeVisible();
+	await expect(page.getByTestId('studio-launch')).toBeVisible();
+	await page.getByTestId('launch-handoff-agent-btn').click();
+	await expect(page.getByTestId('desktop-agent-handoff-card')).toBeVisible();
+	await page.keyboard.press('Escape');
 	await page.getByTestId('launch-projects').click();
 	await expect(page.getByTestId('project-scene-rail')).toBeVisible();
 	await page.getByRole('button', { name: 'Hide projects rail' }).click();
@@ -31,7 +27,6 @@ test('small windows with reduced motion get a still, fully usable start page', a
 	await page.goto('/');
 	const launch = page.getByTestId('studio-launch');
 	await expect(launch).toBeVisible();
-	await expect(launch.getByTestId('launch-motion')).toHaveCount(0);
 	expect(await launch.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 	await page.getByTestId('open-custom-prompt-btn').click();
 	await expect(page.getByTestId('workflow-prompt-input')).toBeVisible();

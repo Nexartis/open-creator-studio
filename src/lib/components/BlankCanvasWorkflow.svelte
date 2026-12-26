@@ -3,6 +3,7 @@
 	import DomainRenewalConsent from './DomainRenewalConsent.svelte';
 	let renewals = $state<Record<string, boolean>>({});
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
+	import { buildDesktopAgentHandoffPrompt } from '$lib/studio/agent-skill';
 	import { tick } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
 	import DeploymentWindow from './DeploymentWindow.svelte';
@@ -142,6 +143,8 @@
 		cubiEmail = null,
 		cubiConnected = false,
 		cubiOffline = false,
+		fleetDomains = [],
+		onSelectDomain,
 		sidebarOpen = true,
 		activeTasksCount = 0,
 		controlState = { actor: 'you', label: 'You' },
@@ -191,6 +194,8 @@
 		cubiEmail?: string | null;
 		cubiConnected?: boolean;
 		cubiOffline?: boolean;
+		fleetDomains?: Array<{ origin: string; domainName: string; title: string; readinessStatus?: string }>;
+		onSelectDomain?: (origin: string) => Promise<void> | void;
 		sidebarOpen?: boolean;
 		activeTasksCount?: number;
 		controlState?: { actor: 'you' | 'external-mcp' | 'studio-llm'; label: string; detail?: string; paused?: boolean };
@@ -243,6 +248,45 @@
 	let draft = $state('');
 	let customPromptOpen = $state(false);
 	let activePresetId = $state<string | null>(null);
+	let domainMenuOpen = $state(false);
+	let playingAudioId = $state<string | null>(null);
+	let previewAudioEl = $state<HTMLAudioElement | null>(null);
+
+	function toggleAudioPreview(asset: LocalAssetRecord, event: MouseEvent) {
+		event.preventDefault();
+		event.stopPropagation();
+		if (playingAudioId === asset.id) {
+			previewAudioEl?.pause();
+			playingAudioId = null;
+			return;
+		}
+		playingAudioId = asset.id;
+		if (previewAudioEl) {
+			previewAudioEl.src = mediaUrlForPath(asset.outputPath);
+			previewAudioEl.currentTime = 0;
+			void previewAudioEl.play().catch(() => {
+				playingAudioId = null;
+			});
+		}
+	}
+
+	function formatDurationShort(sec: number | undefined): string {
+		if (!sec || !Number.isFinite(sec) || sec <= 0) return '';
+		const total = Math.round(sec);
+		const m = Math.floor(total / 60);
+		const s = total % 60;
+		return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
+	}
+
+	async function handleSwitchDomain(origin: string) {
+		domainMenuOpen = false;
+		await onSelectDomain?.(origin);
+		if (isMediaSyncPreset) {
+			void loadShowrunnersForSync();
+		} else if (isSendShowrunnerPreset) {
+			void loadCloudCatalogForShowrunners();
+		}
+	}
 	let busyChoiceId = $state<string | null>(null);
 	let selectedScopeDurations = $state<Record<string, number>>({});
 	let dragActive = $state(false);
@@ -423,9 +467,17 @@
 	});
 
 	async function copyHandoffPrompt() {
-		if (!lastOperatorPrompt) return;
 		try {
-			await navigator.clipboard.writeText(lastOperatorPrompt);
+			const mcpEndpointUrl =
+				typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : 'http://127.0.0.1:5185/api/mcp';
+			const text = buildDesktopAgentHandoffPrompt({
+				mcpEndpointUrl,
+				cubiDomain,
+				cubiEmail,
+				projectTitle: activeProjectTitle,
+				userRequest: lastOperatorPrompt
+			});
+			await navigator.clipboard.writeText(text);
 			copiedHandoffPrompt = true;
 			setTimeout(() => (copiedHandoffPrompt = false), 2200);
 		} catch {
@@ -1173,12 +1225,18 @@
 		try {
 			const tbRes = await fetch('/api/toolbox').then((r) => r.json()).catch(() => null);
 			const readyNames: string[] = [];
-			const tools = Array.isArray(tbRes?.toolbox?.tools)
-				? (tbRes.toolbox.tools as Array<{ id?: string; name?: string; installed?: boolean; modelsReady?: boolean }>)
+			const caps = Array.isArray(tbRes?.capabilities)
+				? (tbRes.capabilities as Array<{
+						id?: string;
+						name?: string;
+						ready?: boolean;
+						binaryReady?: boolean;
+						modelsReady?: boolean;
+					}>)
 				: [];
-			for (const t of tools) {
-				if (t.installed && t.modelsReady) {
-					readyNames.push(t.name || t.id || 'Local Model');
+			for (const c of caps) {
+				if (c.ready || (c.binaryReady && c.modelsReady)) {
+					readyNames.push(c.name || c.id || 'Local Model');
 				}
 			}
 			genLocalReadyNames = readyNames;
@@ -1438,7 +1496,17 @@
 		}
 	};
 
-	function humanizeApproval(actionName: string, rawSummary: string): { title: string; body: string } {
+	function humanizeApproval(
+		actionName: string,
+		rawSummary: string,
+		argsPreview?: Record<string, unknown>
+	): { title: string; body: string } {
+		if (actionName === 'studio_bulk_port_folder' && argsPreview?.execute === false) {
+			return {
+				title: 'Scan Local Folder (Read-Only)',
+				body: 'Inspect local media files in the selected folder without uploading or publishing anything.'
+			};
+		}
 		const mapped = HUMAN_APPROVAL_COPY[actionName];
 		if (mapped) return mapped;
 		const cleanTitle = actionName
@@ -1523,7 +1591,17 @@
 		</div>
 	{/if}
 
-	<!-- Minimal Command Strip (Top-Right: Assets Tab + Command) -->
+	<!-- Hidden Audio Preview Player for Inline Soundtrack & Track Audition -->
+	<audio
+		bind:this={previewAudioEl}
+		onended={() => (playingAudioId = null)}
+		onpause={() => {
+			if (previewAudioEl?.paused) playingAudioId = null;
+		}}
+		class="sr-only"
+	></audio>
+
+	<!-- Minimal Command Strip (Top-Right: Domain Switcher + Assets Tab + Command) -->
 	<div class="flex h-12 shrink-0 items-center justify-between px-6">
 		<div class="flex items-center gap-4">
 			{#if !sidebarOpen}
@@ -1586,7 +1664,101 @@
 				</div>
 			{/if}
 		</div>
-		<div class="flex items-center gap-5">
+		<div class="flex items-center gap-4">
+			<!-- Domain Switcher Pill -->
+			<div class="relative">
+				{#if fleetDomains.length > 0 && cubiDomain}
+					<button
+						type="button"
+						data-testid="top-domain-switcher-btn"
+						aria-expanded={domainMenuOpen}
+						onclick={() => (domainMenuOpen = !domainMenuOpen)}
+						class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[10px] tracking-[0.04em] text-[#d4d4d8] transition-colors hover:border-white/25 hover:text-white"
+					>
+						<span
+							class="h-1.5 w-1.5 shrink-0 rounded-full {cubiConnected
+								? 'bg-[#22c55e]'
+								: cubiOffline
+									? 'bg-amber-400'
+									: 'bg-[#737373]'}"
+							aria-hidden="true"
+						></span>
+						<span class="max-w-[180px] truncate">{cubiDomain}</span>
+						<span class="text-[#737373]" aria-hidden="true">▾</span>
+					</button>
+					{#if domainMenuOpen}
+						<button
+							type="button"
+							aria-label="Close domain menu"
+							onclick={() => (domainMenuOpen = false)}
+							class="fixed inset-0 z-30 cursor-default"
+						></button>
+						<div
+							data-testid="top-domain-switcher-menu"
+							class="absolute right-0 z-40 mt-2 w-72 border border-[#242424] bg-[#0e0e0e] p-1.5 shadow-2xl"
+						>
+							<div class="flex items-center justify-between px-2.5 py-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#737373]">
+								<span>Your Cubi Domains ({fleetDomains.length})</span>
+							</div>
+							<div class="max-h-60 overflow-y-auto">
+								{#each fleetDomains as dom (dom.origin)}
+									{const isCurrent = $derived(dom.domainName.toLowerCase() === cubiDomain?.toLowerCase())}
+									<button
+										type="button"
+										onclick={() => void handleSwitchDomain(dom.origin)}
+										class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[11.5px] transition-colors {isCurrent
+											? 'bg-white/10 text-white'
+											: 'text-[#b4b4bb] hover:bg-white/[0.05] hover:text-white'}"
+									>
+										<span class="flex min-w-0 items-center gap-2">
+											<span
+												class="h-1.5 w-1.5 shrink-0 rounded-full {dom.readinessStatus === 'healthy'
+													? 'bg-[#22c55e]'
+													: 'bg-[#52525b]'}"
+												aria-hidden="true"
+											></span>
+											<span class="truncate">{dom.domainName}</span>
+										</span>
+										{#if isCurrent}
+											<span class="shrink-0 font-mono text-[9px] uppercase text-[#a1a1aa]">Active</span>
+										{/if}
+									</button>
+								{/each}
+							</div>
+							<div class="mt-1 border-t border-[#1e1e1e] pt-1">
+								<button
+									type="button"
+									onclick={() => {
+										domainMenuOpen = false;
+										onOpenConnectSite();
+									}}
+									class="w-full px-2.5 py-1.5 text-left font-mono text-[10px] uppercase tracking-[0.06em] text-[#9a9a9a] transition-colors hover:bg-white/[0.05] hover:text-white"
+								>
+									Sync / Manage Domains…
+								</button>
+							</div>
+						</div>
+					{/if}
+				{:else}
+					<button
+						type="button"
+						data-testid="top-domain-switcher-btn"
+						onclick={onOpenConnectSite}
+						class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 font-mono text-[10px] tracking-[0.04em] text-[#a1a1aa] transition-colors hover:border-white/25 hover:text-white"
+					>
+						<span
+							class="h-1.5 w-1.5 shrink-0 rounded-full {cubiConnected
+								? 'bg-[#22c55e]'
+								: cubiOffline
+									? 'bg-amber-400'
+									: 'bg-[#737373]'}"
+							aria-hidden="true"
+						></span>
+						<span class="max-w-[180px] truncate">{cubiDomain ? `${cubiDomain} · Sync` : 'Sync Domains'}</span>
+					</button>
+				{/if}
+			</div>
+			<span class="h-3 w-px bg-[#222222]" aria-hidden="true"></span>
 			<button
 				type="button"
 				data-testid="top-assets-tray-btn"
@@ -1614,15 +1786,17 @@
 		<div
 			class="mx-auto w-full {showLaunch
 				? 'max-w-[1150px] pt-2 pb-10'
-				: 'max-w-[720px] pt-12 pb-20 sm:pt-20'}"
+				: 'max-w-[820px] pt-6 pb-20 sm:pt-10'}"
 		>
 			{#if isEmptyCanvas}
 				{#if !showLaunch}
-					<header class="space-y-5">
-						<p class="bc-caption">{STUDIO_DISPLAY_NAME} · Workflow</p>
-						<h1 class="bc-display" data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
-						<hr class="bc-hairline" />
-						<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
+					<header class="space-y-3">
+						<span class="sr-only" data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</span>
+						<p class="bc-caption">{activePreset?.category ?? 'Agent'} · Workflow</p>
+						<h2 class="font-[var(--font-display)] text-[clamp(1.65rem,3.2vw,2.25rem)] font-semibold tracking-[-0.03em] text-white">
+							{activePreset?.title ?? 'Ask Your Studio Agent'}
+						</h2>
+						<p class="max-w-[64ch] text-[14px] leading-relaxed text-[#a1a1aa]">
 							{activePreset?.description ?? 'Tell your agent what you want to create, edit, master, or publish.'}
 						</p>
 					</header>
@@ -1658,6 +1832,7 @@
 							customPromptOpen = true;
 							queueMicrotask(() => promptTextareaEl?.focus());
 						}}
+						onConnectAgent={onOpenConnectAgent}
 						onPreset={selectPreset}
 					>
 						{#key activeProjectId}
@@ -1820,21 +1995,47 @@
 												</button>
 											</div>
 											{#if autoCutVisualAssets.length > 0}
-												<div class="max-h-36 space-y-1 overflow-y-auto">
+												<div class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
 													{#each autoCutVisualAssets as asset (asset.id)}
 														{const checked = $derived(selectedAutoCutVisualIds.includes(asset.id))}
-														<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
-															<span class="flex min-w-0 items-center gap-2.5">
+														<label
+															class="flex cursor-pointer items-center justify-between gap-3 rounded-[8px] border px-2.5 py-2 text-[12px] transition-colors {checked
+																? 'border-white/30 bg-white/[0.06] text-white'
+																: 'border-[#1e1e1e] bg-[#060606] text-[#d4d4d4] hover:border-white/20'}"
+														>
+															<span class="flex min-w-0 items-center gap-3">
 																<input
 																	type="checkbox"
 																	{checked}
 																	onchange={() => toggleAutoCutVisual(asset.id)}
-																	class="accent-white"
+																	class="shrink-0 accent-white"
 																/>
-																<span class="truncate">{assetDisplayName(asset)}</span>
-															</span>
-															<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
-																{asset.kind}
+																<span class="relative h-11 w-20 shrink-0 overflow-hidden rounded-[5px] border border-white/10 bg-black">
+																	{#if asset.kind === 'image'}
+																		<img
+																			src={mediaUrlForPath(asset.outputPath)}
+																			alt=""
+																			loading="lazy"
+																			class="h-full w-full object-cover"
+																		/>
+																	{:else}
+																		<video
+																			src={`${mediaUrlForPath(asset.outputPath)}#t=0.5`}
+																			muted
+																			playsinline
+																			preload="metadata"
+																			class="h-full w-full object-cover"
+																		></video>
+																	{/if}
+																</span>
+																<span class="min-w-0">
+																	<span class="block truncate font-medium text-white">
+																		{assetDisplayName(asset)}
+																	</span>
+																	<span class="block font-mono text-[10px] text-[#737373]">
+																		{asset.kind.toUpperCase()}{formatDurationShort(asset.durationSeconds) ? ` · ${formatDurationShort(asset.durationSeconds)}` : ''}
+																	</span>
+																</span>
 															</span>
 														</label>
 													{/each}
@@ -1847,30 +2048,62 @@
 										</div>
 
 										<div class="space-y-1.5">
-											<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
-												2. Soundtrack (Optional)
-											</span>
-											<div class="flex flex-wrap gap-1.5">
+											<div class="flex items-center justify-between gap-2">
+												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
+													2. Soundtrack (Optional · Click ▶ to Preview)
+												</span>
+												{#if selectedAutoCutAudioId !== null}
+													<button
+														type="button"
+														onclick={() => (selectedAutoCutAudioId = null)}
+														class="font-mono text-[10px] uppercase text-[#737373] hover:text-white"
+													>
+														Clear Audio
+													</button>
+												{/if}
+											</div>
+											<div class="max-h-48 space-y-1 overflow-y-auto pr-0.5">
 												<button
 													type="button"
 													onclick={() => (selectedAutoCutAudioId = null)}
-													class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {selectedAutoCutAudioId === null
-														? 'border-white bg-white text-[#060606]'
-														: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+													class="flex w-full items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-left text-[12px] transition-colors {selectedAutoCutAudioId === null
+														? 'border-white/30 bg-white/[0.08] text-white'
+														: 'border-[#1e1e1e] bg-[#060606] text-[#a3a3a3] hover:border-white/20 hover:text-white'}"
 												>
-													No Extra Audio
+													<span class="font-medium">No Extra Audio (keep clip audio)</span>
+													{#if selectedAutoCutAudioId === null}
+														<span class="font-mono text-[10px] uppercase text-white">Selected</span>
+													{/if}
 												</button>
 												{#each autoCutAudioAssets as audio (audio.id)}
 													{const active = $derived(selectedAutoCutAudioId === audio.id)}
-													<button
-														type="button"
-														onclick={() => (selectedAutoCutAudioId = audio.id)}
-														class="max-w-[220px] truncate border px-2.5 py-1 font-mono text-[10px] transition-colors {active
-															? 'border-white bg-white text-[#060606]'
-															: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
+													{const playing = $derived(playingAudioId === audio.id)}
+													<div
+														class="flex items-center justify-between gap-2 rounded-[8px] border px-2.5 py-1.5 transition-colors {active
+															? 'border-white/35 bg-white/[0.08] text-white'
+															: 'border-[#1e1e1e] bg-[#060606] text-[#d4d4d4] hover:border-white/20'}"
 													>
-														{active ? '✓ ' : ''}{assetDisplayName(audio)}
-													</button>
+														<button
+															type="button"
+															aria-label={playing ? `Pause ${assetDisplayName(audio)}` : `Play ${assetDisplayName(audio)}`}
+															onclick={(e) => toggleAudioPreview(audio, e)}
+															class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] font-mono text-[10px] text-white transition-colors hover:border-white/40 hover:bg-white/15"
+														>
+															{playing ? '❚❚' : '▶'}
+														</button>
+														<button
+															type="button"
+															onclick={() => (selectedAutoCutAudioId = audio.id)}
+															class="flex min-w-0 flex-1 items-center justify-between gap-2 py-0.5 text-left"
+														>
+															<span class="truncate text-[12px] font-medium">
+																{assetDisplayName(audio)}
+															</span>
+															<span class="shrink-0 font-mono text-[10px] text-[#737373]">
+																{formatDurationShort(audio.durationSeconds) || 'AUDIO'}{active ? ' · ✓' : ''}
+															</span>
+														</button>
+													</div>
 												{/each}
 											</div>
 										</div>
@@ -2122,11 +2355,29 @@
 								{#if isGeneratePreset}
 									<div class="space-y-3 border-t border-[#181818] pt-3" data-testid="direct-generate-panel">
 										{#if genReadinessLoaded}
-											<div class="flex items-center justify-between text-xs text-[#aaa]">
-												<span>{genLocalReadyCount?'Local AI ready · '+genLocalReadyNames.slice(0,3).join(', '):'Local tools · built-in graphics available'}</span>
-												<button type="button" onclick={()=>onOpenTool('lab')}>Model Lab →</button>
+											<div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span class="rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 font-mono text-[10px] text-white">
+														Built-in FFmpeg · Ready ($0)
+													</span>
+													<span class="rounded-full border border-[#242424] bg-[#060606] px-2.5 py-0.5 font-mono text-[10px] text-[#a1a1aa]">
+														Cloud Video · fal.ai / Vivix
+													</span>
+													<span class="rounded-full border border-[#242424] bg-[#060606] px-2.5 py-0.5 font-mono text-[10px] {genLocalReadyCount > 0 ? 'text-[#4ade80]' : 'text-[#8b8b94]'}">
+														{genLocalReadyCount > 0
+															? `Local Models · ${genLocalReadyCount} ready (${genLocalReadyNames.slice(0, 2).join(', ')})`
+															: 'Local AI Weights · 0 installed'}
+													</span>
+												</div>
+												<button
+													type="button"
+													onclick={() => onOpenTool('lab')}
+													class="font-mono text-[10px] uppercase tracking-[0.06em] text-[#a1a1aa] hover:text-white"
+												>
+													Configure in Model Lab →
+												</button>
 											</div>
-											{/if}
+										{/if}
 											<div class="flex flex-wrap items-center justify-between gap-2">
 												<div class="flex flex-wrap items-center gap-1.5">
 												{#each [
@@ -2214,23 +2465,62 @@
 												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
 													Select Local Files ({selectedSyncAssetIds.length}/{matchingSyncAssets.length})
 												</span>
-												<div class="max-h-36 space-y-1 overflow-y-auto">
+												<div class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
 													{#each matchingSyncAssets as asset (asset.id)}
 														{const checked = $derived(selectedSyncAssetIds.includes(asset.id))}
-														<label class="flex cursor-pointer items-center justify-between gap-2 border border-[#1e1e1e] bg-[#060606] px-3 py-2 text-[12px] text-[#d4d4d4] hover:border-[#333333]">
-															<span class="flex min-w-0 items-center gap-2.5">
+														{const isAudioAsset = $derived(asset.kind === 'audio' || asset.kind === 'voice')}
+														{const playing = $derived(playingAudioId === asset.id)}
+														<div
+															class="flex items-center justify-between gap-3 rounded-[8px] border px-2.5 py-2 text-[12px] transition-colors {checked
+																? 'border-white/30 bg-white/[0.06] text-white'
+																: 'border-[#1e1e1e] bg-[#060606] text-[#d4d4d4] hover:border-white/20'}"
+														>
+															<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
 																<input
 																	type="checkbox"
 																	{checked}
 																	onchange={() => toggleSyncAsset(asset.id)}
-																	class="accent-white"
+																	class="shrink-0 accent-white"
 																/>
-																<span class="truncate">{assetDisplayName(asset)}</span>
-															</span>
-															<span class="shrink-0 font-mono text-[10px] uppercase text-[#737373]">
-																{asset.kind}
-															</span>
-														</label>
+																{#if isAudioAsset}
+																	<button
+																		type="button"
+																		aria-label={playing ? `Pause ${assetDisplayName(asset)}` : `Play ${assetDisplayName(asset)}`}
+																		onclick={(e) => toggleAudioPreview(asset, e)}
+																		class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] font-mono text-[10px] text-white transition-colors hover:border-white/40 hover:bg-white/15"
+																	>
+																		{playing ? '❚❚' : '▶'}
+																	</button>
+																{:else}
+																	<span class="relative h-11 w-20 shrink-0 overflow-hidden rounded-[5px] border border-white/10 bg-black">
+																		{#if asset.kind === 'image'}
+																			<img
+																				src={mediaUrlForPath(asset.outputPath)}
+																				alt=""
+																				loading="lazy"
+																				class="h-full w-full object-cover"
+																			/>
+																		{:else}
+																			<video
+																				src={`${mediaUrlForPath(asset.outputPath)}#t=0.5`}
+																				muted
+																				playsinline
+																				preload="metadata"
+																				class="h-full w-full object-cover"
+																			></video>
+																		{/if}
+																	</span>
+																{/if}
+																<span class="min-w-0">
+																	<span class="block truncate font-medium text-white">
+																		{assetDisplayName(asset)}
+																	</span>
+																	<span class="block font-mono text-[10px] text-[#737373]">
+																		{asset.kind.toUpperCase()}{formatDurationShort(asset.durationSeconds) ? ` · ${formatDurationShort(asset.durationSeconds)}` : ''}
+																	</span>
+																</span>
+															</label>
+														</div>
 													{/each}
 												</div>
 											</div>
@@ -2278,18 +2568,33 @@
 											</button>
 										</div>
 
-										{#if availableShowrunners.length > 0}
-											<div class="space-y-1.5">
+										<div class="space-y-1.5 border-t border-[#181818] pt-2.5">
+											<div class="flex flex-wrap items-center justify-between gap-2">
 												<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373]">
-													Also Broadcast to Showrunners (optional)
+													Also Broadcast to Showrunners (e.g. AI Music Video Show)
 												</span>
+												{#if availableShowrunners.length === 0}
+													<button
+														type="button"
+														onclick={cubiConnected ? () => void loadShowrunnersForSync() : onOpenConnectSite}
+														class="font-mono text-[10px] uppercase tracking-[0.06em] text-[#a1a1aa] hover:text-white"
+													>
+														{loadingSyncShowrunners
+															? 'Loading…'
+															: cubiConnected
+																? 'Refresh Channels'
+																: 'Connect Cubi to Load Channels →'}
+													</button>
+												{/if}
+											</div>
+											{#if availableShowrunners.length > 0}
 												<div class="flex flex-wrap gap-1.5">
 													{#each availableShowrunners as sr (sr.siteDid)}
 														{const active = $derived(selectedShowrunnerDids.includes(sr.siteDid))}
 														<button
 															type="button"
 															onclick={() => toggleSyncShowrunner(sr.siteDid)}
-															class="border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors {active
+															class="rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.05em] transition-colors {active
 																? 'border-white bg-white text-[#060606]'
 																: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:border-white hover:text-white'}"
 														>
@@ -2297,8 +2602,12 @@
 														</button>
 													{/each}
 												</div>
-											</div>
-										{/if}
+											{:else if !loadingSyncShowrunners}
+												<p class="font-mono text-[11px] text-[#63636b]">
+													Connect your Cubi domain above to pick Showrunner broadcast channels in the same upload pass.
+												</p>
+											{/if}
+										</div>
 									</div>
 								{/if}
 
@@ -2765,7 +3074,7 @@
 
 					{#if pendingApprovals.length > 0}
 						{#each pendingApprovals as approval (approval.id)}
-							{const copy = $derived(humanizeApproval(approval.actionName, approval.summary))}
+							{const copy = $derived(humanizeApproval(approval.actionName, approval.summary, approval.argsPreview))}
 							<div
 								data-approval-id={approval.id}
 								data-focused-approval={focusedApprovalId === approval.id ? 'true' : undefined}

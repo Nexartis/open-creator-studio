@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
+	import {
+		buildDesktopAgentHandoffPrompt,
+		buildDesktopAgentSkillMarkdown
+	} from '$lib/studio/agent-skill';
 	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type { ConsentCapability, ConsentState } from '@open-creator-studio/agent-os/types';
 	import type {
@@ -17,11 +21,56 @@
 
 	let {
 		open = false,
+		cubiDomain = null,
+		cubiEmail = null,
+		projectTitle = null,
 		onClose
 	}: {
 		open: boolean;
+		cubiDomain?: string | null;
+		cubiEmail?: string | null;
+		projectTitle?: string | null;
 		onClose: () => void;
 	} = $props();
+
+	let copiedAgentPrompt = $state(false);
+
+	function downloadStudioSkillFile() {
+		const content = buildDesktopAgentSkillMarkdown({
+			mcpEndpointUrl: endpointUrl,
+			cubiDomain,
+			cubiEmail,
+			projectTitle
+		});
+		const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = 'open-creator-studio-skill.md';
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		URL.revokeObjectURL(url);
+		statusNotice =
+			'Downloaded open-creator-studio-skill.md — hand it to Claude, ChatGPT, Antigravity, Cursor, or Codex.';
+	}
+
+	async function copyStudioAgentPrompt() {
+		try {
+			const text = buildDesktopAgentHandoffPrompt({
+				mcpEndpointUrl: endpointUrl,
+				cubiDomain,
+				cubiEmail,
+				projectTitle
+			});
+			await navigator.clipboard.writeText(text);
+			copiedAgentPrompt = true;
+			statusNotice = 'Copied ready-to-paste AI agent prompt.';
+			setTimeout(() => (copiedAgentPrompt = false), 2200);
+		} catch {
+			statusNotice = 'Could not access clipboard — download open-creator-studio-skill.md instead.';
+		}
+	}
 
 	let activeTab = $state<'connectors' | 'backend' | 'consent'>('connectors');
 	let loading = $state(false);
@@ -680,9 +729,41 @@
 					</div>
 				{:else if activeTab === 'connectors'}
 					<div class="space-y-4">
+						<div
+							class="space-y-3 border border-[#242424] bg-[#060606] p-4"
+							data-testid="desktop-agent-handoff-card"
+						>
+							<div class="flex items-center justify-between gap-2">
+								<span class="bc-caption text-white">Hand Off to Your AI Agent (One Motion)</span>
+								<span class="font-mono text-[10px] text-[#737373]">Local MCP · {cubiDomain || 'Any Cubi'}</span>
+							</div>
+							<p class="text-[12.5px] leading-relaxed text-[#a1a1aa]">
+								Give this skill to Claude, ChatGPT, Antigravity, Cursor, or Codex so your agent can upload
+								CapCut/desktop folders as OCME series, stitch &amp; enhance videos, and publish straight to
+								Showrunner channels for you.
+							</p>
+							<div class="flex flex-wrap items-center gap-2">
+								<button
+									type="button"
+									data-testid="download-studio-skill-btn"
+									onclick={downloadStudioSkillFile}
+									class="bc-pill-cta py-1.5 text-[12px]"
+								>
+									Download studio-skill.md
+								</button>
+								<button
+									type="button"
+									data-testid="copy-studio-agent-prompt-btn"
+									onclick={() => void copyStudioAgentPrompt()}
+									class="bc-pill-ghost py-1.5 text-[12px]"
+								>
+									{copiedAgentPrompt ? '✓ Copied Prompt' : 'Copy Prompt for Any AI Agent'}
+								</button>
+							</div>
+						</div>
+
 						<p class="text-[13px] leading-relaxed text-[#9a9a9a]">
-							Connect your terminal or desktop coding agent (Claude Code, Gemini CLI, Codex, OpenCode,
-							Pi, Cursor, Antigravity) directly to {STUDIO_DISPLAY_NAME} over local MCP.
+							Or auto-register {STUDIO_DISPLAY_NAME} directly in your local terminal/IDE MCP configs:
 						</p>
 						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 							{#each connectors as conn (conn.id)}

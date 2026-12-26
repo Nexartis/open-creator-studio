@@ -10,6 +10,8 @@ import {
 import type { PluginCubiAuthContext, PluginHttpHandler } from '@open-creator-studio/plugin-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetAgentOsSingletons } from '$lib/server/agent-os/hub';
+import * as auth from '$lib/server/creator-cubi-client';
+import { getStudioStore } from '$lib/server/studio-store';
 import {
 	executeStudioAction,
 	getStudioAction,
@@ -28,6 +30,7 @@ const testAuth: PluginCubiAuthContext = {
 };
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	resetAgentOsSingletons({ consentPath: null, persistence: null });
 });
@@ -790,6 +793,256 @@ describe('Saved-card Phase 2 pass-through in purchaseControlPlaneDomain & cubicu
 		expect(blocked.approvalPrompt?.summary).toContain('expectedAmountCents=1499');
 	});
 
+	it.each([true, false, undefined])(
+		'binds renewal permission to the individual local approval (%s)',
+		async (accepted) => {
+			vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
+			await ensurePluginsBootstrapped();
+			const action = getStudioAction('cubicube_purchase_domain')!;
+			const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+			hub.setMode('codrive');
+			const args = {
+				domain: 'saved.example',
+				useSavedCard: true,
+				expectedAmountCents: 1499,
+				renewalTerms: { domain: 'saved.example', years: 1, version: 'domain-renewal-v1' },
+				renewalConsent: { accepted: true },
+				domainRenewalAccepted: true
+			};
+			const options = { hub, consent, approvalSource: 'mcp' as const, agentId: 'studio-test' };
+			const run = vi.spyOn(action, 'run').mockImplementation(async (input) => {
+				return purchaseControlPlaneDomain(
+					'https://cubicube.com',
+					testAuth,
+					input as Parameters<typeof purchaseControlPlaneDomain>[2],
+					{
+						resolveDns: false,
+						fetchImpl: async (_url, init) => {
+							const body = JSON.parse(String(init?.body));
+							posted.push(body);
+							return Response.json({ orderId: 'ord_example', savedCardCharged: true });
+						}
+					}
+				);
+			});
+			const posted: Record<string, unknown>[] = [];
+			const prompt = await executeStudioAction(action.name, args, options);
+			expect(prompt.blockedBy).toBe('approval_required');
+			expect(prompt.approvalPrompt?.argsPreview.renewalConsent).toBeUndefined();
+			const approvalPromptId = prompt.approvalPrompt!.id;
+			hub.decideApproval(approvalPromptId, 'approved', { domainRenewalAccepted: accepted });
+			const runOptions = { ...options, approvalPromptId };
+			const changed = await executeStudioAction(
+				action.name,
+				{
+					...args,
+					renewalTerms: { ...args.renewalTerms, years: 2 }
+				},
+				runOptions
+			);
+			expect(changed.blockedBy).toBe('approval_invalid');
+			await executeStudioAction(action.name, args, runOptions);
+			await executeStudioAction(action.name, args, runOptions);
+			expect(run).toHaveBeenCalledOnce();
+			expect(posted).toHaveLength(1);
+			expect(posted[0]?.savedCardApproved).toBe(true);
+			expect(posted[0]?.renewalConsent).toEqual(
+				accepted ? { ...args.renewalTerms, accepted: true, locale: 'en' } : undefined
+			);
+		}
+	);
+
+	const contact = {
+		firstName: 'Fixture',
+		lastName: 'Registrant',
+		email: 'registrant@example.test',
+		phone: '+1 202 555 0147',
+		address1: '42 Fixture Way',
+		city: 'Sample',
+		state: 'DC',
+		zip: '20001',
+		country: 'us'
+	};
+
+	it.each([200, 400])(
+		'runs the redacted Studio card once and keeps WHOIS private on HTTP %i',
+		async (status) => {
+			vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
+			await ensurePluginsBootstrapped();
+			const save = vi.fn();
+			const { hub, consent } = resetAgentOsSingletons({
+				consentPath: null,
+				persistence: { load: () => null, save }
+			});
+			hub.setReceiptDepth('L3');
+			const action = 'cubicube_purchase_domain';
+			const args = {
+				domain: 'shop.example',
+				controlPlaneUrl: 'https://dev.cubicube.com',
+				useSavedCard: true,
+				expectedAmountCents: 1499,
+				renewalTerms: { domain: 'shop.example', years: 1, version: 'domain-renewal-v1' },
+				contact
+			};
+			const posted: Record<string, unknown>[] = [];
+			vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				posted.push(JSON.parse(String(init?.body)));
+				return Response.json(
+					{
+						orderId: 'ord_example',
+						savedCardCharged: status === 200,
+						message: contact.email,
+						pricing: { contact },
+						details: { contact }
+					},
+					{ status }
+				);
+			});
+			const ui = { hub, consent, approvalSource: 'ui' as const };
+			const proposal = await executeStudioAction(action, args, { ...ui, agentId: 'studio-codrive' });
+			const { id, argsPreview } = proposal.approvalPrompt!;
+			const card = JSON.parse(JSON.stringify(argsPreview));
+			expect(card.contact).toEqual({ provided: true, country: 'US' });
+			expect(proposal.retryWith?.contact).toEqual(card.contact);
+			const retry = { ...ui, approvalPromptId: id };
+			expect((await executeStudioAction(action, card, retry)).blockedBy).toBe('approval_invalid');
+			hub.decideApproval(id, 'approved', { domainRenewalAccepted: true });
+			const persisted = structuredClone(save.mock.calls.at(-1)?.[0]);
+			for (const altered of [
+				{ ...card, contact: { provided: true, country: 'CA' } },
+				{ ...card, contact },
+				{ ...card, expectedAmountCents: 1500 },
+				{ ...card, renewalConsent: { accepted: true } }
+			]) {
+				expect((await executeStudioAction(action, altered, retry)).blockedBy).toBe('approval_invalid');
+			}
+			expect((await executeStudioAction(action, card, { ...retry, approvalSource: 'mcp' })).ok).toBe(false);
+			expect(posted).toHaveLength(0);
+			const result = await executeStudioAction(action, card, retry);
+			expect(result.ok).toBe(status === 200);
+			if (result.ok) expect(result.data).toMatchObject({ orderId: 'ord_example', savedCardCharged: true });
+			expect((await executeStudioAction(action, card, retry)).blockedBy).toBe('approval_invalid');
+			const restored = resetAgentOsSingletons({
+				consentPath: null,
+				persistence: { load: () => persisted, save: vi.fn() }
+			});
+			expect(restored.hub.getApproval(id)?.status).toBe('approved');
+			const stale = await executeStudioAction(action, card, { ...retry, hub: restored.hub });
+			expect(stale.blockedBy).toBe('approval_invalid');
+			expect(posted).toHaveLength(1);
+			expect(posted[0].contact).toEqual({ ...contact, country: 'US' });
+			expect(posted[0].renewalConsent).toMatchObject({ ...args.renewalTerms, accepted: true });
+			const publicData = JSON.stringify([
+				proposal,
+				result,
+				hub.getSnapshot(),
+				hub.getEventsSince(0),
+				save.mock.calls
+			]);
+			expect(publicData).not.toMatch(/registrant|555 0147|Fixture Way|"20001"/i);
+		}
+	);
+
+	it('disposes the private contact on rejection and at the approval execution deadline', async () => {
+		vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
+		await ensurePluginsBootstrapped();
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		const action = 'cubicube_purchase_domain';
+		const ui = { hub, consent, approvalSource: 'ui' as const };
+		const propose = () => executeStudioAction(action, { domain: 'shop.example', contact }, ui);
+		const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected checkout'));
+		vi.useFakeTimers();
+		try {
+			const rejected = await propose();
+			expect(vi.getTimerCount()).toBe(1);
+			hub.decideApproval(rejected.approvalPrompt!.id, 'rejected');
+			expect(vi.getTimerCount()).toBe(0);
+			const { id, argsPreview } = (await propose()).approvalPrompt!;
+			hub.decideApproval(id, 'approved', { executionTtlMs: 60_000 });
+			vi.advanceTimersByTime(60_001);
+			expect(vi.getTimerCount()).toBe(0);
+			const result = await executeStudioAction(action, argsPreview, { ...ui, approvalPromptId: id });
+			expect(result.blockedBy).toBe('approval_invalid');
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(['signed out', 'account', 'fleet', 'late rotation', 'unauthorized', 'unchanged'])(
+		'uses only the approved control plane and checkout identity (%s)',
+		async (scenario) => {
+			await ensurePluginsBootstrapped();
+			const store = getStudioStore();
+			const original = store.getMeta.bind(store);
+			const dev = 'https://dev.cubicube.com';
+			let controlPlaneUrl = dev;
+			vi.spyOn(store, 'getMeta').mockImplementation((key) =>
+				key === 'plugin:cubicube-manager:addon_cubicube_manager_fleet_v1'
+					? JSON.stringify({ controlPlaneUrl })
+					: original(key)
+			);
+			let token = scenario === 'signed out' ? null : 'fixture-owner-first';
+			let reads = 0;
+			vi.spyOn(auth, 'resolveCubiBearerToken').mockImplementation(() => {
+				if (++reads === 3 && scenario === 'late rotation') token = 'fixture-owner-second';
+				return { token, status: { configured: !!token, source: 'env', email: 'same@example.test' } };
+			});
+			vi.spyOn(auth, 'resolveCubiRefreshToken').mockReturnValue('fixture-owner-refresh');
+			const requests: string[] = [];
+			const bodies: Record<string, unknown>[] = [];
+			vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+				requests.push(String(url));
+				bodies.push(JSON.parse(String(init?.body)));
+				if (scenario === 'unauthorized') return Response.json({}, { status: 401 });
+				return Response.json({ orderId: 'ord_example', savedCardCharged: true });
+			});
+			const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+			hub.setMode('codrive');
+			hub.setReceiptDepth('L3');
+			const options = { hub, consent, approvalSource: 'mcp' as const, agentId: 'test-owner' };
+			const action = 'cubicube_purchase_domain';
+			const args = {
+				domain: 'shop.example',
+				expectedAmountCents: 1499,
+				useSavedCard: true,
+				renewalTerms: { domain: 'shop.example', years: 1, version: 'domain-renewal-v1' },
+				owner: 'fixture-owner-first',
+				approvalBinding: 'fixture-owner-first',
+				renewalConsent: { accepted: true }
+			};
+			const prompt = await executeStudioAction(action, args, options);
+			expect(prompt.approvalPrompt?.summary).toContain(`controlPlaneUrl=${dev}`);
+			expect(prompt.retryWith?.controlPlaneUrl).toBe(dev);
+			expect(JSON.stringify(prompt)).not.toMatch(/fixture-owner|same@example|approvalBinding/);
+			const approvalPromptId = prompt.approvalPrompt!.id;
+			hub.decideApproval(approvalPromptId, 'approved', { domainRenewalAccepted: true });
+			if (scenario === 'signed out') {
+				expect(prompt.approvalPrompt?.summary).toContain('cannot run');
+				token = 'fixture-owner-first';
+			}
+			if (scenario === 'account') token = 'fixture-owner-second';
+			if (scenario === 'fleet') controlPlaneUrl = 'https://cubicube.com';
+			const run = () => executeStudioAction(action, prompt.retryWith!, { ...options, approvalPromptId });
+			const result = await run();
+			expect(JSON.stringify([result, hub.getSnapshot()])).not.toMatch(
+				/fixture-owner|same@example|approvalBinding/
+			);
+			if (scenario === 'unchanged') {
+				expect(result.ok).toBe(true);
+				expect(bodies[0].renewalConsent).toMatchObject({ ...args.renewalTerms, accepted: true });
+			} else {
+				expect(result).toMatchObject({ ok: false, blockedBy: 'approval_invalid' });
+			}
+			token = 'fixture-owner-first';
+			controlPlaneUrl = dev;
+			expect((await run()).blockedBy).toBe('approval_invalid');
+			expect(requests).toEqual(
+				['unchanged', 'unauthorized'].includes(scenario) ? [`${dev}/api/domains/checkout`] : []
+			);
+		}
+	);
+
 	it('strips useSavedCard and expectedAmountCents on plugin HTTP POST domains/purchase so savedCardApproved is never sent without Co-Drive approval', async () => {
 		const postedBodies: Array<Record<string, unknown>> = [];
 		const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
@@ -827,6 +1080,7 @@ describe('Saved-card Phase 2 pass-through in purchaseControlPlaneDomain & cubicu
 			query: {},
 			body: {
 				domain: 'http-route.cubicubes.ai',
+				renewalConsent: { accepted: true },
 				mode: 'checkout',
 				useSavedCard: true,
 				savedCardApproved: true,

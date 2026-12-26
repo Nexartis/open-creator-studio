@@ -1767,6 +1767,79 @@ describe('Scoped maintenance updates', () => {
 });
 
 describe('Domain purchase contact approval binding, PII redaction, and MCP error propagation', () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	it.each([true, false])('rejects a stale window reversing renewal after approval (%s)', async (accepted) => {
+		const { hub } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		const { id } = hub.requestApproval({
+			actionName: 'cubicube_purchase_domain',
+			summary: 'Review registration',
+			args: {
+				domain: 'shop.example',
+				renewalTerms: { version: 'domain-renewal-v1', domain: 'shop.example', years: 1 }
+			}
+		});
+		const decide = (domainRenewalAccepted: boolean) =>
+			modePost({
+				request: makeLoopbackRequest('/api/local/agent-os/mode', {
+					action: 'decide_approval',
+					decision: 'approved',
+					promptId: id,
+					domainRenewalAccepted
+				})
+			} as never);
+		expect((await decide(accepted)).status).toBe(200);
+		const stale = await decide(!accepted);
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toEqual({ ok: false, error: 'domain_approval_already_decided' });
+		expect(hub.getApproval(id)?.domainRenewalAccepted).toBe(accepted);
+	});
+
+	it('rejects restored or cross-session prompts and direct checkout calls without a private binding', async () => {
+		vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
+		await ensurePluginsBootstrapped();
+		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+		hub.setMode('codrive');
+		const actionName = 'cubicube_purchase_domain';
+		const options = { hub, consent, agentId: 'fixture-agent', approvalSource: 'mcp' as const };
+		const args = { domain: 'test.example', controlPlaneUrl: 'https://cubicube.com' };
+		const requested = await executeStudioAction(actionName, args, options);
+		const id = requested.approvalPrompt!.id;
+		const approved = hub.decideApproval(id, 'approved')!;
+		const restored = new AgentOsSessionHub({
+			persistence: {
+				load: () => ({
+					mode: 'codrive',
+					receiptDepth: 'L1',
+					messages: [],
+					receipts: [],
+					approvals: [structuredClone(approved)],
+					consumedPromptIds: {}
+				}),
+				save: () => {}
+			}
+		});
+		for (const changed of [
+			{ hub: restored },
+			{ agentId: undefined },
+			{ agentId: 'other-agent' },
+			{ approvalSource: 'ui' as const }
+		]) {
+			const rejected = await executeStudioAction(actionName, args, {
+				...options,
+				approvalPromptId: id,
+				...changed
+			});
+			expect(rejected.blockedBy).toBe('approval_invalid');
+		}
+		const direct = await getStudioAction(actionName)!.run(
+			{ ...args, _approvalPromptId: id, renewalConsent: { accepted: true } },
+			{ hub, consent }
+		);
+		expect(direct).toMatchObject({ ok: false, code: 'DOMAIN_APPROVAL_INVALID' });
+	});
 	const validContact = {
 		firstName: 'Jane',
 		lastName: 'Creator',
@@ -1780,6 +1853,7 @@ describe('Domain purchase contact approval binding, PII redaction, and MCP error
 	};
 
 	it('binds cubicube_purchase_domain contact to argsDigest, enriches approval summary, and redacts contact PII in TOOL_CALL_START', async () => {
+		vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
 		await ensurePluginsBootstrapped();
 		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
 		hub.setMode('codrive');
@@ -1889,6 +1963,7 @@ describe('Domain purchase contact approval binding, PII redaction, and MCP error
 	});
 
 	it('propagates ok: false and MCP isError: true when domain actions return { ok: false }', async () => {
+		vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
 		await ensurePluginsBootstrapped();
 		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
 		hub.setMode('codrive');
@@ -1971,13 +2046,13 @@ describe('Domain purchase contact approval binding, PII redaction, and MCP error
 			);
 			expect(statusExec).toMatchObject({ ok: false, error: 'Order not found' });
 
-			// Purchase approval → consume → returns { ok: false } → propagates ok: false (omitted controlPlaneUrl shows default)
+			// The omitted control plane resolves to the actual origin before approval.
 			const reqPurchase = await executeStudioAction(
 				'cubicube_purchase_domain',
 				{ domain: 'needs-contact.tv', mode: 'checkout' },
 				{ hub, consent, approvalSource: 'mcp', agentId: mcpSessionId }
 			);
-			expect(reqPurchase.approvalPrompt?.summary).toContain('controlPlaneUrl=default');
+			expect(reqPurchase.approvalPrompt?.summary).toContain('controlPlaneUrl=https://cubicube.com');
 			expect(reqPurchase.approvalPrompt?.summary).toContain('useCredits=default');
 			hub.decideApproval(reqPurchase.approvalPrompt!.id, 'approved');
 			const purchaseExec = await executeStudioAction(

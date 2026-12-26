@@ -254,6 +254,8 @@ export interface StudioTimeline {
 	updatedAt: string;
 }
 
+export type SourceCheck = 'local' | 'matched' | 'changed' | 'unavailable' | 'conflict' | 'generated';
+
 /** Local editorial review only. These rows confer no license or publishing authority. */
 export interface RenderCue {
 	lane: 'video' | 'image' | 'music' | 'voice' | 'sfx' | 'generated';
@@ -263,6 +265,7 @@ export interface RenderCue {
 	sourceStartMs: number | null;
 	sourceEndMs: number | null;
 	record: 'none' | 'single' | 'multiple' | 'generated';
+	sourceCheck: SourceCheck;
 	rangeConflict: boolean;
 }
 

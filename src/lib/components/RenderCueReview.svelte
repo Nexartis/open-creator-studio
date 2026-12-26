@@ -1,15 +1,18 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import CueRightsReview from './CueRightsReview.svelte';
 	import type { RenderCue, RenderCueSheet } from '$lib/studio/types';
 
 	let { sheet }: { sheet: RenderCueSheet } = $props();
 	let use = $state<'private' | 'advertising'>('private');
 	let draft = $state(false);
 
-	const records: Record<RenderCue['record'], string> = {
-		single: 'Import path matches',
-		multiple: 'Multiple import records',
-		none: 'No import record',
+	const records: Record<RenderCue['sourceCheck'], string> = {
+		matched: 'Import bytes match',
+		changed: 'Source or record changed',
+		unavailable: 'Source unavailable',
+		conflict: 'Check import evidence',
+		local: 'No import record',
 		generated: 'Studio fallback'
 	};
 	const seconds = (ms: number) => (ms / 1000).toFixed(3);
@@ -34,13 +37,13 @@
 							<th scope="row">{cue.lane === 'generated' ? 'Generated bed' : `${cue.lane} ${cue.index + 1}`}</th>
 							<td>{#if cue.sourceStartMs !== null && cue.sourceEndMs !== null}{seconds(cue.sourceStartMs)}–{seconds(cue.sourceEndMs)}{:else}{cue.lane === 'image' ? 'Still' : 'Generated'}{/if}</td>
 							<td>{seconds(cue.startMs)}–{seconds(cue.endMs)}</td>
-							<td>{records[cue.record]}{#if cue.rangeConflict}<strong> · Check source range or loop</strong>{/if}</td>
+							<td>{records[cue.sourceCheck]}{#if cue.rangeConflict}<strong> · Check source range or loop</strong>{/if}</td>
 						</tr>
 					{/each}
 				</tbody>
 			</table>
 		</div>
-		<p>Times come from the edit. Verify source files, loops, credits and permissions separately. A matching path cannot prove which file was used.</p>
+		<p>Studio compares the source files before and after rendering. Check loops, actual playback and permissions separately. Matching bytes cannot establish rights.</p>
 		<label>Intended use
 			<select bind:value={use} onchange={() => (draft = false)}>
 				<option value="private">Private review</option>
@@ -49,6 +52,7 @@
 		</label>
 		{#if use === 'advertising'}
 			<p><strong>Advertising rights unresolved.</strong> Check the recording and composition separately. Confirm footage, voices, likenesses, logos and edits for this client, territory and term.</p>
+			<CueRightsReview {sheet} />
 			<div class="actions">
 				<button type="button" class="studio-btn" aria-expanded={draft} onclick={() => (draft = !draft)}>
 					{draft ? 'Hide draft' : 'Draft permission request'}
@@ -77,7 +81,14 @@
 	caption, th, td { text-align: left; padding: 6px 12px 6px 0; }
 	th, td { border-bottom: 1px solid var(--line); }
 	th { text-transform: capitalize; }
-	td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+	td { font-variant-numeric: tabular-nums; }
+	td:nth-child(2), td:nth-child(3) { white-space: nowrap; }
+	@media (max-width: 620px) {
+		table { font-size: 12px; }
+		th, td { padding-right: 5px; }
+		td:nth-child(2), td:nth-child(3) { white-space: normal; }
+		td:last-child { overflow-wrap: anywhere; }
+	}
 	table { width: 100%; }
 	select { background: var(--bg-card); color: inherit; border: 1px solid var(--line); padding: 6px; border-radius: 6px; }
 	.actions, label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

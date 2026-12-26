@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { probeHttpOrigin } from './src/attach.ts';
 
 export const WINDOW_CONFIG = {
-	title: 'Open Creator Studio',
+	title: 'Human Creativity Studio',
 	width: 1440,
 	height: 920
 };

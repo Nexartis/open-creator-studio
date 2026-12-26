@@ -16,8 +16,8 @@ function assert(cond: unknown, msg: string): void {
 	if (!cond) throw new Error(`Assertion failed: ${msg}`);
 }
 
-Deno.test('desktop window and port defaults are configured for Open Creator Studio', () => {
-	assert(WINDOW_CONFIG.title === 'Open Creator Studio', 'window title mismatch');
+Deno.test('desktop window and port defaults are configured for Human Creativity Studio', () => {
+	assert(WINDOW_CONFIG.title === 'Human Creativity Studio', 'window title mismatch');
 	assert(DESKTOP_GATEWAY_PORT === 5185, 'gateway port mismatch');
 	assert(DESKTOP_GATEWAY_FALLBACK_PORT === 5186, 'gateway fallback port mismatch');
 	assert(BUNDLED_RUNTIME_PORT === 5195, 'bundled port mismatch');

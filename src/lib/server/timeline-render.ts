@@ -39,6 +39,7 @@ import {
 	type C2paOriginAttribution
 } from '@open-creator-studio/platform-ports';
 import { studioRegistries } from '$lib/server/plugins/registry';
+import { contributingImports, observeSources, reviewSources, sourceBinding } from '$lib/server/master-sources';
 import { writeFileAtomic } from '$lib/server/db/atomic-fs';
 import { resolveShaderPresetPath } from '$lib/server/shaders';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
@@ -765,7 +766,7 @@ export async function renderProjectTimeline(
 		throw new Error('timeline_has_no_video_clips');
 	}
 
-	const imports = options?.includeCueSheet ? store.listProjectAttributionWithAssets(projectId) : null;
+	const imports = contributingImports(timeline, store.listProjectAttributionWithAssets(projectId));
 	const t0 = performance.now();
 	const rawW = Number(timeline.width);
 	const rawH = Number(timeline.height);
@@ -854,6 +855,7 @@ export async function renderProjectTimeline(
 		// =========================================================================
 		// STAGE 1 (AUDIO-FIRST): Mix A1/A2/A3 buses & apply 2-Pass EBU R128 loudnorm
 		// =========================================================================
+		const initial = { imports, observations: await observeSources(timeline) };
 		const activeAudio = timeline.audioClips.filter((c) => !c.muted);
 		const preMasterWav = join(scratch, 'pre-master-audio.wav');
 		const masterWav = join(scratch, 'master-audio.wav');
@@ -1520,8 +1522,8 @@ export async function renderProjectTimeline(
 			}
 		}
 
-		const elapsedSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
 		const sha256 = await streamSha256File(outMp4);
+		const finalSources = await observeSources(timeline);
 
 		const clipIngredients: C2paOriginAttribution[] = [];
 		const authorizedRoots = resolveAllAuthorizedMediaRoots();
@@ -1640,7 +1642,7 @@ export async function renderProjectTimeline(
 			durationSeconds: Number(totalDuration.toFixed(2)),
 			encoder,
 			colorMeta,
-			elapsedSeconds,
+			elapsedSeconds: Number(((performance.now() - t0) / 1000).toFixed(2)),
 			...(outVtt ? { vttPath: outVtt } : {}),
 			...(outSrt ? { srtPath: outSrt } : {}),
 			...(outChapters ? { chaptersPath: outChapters } : {}),
@@ -1649,17 +1651,25 @@ export async function renderProjectTimeline(
 			...(assemblyPlanSha256 ? { assemblyPlanSha256 } : {}),
 			createdAt: new Date().toISOString()
 		};
-		const savedTimeline = store.runTransaction(() => {
+		const { savedTimeline, cueSheet } = store.runTransaction(() => {
+			const latestImports = contributingImports(timeline, store.listProjectAttributionWithAssets(projectId));
+			const { checks, fingerprint } = reviewSources(timeline, latestImports, finalSources, initial);
 			store.saveRenderReceipt(receipt);
 			const saved = store.patchTimelineLastMasterPath(project.id, outMp4, timeline.revision ?? 1);
 			// If an edit overtook this render, keep its receipt but never attribute it to the new cut.
-			const current = saved.lastMasterPath === outMp4 && saved.revision === (timeline.revision ?? 1) + 1;
-			store.setMeta(renderTimingKey(project.id, realpathSync(outMp4)), current ? `${saved.revision}:${sha256}` : 'superseded');
-			return saved;
+			const nextRevision = (timeline.revision ?? 1) + 1;
+			const current = saved.lastMasterPath === outMp4 && saved.revision === nextRevision;
+			store.setMeta(
+				renderTimingKey(project.id, realpathSync(outMp4)),
+				current ? sourceBinding(nextRevision, sha256, fingerprint) : 'superseded'
+			);
+			return {
+				savedTimeline: saved,
+				cueSheet: options?.includeCueSheet
+					? buildRenderCueSheet(timeline, latestImports, { sha256, videoMs, audioMs }, checks)
+					: undefined
+			};
 		});
-		const cueSheet = imports
-			? buildRenderCueSheet(timeline, imports, { sha256, videoMs, audioMs })
-			: undefined;
 		return { receipt, timeline: savedTimeline, qc, ...(cueSheet ? { cueSheet } : {}) };
 	} finally {
 		try {

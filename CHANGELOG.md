@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Compare contributing files and import evidence around a render and before automatic attribution of a new Studio master. Changed inputs and ambiguous matches stop automatic attribution.
+- Prepare a private [CH01 advertising worksheet](docs/SPONSOR_BRIEFS.md). Check picture, recording and composition separately. No permissions are issued or sent.
+- Find Human Creativity Studio by either name in updated Linux menu entries. Existing launcher and profile paths remain unchanged.
+
 - Review a local timeline master’s picture and sound cues in the editor. Compare the planned cut with measured stream lengths and draft a permission request privately.
 - Calculate attribution for newly rendered Studio masters with render timing, including dissolves and the end of the picture. Muted, late and unused imports no longer receive credit on these masters. Conflicting source bounds or ambiguous import matches stop automatic attribution.
 

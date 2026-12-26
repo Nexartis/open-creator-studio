@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type {
 	RenderCue,
 	RenderCueSheet,
+	SourceCheck,
 	StudioTimeline,
 	TimelineAudioClip,
 	TimelineVideoClip
@@ -108,7 +109,7 @@ export function videoTiming(
 }
 
 type TimelineClips = Pick<StudioTimeline, 'videoClips' | 'audioClips'>;
-type Contribution = Omit<RenderCue, 'record' | 'rangeConflict'> & {
+type Contribution = Omit<RenderCue, 'record' | 'rangeConflict' | 'sourceCheck'> & {
 	clip: (TimelineVideoClip | TimelineAudioClip) & { sourceStartMs?: number; sourceEndMs?: number };
 };
 
@@ -189,7 +190,8 @@ type ImportRecord = { assetOutputPath: string | null; assetDurationSeconds: numb
 export function buildRenderCueSheet(
 	timeline: StudioTimeline,
 	imports: readonly ImportRecord[],
-	master: Pick<RenderCueSheet, 'sha256' | 'videoMs' | 'audioMs'>
+	master: Pick<RenderCueSheet, 'sha256' | 'videoMs' | 'audioMs'>,
+	checks: readonly SourceCheck[] = []
 ): RenderCueSheet {
 	const { rows, pictureMs } = planContributions(timeline);
 	if (pictureMs === null) throw new Error('timeline_has_no_video_clips');
@@ -198,11 +200,12 @@ export function buildRenderCueSheet(
 		const path = entry.assetOutputPath;
 		if (path) byPath.set(path, byPath.has(path) ? null : entry);
 	}
-	const cues: RenderCue[] = rows.map((row) => {
+	const cues: RenderCue[] = rows.map((row, index) => {
 		const { clip, ...cue } = row;
 		const match = byPath.get(clip.sourcePath);
 		return {
 			...cue,
+			sourceCheck: checks[index] ?? 'unavailable',
 			record: match === undefined ? 'none' : match === null ? 'multiple' : 'single',
 			rangeConflict: conflictsWithSource(row, Math.round((match?.assetDurationSeconds ?? 0) * 1000))
 		};
@@ -217,6 +220,7 @@ export function buildRenderCueSheet(
 			sourceStartMs: null,
 			sourceEndMs: null,
 			record: 'generated',
+			sourceCheck: 'generated',
 			rangeConflict: false
 		});
 	}

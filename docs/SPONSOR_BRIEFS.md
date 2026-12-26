@@ -16,17 +16,31 @@ A completed media check, sidecar or order is a different document. If a file can
 
 ## Existing installations
 
-The application uses the Human Creativity Studio display name. Existing package names, project paths, plugin IDs, Vela aliases, MCP server name and export identifier `open-creator-studio` are unchanged. Keep your existing profile and media folders in place.
+The application uses the Human Creativity Studio display name. Existing package names, project paths, plugin IDs, Vela aliases, MCP server name and export identifier `open-creator-studio` are unchanged. Keep your existing profile and media folders in place. Updated Linux menu entries also include Open Creator Studio as a search keyword.
 
 ## Review the sources in a new render
 
 Choose **Assemble & Master Timeline** and open **Review sources** below the editor. The sheet belongs to that render in the current window. It records the input revision and shows the beginning of the master’s SHA-256 digest. A recut needs a new render. Reloading clears the sheet.
 
 - Read the source and master ranges in seconds. End times are exclusive. For example, a music clip trimmed to start at 3 seconds and requested for 8 seconds contributes 3–9 seconds of source to a 6-second picture. A dissolve can show two pictures at the same time. Music, voice and effects keep their own delays. Track numbers refer to positions in the picture or audio list.
-- Compare the plan with both measured stream lengths. Check any unmeasured or different duration against the file. The plan describes editorial timing. It cannot detect shorter inputs, repeated frames, silent samples, file replacement, encoding offsets or every loop. A still has no timed source range. If every audio clip is muted or removed, Studio generates a fallback bed.
-- A local record indicates a path match to an imported asset. Verify the actual source bytes and all required credits independently. A missing path match leaves the cue visible. Resolve conflicting bounds or multiple matches before attributing a source.
-- Choose **CH01 advertising** to see the rights checklist. **Draft permission request** opens a template in this window. Fill in the recipient, client, source, territory, term and permitted edits separately before any contact. **Keep private** dismisses it. The review and use choice stay out of media metadata and agent requests.
+- Compare the plan with both measured stream lengths. Check any unmeasured or different duration against the file. The plan describes editorial timing. It cannot detect shorter inputs, repeated frames, silent samples, encoding offsets or every loop. A still has no timed source range. If every audio clip is muted or removed, Studio generates a fallback bed.
+- **Import bytes match** means the observed source agrees with both the local asset and its import record. **No import record** leaves the cue visible for manual review. Resolve any conflicting or unavailable sources before attributing the master.
 
-Studio saves a local timing reference alongside each new timeline receipt, keyed to the project and output location. Automatic attribution at that location checks the revision and file digest. A changed cut or file needs a new render. Files copied to a different location, supplied masters and older releases without a timing reference still use the project’s external edit list. Verify those independently.
+## Prepare a private advertising review
 
-The sheet applies to the local editor’s timeline master. It does not certify a supplied file, change split agreements, issue rights or approve a campaign. Compare any later publication against the exact master and current permissions.
+Choose **CH01 advertising** and expand **Check evidence**. Enter a client code, placement, territory and start and end dates. The end date must be today or later in UTC. Use short references to evidence you keep separately. Keep names, contact information and documents out of this window.
+
+1. Enter a permission reference and credit for each picture. Check each recording and its composition separately, even on a voice or effects track. Document the reason if a composition does not apply.
+2. Check that the references cover this edit, advertising use, voices, likenesses and logos. The worksheet can be complete for independent review only when the timing and source checks also pass. A generated fallback bed needs separate review.
+3. Mark a withdrawn permission to erase that entry. Changing any entry clears your confirmation. Changing the use details clears all entries. **Keep private**, leaving the editor, changing the cut or reloading clears the worksheet.
+4. **Draft permission request** shows a template with placeholders. Nothing is sent. The worksheet stays out of the project, media metadata and agent requests.
+
+A complete worksheet records what you checked in this window. It cannot verify a license, change split agreements, approve an ad or authorize delivery. Recheck the exact master and current permissions before any later use.
+
+## How Studio checks a new master
+
+Studio streams each distinct contributing file before and after rendering. This adds local reads, particularly on large or linked media. No additional media copy is required. The observations can detect changes between reads. They do not freeze files during rendering or prove what every encoded frame contains.
+
+Studio saves a local reference for the project and output location. It binds the saved revision and master digest to the contributing files, planned ranges and matching import evidence. Before automatic attribution, Studio reads the sources again and checks the current records. Changed or ambiguous evidence, an unavailable input or a superseded cut stops automatic attribution. Check the files and permissions and render again.
+
+Older timing references still check only the cut and master. Copied files at new locations, supplied masters and files without a reference still use the external edit list. Verify these independently. If you return to an older build, it may reject a newer reference or lack these checks. Keep a profile backup and use the current build for attribution.

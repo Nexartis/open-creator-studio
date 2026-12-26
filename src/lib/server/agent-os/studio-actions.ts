@@ -97,8 +97,54 @@ export interface StudioActionResult {
 	approvalScope?: ApprovalScopeGrant;
 	approvalScopeId?: string;
 	reviewUrl?: string;
+	checkoutUrl?: string;
 	retryWith?: Record<string, unknown>;
 	receipt?: OaeiReceipt;
+}
+
+const DOMAIN_CHECKOUT_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const CANONICAL_DOMAIN_CONTROL_PLANE_ORIGINS = new Set(['https://cubicube.com', 'https://dev.cubicube.com']);
+
+function isLoopbackHost(hostname: string): boolean {
+	const h = hostname.toLowerCase();
+	return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+}
+
+export function sanitizeSafeDomainCheckoutUrl(raw: unknown, controlPlaneUrl?: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || DOMAIN_CHECKOUT_CONTROL_CHARS_RE.test(trimmed)) return undefined;
+	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
+	if (beforeQueryOrHash.includes('\\')) return undefined;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.username || parsed.password) return undefined;
+		if (parsed.origin === 'https://checkout.stripe.com') {
+			return parsed.toString();
+		}
+		if (typeof controlPlaneUrl === 'string' && controlPlaneUrl.trim()) {
+			const cpRaw = controlPlaneUrl.trim();
+			const cpParsed = new URL(/^https?:\/\//i.test(cpRaw) ? cpRaw : `https://${cpRaw}`);
+			const isCanonicalOrLoopback =
+				CANONICAL_DOMAIN_CONTROL_PLANE_ORIGINS.has(cpParsed.origin) || isLoopbackHost(cpParsed.hostname);
+			if (
+				!cpParsed.username &&
+				!cpParsed.password &&
+				isCanonicalOrLoopback &&
+				parsed.origin === cpParsed.origin &&
+				(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)))
+			) {
+				return parsed.toString();
+			}
+			return undefined;
+		}
+		if (parsed.protocol === 'https:' && CANONICAL_DOMAIN_CONTROL_PLANE_ORIGINS.has(parsed.origin)) {
+			return parsed.toString();
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 const VALID_LOOPBACK_REVIEW_BASE_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/;
@@ -121,8 +167,7 @@ export function resolveStudioReviewBaseUrl(env: NodeJS.ProcessEnv = process.env)
 				? '[::1]'
 				: '127.0.0.1';
 	const parsedPort = Number(env.PORT);
-	const port =
-		Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 5185;
+	const port = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 5185;
 	return `http://${host}:${port}`;
 }
 
@@ -164,10 +209,7 @@ const RISK_ORDER: Record<ApprovalRiskLevel, number> = {
 	critical: 4
 };
 
-export function isIndividualConfirmationForced(
-	actionName: string,
-	args: Record<string, unknown>
-): boolean {
+export function isIndividualConfirmationForced(actionName: string, args: Record<string, unknown>): boolean {
 	if (NON_BUNDLEABLE_ACTIONS.has(actionName)) return true;
 	if (actionName === 'cubicube_deploy_stack' && args.replaceConfirmed === true) {
 		return true;
@@ -190,7 +232,8 @@ export function buildRelatedScopeSuggestion(
 	const actionDef = getStudioAction(actionName);
 	if (!actionDef?.mutates) return null;
 
-	const domainId = typeof args.domainId === 'string' && args.domainId.trim() ? args.domainId.trim() : undefined;
+	const domainId =
+		typeof args.domainId === 'string' && args.domainId.trim() ? args.domainId.trim() : undefined;
 	const domainName =
 		typeof args.domainName === 'string' && args.domainName.trim() ? args.domainName.trim() : undefined;
 	const siteUrl = typeof args.siteUrl === 'string' && args.siteUrl.trim() ? args.siteUrl.trim() : undefined;
@@ -250,7 +293,9 @@ export function buildRelatedScopeSuggestion(
 		summary = domainId
 			? 'Allow starting the Build Flow session and queueing deployment (destructive replace still confirms separately).'
 			: 'Allow starting or resuming Build Flow sessions.';
-		allowedActions = domainId ? ['cubicube_start_flow_session', 'cubicube_deploy_stack'] : ['cubicube_start_flow_session'];
+		allowedActions = domainId
+			? ['cubicube_start_flow_session', 'cubicube_deploy_stack']
+			: ['cubicube_start_flow_session'];
 		rawTarget = {
 			...(domainId ? { domainId } : {}),
 			...(controlPlaneUrl ? { controlPlaneUrl } : {})
@@ -265,7 +310,9 @@ export function buildRelatedScopeSuggestion(
 		label = 'CubiCube Stack Deploy';
 		summary = 'Allow queueing deployments for this domain (destructive replace still confirms separately).';
 		allowedActions =
-			domainId && !domainName ? ['cubicube_start_flow_session', 'cubicube_deploy_stack'] : ['cubicube_deploy_stack'];
+			domainId && !domainName
+				? ['cubicube_start_flow_session', 'cubicube_deploy_stack']
+				: ['cubicube_deploy_stack'];
 		rawTarget = {
 			...(domainId ? { domainId } : {}),
 			...(domainName ? { domainName } : {}),
@@ -287,7 +334,10 @@ export function buildRelatedScopeSuggestion(
 			...(projectId ? { projectId } : {}),
 			...(siteUrl ? { siteUrl } : {})
 		};
-	} else if (actionName === 'studio_publish_showrunner' || actionName === 'studio_batch_publish_showrunners') {
+	} else if (
+		actionName === 'studio_publish_showrunner' ||
+		actionName === 'studio_batch_publish_showrunners'
+	) {
 		label = 'Showrunner Distribution';
 		summary = 'Allow publishing releases to this Showrunner target.';
 		allowedActions = ['studio_publish_showrunner', 'studio_batch_publish_showrunners'];
@@ -719,11 +769,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				if (RISK_ORDER[actionDef.riskLevel] > RISK_ORDER[maxRisk]) {
 					maxRisk = actionDef.riskLevel;
 				}
-				if (
-					actionDef.riskLevel === 'high' ||
-					actionDef.riskLevel === 'critical' ||
-					actionDef.alwaysConfirm
-				) {
+				if (actionDef.riskLevel === 'high' || actionDef.riskLevel === 'critical' || actionDef.alwaysConfirm) {
 					includesHighRisk = true;
 				}
 			}
@@ -810,7 +856,10 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 			max_ops: z.number().int().min(1).max(100).optional(),
 			ttl_ms: z.number().int().min(60_000).max(7_200_000).optional(),
 			privacy_tier: z.enum(['standard', 'confidential', 'local_only', 'existence_hidden']).optional(),
-			txn_context_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+			txn_context_hash: z
+				.string()
+				.regex(/^[a-f0-9]{64}$/)
+				.optional(),
 			coar_assurance_rung: z.number().int().min(0).max(4).optional(),
 			delegation_chain: z.array(z.record(z.string(), z.unknown())).max(10).optional()
 		}),
@@ -1439,11 +1488,17 @@ export async function executeStudioAction(
 	// proposal time and restore it on retries before validating the argument hash.
 	if (singleTimelineWrites.has(actionName) && validatedArgs.expectedRevision === undefined) {
 		const approved = options?.approvalPromptId ? hub.getApproval(options.approvalPromptId) : null;
-		if (approved && approved.actionName === actionName && approved.argsPreview.projectId === validatedArgs.projectId) {
+		if (
+			approved &&
+			approved.actionName === actionName &&
+			approved.argsPreview.projectId === validatedArgs.projectId
+		) {
 			validatedArgs.expectedRevision = approved.argsPreview.expectedRevision;
 		} else if (!options?.approvalPromptId) {
 			const projectId = String(validatedArgs.projectId);
-			validatedArgs.expectedRevision = getStudioStore().getTimeline(projectId, { initialize: false }).revision;
+			validatedArgs.expectedRevision = getStudioStore().getTimeline(projectId, {
+				initialize: false
+			}).revision;
 		}
 	}
 
@@ -1549,10 +1604,12 @@ export async function executeStudioAction(
 					}
 					if (!quote.ok) return { ok: false, actionName, blockedBy: 'validation_error', error: quote.error };
 					validatedArgs.reviewId = quote.reviewId;
-					const target = quote.source === 'simulation'
-						? 'Offline demo · no transfer or charge'
-						: `Send to ${quote.provider} (${quote.source})`;
-					const credits = quote.estimatedW === undefined ? '' : ` · ~${quote.estimatedW.toFixed(3)} demo W credits`;
+					const target =
+						quote.source === 'simulation'
+							? 'Offline demo · no transfer or charge'
+							: `Send to ${quote.provider} (${quote.source})`;
+					const credits =
+						quote.estimatedW === undefined ? '' : ` · ~${quote.estimatedW.toFixed(3)} demo W credits`;
 					summary = `${target} · ${quote.file ? quote.file + ' and ' : ''}prompt · ${quote.model} · ${draft.durationSeconds}s · ${draft.aspect} · ${draft.resolution} · est. $${quote.estimatedUsd}${credits} · $${quote.remainingUsd} left · ${quote.project} · ${draft.prompt}`;
 				}
 				const prompt = hub.requestApproval({
@@ -1636,20 +1693,20 @@ export async function executeStudioAction(
 			? { redacted: true }
 			: Object.fromEntries(
 					Object.entries(executionArgs)
-						.filter(([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body'))
+						.filter(
+							([key]) => key !== 'agentToken' && !(actionName === 'cubicube_store_reply' && key === 'body')
+						)
 						.map(([key, value]) => {
-							if (
-								actionName === 'cubicube_purchase_domain' &&
-								key === 'contact' &&
-								value &&
-								typeof value === 'object'
-							) {
-								const contactObj = value as Record<string, unknown>;
+							if (actionName === 'cubicube_purchase_domain' && key === 'contact' && value !== undefined) {
+								const contactObj =
+									value && typeof value === 'object' && !Array.isArray(value)
+										? (value as Record<string, unknown>)
+										: null;
 								return [
 									key,
 									{
 										provided: true,
-										...(typeof contactObj.country === 'string' && contactObj.country.trim()
+										...(typeof contactObj?.country === 'string' && contactObj.country.trim()
 											? { country: contactObj.country.trim().toUpperCase() }
 											: {})
 									}
@@ -1720,11 +1777,15 @@ export async function executeStudioAction(
 		const isDomainEnvelopeAction = DOMAIN_RESULT_ENVELOPE_ACTIONS.has(actionName);
 		const domainReturnedFailure =
 			isDomainEnvelopeAction &&
-			Boolean(data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === false);
-		const ok = deployed
-			? Boolean(data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === true)
+			Boolean(
+				data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === false
+			);
+		let ok = deployed
+			? Boolean(
+					data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === true
+				)
 			: !domainReturnedFailure;
-		const dataErrorMessage =
+		let dataErrorMessage =
 			!ok &&
 			data &&
 			typeof data === 'object' &&
@@ -1733,11 +1794,37 @@ export async function executeStudioAction(
 			String((data as Record<string, unknown>).error).trim()
 				? String((data as Record<string, unknown>).error).trim()
 				: undefined;
+		const rawDataObj =
+			data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+		const isDomainPurchaseCheckout =
+			actionName === 'cubicube_purchase_domain' && ok && rawDataObj?.status === 'checkout_required';
+		let validatedCheckoutUrl: string | undefined;
+		let outputData: unknown = data;
+		if (isDomainPurchaseCheckout && rawDataObj) {
+			validatedCheckoutUrl = sanitizeSafeDomainCheckoutUrl(
+				rawDataObj.checkoutUrl,
+				executionArgs.controlPlaneUrl
+			);
+			if (!validatedCheckoutUrl) {
+				ok = false;
+				dataErrorMessage = 'domain_checkout_unsafe_url';
+				const { checkoutUrl: _droppedCheckoutUrl, ...safeRest } = rawDataObj;
+				outputData = {
+					...safeRest,
+					ok: false,
+					error: 'domain_checkout_unsafe_url'
+				};
+			}
+		}
 		const summary = deployed
-			? (ok ? 'Pegasus accepted the deployment request.' : 'Pegasus did not confirm deployment acceptance.')
-			: ok
-				? `${actionName} completed cleanly.`
-				: `${actionName} failed: ${dataErrorMessage ?? 'upstream_error'}`;
+			? ok
+				? 'Pegasus accepted the deployment request.'
+				: 'Pegasus did not confirm deployment acceptance.'
+			: validatedCheckoutUrl
+				? 'Stripe Checkout session created. Open checkoutUrl to complete domain purchase.'
+				: ok
+					? `${actionName} completed cleanly.`
+					: `${actionName} failed: ${dataErrorMessage ?? 'upstream_error'}`;
 		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
 			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
 		}
@@ -1754,17 +1841,25 @@ export async function executeStudioAction(
 			ok,
 			summary,
 			input: executionArgs,
-			output: data,
+			output: outputData,
 			durationMs,
 			details: {
 				actionName,
 				riskLevel: def.riskLevel,
 				authorityTier: def.authorityTier,
-				...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {})
+				...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
+				...(validatedCheckoutUrl
+					? { checkoutUrl: validatedCheckoutUrl, reviewUrl: validatedCheckoutUrl }
+					: {})
 			}
 		});
 		persistReceiptBestEffort(receipt);
-		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok, receiptId: receipt.id });
+		hub.emitToolEvent('TOOL_CALL_RESULT', {
+			actionName,
+			ok,
+			receiptId: receipt.id,
+			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl, reviewUrl: validatedCheckoutUrl } : {})
+		});
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
 		return {
@@ -1772,7 +1867,8 @@ export async function executeStudioAction(
 			...(!ok ? { error: deployed ? summary : (dataErrorMessage ?? summary) } : {}),
 			actionName,
 			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
-			data,
+			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl, reviewUrl: validatedCheckoutUrl } : {}),
+			data: outputData,
 			receipt
 		};
 	} catch (err) {
@@ -1784,13 +1880,19 @@ export async function executeStudioAction(
 			summary: `${actionName} failed: ${message}`,
 			input: executionArgs,
 			output: { error: message },
-			...(authorizedScopeId ? {details:{actionName,approvalScopeId:authorizedScopeId}} : {}),
+			...(authorizedScopeId ? { details: { actionName, approvalScopeId: authorizedScopeId } } : {}),
 			durationMs
 		});
 		persistReceiptBestEffort(receipt);
 		hub.emitToolEvent('TOOL_CALL_RESULT', { actionName, ok: false, error: message, receiptId: receipt.id });
 		hub.updatePresence({ status: 'idle', activeTool: null, message: 'Co-Drive ready' });
 		hub.setSpotlight({ active: false });
-		return { ok: false, actionName, error: message, receipt, ...(authorizedScopeId ? {approvalScopeId:authorizedScopeId} : {}) };
+		return {
+			ok: false,
+			actionName,
+			error: message,
+			receipt,
+			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {})
+		};
 	}
 }

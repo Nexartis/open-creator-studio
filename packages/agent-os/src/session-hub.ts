@@ -89,12 +89,15 @@ export function buildOaeiReceipt(entry: BuildOaeiReceiptInput): OaeiReceipt {
 
 	if (entry.depth === 'L3') {
 		// Keep the verifiable digests but never mirror private tickets, inbox content or tokens into telemetry.
-		base.rawTrace = /^(?:cubi_code_|cubicube_|studio_generate_cloud_clip$|studio_inspect_playlist_handoff$|studio_codrive_request_scope$)/.test(entry.actionName)
-			? { redacted: true }
-			: (entry.rawTrace ?? {
-					input: entry.input,
-					output: entry.output
-				});
+		base.rawTrace =
+			/^(?:cubi_code_|cubicube_|studio_generate_cloud_clip$|studio_inspect_playlist_handoff$|studio_codrive_request_scope$)/.test(
+				entry.actionName
+			)
+				? { redacted: true }
+				: (entry.rawTrace ?? {
+						input: entry.input,
+						output: entry.output
+					});
 	}
 
 	return base;
@@ -175,7 +178,10 @@ export const deploymentWindowSchema = z.strictObject({
 // A deployment window deliberately has no generic target. Older hubs discard high-risk
 // grants with no target rather than treating an unknown allowlist as unrestricted.
 function validateWindow(
-	input: Pick<ApprovalScopeGrant, 'allowedActions' | 'target' | 'includesHighRisk' | 'deploymentWindow' | 'agentId'> & { source?: ApprovalScopeGrant['source'] }
+	input: Pick<
+		ApprovalScopeGrant,
+		'allowedActions' | 'target' | 'includesHighRisk' | 'deploymentWindow' | 'agentId'
+	> & { source?: ApprovalScopeGrant['source'] }
 ): DeploymentWindow | null {
 	const parsed = deploymentWindowSchema.safeParse(input.deploymentWindow);
 	if (
@@ -281,9 +287,7 @@ export function hasAnyScopeTargetField(target?: ApprovalScopeTarget | null): boo
 	return Boolean(hasConcreteScopeTarget(target) || target.controlPlaneUrl?.trim());
 }
 
-export function sanitizeScopeTarget(
-	raw?: ApprovalScopeTarget | null
-): ApprovalScopeTarget | undefined {
+export function sanitizeScopeTarget(raw?: ApprovalScopeTarget | null): ApprovalScopeTarget | undefined {
 	if (!raw || typeof raw !== 'object') return undefined;
 	const target: ApprovalScopeTarget = {};
 	if (typeof raw.domainId === 'string' && raw.domainId.trim()) {
@@ -426,10 +430,7 @@ export function matchesScopeTarget(
 		if (!expectedDomainName) return false;
 		const argDomainName = getOwnProp(args, 'domainName');
 		if (argDomainName !== undefined) {
-			if (
-				typeof argDomainName !== 'string' ||
-				argDomainName.trim().toLowerCase() !== expectedDomainName
-			) {
+			if (typeof argDomainName !== 'string' || argDomainName.trim().toLowerCase() !== expectedDomainName) {
 				return false;
 			}
 		} else if (!canOmitDomainMetadata) {
@@ -526,6 +527,34 @@ export function matchesScopeTarget(
 	return true;
 }
 
+function buildRedactedApprovalArgsPreview(
+	actionName: string,
+	rawArgs: Record<string, unknown>
+): Record<string, unknown> {
+	return Object.fromEntries(
+		Object.entries(rawArgs)
+			.filter(([key]) => key !== 'agentToken')
+			.map(([key, value]) => {
+				if (actionName === 'cubicube_purchase_domain' && key === 'contact' && value !== undefined) {
+					const contactObj =
+						value && typeof value === 'object' && !Array.isArray(value)
+							? (value as Record<string, unknown>)
+							: null;
+					return [
+						key,
+						{
+							provided: true,
+							...(typeof contactObj?.country === 'string' && contactObj.country.trim()
+								? { country: contactObj.country.trim().toUpperCase() }
+								: {})
+						}
+					];
+				}
+				return [key, value];
+			})
+	);
+}
+
 function redactPromptAgentId(prompt: ApprovalPrompt): ApprovalPrompt {
 	const copy = { ...prompt };
 	delete copy.agentId;
@@ -553,16 +582,12 @@ export function redactSnapshotForClient(snap: AgentOsSnapshot): AgentOsSnapshot 
 		activeTurn: snap.activeTurn
 			? {
 					...snap.activeTurn,
-					agentId: snap.activeTurn.agentId.startsWith('ocs_mcp_')
-						? 'ocs_mcp'
-						: snap.activeTurn.agentId,
+					agentId: snap.activeTurn.agentId.startsWith('ocs_mcp_') ? 'ocs_mcp' : snap.activeTurn.agentId,
 					steps: snap.activeTurn.steps.map((s) => ({ ...s }))
 				}
 			: null,
 		pendingApprovals: snap.pendingApprovals.map(redactPromptAgentId),
-		...(snap.approvalScopes
-			? { approvalScopes: snap.approvalScopes.map(redactScopeAgentId) }
-			: {})
+		...(snap.approvalScopes ? { approvalScopes: snap.approvalScopes.map(redactScopeAgentId) } : {})
 	};
 }
 
@@ -690,10 +715,15 @@ export class AgentOsSessionHub {
 				this.messages.push(...saved.messages.slice(-this.maxMessages));
 			}
 			if (Array.isArray(saved.receipts)) {
-				this.receipts.push(...saved.receipts.slice(0, this.maxReceipts).map(receipt =>
-						receipt.actionName === 'studio_codrive_request_scope' && receipt.rawTrace !== undefined
-							? {...receipt, rawTrace: {redacted: true}} : receipt
-					));
+				this.receipts.push(
+					...saved.receipts
+						.slice(0, this.maxReceipts)
+						.map((receipt) =>
+							receipt.actionName === 'studio_codrive_request_scope' && receipt.rawTrace !== undefined
+								? { ...receipt, rawTrace: { redacted: true } }
+								: receipt
+						)
+				);
 			}
 			const now = Date.now();
 			if (saved.consumedPromptIds && typeof saved.consumedPromptIds === 'object') {
@@ -722,8 +752,13 @@ export class AgentOsSessionHub {
 						source: rawPrompt.source === 'mcp' ? 'mcp' : 'ui',
 						status,
 						argsPreview:
-							rawPrompt.argsPreview && typeof rawPrompt.argsPreview === 'object'
-								? rawPrompt.argsPreview
+							rawPrompt.argsPreview &&
+							typeof rawPrompt.argsPreview === 'object' &&
+							!Array.isArray(rawPrompt.argsPreview)
+								? buildRedactedApprovalArgsPreview(
+										rawPrompt.actionName,
+										rawPrompt.argsPreview as Record<string, unknown>
+									)
 								: {}
 					});
 				}
@@ -745,7 +780,10 @@ export class AgentOsSessionHub {
 					);
 					if (allowedActions.length === 0) continue;
 					if (rawScope.source !== 'ui' && rawScope.source !== 'mcp') continue;
-					if (rawScope.source === 'mcp' && (typeof rawScope.agentId !== 'string' || !rawScope.agentId.trim())) {
+					if (
+						rawScope.source === 'mcp' &&
+						(typeof rawScope.agentId !== 'string' || !rawScope.agentId.trim())
+					) {
 						continue;
 					}
 					const createdMs = Date.parse(String(rawScope.createdAt ?? ''));
@@ -776,16 +814,33 @@ export class AgentOsSessionHub {
 					const includesHighRisk = Boolean(rawScope.includesHighRisk);
 					if (includesHighRisk && !deploymentWindow && !hasConcreteScopeTarget(sanitizedTarget)) continue;
 					if (deploymentWindow) {
-						if (!Number.isInteger(rawScope.maxCalls) || rawScope.maxCalls !== maxCalls ||
-							!Number.isInteger(rawScope.usedCalls) || rawScope.usedCalls !== usedCalls ||
-							!Number.isInteger(rawScope.ttlMs) || rawScope.ttlMs !== ttlMs ||
-							pendingExpMs < createdMs || createdMs > Date.now()) continue;
+						if (
+							!Number.isInteger(rawScope.maxCalls) ||
+							rawScope.maxCalls !== maxCalls ||
+							!Number.isInteger(rawScope.usedCalls) ||
+							rawScope.usedCalls !== usedCalls ||
+							!Number.isInteger(rawScope.ttlMs) ||
+							rawScope.ttlMs !== ttlMs ||
+							pendingExpMs < createdMs ||
+							createdMs > Date.now()
+						)
+							continue;
 						if ((status === 'active' || status === 'pending') && rawScope.revokedAt != null) continue;
-						if (status === 'pending' && (rawScope.decidedAt != null || rawScope.expiresAt != null || usedCalls !== 0)) continue;
+						if (
+							status === 'pending' &&
+							(rawScope.decidedAt != null || rawScope.expiresAt != null || usedCalls !== 0)
+						)
+							continue;
 						if (status === 'active') {
 							const decided = Date.parse(String(rawScope.decidedAt));
-							if (!Number.isFinite(decided) || decided < createdMs || decided > pendingExpMs ||
-								decided > Date.now() || expMs !== decided + ttlMs) continue;
+							if (
+								!Number.isFinite(decided) ||
+								decided < createdMs ||
+								decided > pendingExpMs ||
+								decided > Date.now() ||
+								expMs !== decided + ttlMs
+							)
+								continue;
 						}
 					}
 
@@ -911,11 +966,7 @@ export class AgentOsSessionHub {
 	}
 
 	isWheelHeldByOperator(): boolean {
-		if (
-			this.wheelHeldByOperator &&
-			this.autoYieldUntilMs !== null &&
-			Date.now() >= this.autoYieldUntilMs
-		) {
+		if (this.wheelHeldByOperator && this.autoYieldUntilMs !== null && Date.now() >= this.autoYieldUntilMs) {
 			this.resumeAgentDriving();
 			return false;
 		}
@@ -1125,10 +1176,7 @@ export class AgentOsSessionHub {
 		return this.getSnapshot();
 	}
 
-	requestChoice(input: {
-		question: string;
-		options: InteractiveChoiceOption[];
-	}): InteractiveChoicePrompt {
+	requestChoice(input: { question: string; options: InteractiveChoiceOption[] }): InteractiveChoicePrompt {
 		const prompt: InteractiveChoicePrompt = {
 			id: `chc_${randomUUID().slice(0, 10)}`,
 			question: input.question,
@@ -1316,12 +1364,13 @@ export class AgentOsSessionHub {
 			MIN_PENDING_APPROVAL_TTL_MS,
 			MAX_PENDING_APPROVAL_TTL_MS
 		);
+		const argsPreview = buildRedactedApprovalArgsPreview(input.actionName, input.args);
 		const prompt: ApprovalPrompt = {
 			id: `apr_${randomUUID().slice(0, 12)}`,
 			actionName: input.actionName,
 			summary: input.summary,
 			argsDigest: sha256Digest(input.args),
-			argsPreview: Object.fromEntries(Object.entries(input.args).filter(([key]) => key !== 'agentToken')),
+			argsPreview,
 			riskLevel: input.riskLevel ?? 'medium',
 			source: input.source ?? 'ui',
 			...(input.agentId ? { agentId: input.agentId } : {}),
@@ -1424,7 +1473,10 @@ export class AgentOsSessionHub {
 		for (const p of this.approvals.values()) {
 			const deadline =
 				p.status === 'approved' ? Date.parse(p.executionExpiresAt ?? p.expiresAt) : Date.parse(p.expiresAt);
-			if ((p.status === 'pending' || p.status === 'approved') && (!Number.isFinite(deadline) || deadline < now)) {
+			if (
+				(p.status === 'pending' || p.status === 'approved') &&
+				(!Number.isFinite(deadline) || deadline < now)
+			) {
 				p.status = 'expired';
 				changed = true;
 			}
@@ -1465,9 +1517,7 @@ export class AgentOsSessionHub {
 			MAX_PENDING_APPROVAL_TTL_MS
 		);
 		const maxCalls = clampNumber(input.maxCalls ?? 25, 1, 100);
-		const allowedActions = Array.from(
-			new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean))
-		);
+		const allowedActions = Array.from(new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean)));
 		const target = sanitizeScopeTarget(input.target);
 		if (input.includesHighRisk && !deploymentWindow && !hasConcreteScopeTarget(target)) {
 			throw new Error('high_risk_scope_requires_target');
@@ -1522,9 +1572,7 @@ export class AgentOsSessionHub {
 			MAX_SCOPE_DURATION_MS
 		);
 		const maxCalls = clampNumber(input.maxCalls ?? 25, 1, 100);
-		const allowedActions = Array.from(
-			new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean))
-		);
+		const allowedActions = Array.from(new Set(input.allowedActions.map((a) => a.trim()).filter(Boolean)));
 		const target = sanitizeScopeTarget(input.target);
 		if (input.includesHighRisk && !hasConcreteScopeTarget(target)) {
 			throw new Error('high_risk_scope_requires_target');
@@ -1708,14 +1756,20 @@ export class AgentOsSessionHub {
 				}
 			}
 			if (s.status === 'pending' || s.status === 'active') {
-				out.push({ ...s, allowedActions: [...s.allowedActions], ...(s.target ? { target: { ...s.target } } : {}) });
+				out.push({
+					...s,
+					allowedActions: [...s.allowedActions],
+					...(s.target ? { target: { ...s.target } } : {})
+				});
 			}
 		}
 		if (changed) this.persistState();
 		return out;
 	}
 
-	recordReceipt(entry: Omit<BuildOaeiReceiptInput, 'mode' | 'depth'> & { depth?: ReceiptDepth }): OaeiReceipt {
+	recordReceipt(
+		entry: Omit<BuildOaeiReceiptInput, 'mode' | 'depth'> & { depth?: ReceiptDepth }
+	): OaeiReceipt {
 		const receipt = buildOaeiReceipt({
 			...entry,
 			mode: this.mode,
@@ -1745,7 +1799,10 @@ export class AgentOsSessionHub {
 		return full;
 	}
 
-	emitToolEvent(kind: 'TOOL_CALL_START' | 'TOOL_CALL_RESULT', payload: Record<string, unknown>): AgentOsEvent {
+	emitToolEvent(
+		kind: 'TOOL_CALL_START' | 'TOOL_CALL_RESULT',
+		payload: Record<string, unknown>
+	): AgentOsEvent {
 		return this.emit(kind, payload);
 	}
 

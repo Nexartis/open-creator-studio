@@ -25,8 +25,11 @@ export interface PluginActionSpec<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
 	defaultTimeoutMs?: number;
 	maxTimeoutMs?: number;
 	schema: TSchema;
-	// A plugin-scoped correlation id. Never exposes the MCP transport session.
-	run: (args: z.infer<TSchema>, caller?: Readonly<{ agentId?: string }>) => unknown | Promise<unknown>;
+	// A plugin-scoped correlation id and optional abort signal. Never exposes the MCP transport session.
+	run: (
+		args: z.infer<TSchema>,
+		caller?: Readonly<{ agentId?: string; signal?: AbortSignal }>
+	) => unknown | Promise<unknown>;
 }
 
 export interface PluginHttpRequest {

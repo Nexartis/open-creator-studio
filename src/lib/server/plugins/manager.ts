@@ -400,13 +400,14 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 				defaultTimeoutMs,
 				maxTimeoutMs,
 				schema: spec.schema,
-				run: (args, { agentId }) =>
+				run: (args, { agentId, signal }) =>
 					spec.run(args, {
 						agentId: agentId
 							? createHash('sha256')
 									.update(JSON.stringify([pluginId, agentId]))
 									.digest('hex')
-							: undefined
+							: undefined,
+						...(signal ? { signal } : {})
 					})
 			});
 			if (!handle.actions.includes(spec.name)) {

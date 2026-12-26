@@ -19,6 +19,7 @@ export const INDIVIDUAL_APPROVAL_ACTIONS = Object.freeze([
 	'cubicube_submit_evolvable',
 	'cubicube_publish_owned_evolvable',
 	'cubicube_purchase_domain',
+	'cubicube_open_billing_portal',
 	'studio_install_connector',
 	'studio_dev_apply_patch',
 	'studio_dev_commit',

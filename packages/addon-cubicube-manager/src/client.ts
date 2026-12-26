@@ -1682,6 +1682,7 @@ export interface ControlPlaneErrorFields {
 	details?: Record<string, unknown>;
 	checkoutUrl?: string;
 	checkoutIntentEndpoint?: string;
+	manageHostingUrl?: string;
 	plans?: unknown[];
 	requiresContact?: boolean;
 	retryAfterSeconds?: number;
@@ -1751,6 +1752,116 @@ export function sanitizeSafeDomainCheckoutUrl(raw: unknown, controlPlaneOrigin?:
 			return parsed.toString();
 		}
 		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function sanitizeSafeBillingPortalUrl(raw: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	if (ASCII_CONTROL_CHARS_RE.test(raw)) return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
+	if (beforeQueryOrHash.includes('\\')) return undefined;
+	if (!beforeQueryOrHash.toLowerCase().startsWith('https://')) return undefined;
+	const afterScheme = beforeQueryOrHash.slice('https://'.length);
+	const firstSlashIdx = afterScheme.indexOf('/');
+	const rawAuthority = firstSlashIdx === -1 ? afterScheme : afterScheme.slice(0, firstSlashIdx);
+	if (!rawAuthority || rawAuthority.includes('@')) return undefined;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.username || parsed.password) return undefined;
+		if (
+			parsed.protocol === 'https:' &&
+			parsed.hostname === 'billing.stripe.com' &&
+			parsed.port === '' &&
+			parsed.origin === 'https://billing.stripe.com'
+		) {
+			return parsed.toString();
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+const MAX_PATH_SEGMENT_DECODE_PASSES = 4;
+
+function isUnsafePathSegment(segment: string): boolean {
+	if (ASCII_CONTROL_CHARS_RE.test(segment)) return true;
+	if (
+		segment === '.' ||
+		segment === '..' ||
+		/^\.+$/.test(segment) ||
+		segment.endsWith('.') ||
+		segment.startsWith('..;') ||
+		segment.startsWith('.;')
+	) {
+		return true;
+	}
+	return segment.includes('/') || segment.includes('\\');
+}
+
+function sanitizeSameOriginUrl(raw: unknown, origin: string): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	if (ASCII_CONTROL_CHARS_RE.test(raw)) return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
+	if (beforeQueryOrHash.includes('\\')) return undefined;
+	const lowerBefore = beforeQueryOrHash.toLowerCase();
+	const schemePrefix = lowerBefore.startsWith('https://')
+		? 'https://'
+		: lowerBefore.startsWith('http://')
+			? 'http://'
+			: null;
+	if (!schemePrefix) return undefined;
+	const afterScheme = beforeQueryOrHash.slice(schemePrefix.length);
+	const firstSlashIdx = afterScheme.indexOf('/');
+	const rawAuthority = firstSlashIdx === -1 ? afterScheme : afterScheme.slice(0, firstSlashIdx);
+	if (!rawAuthority || rawAuthority.includes('@')) return undefined;
+	const rawPath = firstSlashIdx === -1 ? '' : afterScheme.slice(firstSlashIdx);
+	for (const segment of rawPath.split('/')) {
+		if (!segment) continue;
+		let current = segment;
+		if (isUnsafePathSegment(current)) return undefined;
+		let stabilized = false;
+		for (let pass = 0; pass < MAX_PATH_SEGMENT_DECODE_PASSES; pass += 1) {
+			let next: string;
+			try {
+				next = decodeURIComponent(current);
+			} catch {
+				return undefined;
+			}
+			if (isUnsafePathSegment(next)) return undefined;
+			if (next === current) {
+				stabilized = true;
+				break;
+			}
+			current = next;
+		}
+		if (!stabilized) return undefined;
+	}
+	try {
+		const expected = new URL(origin);
+		if (
+			(expected.protocol !== 'https:' && expected.protocol !== 'http:') ||
+			expected.username ||
+			expected.password
+		) {
+			return undefined;
+		}
+		const parsed = new URL(trimmed);
+		if (
+			(parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+			parsed.username ||
+			parsed.password
+		) {
+			return undefined;
+		}
+		if (parsed.origin !== expected.origin) return undefined;
+		return parsed.toString();
 	} catch {
 		return undefined;
 	}
@@ -1837,7 +1948,8 @@ function extractControlPlaneError(
 function enrichHostingCapacityError(
 	extracted: ControlPlaneErrorFields,
 	status: number,
-	origin: string
+	origin: string,
+	rawData?: Record<string, unknown> | null
 ): ControlPlaneErrorFields & { hostingRequired?: boolean; manageHostingUrl?: string } {
 	const isHostingCapacity =
 		status === 409 &&
@@ -1845,10 +1957,26 @@ function enrichHostingCapacityError(
 	if (!isHostingCapacity) {
 		return extracted;
 	}
+	const sanitizedManageHostingUrl =
+		sanitizeSameOriginUrl(extracted.details?.manageHostingUrl, origin) ??
+		sanitizeSameOriginUrl(rawData?.manageHostingUrl, origin) ??
+		sanitizeSameOriginUrl(extracted.manageHostingUrl, origin) ??
+		`${origin}/pricing`;
+	let sanitizedDetails = extracted.details;
+	if (extracted.details && 'manageHostingUrl' in extracted.details) {
+		const validDetailUrl = sanitizeSameOriginUrl(extracted.details.manageHostingUrl, origin);
+		if (validDetailUrl) {
+			sanitizedDetails = { ...extracted.details, manageHostingUrl: validDetailUrl };
+		} else {
+			const { manageHostingUrl: _dropped, ...restDetails } = extracted.details;
+			sanitizedDetails = restDetails;
+		}
+	}
 	return {
 		...extracted,
+		...(sanitizedDetails ? { details: sanitizedDetails } : {}),
 		hostingRequired: true,
-		manageHostingUrl: `${origin}/cubicubes`
+		manageHostingUrl: sanitizedManageHostingUrl
 	};
 }
 
@@ -2553,7 +2681,8 @@ export async function deployIncrementalCubiCube(
 				response.retryAfterSeconds
 			),
 			response.status,
-			origin
+			origin,
+			response.data
 		);
 		return { ...receipt, ok: false, ...err };
 	}
@@ -3014,7 +3143,8 @@ export async function deployFullStackCubiCube(
 				deployRes.retryAfterSeconds
 			),
 			deployRes.status,
-			origin
+			origin,
+			deployRes.data
 		);
 		return {
 			ok: false,
@@ -3284,6 +3414,180 @@ export async function searchControlPlaneDomains(
 	};
 }
 
+export type BillingPortalFlow = 'payment_method_update' | 'subscription_cancel';
+
+export interface OpenBillingPortalArgs {
+	flow?: BillingPortalFlow;
+	returnUrl?: string;
+	clientOperationId?: string;
+}
+
+export interface OpenBillingPortalResult {
+	ok: boolean;
+	url?: string;
+	flow?: BillingPortalFlow;
+	returnUrl?: string;
+	expiresAt?: string;
+	message?: string;
+	error?: string;
+	code?: string;
+	httpStatus?: number;
+	errorId?: string;
+	details?: Record<string, unknown>;
+	checkoutUrl?: string;
+	checkoutIntentEndpoint?: string;
+	plans?: unknown[];
+	retryAfterSeconds?: number;
+}
+
+const ALLOWED_BILLING_PORTAL_FLOWS = new Set<BillingPortalFlow>([
+	'payment_method_update',
+	'subscription_cancel'
+]);
+
+export async function openControlPlaneBillingPortal(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	args: OpenBillingPortalArgs = {},
+	options?: CubiClientRequestOptions
+): Promise<OpenBillingPortalResult> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
+
+	let validatedFlow: BillingPortalFlow | undefined;
+	if (args.flow !== undefined) {
+		if (!ALLOWED_BILLING_PORTAL_FLOWS.has(args.flow)) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'Invalid billing portal flow.'
+			};
+		}
+		validatedFlow = args.flow;
+	}
+
+	let validatedReturnUrl: string | undefined;
+	if (args.returnUrl !== undefined) {
+		if (typeof args.returnUrl !== 'string' || ASCII_CONTROL_CHARS_RE.test(args.returnUrl)) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'Invalid returnUrl format.'
+			};
+		}
+		const trimmedReturn = args.returnUrl.trim();
+		if (!trimmedReturn) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'Invalid returnUrl format.'
+			};
+		}
+		const sanitizedReturn = sanitizeSameOriginUrl(trimmedReturn, origin);
+		if (!sanitizedReturn) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: `returnUrl must be a valid same-origin URL matching controlPlaneUrl origin (${origin}).`
+			};
+		}
+		validatedReturnUrl = sanitizedReturn;
+	}
+
+	let validatedClientOperationId: string | undefined;
+	if (args.clientOperationId !== undefined) {
+		if (typeof args.clientOperationId !== 'string' || ASCII_CONTROL_CHARS_RE.test(args.clientOperationId)) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'clientOperationId must be 8 to 120 characters without control characters.'
+			};
+		}
+		const trimmedOpId = args.clientOperationId.trim();
+		if (trimmedOpId.length < 8 || trimmedOpId.length > 120) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'clientOperationId must be 8 to 120 characters without control characters.'
+			};
+		}
+		validatedClientOperationId = trimmedOpId;
+	}
+
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	if (!(await ensureLiveCubiAuth(origin, auth, fetchImpl, 8000, options))) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+
+	const res = await fetchControlPlaneJson(
+		`${origin}/api/billing/portal-session`,
+		{
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				'X-CubiCube-Client': 'open-creator-studio-mcp'
+			},
+			body: JSON.stringify({
+				...(validatedFlow ? { flow: validatedFlow } : {}),
+				...(validatedReturnUrl ? { returnUrl: validatedReturnUrl } : {}),
+				...(validatedClientOperationId ? { clientOperationId: validatedClientOperationId } : {})
+			})
+		},
+		auth,
+		fetchImpl,
+		15_000,
+		options
+	);
+
+	if (!res.ok || !res.data || res.data.success === false || res.data.ok === false) {
+		return {
+			ok: false,
+			...extractControlPlaneError(
+				res.data,
+				`billing_portal_http_${res.status || 'network'}`,
+				res.status,
+				res.retryAfterSeconds
+			)
+		};
+	}
+
+	const rawUrl = 'url' in res.data ? res.data.url : res.data.portalUrl;
+	const portalUrl = sanitizeSafeBillingPortalUrl(rawUrl);
+	if (!portalUrl) {
+		return {
+			ok: false,
+			error: 'Invalid Stripe Billing Portal URL returned by control plane',
+			code: 'UNSAFE_PORTAL_URL'
+		};
+	}
+
+	const resolvedFlow =
+		res.data.flow === 'payment_method_update' || res.data.flow === 'subscription_cancel'
+			? res.data.flow
+			: validatedFlow;
+	const resolvedReturnUrl = sanitizeSameOriginUrl(res.data.returnUrl, origin) ?? validatedReturnUrl;
+
+	return {
+		ok: true,
+		url: portalUrl,
+		...(resolvedFlow ? { flow: resolvedFlow } : {}),
+		...(resolvedReturnUrl ? { returnUrl: resolvedReturnUrl } : {}),
+		...(typeof res.data.expiresAt === 'string' && res.data.expiresAt.trim()
+			? { expiresAt: res.data.expiresAt.trim() }
+			: {}),
+		message:
+			typeof res.data.message === 'string' && res.data.message.trim()
+				? res.data.message.trim()
+				: 'Stripe Billing Portal session created. Present url directly to the operator to manage saved cards, invoices, tax IDs, or subscription cancellation.'
+	};
+}
+
 export async function purchaseControlPlaneDomain(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
@@ -3296,17 +3600,29 @@ export async function purchaseControlPlaneDomain(
 		flowSessionId?: string;
 		autoRegisterIfCoveredByCredits?: boolean;
 		contact?: DomainContactInput;
+		useSavedCard?: boolean;
+		expectedAmountCents?: number;
 	},
 	options?: CubiClientRequestOptions
 ): Promise<{
 	ok: boolean;
-	status?: 'preview' | 'checkout_required' | 'registered' | 'ready_to_register';
+	status?:
+		| 'preview'
+		| 'checkout_required'
+		| 'registered'
+		| 'ready_to_register'
+		| 'saved_card_charged'
+		| (string & {});
 	domain?: string;
 	orderId?: string;
 	sessionId?: string;
+	paymentIntentId?: string;
 	domainId?: string | null;
 	registrarOrderId?: string | null;
 	checkoutUrl?: string;
+	savedCardCharged?: boolean;
+	savedCardFallback?: boolean;
+	savedCardFallbackReason?: string;
 	amount?: number;
 	creditApplied?: number;
 	creditsCoverFull?: boolean;
@@ -3403,6 +3719,24 @@ export async function purchaseControlPlaneDomain(
 		}
 	}
 
+	let validatedExpectedAmountCents: number | undefined;
+	if (payload.expectedAmountCents !== undefined) {
+		if (
+			typeof payload.expectedAmountCents !== 'number' ||
+			!Number.isFinite(payload.expectedAmountCents) ||
+			!Number.isInteger(payload.expectedAmountCents) ||
+			payload.expectedAmountCents <= 0
+		) {
+			return {
+				ok: false,
+				code: 'VALIDATION_ERROR',
+				httpStatus: 400,
+				error: 'expectedAmountCents must be a finite positive integer.'
+			};
+		}
+		validatedExpectedAmountCents = payload.expectedAmountCents;
+	}
+
 	if (payload.mode === 'preview') {
 		const res = await fetchControlPlaneJson(
 			`${origin}/api/domains/checkout/preview`,
@@ -3450,6 +3784,8 @@ export async function purchaseControlPlaneDomain(
 		};
 	}
 
+	const isSavedCardCheckout = (payload.mode ?? 'checkout') === 'checkout' && payload.useSavedCard === true;
+
 	const checkoutRes = await fetchControlPlaneJson(
 		`${origin}/api/domains/checkout`,
 		{
@@ -3464,7 +3800,16 @@ export async function purchaseControlPlaneDomain(
 				...(payload.useCredits !== undefined ? { useCredits: payload.useCredits } : {}),
 				...(validatedReturnUrl ? { returnUrl: validatedReturnUrl } : {}),
 				...(payload.flowSessionId?.trim() ? { flowSessionId: payload.flowSessionId.trim() } : {}),
-				...(validatedContact ? { contact: validatedContact } : {})
+				...(validatedContact ? { contact: validatedContact } : {}),
+				...(isSavedCardCheckout
+					? {
+							useSavedCard: true,
+							savedCardApproved: true,
+							...(validatedExpectedAmountCents !== undefined
+								? { expectedAmountCents: validatedExpectedAmountCents }
+								: {})
+						}
+					: {})
 			})
 		},
 		auth,
@@ -3509,7 +3854,51 @@ export async function purchaseControlPlaneDomain(
 		};
 	}
 
-	const orderId = typeof checkoutRes.data.orderId === 'string' ? checkoutRes.data.orderId : undefined;
+	const orderId =
+		typeof checkoutRes.data.orderId === 'string' && checkoutRes.data.orderId.trim()
+			? checkoutRes.data.orderId.trim()
+			: undefined;
+	if (checkoutRes.data.savedCardCharged === true) {
+		const paymentIntentId =
+			typeof checkoutRes.data.paymentIntentId === 'string' && checkoutRes.data.paymentIntentId.trim()
+				? checkoutRes.data.paymentIntentId.trim()
+				: undefined;
+		if (!orderId) {
+			return {
+				ok: false,
+				...(paymentIntentId ? { paymentIntentId } : {}),
+				error: 'domain_checkout_missing_order_id'
+			};
+		}
+		const savedCardStatus =
+			typeof checkoutRes.data.status === 'string' && checkoutRes.data.status.trim()
+				? checkoutRes.data.status.trim()
+				: 'saved_card_charged';
+		return {
+			ok: true,
+			status: savedCardStatus,
+			domain,
+			orderId,
+			savedCardCharged: true,
+			...(paymentIntentId ? { paymentIntentId } : {}),
+			...(typeof checkoutRes.data.amount === 'number' ? { amount: checkoutRes.data.amount } : {}),
+			...(typeof checkoutRes.data.creditApplied === 'number'
+				? { creditApplied: checkoutRes.data.creditApplied }
+				: {}),
+			...(typeof checkoutRes.data.domainId === 'string' ? { domainId: checkoutRes.data.domainId } : {}),
+			...(typeof checkoutRes.data.registrarOrderId === 'string'
+				? { registrarOrderId: checkoutRes.data.registrarOrderId }
+				: {}),
+			...(typeof checkoutRes.data.setupStatus === 'string'
+				? { setupStatus: checkoutRes.data.setupStatus }
+				: {}),
+			...(checkoutRes.data.pricing !== undefined ? { pricing: checkoutRes.data.pricing } : {}),
+			message:
+				typeof checkoutRes.data.message === 'string' && checkoutRes.data.message.trim()
+					? checkoutRes.data.message.trim()
+					: 'Saved card charged. Track registration completion with cubicube_get_domain_order_status.'
+		};
+	}
 	if (checkoutRes.data.requiresPayment === false) {
 		if (!orderId) {
 			return { ok: false, error: 'domain_checkout_missing_order_id' };
@@ -3600,6 +3989,13 @@ export async function purchaseControlPlaneDomain(
 		typeof checkoutRes.data.sessionId === 'string' && checkoutRes.data.sessionId.trim()
 			? checkoutRes.data.sessionId.trim()
 			: undefined;
+	const savedCardFallback = checkoutRes.data.savedCardFallback === true;
+	const savedCardFallbackReason =
+		savedCardFallback &&
+		typeof checkoutRes.data.savedCardFallbackReason === 'string' &&
+		checkoutRes.data.savedCardFallbackReason.trim()
+			? checkoutRes.data.savedCardFallbackReason.trim()
+			: undefined;
 
 	return {
 		ok: true,
@@ -3608,12 +4004,19 @@ export async function purchaseControlPlaneDomain(
 		...(orderId ? { orderId } : {}),
 		...(sessionId ? { sessionId } : {}),
 		checkoutUrl,
+		...(savedCardFallback ? { savedCardFallback: true } : {}),
+		...(savedCardFallbackReason ? { savedCardFallbackReason } : {}),
 		...(typeof checkoutRes.data.amount === 'number' ? { amount: checkoutRes.data.amount } : {}),
 		...(typeof checkoutRes.data.creditApplied === 'number'
 			? { creditApplied: checkoutRes.data.creditApplied }
 			: {}),
 		...(checkoutRes.data.pricing !== undefined ? { pricing: checkoutRes.data.pricing } : {}),
-		message: 'Stripe Checkout session created. Complete payment at checkoutUrl to register this domain.'
+		message:
+			typeof checkoutRes.data.message === 'string' && checkoutRes.data.message.trim()
+				? checkoutRes.data.message.trim()
+				: savedCardFallback
+					? 'Saved card requires interactive verification (SCA). Complete payment at checkoutUrl to register this domain.'
+					: 'Stripe Checkout session created. Complete payment at checkoutUrl to register this domain.'
 	};
 }
 

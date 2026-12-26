@@ -20,6 +20,7 @@ import {
 	registerTrustedCubiOrigin,
 	resendOcmeCollabInvites,
 	resolveCubiBearerToken,
+	resolveCubiPlane,
 	resolveTrustedCubiSiteOrigin,
 	saveCubiBearerToken,
 	scanLocalFolderForBulkPort,
@@ -202,7 +203,8 @@ export const POST: RequestHandler = async (event) => {
 	const store = getStudioStore();
 
 	if (action === 'save_token') {
-		const res = saveCubiBearerToken(String(body.token ?? ''));
+		const siteUrl = typeof body.siteUrl === 'string' && body.siteUrl.trim() ? body.siteUrl.trim() : undefined;
+		const res = saveCubiBearerToken(String(body.token ?? ''), siteUrl);
 		return json(res, { status: res.ok ? 200 : 400 });
 	}
 
@@ -211,20 +213,26 @@ export const POST: RequestHandler = async (event) => {
 		if (!siteUrl) {
 			return json({ ok: false, error: 'siteUrl_required' }, { status: 400 });
 		}
-		const { status } = resolveCubiBearerToken();
-		if (!status.configured) {
-			return json({ ok: false, error: 'not_authenticated' }, { status: 401 });
-		}
+		let origin: string;
 		try {
-			const origin = normalizeCubiOrigin(siteUrl);
-			registerTrustedCubiOrigin(origin);
-			return json({ ok: true, origin }, { headers: { 'cache-control': 'no-store' } });
+			origin = normalizeCubiOrigin(siteUrl);
 		} catch (err) {
 			return json(
 				{ ok: false, error: err instanceof Error ? err.message : 'invalid_site_url' },
 				{ status: 400 }
 			);
 		}
+		if (new URL(origin).hostname.toLowerCase().includes('--preview.')) {
+			return json({ ok: false, error: 'preview_origin_not_allowed' }, { status: 400 });
+		}
+		const canonicalPlaneOrigin =
+			resolveCubiPlane(origin) === 'dev' ? 'https://dev.cubicube.com' : 'https://cubicube.com';
+		const { status } = resolveCubiBearerToken(canonicalPlaneOrigin);
+		if (!status.configured && !status.hasRefreshToken) {
+			return json({ ok: false, error: 'not_authenticated' }, { status: 401 });
+		}
+		registerTrustedCubiOrigin(origin);
+		return json({ ok: true, origin }, { headers: { 'cache-control': 'no-store' } });
 	}
 
 	if (action === 'clear_token' || action === 'disconnect') {

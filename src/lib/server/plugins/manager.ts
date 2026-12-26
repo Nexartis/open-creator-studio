@@ -258,10 +258,10 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 		saveCubiAuth: (next) => {
 			try {
 				if (next.token?.trim()) {
-					saveCubiBearerToken(next.token);
+					saveCubiBearerToken(next.token, next.siteUrl);
 				}
 				if (next.refreshToken?.trim()) {
-					saveCubiRefreshToken(next.refreshToken);
+					saveCubiRefreshToken(next.refreshToken, next.siteUrl);
 				}
 			} catch {
 				// Best-effort token persistence
@@ -300,10 +300,10 @@ function buildHostContext(manifest: PluginManifest, handle: ActivePluginHandle):
 				onTokenRotated: (next) => {
 					try {
 						if (next.token?.trim()) {
-							saveCubiBearerToken(next.token);
+							saveCubiBearerToken(next.token, siteUrl);
 						}
 						if (next.refreshToken?.trim()) {
-							saveCubiRefreshToken(next.refreshToken);
+							saveCubiRefreshToken(next.refreshToken, siteUrl);
 						}
 					} catch {
 						// Best-effort token persistence

@@ -13,7 +13,7 @@ import { listAllStudioActions, } from '$lib/server/agent-os/studio-actions';
 import { studioRegistries } from '$lib/server/plugins/registry';
 import { STUDIO_VERSION } from '$lib/server/version';
 
-export type OsHarnessId = 'agy' | 'claude' | 'codex' | 'opencode' | 'pi';
+type OsHarnessId = 'agy' | 'claude' | 'codex' | 'opencode' | 'pi';
 
 export interface OsHarnessProbe {
 	id: OsHarnessId;

@@ -40,7 +40,7 @@ export interface LayerReviewRequest {
 	candidate: LayerMediaRef;
 }
 
-export interface ReviewWindow {
+interface ReviewWindow {
 	startSeconds: number;
 	endSeconds: number;
 }

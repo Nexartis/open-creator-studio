@@ -134,7 +134,7 @@ export function changeFalConnection(action: ConnectionAction, revision: number, 
 		const next = randomUUID();
 		const saved = setKeyringSecret(service, next, value, {
 			...strict,
-			label: 'Open Creator Studio · fal.ai'
+			label: 'Human Creativity Studio · fal.ai'
 		});
 		if (!saved.ok || getKeyringSecret(service, next, strict).secret !== value) {
 			if (!deleteKeyringSecret(service, next, strict).ok) store.setMeta(cleanupKey, next);

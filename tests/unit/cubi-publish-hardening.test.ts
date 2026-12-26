@@ -111,7 +111,6 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 
 		const pubRes = await publishContentToOcmeShowrunnerTarget({
 			siteUrl: 'https://creatorcubi.link/workspace',
-			gatewayUrl: 'https://gateway.theric.link',
 			contentDid,
 			siteDid: srTarget,
 			action: 'publish',
@@ -135,7 +134,6 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 
 		const delRes = await publishContentToOcmeShowrunnerTarget({
 			siteUrl: 'https://creatorcubi.link',
-			gatewayUrl: 'https://gateway.theric.link',
 			contentDid,
 			siteDid: srTarget,
 			action: 'unpublish',

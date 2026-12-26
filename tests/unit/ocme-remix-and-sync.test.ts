@@ -869,7 +869,7 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 		expect(store.listPublishedReleases('proj-creator-launch')).toHaveLength(2);
 	});
 
-	it('registers all 6 new Phase 3.3 / 4.2 MCP parity tools on the Open Creator Studio MCP server', () => {
+	it('registers all 6 new Phase 3.3 / 4.2 MCP parity tools on the Human Creativity Studio MCP server', () => {
 		expect(STUDIO_MCP_SERVER).toBeTruthy();
 		const expectedNewTools = [
 			'studio_search_ocme_catalog',

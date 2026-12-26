@@ -305,7 +305,7 @@ export function registerPairedCubiEmail(email: string | null | undefined): void 
 	}
 }
 
-export function readPairedCubiEmail(): string | undefined {
+function readPairedCubiEmail(): string | undefined {
 	try {
 		const val = getStudioStore().getMeta(PAIRED_CUBI_EMAIL_META_KEY)?.trim();
 		return val?.includes('@') ? val : undefined;
@@ -451,7 +451,7 @@ export function saveCubiBearerToken(
 	const plane = resolveCubiPlane(siteUrl);
 	const saved = writeKeyringSecret(
 		keyringAccountFor(KEYRING_ACCOUNT, plane),
-		`Open Creator Studio (Creator Cubi v2 ${plane})`,
+		`Human Creativity Studio (Creator Cubi v2 ${plane})`,
 		cleaned
 	);
 	if (saved.ok) {
@@ -475,7 +475,7 @@ export function saveCubiRefreshToken(
 	const plane = resolveCubiPlane(siteUrl);
 	return writeKeyringSecret(
 		keyringAccountFor(KEYRING_REFRESH_ACCOUNT, plane),
-		`Open Creator Studio (Creator Cubi v2 Refresh ${plane})`,
+		`Human Creativity Studio (Creator Cubi v2 Refresh ${plane})`,
 		cleaned
 	);
 }
@@ -1502,7 +1502,7 @@ export async function resendOcmeCollabInvites(options: {
 	};
 }
 
-export async function fetchOcmeShowrunners(
+async function fetchOcmeShowrunners(
 	siteUrl: string,
 	explicitGateway?: string
 ): Promise<{ ok: boolean; gatewayUrl: string; sites: OcmeShowrunnerSite[]; error?: string }> {
@@ -1888,7 +1888,7 @@ function extractShowrunnerFromSiteDid(siteDid: string): {
 /**
  * Validate an explicit Creator Cubi origin and verify it is trusted to receive Sentinel tokens.
  */
-export function validateCubiTargetOrigin(
+function validateCubiTargetOrigin(
 	rawSiteUrl: string | undefined
 ): { ok: true; origin: string } | { ok: false; status: number; error: string } {
 	const cleaned = typeof rawSiteUrl === 'string' ? rawSiteUrl.trim() : '';
@@ -2035,8 +2035,6 @@ function extractAuthoritativePublishedSites(
  */
 export async function publishContentToOcmeShowrunnerTarget(options: {
 	siteUrl: string;
-	/** @deprecated Ignored; Showrunner target mutations always route through Creator Cubi. */
-	gatewayUrl?: string;
 	contentDid: string;
 	siteDid: string;
 	action: 'publish' | 'unpublish';
@@ -2265,8 +2263,8 @@ export const OCME_ATTRIBUTION_DETECTION_METHODS = [
 	'soft_binding_mert'
 ] as const;
 
-export type OcmeDerivationType = (typeof OCME_DERIVATION_TYPES)[number];
-export type OcmeAttributionDetectionMethod = (typeof OCME_ATTRIBUTION_DETECTION_METHODS)[number];
+type OcmeDerivationType = (typeof OCME_DERIVATION_TYPES)[number];
+type OcmeAttributionDetectionMethod = (typeof OCME_ATTRIBUTION_DETECTION_METHODS)[number];
 
 export interface OcmeDerivationInput {
 	/** Canonical RIC v4 field (`sourceContentDid`). `parentContentDid` accepted for backwards compatibility. */
@@ -2755,22 +2753,6 @@ export async function proposeShowrunnerPublish(
 	};
 }
 
-export async function getCubiProposalStatus(
-	cubiSiteUrl: string,
-	proposalId: string,
-	options?: { token?: string; fetchImpl?: typeof fetch }
-): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
-	return callCubiMcpTool(cubiSiteUrl, 'cubi_get_proposal_status', { proposalId: proposalId.trim() }, options);
-}
-
-export async function auditCubiSplitSheet(
-	cubiSiteUrl: string,
-	contentDid: string,
-	options?: { token?: string; fetchImpl?: typeof fetch }
-): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
-	return callCubiMcpTool(cubiSiteUrl, 'cubi_audit_split_sheet', { contentDid: contentDid.trim() }, options);
-}
-
 export async function recordCubiMediaProvenance(
 	cubiSiteUrl: string,
 	payload: {
@@ -2970,7 +2952,7 @@ function resolveAllowedBulkPortRoots(extraAllowedRoots?: string[]): string[] {
 	return Array.from(new Set(roots));
 }
 
-export function isPathConfinedToAllowedBulkRoots(
+function isPathConfinedToAllowedBulkRoots(
 	resolvedPath: string,
 	extraAllowedRoots?: string[]
 ): boolean {

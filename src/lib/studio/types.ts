@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-export type StudioSkinId = 'midnight-console' | 'analog-tape' | 'cobalt-broadcast';
-
-export type BuiltInStationId = 'lab' | 'editor' | 'audio' | 'splits' | 'publish';
+type BuiltInStationId = 'lab' | 'editor' | 'audio' | 'splits' | 'publish';
 export type StationId = BuiltInStationId | (string & {});
 
 export interface StationMeta {
@@ -122,11 +120,11 @@ import {
 } from '@open-creator-studio/media-engine/loudness';
 import type { TimelineCaptionCue, TimelineChapter } from '@open-creator-studio/media-timeline';
 
-export type { MasteringProfileId, TimelineCaptionCue, TimelineChapter };
+export type { MasteringProfileId };
 export type MasteringProfilePreset = LoudnessProfile;
 export const MASTERING_PROFILES: readonly MasteringProfilePreset[] = CANONICAL_MASTERING_PROFILES;
 
-export interface UsbExportTrackBinding {
+interface UsbExportTrackBinding {
 	id: string;
 	title: string;
 	sourcePath: string;
@@ -318,7 +316,7 @@ export interface OpenToolCapability {
 	installHint: string;
 }
 
-export interface CuratedModelSummary {
+interface CuratedModelSummary {
 	id: string;
 	name: string;
 	modality: string;
@@ -337,7 +335,7 @@ export interface CuratedModelSummary {
 	parameterHints?: Record<string, string>;
 }
 
-export interface DeclarativeEngineSummary {
+interface DeclarativeEngineSummary {
 	manifest: {
 		id: string;
 		displayName: string;
@@ -353,7 +351,7 @@ export interface DeclarativeEngineSummary {
 	missingModels: string[];
 }
 
-export interface ModelRegistryReportDto {
+interface ModelRegistryReportDto {
 	toolboxRoots: string[];
 	modelsRoots: string[];
 	engineManifestDirs: string[];

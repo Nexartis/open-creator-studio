@@ -1,11 +1,25 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Open Creator Studio Roadmap
+# Human Creativity Studio Roadmap
 
-**Open Creator Studio** is a free, MIT-licensed cross-platform desktop music & video studio built for local-first AI creation, multitrack NLE mastering, Agent-OS MCP co-driving, C2PA 2.4 provenance, and Open Commercial Media Ecosystem (OCME) publishing.
+**Human Creativity Studio** is a free, MIT-licensed cross-platform desktop music & video studio built for local-first AI creation, multitrack NLE mastering, Agent-OS MCP co-driving, C2PA 2.4 provenance, and Open Commercial Media Ecosystem (OCME) publishing.
 
 > **Release line** · [Current downloads](https://github.com/Nexartis/open-creator-studio/releases/latest) See [`CHANGELOG.md`](./CHANGELOG.md) for committed changes and the [live showcase](https://nexartis.github.io/open-creator-studio/) for platform downloads.
 
 ---
+
+## Current source and release priorities
+
+Human Creativity Studio combines local media production with creator presence and sponsor review. The published v0.5.0 desktop build predates this work. [Release notes](CHANGELOG.md) distinguish source changes from packaged releases.
+
+| Work | In current source | Required before the next step |
+|---|---|---|
+| Upgrade | Updated display names and stable [profile and agent IDs](docs/COMPATIBILITY.md) | Signed upgrades and recovery on macOS Apple Silicon, Windows x64 and both Linux architectures |
+| Media | [Private briefs and measured exports](docs/SPONSOR_BRIEFS.md) for six and fifteen second placements | Verify the permitted recording, composition and final use with the issuer. Check captions and spoken and visible disclosure. |
+| Review | Compare a supplied master against the selected cut and reject stale reports | Repeat a three-version review with an independent reviewer. Recheck changed material and withdrawal. Prove team authority and revocation before a connected exchange. |
+| Agents | [Recover a Bezz decision](docs/playlist-review.md) locally after restart | Verify trusted operator focus, enrolled peers and external receipt reconciliation. Test unsupported clients and manual takeover. |
+| Presence | [Creator Cubi pairing](docs/AGENT_CUBICUBES.md) and scoped review tools | Test one staged site revision, separate brand authority and consented replies before broadening automation. |
+
+Keep media private by default. An accepted cut cannot authorize a publication, a charge or an airing. Inventory, quote expiry, delivery and settlement each need their own owner evidence before a commercial pilot.
 
 ## 0.5.0 · Local editing and explicit approvals
 
@@ -79,7 +93,7 @@ The [shared generation foundation](./docs/cloud-media/implementation.md) and [Ph
 ## 4. Near-Term (`v0.5.x` – Platform & Toolchain Upgrades)
 
 - **TypeScript 7.1+ Readiness:** Upgrade `typescript` from `6.0.x` once `@sveltejs/kit` and `svelte-check` ship full TS 7.1+ support.
-- **Further Dead-Code & Schema Audits:** Trim unused internal exports identified by Knip and tighten automated contract checks across `packages/*` and `mcp/`.
+- Keep the Knip and schema checks current when adding a new entry point, managed plugin or database.
 
 ---
 
@@ -92,7 +106,7 @@ The [shared generation foundation](./docs/cloud-media/implementation.md) and [Ph
 
 ---
 
-## 5. Long-Term (`v0.5.x` – `v1.0.0` – Open Commercial Media Standard)
+## 6. Long-Term (`v0.5.x` – `v1.0.0` – Open Commercial Media Standard)
 
 - **Real-Time Viewport Parity:** Synchronize interactive WebGPU/GLSL timeline playback closely with offline FFmpeg + `libplacebo` mastering output.
 - **Hardware-Backed C2PA 2.4 & OCME Clearance:** Streamlined key management and third-party verification workflows for C2PA 2.4 manifests, 10,000-bps split sheets, and federated remix clearance across the OCME Registry.

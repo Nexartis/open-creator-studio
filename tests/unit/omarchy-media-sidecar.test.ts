@@ -20,7 +20,7 @@ afterEach(() => {
 	}
 });
 
-describe('Open Creator Studio .omarchy-media.json sidecar writer', () => {
+describe('Human Creativity Studio .omarchy-media.json sidecar writer', () => {
 	it('keeps absent and silent loudness readings unknown, including malformed numeric values', () => {
 		for (const bad of [null, '', '  ', false, '-inf', 'NaN']) {
 			expect(parseLoudnormJson(JSON.stringify({ input_i: bad, input_tp: -2 }))).toBeNull();

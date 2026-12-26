@@ -167,20 +167,6 @@ export interface PublishedReleaseRecord {
 	updatedAt: string;
 }
 
-export interface StudioJobDto {
-	id: string;
-	projectId: string | null;
-	kind: string;
-	queue: 'gpu' | 'ffmpeg' | 'default';
-	status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-	progress: number;
-	message: string | null;
-	error: string | null;
-	createdAt: string;
-	updatedAt: string;
-	finishedAt: string | null;
-}
-
 export interface CloudOverview {
 	sandbox: boolean;
 	vivix: {

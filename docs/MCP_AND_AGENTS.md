@@ -3,11 +3,13 @@
 
 [Run your CubiCube with a local agent](AGENT_CUBICUBES.md) covers sign-in, verified source, Pegasus previews, Creator v2, store submissions and customer replies.
 
-Open Creator Studio includes **MIT Agent-OS** (`@open-creator-studio/agent-os`) and a unified **Model Context Protocol (MCP) registry** defined once via Zod schemas (`defineAction`).
+Human Creativity Studio includes **MIT Agent-OS** (`@open-creator-studio/agent-os`) and a unified **Model Context Protocol (MCP) registry** defined once via Zod schemas (`defineAction`).
 
 CubiCube Manager's Dev tab shows the active build, candidate, reviewer and test services for an enrolled app. Co-Drive can inspect this state with `cubicube_get_dev_review`. Use the Dev tab to confirm a replacement, approve a build and separately request publication.
 
 ---
+
+The [agent card](../src/routes/.well-known/agent-card.json/+server.ts) and [local guide](../src/routes/llms.txt/+server.ts) use **Vela — Human Creativity Studio**. Retain `open-creator-studio` as the MCP server name and `vela` as the agent ID. Inspect the connected server’s `tools/list` to see its current capabilities. Never infer authority from a display label. See [upgrade compatibility](COMPATIBILITY.md).
 
 ## Try the Collab editor
 
@@ -36,7 +38,7 @@ Both transports share the exact same Zod-validated action registry, automatic JS
 
 ## 2. 1-Click IDE & Agent Connectors
 
-From the Open Creator Studio header, click **Connect Agent** to:
+From the Human Creativity Studio header, click **Connect Agent** to:
 
 1. **Paste Any Cloud API Key (1-Step BYOK Setup) or Use Local Ollama:**
    - Unambiguous key prefixes (`sk-ant-`, `AIza`, `sk-or-`, `xai-`, `gsk_`, `fw_`, `sk-proj-`) auto-detect your provider and fetch live `/models` catalogs.
@@ -62,7 +64,7 @@ Manual stdio configuration example for any MCP client:
 
 ### CubiSync Creator companion
 
-When your project points to a Showrunner, set `OPEN_CREATOR_STUDIO_SYNC_ORIGIN` to the exact HTTPS origin of an already trusted Creator Cubi site, for example `https://creatorcubi.link`. For the native desktop app, add it to your Open Creator Studio local `env` file and restart the app. For source or embedded stdio sessions, set it in the launched process environment.
+When your project points to a Showrunner, set `OPEN_CREATOR_STUDIO_SYNC_ORIGIN` to the exact HTTPS origin of an already trusted Creator Cubi site, for example `https://creatorcubi.link`. For the native desktop app, add it to your Human Creativity Studio local `env` file and restart the app. For source or embedded stdio sessions, set it in the launched process environment.
 
 This setting applies only to the CubiSync contacts, room, invite, and WebRTC ICE status tools. Explicit `siteUrl` arguments take precedence. The project and publishing destinations are unchanged. The companion must still pass the existing origin trust and Sentinel checks. The setting does not pair a site or add it to the trust list.
 

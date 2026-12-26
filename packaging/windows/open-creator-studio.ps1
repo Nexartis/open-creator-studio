@@ -31,8 +31,8 @@ $EnvFile = Join-Path $AppDataDir "Open Creator Studio\env"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 New-Item -ItemType Directory -Force -Path $MediaDir | Out-Null
 
-if (Test-Path $EnvFile) {
-  Get-Content $EnvFile | ForEach-Object {
+if (Test-Path -LiteralPath $EnvFile -PathType Leaf) {
+  Get-Content -LiteralPath $EnvFile -Encoding UTF8 | ForEach-Object {
     if ($_ -match '^([A-Za-z0-9_]+)="?([^"]*)"?$') {
       [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], "Process")
     }

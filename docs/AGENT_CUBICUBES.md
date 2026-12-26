@@ -6,7 +6,7 @@ Start with one small change to a site you own. Studio handles the account connec
 
 ## Connect once
 
-1. Open **Open Creator Studio → CubiCubes**. Choose **Sign In / Pair**, complete Sentinel sign-in and check the account shown in the station. For production, use `https://cubicube.com` as the control plane.
+1. Open **Human Creativity Studio → CubiCubes**. Choose **Sign In / Pair**, complete Sentinel sign-in and check the account shown in the station. For production, use `https://cubicube.com` as the control plane.
 2. Choose **Connect Agent**, install the connector for your on-device agent and reconnect its MCP session. Keep Studio running for Co-Drive approvals. If tools are missing, check **Add-On Settings** for CubiCube Manager.
 3. Ask your connected agent to request a Cubi handoff. Confirm `cubicube_request_handoff` in Studio. In CubiCube open **New Cubi → Use my own agent** or choose it on an owned site's dashboard. Match the eight characters in both places. Reject an unfamiliar request.
 4. Choose the work and review the exact site and optional idea summary. Approve once, or cancel before collection. In the same Studio session the agent uses `cubicube_receive_handoff` with the returned request ID. Pairings expire after ten minutes. If a response is lost, check the decision in CubiCube. Never automatically repeat collection.
@@ -14,7 +14,7 @@ Start with one small change to a site you own. Studio handles the account connec
 
 ### Source installation
 
-With Node 22.17 or newer and pnpm installed, run these commands in an Open Creator Studio checkout.
+With Node 22.17 or newer and pnpm installed, run these commands in a Human Creativity Studio checkout.
 
 ```sh
 pnpm install --frozen-lockfile

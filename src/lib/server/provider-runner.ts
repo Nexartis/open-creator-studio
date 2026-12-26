@@ -282,7 +282,7 @@ function resolveArgTemplate(
 	return out;
 }
 
-export function findReadyEnginePlugin(engineId: string): LoadedDeclarativeEngine | undefined {
+function findReadyEnginePlugin(engineId: string): LoadedDeclarativeEngine | undefined {
 	return loadDeclarativeEngineManifests().find((e) => e.manifest.id === engineId);
 }
 

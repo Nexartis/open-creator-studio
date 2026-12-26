@@ -156,7 +156,7 @@ function whichBinary(name: string): string | null {
 	);
 }
 
-export function findAceMusicBinary(): string | null {
+function findAceMusicBinary(): string | null {
 	const exe = process.platform === 'win32' ? 'acemusic.exe' : 'acemusic';
 	const candidates = [
 		findInToolbox(join('acemusic', exe)),
@@ -206,7 +206,7 @@ export function hasValidAceMusicModelsDir(
 	);
 }
 
-export function findAceMusicModelsDir(): string | null {
+function findAceMusicModelsDir(): string | null {
 	const candidates: string[] = [];
 	const fromRegistry = findModelsSubdir('acemusic', join('dit', 'weights.safetensors'), 10_000_000);
 	if (fromRegistry) candidates.push(fromRegistry);

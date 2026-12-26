@@ -29,7 +29,7 @@ import {
 
 const HUB_STATE_META_KEY = 'agent_os_hub_state_v2';
 
-export interface StagedPlaylistReviewEntry {
+interface StagedPlaylistReviewEntry {
 	summary: StagedPlaylistReviewSummary;
 	handoff: PlaylistHandoffV1;
 	receipt: PlaylistReviewReceipt;
@@ -224,10 +224,6 @@ export function listStagedPlaylistReviews(): StagedPlaylistReviewSummary[] {
 		...entry.summary,
 		items: entry.summary.items.map((item) => ({ ...item }))
 	}));
-}
-
-export function getStagedPlaylistReviewEntry(handoffId: string): StagedPlaylistReviewEntry | null {
-	return ensureReviewLedgerHost().entries.get(handoffId) ?? null;
 }
 
 // A cold lookup must never initialize a ledger, migrate a database or reconstruct an inbox.

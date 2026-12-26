@@ -85,6 +85,8 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 ENV_FILE="${CONFIG_HOME}/open-creator-studio/env"
 if [[ -f "${ENV_FILE}" && ! -L "${ENV_FILE}" && -O "${ENV_FILE}" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#$'\xEF\xBB\xBF'}"
+    line="${line%$'\r'}"
     [[ -z "$line" || "$line" == \#* ]] && continue
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       key="${BASH_REMATCH[1]}"

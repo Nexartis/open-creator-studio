@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Third-Party Notices
 
-**Open Creator Studio** is licensed under the [MIT License](./LICENSE). It relies on open-source software and bundled typography whose copyright and license notices are summarized below.
+**Human Creativity Studio** is licensed under the [MIT License](./LICENSE). It relies on open-source software and bundled typography whose copyright and license notices are summarized below.
 
 ## Bundled Typography (`static/fonts/`)
 - Fonts stored under `static/fonts/` are licensed under the **SIL Open Font License 1.1** (`LICENSES/OFL-1.1.txt` and per-family files in `static/fonts/licenses/`).

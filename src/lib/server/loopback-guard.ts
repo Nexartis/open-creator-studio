@@ -55,7 +55,7 @@ function isValidOptionalPort(rawPort: string | undefined): boolean {
 	return Number.isInteger(n) && n >= 1 && n <= 65535;
 }
 
-export function isLoopbackHostHeader(host: string | null | undefined): boolean {
+function isLoopbackHostHeader(host: string | null | undefined): boolean {
 	if (!host) return false;
 	const trimmed = host.trim();
 	const match = LOOPBACK_HOST_RE.exec(trimmed);
@@ -63,7 +63,7 @@ export function isLoopbackHostHeader(host: string | null | undefined): boolean {
 	return isValidOptionalPort(match[2]);
 }
 
-export function isLoopbackOriginHeader(origin: string | null | undefined): boolean {
+function isLoopbackOriginHeader(origin: string | null | undefined): boolean {
 	if (!origin) return false;
 	const trimmed = origin.trim();
 	const match = LOOPBACK_ORIGIN_RE.exec(trimmed);

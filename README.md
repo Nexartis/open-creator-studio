@@ -87,7 +87,7 @@ Start with **free built-in engines and a catalog of optional local models**, co-
 
 ## Binary Downloads (macOS, Linux / Omarchy & Windows 11)
 
-Prebuilt, checksum-verified releases (with SLSA build provenance attestations) are published on [**GitHub Releases**](https://github.com/Nexartis/open-creator-studio/releases/latest) — **no Node.js or pnpm required**:
+Choose a tagged [desktop release](https://github.com/Nexartis/open-creator-studio/releases/latest). The published v0.5.0 build predates the current sponsor features and display name. Check [what changed](CHANGELOG.md) and [which names stay the same](docs/COMPATIBILITY.md) before upgrading. The packaged apps include their own runtime.
 
 | Platform | Release Asset | Install |
 |---|---|---|
@@ -97,14 +97,16 @@ Prebuilt, checksum-verified releases (with SLSA build provenance attestations) a
 | **Linux / Omarchy (x86_64)** | `open-creator-studio-linux-x64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
 | **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
 | **Complete Source Code** | `open-creator-studio-source.zip` | Reproducible MIT-audited source snapshot |
-| **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt` |
+| **Checksums** | `SHA256SUMS.txt` | [Check the exact asset](docs/GETTING_STARTED.md) before opening it |
 
-### 1-Command Binary Install on Linux / Omarchy
+### Install on Linux or Omarchy
+
+Start in an empty directory with your verified archive. Use the filename matching your CPU.
 
 ```bash
 tar -xzf open-creator-studio-linux-arm64.tar.gz   # or open-creator-studio-linux-x64.tar.gz
 cd open-creator-studio-*-linux-*
-./install.sh --cubi-url https://your-cubi-domain.example
+./install.sh
 ```
 
 Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback `http://`) and saves `OPEN_CREATOR_STUDIO_CUBI_URL` into `~/.config/open-creator-studio/env` (`chmod 600`).
@@ -115,7 +117,7 @@ Passing `--cubi-url` validates your Creator Cubi v2 URL (`https://` or loopback 
 
 1. **1-Click AEAD Browser Pairing (Recommended):** Open `/workspace/studio` on your Creator Cubi v2 site and click **1-Click Pair Desktop Studio** (60-second single-use AES-256-GCM handoff; key stays in the URL `#fragment` and tokens are saved strictly in your OS Keyring).
 2. **In-App `Connect Cubi` & Sentinel Magic-Code Login:** Click **Connect Cubi** in the studio footer (or Station 5 `Alt+5`) for passwordless email sign-in and CubiCube fleet management.
-3. **Environment Variable / Local Session:** Set `CREATOR_CUBI_URL` and `CREATOR_CUBI_TOKEN` in `.env` or store a Sentinel Bearer JWT directly in your OS Keyring.
+3. Existing installations can keep the saved site URL. Complete sign-in in the browser. Keep credentials in the OS keyring and out of project files.
 
 ---
 
@@ -127,26 +129,26 @@ Let **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **
 
 ### Run From Source
 
-**Prerequisites:** Node.js `>= 22.17`, `pnpm` `10+`, `ffmpeg` / `ffprobe` on `PATH` (and optional **Deno `v2.x`** for native desktop shell & `test:desktop`).
+**Prerequisites:** Node.js `>= 22.17`, `pnpm` `10.x`, `ffmpeg` / `ffprobe` on `PATH` (and optional **Deno `v2.x`** for native desktop shell & `test:desktop`).
 
 ```bash
-git clone https://github.com/Nexartis/open-creator-studio.git
+git clone --branch prod https://github.com/Nexartis/open-creator-studio.git
 cd open-creator-studio
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run doctor   # Check Node, FFmpeg HW encoders, OS keyring & media roots
 pnpm run dev      # Opens at http://127.0.0.1:5185
 ```
 
-Or run the turnkey source installer:
+For a source install on Linux or macOS, run the installer from the checkout. Omit the optional site URL for local use.
 
 ```bash
-./install-studio.sh --cubi-url https://your-cubi-domain.example
+./install-studio.sh
 ```
 
 ### Verification & Packaging
 
 ```bash
-pnpm run validate            # audit:oss + Biome lint + boundary check + svelte-check + Vitest + Deno
+pnpm run validate            # audit:oss + Biome lint + boundaries + Knip + svelte-check + Vitest + Deno
 pnpm run desktop:runtime     # Build & verify self-contained StudioRuntime (6/6 shaders + Drizzle SQL)
 pnpm run test:e2e            # Isolated Playwright E2E suite (Blank Canvas, open models, timeline & OCME)
 pnpm run package:source-zip  # Reproducible MIT source archive (+ SHA-256)
@@ -187,7 +189,7 @@ Human Creativity Studio pairs natively with **Creator Cubi v2** and the **Open C
 - [**Showrunner Media Studio**](https://nexartis.github.io/showrunner-media-studio/) — 24/7 OCME broadcast channel programming, FFmpeg QC, and Show Wheel compilation.
 - [**Omarchy Rocks (`v2.4.0`)**](https://nexartis.github.io/omarchy-rocks/) — Native Linux Wayland broadcast & E2EE vault player (`C++20`, `38 bezz_*` tools, RAM-only `VaultStreamProxy`).
 - [**OCME Portable Player**](https://nexartis.github.io/ocme-player/) — Portable `<ocme-player>` Shadow DOM Web Component, Svelte 5 adapter, and cookieless embed edge.
-- [**OmarchyKit (`v0.3.2`)**](https://nexartis.github.io/omarchy-kit/) & [**Voyager Edge (`v1.2.0`)**](https://nexartis.github.io/voyager-edge/) — Post-quantum Linux SDK and six MIT zero-knowledge Cloudflare Workers.
+- [**OmarchyKit**](https://nexartis.github.io/omarchy-kit/) & [**Voyager Edge**](https://nexartis.github.io/voyager-edge/) — Post-quantum Linux SDK and six MIT zero-knowledge Cloudflare Workers.
 - [**OCME Portal (`ocmeco.org`)**](https://ocmeco.org) · [**OCME Registry (`ocmeregistry.com`)**](https://ocmeregistry.com) · [**CubiCube® (`cubicube.com`)**](https://cubicube.com) — Open `did:webvh` provenance, 10,000-bps split sheets, and creator site launchpad.
 - [**Nexartis Cognition (`nexartis.ai`)**](https://nexartis.ai) · [**Voyager Suite (`voyagersuite.com`)**](https://voyagersuite.com) — Research hub and sovereign post-quantum communications portal.
 

@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
-# AGENTS.md — Open Creator Studio Playbook for AI Agents & Vibe Coders
+# AGENTS.md — Human Creativity Studio Playbook for AI Agents & Vibe Coders
 
-Open Creator Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified MCP**.
+Human Creativity Studio is an **MIT-licensed, local-first cross-platform desktop media studio** (macOS Apple Silicon, Linux/Omarchy ARM64 & x86_64, Windows 11) built with **SvelteKit 3 + Svelte 5 Runes + Drizzle ORM (SQLite WAL) + FFmpeg + Deno Desktop + Unified MCP**.
 
 ---
+
+Read [compatibility rules](docs/COMPATIBILITY.md) before editing the product name, profiles, external IDs or release assets.
 
 ## 1. Essential Commands (Run Before Every Commit)
 
@@ -12,6 +14,7 @@ pnpm run doctor             # Verify Node >=22.17, FFmpeg HW encoders, keyring, 
 pnpm run audit:oss          # Enforce MIT SPDX headers, zero personal paths, zero secrets
 pnpm run lint               # Biome lint across src/, packages/, mcp/, scripts/, tests/, e2e/
 pnpm run check:boundaries   # dependency-cruiser hexagonal & client/server boundary gate
+pnpm run check:deadcode     # Verify entry points, dependencies and internal exports
 pnpm run check              # svelte-kit sync + svelte-check (0 errors, 0 warnings)
 pnpm run test:unit          # Vitest unit suite (isolated temp DBs — never touches user data)
 pnpm run test:desktop       # Deno typecheck + desktop gateway security tests
@@ -19,7 +22,7 @@ pnpm run desktop:runtime    # Build & verify self-contained StudioRuntime (6/6 s
 pnpm run test:e2e           # Isolated Playwright E2E suite against packaged StudioRuntime
 ```
 
-> **Shortcut:** `pnpm run validate` runs `audit:oss` + `lint` + `check:boundaries` + `check` + `test:unit` + `test:desktop`.
+> **Shortcut:** `pnpm run validate` runs `audit:oss` + `lint` + `check:boundaries` + `check:deadcode` + `check` + `test:unit` + `test:desktop`.
 > **Important:** `playwright.config.ts` serves `desktop/package/runtime/build/index.js` via `scripts/e2e-webserver.mjs`. Always run `pnpm run desktop:runtime` before `pnpm run test:e2e` after source edits.
 
 ---
@@ -70,8 +73,8 @@ pnpm run test:e2e           # Isolated Playwright E2E suite against packaged Stu
 - `packages/platform-ports/` — Pure Hamilton 10,000-bps split allocator (`./split-sheet`) & C2PA/CBOR ports
 - `packages/agent-os/` — Human-Priority Co-Drive session hub, SSE ring-buffer replay, consent ledger, telemetry
 - `packages/desktop-shell/` — Media-root confinement, hardware acceleration probe, safe path segment guards
-- `packages/addon-cubicube-manager/` — Built-in CubiCube fleet, Pegasus deploy, domain/DNS/forwarding, storefront & 33 MCP tools
-- `src/lib/server/db/` — Drizzle ORM schema (15 tables), WAL connection manager, atomic filesystem writes
+- `packages/addon-cubicube-manager/` — Built-in CubiCube fleet, Pegasus deploy, domain/DNS/forwarding, storefront & MCP tools
+- `src/lib/server/db/` — Drizzle ORM schema and migrations, WAL connection manager, atomic filesystem writes
 - `src/lib/server/http/api.ts` + `src/hooks.server.ts` — Composed requestId, structured JSONL logging, loopback guard, standardized Zod error envelopes
 - `src/lib/server/job-runner.ts` — SQLite-backed async job queue (`gpu=1`, `ffmpeg=2`) + cross-process `runtime_locks`
 - `desktop/` — Deno native desktop window & reverse-proxy security gateway

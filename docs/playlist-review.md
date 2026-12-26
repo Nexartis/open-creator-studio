@@ -37,7 +37,7 @@ The operator-only `POST /api/local/agent-os/playlist-review` request uses `actio
 Use the pinned package manager and an isolated test environment.
 
 ```sh
-corepack pnpm exec vitest run tests/unit/playlist-handoff.test.ts tests/unit/middleware-and-mcp-parity.test.ts
-corepack pnpm run desktop:runtime
-corepack pnpm exec playwright test e2e/playlist-review.spec.ts
+pnpm exec vitest run tests/unit/playlist-handoff.test.ts tests/unit/middleware-and-mcp-parity.test.ts
+pnpm run desktop:runtime
+pnpm exec playwright test e2e/playlist-review.spec.ts
 ```

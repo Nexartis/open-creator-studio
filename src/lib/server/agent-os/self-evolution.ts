@@ -21,7 +21,7 @@ import {
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getStudioStore, resolveStudioDataDir } from '$lib/server/studio-store';
 
-export const PROTECTED_BRANCHES = new Set([
+const PROTECTED_BRANCHES = new Set([
 	'main',
 	'master',
 	'dev',
@@ -135,13 +135,13 @@ export function assertValidBaseRef(rawBaseRef: string): string {
 	return baseRef;
 }
 
-export function resolvePrimaryRepoRoot(): string {
+function resolvePrimaryRepoRoot(): string {
 	const configured = process.env.OPEN_CREATOR_REPO_ROOT?.trim() || process.cwd();
 	const abs = resolve(configured);
 	return existsSync(abs) ? realpathSync(abs) : abs;
 }
 
-export function resolveSelfDevWorktreeBaseDir(): string {
+function resolveSelfDevWorktreeBaseDir(): string {
 	const base = resolve(join(resolveStudioDataDir(), 'self-dev-worktrees'));
 	return existsSync(base) ? realpathSync(base) : base;
 }
@@ -198,7 +198,7 @@ export function assertMitSpdxAndHygiene(relPath: string, content: string): void 
 	}
 }
 
-export function getCurrentBranch(cwd: string): string {
+function getCurrentBranch(cwd: string): string {
 	const res = runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
 	return res.ok ? res.stdout : 'HEAD';
 }

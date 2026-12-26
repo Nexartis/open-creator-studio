@@ -28,7 +28,7 @@ try {
 			const res = await fetch(`http://127.0.0.1:${state.port}/api/health`);
 			if (res.ok) {
 				const health = await res.json();
-				console.log(`[qa-native] ✓ PASS: Open Creator Studio native runtime healthy on :${state.port} (${health.platform}/${health.arch})`);
+				console.log(`[qa-native] ✓ PASS: Human Creativity Studio native runtime healthy on :${state.port} (${health.platform}/${health.arch})`);
 				passed = true;
 				break;
 			}

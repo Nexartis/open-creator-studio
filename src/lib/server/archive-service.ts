@@ -252,7 +252,7 @@ export interface ArchiveSourceRecord {
 	updatedAt: string;
 }
 
-export interface ArchiveSegmentRecord {
+interface ArchiveSegmentRecord {
 	id: string;
 	sourceId: string;
 	segmentIndex: number;
@@ -819,7 +819,7 @@ export interface SearchArchiveQuery {
 	modelOptions?: LocalModelRuntimeOptions;
 }
 
-export interface ArchiveSearchHitItem {
+interface ArchiveSearchHitItem {
 	segmentId: string;
 	sourceId: string;
 	segmentIndex: number;

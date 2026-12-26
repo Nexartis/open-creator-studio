@@ -231,10 +231,10 @@
 		<section id="download" class="section section-alt">
 			<div class="container">
 				<div class="section-head">
-					<h2>Install in under two minutes</h2>
+					<h2>Install Human Creativity Studio</h2>
 					<p>
-						Self-contained release bundles embed a portable Node.js runtime and verify cleanly against
-						<code>SHA256SUMS.txt</code> with SLSA build provenance attestations. Only FFmpeg is needed on your PATH.
+						Choose a release for your platform. Compare the downloaded file with
+						<code>SHA256SUMS.txt</code> from the same tag. Install FFmpeg and FFprobe for local export. <a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/GETTING_STARTED.md">Check a download</a>.
 					</p>
 				</div>
 
@@ -260,7 +260,7 @@
 						<div class="code-wrap">
 							<pre><code id="cmd-linux">tar -xzf open-creator-studio-linux-arm64.tar.gz   # or linux-x64.tar.gz
 cd open-creator-studio-*-linux-*
-./install.sh --cubi-url https://your-cubi-domain.example</code></pre>
+./install.sh</code></pre>
 							<button type="button" class="copy-btn" data-copy="cmd-linux">Copy</button>
 						</div>
 					</div>
@@ -269,7 +269,7 @@ cd open-creator-studio-*-linux-*
 						<div class="install-meta">
 							<div>
 								<h3>macOS Apple Silicon Disk Image (.dmg)</h3>
-								<p>Inside-out signed app bundle with VideoToolbox hardware acceleration and native macOS Keychain integration.</p>
+								<p>Check the release digest and publisher before opening the disk image. Keep the existing app name when upgrading.</p>
 							</div>
 							<div class="install-links">
 								<a class="btn btn-primary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-macos-arm64.dmg">Download .dmg (ARM64)</a>
@@ -278,7 +278,7 @@ cd open-creator-studio-*-linux-*
 						<div class="code-wrap">
 							<pre><code id="cmd-macos"># Optional: install FFmpeg for local BT.709 rendering &amp; EBU R128 mastering
 brew install ffmpeg
-# Open open-creator-studio-macos-arm64.dmg and drag Open Creator Studio to /Applications</code></pre>
+# Verify open-creator-studio-macos-arm64.dmg before copying Open Creator Studio.app to /Applications</code></pre>
 							<button type="button" class="copy-btn" data-copy="cmd-macos">Copy</button>
 						</div>
 					</div>
@@ -296,7 +296,7 @@ brew install ffmpeg
 						<div class="code-wrap">
 							<pre><code id="cmd-windows">Expand-Archive open-creator-studio-win32-x64.zip -DestinationPath .\open-creator-studio
 cd .\open-creator-studio\open-creator-studio-*
-.\install.ps1 -CubiUrl https://your-cubi-domain.example</code></pre>
+.\install.ps1</code></pre>
 							<button type="button" class="copy-btn" data-copy="cmd-windows">Copy</button>
 						</div>
 					</div>
@@ -304,18 +304,18 @@ cd .\open-creator-studio\open-creator-studio-*
 					<div class="install-panel" data-os-panel="source" hidden>
 						<div class="install-meta">
 							<div>
-								<h3>Run from Source (Node &gt;= 22.17, pnpm 10+, FFmpeg)</h3>
-								<p>Ideal for contributors, plugin authors, and AI agent MCP co-driving. Or use our <a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/AI_AGENT_INSTALL_PROMPT.md" target="_blank" rel="noopener">1-paste AI Agent Install Prompt</a>.</p>
+								<h3>Run from Source (Node &gt;= 22.17, pnpm 10, FFmpeg)</h3>
+								<p>Clone the prod branch below for private sponsor checks and Bezz receipt recovery. Published v0.5.0 downloads predate these features. Or use our <a href="https://github.com/Nexartis/open-creator-studio/blob/prod/docs/AI_AGENT_INSTALL_PROMPT.md" target="_blank" rel="noopener">1-paste AI Agent Install Prompt</a>.</p>
 							</div>
 							<div class="install-links">
-								<a class="btn btn-secondary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-source.zip">Source ZIP</a>
+								<a class="btn btn-secondary btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/open-creator-studio-source.zip">Release source ZIP</a>
 								<a class="btn btn-ghost btn-sm" href="https://github.com/Nexartis/open-creator-studio/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
 							</div>
 						</div>
 						<div class="code-wrap">
-							<pre><code id="cmd-source">git clone https://github.com/Nexartis/open-creator-studio.git
+							<pre><code id="cmd-source">git clone --branch prod https://github.com/Nexartis/open-creator-studio.git
 cd open-creator-studio
-pnpm install &amp;&amp; pnpm run doctor &amp;&amp; pnpm run dev</code></pre>
+pnpm install --frozen-lockfile &amp;&amp; pnpm run doctor &amp;&amp; pnpm run dev</code></pre>
 							<button type="button" class="copy-btn" data-copy="cmd-source">Copy</button>
 						</div>
 					</div>
@@ -483,7 +483,7 @@ pnpm run new:exporter -- archive-tar   # &lt;mediaRoot&gt;/plugins/archive-tar/<
 								<a class="text-link" href="https://github.com/Nexartis/open-creator-studio/blob/prod/CONTRIBUTING.md" target="_blank" rel="noopener">Read Contributing Guide →</a>
 							</div>
 							<div class="code-wrap">
-								<pre><code id="cmd-verify">pnpm run validate          # audit:oss + lint + boundaries + check + unit + deno
+								<pre><code id="cmd-verify">pnpm run validate          # audit:oss + lint + boundaries + Knip + check + unit + deno
 pnpm run desktop:runtime   # builds &amp; verifies StudioRuntime (6/6 shaders)
 pnpm run test:e2e          # isolated Playwright E2E (temp sandbox)</code></pre>
 								<button type="button" class="copy-btn" data-copy="cmd-verify">Copy</button>

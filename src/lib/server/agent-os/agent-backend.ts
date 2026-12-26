@@ -277,7 +277,7 @@ export function saveProviderApiKey(
 		return { ok: true, store: 'none' as KeyringStoreKind };
 	}
 	return setKeyringSecret(KEYRING_SERVICE, provider, apiKey, {
-		label: `Open Creator Studio (${PROVIDER_META[provider].label})`,
+		label: `Human Creativity Studio (${PROVIDER_META[provider].label})`,
 		fallbackPath: options?.fallbackPath,
 		disableOsKeyring: options?.disableOsKeyring
 	});
@@ -290,7 +290,7 @@ export function clearProviderApiKey(
 	return deleteKeyringSecret(KEYRING_SERVICE, provider, options);
 }
 
-export function resolveProviderApiKey(
+function resolveProviderApiKey(
 	provider: AgentProviderId,
 	options?: { fallbackPath?: string; disableOsKeyring?: boolean }
 ): { secret: string | null; store: KeyringStoreKind } {
@@ -539,7 +539,7 @@ export interface AgentToolExecutionResult {
 	summary?: string;
 }
 
-export interface AgentTurnToolTrace {
+interface AgentTurnToolTrace {
 	name: string;
 	ok: boolean;
 	summary: string;
@@ -655,7 +655,7 @@ export async function runAgenticCoDriveTurn(options: {
 			model: cfg.model,
 			toolTraces,
 			reply:
-				'External MCP mode is active. Connect Claude Desktop, Codex, Cursor, Antigravity, or Gemini CLI via Connect Agent to drive Open Creator Studio over MCP, or select a local/BYOK model for in-rail Co-Drive.'
+				'External MCP mode is active. Connect Claude Desktop, Codex, Cursor, Antigravity, or Gemini CLI via Connect Agent to drive Human Creativity Studio over MCP, or select a local/BYOK model for in-rail Co-Drive.'
 		};
 	}
 
@@ -1130,7 +1130,7 @@ export async function runAgenticCoDriveTurn(options: {
 		}
 		if (cfg.provider === 'openrouter') {
 			headers['HTTP-Referer'] = 'https://open-creator-studio.local';
-			headers['X-Title'] = 'Open Creator Studio Co-Drive';
+			headers['X-Title'] = 'Human Creativity Studio Co-Drive';
 		}
 
 		const messages: Array<Record<string, unknown>> = [
@@ -1336,36 +1336,6 @@ export async function runAgenticCoDriveTurn(options: {
 	}
 }
 
-/**
- * Single-turn provider call helper (backwards-compatible wrapper over `runAgenticCoDriveTurn`
- * with no tools).
- */
-export async function callConfiguredProvider(options: {
-	prompt: string;
-	systemPrompt: string;
-	config?: AgentBackendConfig;
-	fetchImpl?: typeof fetch;
-	signal?: AbortSignal;
-}): Promise<{ ok: boolean; reply: string; provider: AgentProviderId; model: string; error?: string }> {
-	const result = await runAgenticCoDriveTurn({
-		prompt: options.prompt,
-		systemPrompt: options.systemPrompt,
-		tools: [],
-		executeTool: async (name) => ({ ok: false, actionName: name, error: 'tools_disabled' }),
-		config: options.config,
-		fetchImpl: options.fetchImpl,
-		signal: options.signal,
-		maxToolSteps: 1
-	});
-	return {
-		ok: result.ok,
-		reply: result.reply,
-		provider: result.provider,
-		model: result.model,
-		...(result.error ? { error: result.error } : {})
-	};
-}
-
 export interface OllamaModelInfo {
 	name: string;
 	size: number;
@@ -1520,7 +1490,7 @@ export async function testAgentBackendConnection(options?: {
 	};
 }
 
-export interface DiscoveredProviderModel {
+interface DiscoveredProviderModel {
 	id: string;
 	label: string;
 }

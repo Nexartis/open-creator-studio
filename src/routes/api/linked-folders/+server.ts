@@ -24,7 +24,7 @@ async function openNativeFolderDialog(): Promise<{ ok: true; path: string } | { 
 				'osascript',
 				[
 					'-e',
-					'POSIX path of (choose folder with prompt "Choose a media folder to keep linked to Open Creator Studio")'
+					'POSIX path of (choose folder with prompt "Choose a media folder to keep linked to Human Creativity Studio")'
 				],
 				{ timeout: 120_000 }
 			);

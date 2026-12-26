@@ -22,12 +22,12 @@ const MAX_INVITEE_LABEL_LEN = 100;
 const DEFAULT_INVITE_TTL_HOURS = 72;
 const MAX_INVITE_TTL_HOURS = 24 * 30;
 
-export const SYNC_ACCESS_POLICIES = ['invite_only', 'token_gated', 'owner_only'] as const;
-export type SyncAccessPolicy = (typeof SYNC_ACCESS_POLICIES)[number];
+const SYNC_ACCESS_POLICIES = ['invite_only', 'token_gated', 'owner_only'] as const;
+type SyncAccessPolicy = (typeof SYNC_ACCESS_POLICIES)[number];
 const SYNC_ACCESS_POLICY_SET = new Set<string>(SYNC_ACCESS_POLICIES);
 
-export const SYNC_INVITE_ROLES = ['host', 'collaborator', 'reviewer'] as const;
-export type SyncInviteRole = (typeof SYNC_INVITE_ROLES)[number];
+const SYNC_INVITE_ROLES = ['host', 'collaborator', 'reviewer'] as const;
+type SyncInviteRole = (typeof SYNC_INVITE_ROLES)[number];
 const SYNC_INVITE_ROLE_SET = new Set<string>(SYNC_INVITE_ROLES);
 
 export interface SyncRequestOptions {

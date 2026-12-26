@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-Open Creator Studio — Local Kokoro-82M ONNX Voice & Character Synthesis Engine.
+Human Creativity Studio — Local Kokoro-82M ONNX Voice & Character Synthesis Engine.
 
 Features:
 - Built-in Omarchy / AIMVC pronunciation dictionary (e.g. Omarchy -> Oh-mahchee, silent R per DHH / omachee.org)

@@ -34,7 +34,14 @@ const MCP_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const RESERVED_MCP_SESSION_IDS = RESERVED_STUDIO_AGENT_IDS;
 const MAX_ISSUED_MCP_SESSIONS = 256;
 
-const issuedMcpSessions = new Map<string, number>();
+const MCP_SESSIONS_GLOBAL_KEY = '__ocs_issued_mcp_sessions_v1__';
+const issuedMcpSessions: Map<string, number> =
+	((globalThis as Record<string, unknown>)[MCP_SESSIONS_GLOBAL_KEY] as Map<string, number> | undefined) ??
+	(() => {
+		const map = new Map<string, number>();
+		(globalThis as Record<string, unknown>)[MCP_SESSIONS_GLOBAL_KEY] = map;
+		return map;
+	})();
 
 function registerIssuedMcpSession(sessionId: string): void {
 	if (issuedMcpSessions.size >= MAX_ISSUED_MCP_SESSIONS) {

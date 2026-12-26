@@ -298,6 +298,7 @@ export const POST: RequestHandler = async (event) => {
 					role: 'system',
 					text: 'Co-Drive turn stopped by operator.'
 				});
+				hub.finishTurn(turn.turnId);
 				return json({
 					ok: false,
 					aborted: true,
@@ -311,12 +312,14 @@ export const POST: RequestHandler = async (event) => {
 					role: 'system',
 					text: `OS ACP bridge unavailable (${acpRes.error}).`
 				});
+				hub.finishTurn(turn.turnId);
 				return json({ ok: false, error: acpRes.error, message: replyMsg, snapshot: hub.getSnapshot() });
 			}
 			const replyMsg = addTurnMessage({
 				role: 'agent',
 				text: scrubSecrets(acpRes.reply || 'ACP completed.')
 			});
+			hub.finishTurn(turn.turnId);
 			return json({ ok: true, routed: 'os_acp', message: replyMsg, snapshot: hub.getSnapshot() });
 		}
 
@@ -437,6 +440,7 @@ export const POST: RequestHandler = async (event) => {
 				role: 'system',
 				text: 'Co-Drive turn stopped by operator.'
 			});
+			hub.finishTurn(turn.turnId);
 			return json({
 				ok: false,
 				aborted: true,
@@ -466,6 +470,7 @@ export const POST: RequestHandler = async (event) => {
 				: {})
 		});
 
+		hub.finishTurn(turn.turnId);
 		return json({
 			ok: llm.ok,
 			routed: llm.provider,

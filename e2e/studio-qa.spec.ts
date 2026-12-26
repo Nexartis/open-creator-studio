@@ -217,6 +217,22 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 			expect(playback.videoWidth).toBe(1280);
 		}
 
+		// The local review belongs to this exact master. A private draft never sends a request.
+		const review = page.getByTestId('render-cue-review');
+		await review.locator('summary').click();
+		await expect(review.getByRole('rowheader', { name: /image 1/i })).toBeVisible();
+		await expect(review.getByRole('rowheader', { name: /music 1/i })).toBeVisible();
+		await expect(review.getByText('No import record').first()).toBeVisible();
+		const intendedUse = review.getByLabel('Intended use');
+		await expect(intendedUse).toHaveValue('private');
+		await intendedUse.selectOption('advertising');
+		await expect(review.getByText('Advertising rights unresolved.')).toBeVisible();
+		await review.getByRole('button', { name: 'Draft permission request' }).click();
+		await expect(review.getByText('Local draft · Nothing sent')).toBeVisible();
+		await review.getByRole('button', { name: 'Keep private' }).click();
+		await expect(intendedUse).toHaveValue('private');
+		await expect(review.locator('blockquote')).toHaveCount(0);
+
 		// 6. Verify Station 3 Audio & Waveform peaks.json
 		await openStationViaPalette(page, 'Audio & Loudness');
 		await expect(page.getByText('AAC .m4a + peaks.json Ready')).toBeVisible();
@@ -225,6 +241,13 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		// 7. Verify Station 5 OCME Cloud shows verified BT.709 timeline-master receipt
 		await openStationViaPalette(page, 'OCME & Cubi Cloud');
 		await expect(page.locator('span', { hasText: /timeline-master/i }).first()).toBeVisible();
+
+		await openStationViaPalette(page, 'Timeline & Visuals');
+		await expect(review).toBeVisible();
+		const caption = page.getByTestId('video-clip-inspector').getByPlaceholder(/Optional title or lyric/i);
+		await caption.fill('A new cut');
+		await caption.blur();
+		await expect(review).toHaveCount(0);
 	});
 
 	test('1-click AEAD pairing handoff scrubs #fragment immediately, renders WCAG modal, and closes on Escape', async ({

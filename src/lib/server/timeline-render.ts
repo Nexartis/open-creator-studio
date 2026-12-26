@@ -54,7 +54,25 @@ import { escapeFfmpegFilterValue } from '$lib/server/visual-engines';
 import { parseLoudnormJson, verifyMasterFile, type LoudnormMeasurements, type MasterQcReport } from '$lib/server/master-qc';
 import { parseGlslShaderMetadata } from '$lib/skins/registry';
 import type { CustomShaderDescriptor } from '$lib/skins/types';
-import type { RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
+import type { RenderCueSheet, RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
+import {
+	audioTiming,
+	buildRenderCueSheet,
+	checkedIngredient,
+	planContributions,
+	computeClipTimelineWindows,
+	renderTimingKey,
+	transitionOverlap,
+	validateTimelineClipDurationSeconds,
+	videoTiming
+} from '$lib/server/timeline-cues';
+
+export {
+	type ClipTimelineWindow,
+	computeClipTimelineWindows,
+	MAX_MODULAR_CLIP_DURATION_SEC,
+	validateTimelineClipDurationSeconds
+} from '$lib/server/timeline-cues';
 
 export type MasteringPresetId =
 	| 'social-x'
@@ -398,7 +416,7 @@ export function buildXfadeJoinGraph(
 		const nextLabel = i === segments.length - 1 ? '[vjoin]' : `[vx${i}]`;
 		const isCrossfade = seg.transitionIn === 'xfade' || seg.transitionIn === 'dissolve';
 		if (isCrossfade) {
-			const d = Math.max(0.15, Math.min(xfadeDuration, cumulativeDur * 0.4, seg.durationSeconds * 0.4));
+			const d = transitionOverlap(cumulativeDur, seg.durationSeconds, xfadeDuration);
 			const offset = Math.max(0.05, cumulativeDur - d);
 			lines.push(
 				`${currentLabel}[part${i}]xfade=transition=fade:duration=${d.toFixed(3)}:offset=${offset.toFixed(3)}${nextLabel}`
@@ -418,7 +436,6 @@ export function buildXfadeJoinGraph(
 	};
 }
 
-export const MAX_MODULAR_CLIP_DURATION_SEC = 7200;
 export const MAX_MODULAR_TIMELINE_DURATION_SEC = 7200;
 export const MODULAR_GOP_SECONDS = 3;
 export const MAX_RENDER_TIMEOUT_MS = 14_400_000;
@@ -505,23 +522,6 @@ export function isGopAlignedOffset(offsetSec: number, gopSec = MODULAR_GOP_SECON
 	return Math.abs(offsetSec - nearest) <= 0.025;
 }
 
-export function validateTimelineClipDurationSeconds(
-	rawDurationSeconds: number,
-	label = 'clip'
-): number {
-	if (
-		typeof rawDurationSeconds !== 'number' ||
-		!Number.isFinite(rawDurationSeconds) ||
-		rawDurationSeconds <= 0 ||
-		rawDurationSeconds > MAX_MODULAR_CLIP_DURATION_SEC
-	) {
-		throw new Error(
-			`timeline_clip_duration_out_of_bounds:${label}:${String(rawDurationSeconds)}`
-		);
-	}
-	return Math.max(0.5, rawDurationSeconds);
-}
-
 export function computeScaledRenderTimeoutMs(durationSec: number): number {
 	if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) {
 		return 240_000;
@@ -553,56 +553,6 @@ export interface ModularAssemblyPlanSummary {
 	totalFrames: number;
 	totalDurationSeconds: number;
 	segments: ModularAssemblySegmentPlan[];
-}
-
-export interface ClipTimelineWindow {
-	index: number;
-	startSec: number;
-	endSec: number;
-	durSec: number;
-	xfadeOverlapInSec: number;
-}
-
-/**
- * Computes exact rendered timeline placement for sequential clips accounting for
- * `xfade`/`dissolve` transition overlaps (matching `buildXfadeJoinGraph` formula).
- */
-export function computeClipTimelineWindows(
-	videoClips: readonly Pick<TimelineVideoClip, 'id' | 'durationSeconds' | 'transitionIn'>[],
-	xfadeDuration = 0.45
-): { windows: ClipTimelineWindow[]; effectiveDurationSec: number; xfadeBoundarySecs: number[] } {
-	const windows: ClipTimelineWindow[] = [];
-	const xfadeBoundarySecs: number[] = [];
-	let cumulative = 0;
-
-	for (let i = 0; i < videoClips.length; i++) {
-		const clip = videoClips[i];
-		const durSec = validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `clip_${i}`);
-		const transition = (clip as ExtendedTimelineVideoClip).transitionIn;
-		const isXfade = i > 0 && (transition === 'xfade' || transition === 'dissolve');
-		const overlap = isXfade
-			? Math.max(0.15, Math.min(xfadeDuration, cumulative * 0.4, durSec * 0.4))
-			: 0;
-		const startSec = Number(Math.max(0, cumulative - overlap).toFixed(3));
-		const endSec = Number((startSec + durSec).toFixed(3));
-		if (isXfade) {
-			xfadeBoundarySecs.push(startSec);
-		}
-		windows.push({
-			index: i,
-			startSec,
-			endSec,
-			durSec,
-			xfadeOverlapInSec: overlap
-		});
-		cumulative = endSec;
-	}
-
-	return {
-		windows,
-		effectiveDurationSec: Number(Math.max(2, cumulative).toFixed(3)),
-		xfadeBoundarySecs
-	};
 }
 
 export function planModularAssemblySegments(
@@ -784,6 +734,8 @@ export function planModularAssemblySegments(
 }
 
 export interface TimelineRenderOptions {
+	/** The local editor requests an in-memory review. Never attach it to published sidecars. */
+	includeCueSheet?: boolean;
 	masteringPreset?: MasteringPresetId;
 	visualizerOverlay?: boolean;
 	burnLowerThirds?: boolean;
@@ -801,6 +753,7 @@ export async function renderProjectTimeline(
 	options?: TimelineRenderOptions
 ): Promise<{
 	receipt: RenderReceipt;
+	cueSheet?: RenderCueSheet;
 	timeline: StudioTimeline;
 	qc?: MasterQcReport;
 }> {
@@ -812,6 +765,7 @@ export async function renderProjectTimeline(
 		throw new Error('timeline_has_no_video_clips');
 	}
 
+	const imports = options?.includeCueSheet ? store.listProjectAttributionWithAssets(projectId) : null;
 	const t0 = performance.now();
 	const rawW = Number(timeline.width);
 	const rawH = Number(timeline.height);
@@ -914,17 +868,7 @@ export async function renderProjectTimeline(
 			activeAudio.forEach((clip, idx) => {
 				const src = assertSafeMediaPath(clip.sourcePath);
 				inputArgs.push('-i', src);
-				const safeStart =
-					typeof clip.startSeconds === 'number' && Number.isFinite(clip.startSeconds)
-						? Math.max(0, clip.startSeconds)
-						: 0;
-				const delayMs = Math.max(0, Math.round(safeStart * 1000));
-				const rawTrim = clip.trimStartSeconds ?? 0;
-				const trimStart = Number.isFinite(rawTrim) ? Math.max(0, rawTrim) : 0;
-				const dur = validateTimelineClipDurationSeconds(
-					clip.durationSeconds,
-					clip.id || `audio_${idx}`
-				);
+				const { delayMs, trimStart, dur } = audioTiming(clip, idx);
 				const gain = Number.isFinite(clip.gainDb) ? clip.gainDb : 0;
 				const fadeIn = Number.isFinite(clip.fadeInSeconds ?? 0.03)
 					? Math.max(0, Math.min(3, clip.fadeInSeconds ?? 0.03))
@@ -939,7 +883,7 @@ export async function renderProjectTimeline(
 						: '';
 
 				filters.push(
-					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceChain},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${targetAudioDuration.toFixed(2)},atrim=0:${targetAudioDuration.toFixed(2)}[a${idx}]`
+					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceChain},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${targetAudioDuration.toFixed(3)},atrim=0:${targetAudioDuration.toFixed(3)}[a${idx}]`
 				);
 				if (clip.bus === 'voice') voiceLabels.push(`[a${idx}]`);
 				else if (clip.bus === 'sfx') sfxLabels.push(`[a${idx}]`);
@@ -984,8 +928,8 @@ export async function renderProjectTimeline(
 
 			const amix =
 				busOutputs.length === 1
-					? `${busOutputs[0]}atrim=0:${targetAudioDuration.toFixed(2)}[aout]`
-					: `${busOutputs.join('')}amix=inputs=${busOutputs.length}:normalize=0,atrim=0:${targetAudioDuration.toFixed(2)}[aout]`;
+					? `${busOutputs[0]}atrim=0:${targetAudioDuration.toFixed(3)}[aout]`
+					: `${busOutputs.join('')}amix=inputs=${busOutputs.length}:normalize=0,atrim=0:${targetAudioDuration.toFixed(3)}[aout]`;
 
 			await runFfmpeg(
 				[
@@ -1012,7 +956,7 @@ export async function renderProjectTimeline(
 					'-f',
 					'lavfi',
 					'-i',
-					`aevalsrc='${expr}|${expr}':s=48000:d=${targetAudioDuration.toFixed(2)}`,
+					`aevalsrc='${expr}|${expr}':s=48000:d=${targetAudioDuration.toFixed(3)}`,
 					'-c:a',
 					'pcm_s24le',
 					'-ar',
@@ -1068,9 +1012,7 @@ export async function renderProjectTimeline(
 		for (let i = 0; i < timeline.videoClips.length; i++) {
 			const clip = timeline.videoClips[i] as ExtendedTimelineVideoClip;
 			const src = assertSafeMediaPath(clip.sourcePath);
-			const dur = validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `clip_${i}`);
-			const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
-			const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+			const { dur, trimStart, speed } = videoTiming(clip, i);
 			const segPath = join(scratch, `seg-${String(i).padStart(3, '0')}.mp4`);
 			const fxExtra = buildClipFxChain(clip, width, height, dur, bpm);
 
@@ -1102,7 +1044,7 @@ export async function renderProjectTimeline(
 					renderTimeoutMs
 				);
 			} else {
-				const pts = speed !== 1 ? [`setpts=${(1 / speed).toFixed(4)}*PTS`] : [];
+				const pts = speed !== 1 ? [`setpts=PTS/${speed}`] : [];
 				const vf = [
 					...pts,
 					`scale=${width}:${height}:force_original_aspect_ratio=increase`,
@@ -1554,21 +1496,25 @@ export async function renderProjectTimeline(
 			[
 				'-v',
 				'error',
-				'-select_streams',
-				'v:0',
 				'-show_entries',
-				'stream=width,height,color_range,color_space,color_transfer,color_primaries',
+				'stream=codec_type,duration,width,height,color_range,color_space,color_transfer,color_primaries',
 				'-of',
 				'json',
 				outMp4
 			],
 			{ encoding: 'utf8' }
 		);
+		let videoMs: number | null = null;
+		let audioMs: number | null = null;
 		let colorMeta = `${width}x${height} bt709 · ${preset.id} (${preset.targetI} LUFS)`;
 		if (probe.status === 0) {
 			try {
-				const s = JSON.parse(probe.stdout).streams?.[0] ?? {};
-				colorMeta = `${s.width}x${s.height} ${s.color_range}/${s.color_space}/${s.color_transfer}/${s.color_primaries} · ${preset.id} (${preset.targetI} LUFS)`;
+				const streams: Array<Record<string, string>> = JSON.parse(probe.stdout).streams;
+				const s = streams.find((stream) => stream.codec_type === 'video');
+				const audio = streams.find((stream) => stream.codec_type === 'audio');
+				if (Number(s?.duration) > 0) videoMs = Math.round(Number(s?.duration) * 1000);
+				if (Number(audio?.duration) > 0) audioMs = Math.round(Number(audio?.duration) * 1000);
+				if (s) colorMeta = `${s.width}x${s.height} ${s.color_range}/${s.color_space}/${s.color_transfer}/${s.color_primaries} · ${preset.id} (${preset.targetI} LUFS)`;
 			} catch {
 				// keep default
 			}
@@ -1579,7 +1525,8 @@ export async function renderProjectTimeline(
 
 		const clipIngredients: C2paOriginAttribution[] = [];
 		const authorizedRoots = resolveAllAuthorizedMediaRoots();
-		for (const rawClip of timeline.videoClips) {
+		const { rows } = planContributions(timeline);
+		for (const [index, rawClip] of timeline.videoClips.entries()) {
 			const clipMeta = rawClip as unknown as {
 				originAttribution?: C2paOriginAttribution | null;
 				sourceStartMs?: number;
@@ -1600,14 +1547,10 @@ export async function renderProjectTimeline(
 			}
 			if (resolvedOrigin) {
 				clipIngredients.push({
-					...resolvedOrigin,
+					...checkedIngredient(resolvedOrigin, rows[index]),
 					...(typeof clipMeta.provenanceTier === 'string' && clipMeta.provenanceTier.trim()
 						? { provenanceTier: clipMeta.provenanceTier.trim() }
-						: {}),
-					...(typeof clipMeta.sourceStartMs === 'number'
-						? { sourceStartMs: clipMeta.sourceStartMs }
-						: {}),
-					...(typeof clipMeta.sourceEndMs === 'number' ? { sourceEndMs: clipMeta.sourceEndMs } : {})
+						: {})
 				});
 			}
 		}
@@ -1708,9 +1651,16 @@ export async function renderProjectTimeline(
 		};
 		const savedTimeline = store.runTransaction(() => {
 			store.saveRenderReceipt(receipt);
-			return store.patchTimelineLastMasterPath(project.id, outMp4, timeline.revision ?? 1);
+			const saved = store.patchTimelineLastMasterPath(project.id, outMp4, timeline.revision ?? 1);
+			// If an edit overtook this render, keep its receipt but never attribute it to the new cut.
+			const current = saved.lastMasterPath === outMp4 && saved.revision === (timeline.revision ?? 1) + 1;
+			store.setMeta(renderTimingKey(project.id, realpathSync(outMp4)), current ? `${saved.revision}:${sha256}` : 'superseded');
+			return saved;
 		});
-		return { receipt, timeline: savedTimeline, qc };
+		const cueSheet = imports
+			? buildRenderCueSheet(timeline, imports, { sha256, videoMs, audioMs })
+			: undefined;
+		return { receipt, timeline: savedTimeline, qc, ...(cueSheet ? { cueSheet } : {}) };
 	} finally {
 		try {
 			if (scratchPath) rmSync(scratchPath, { recursive: true, force: true });

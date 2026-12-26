@@ -34,7 +34,8 @@
 			const host = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).hostname.toLowerCase();
 			if (
 				host === 'dev.cubicube.com' ||
-				host === 'cubicubes.ai' ||
+				host.startsWith('dev.') ||
+				host.includes('.dev.') ||
 				host.endsWith('.cubicubes.ai') ||
 				host === 'localhost' ||
 				host === '127.0.0.1'
@@ -86,6 +87,18 @@
 	let loadingUsb = $state(false);
 	let showReauthForm = $state(false);
 	let controlPlaneUrl = $state(DEFAULT_CONTROL_PLANE_URL);
+	let planeAuthStatus = $state<{
+		configured?: boolean;
+		source?: string;
+		email?: string;
+		sessionHint?: string;
+		hasRefreshToken?: boolean;
+	} | null>(null);
+	let loadingPlaneAuth = $state(false);
+	let authCheckSeq = 0;
+	let effectiveAuthStatus = $derived(
+		planeAuthStatus ?? (controlPlaneUrl === DEFAULT_CONTROL_PLANE_URL ? authStatus : null)
+	);
 	let ownedCubis = $state<FleetCubiSummary[]>([]);
 	let selectedFleetOrigin = $state('');
 	let selectedFleetIsOffline = $derived.by(() => {
@@ -93,6 +106,7 @@
 		return Boolean(match?.readinessStatus && match.readinessStatus !== 'healthy');
 	});
 	let loadingFleet = $state(false);
+	let fleetLoadSeq = 0;
 	let fleetError = $state<string | null>(null);
 	let sessionExpired = $state(false);
 	let wasOpen = false;
@@ -124,6 +138,64 @@
 		return !clean || clean === DEFAULT_CUBI_SITE_URL.toLowerCase().replace(/\/+$/, '');
 	}
 
+	async function refreshPlaneAuthStatus(targetPlane: string) {
+		const seq = ++authCheckSeq;
+		loadingPlaneAuth = true;
+		try {
+			const res = await fetch(`/api/publish/cubi?siteUrl=${encodeURIComponent(targetPlane)}`).then((r) =>
+				r.json()
+			);
+			if (seq !== authCheckSeq) return null;
+			if (res?.ok && res.auth && typeof res.auth === 'object') {
+				planeAuthStatus = res.auth;
+				if (!emailInput && typeof res.auth.email === 'string' && res.auth.email.trim()) {
+					emailInput = res.auth.email;
+				}
+				return res.auth as {
+					configured?: boolean;
+					source?: string;
+					email?: string;
+					sessionHint?: string;
+					hasRefreshToken?: boolean;
+				};
+			}
+		} catch {
+			// Fall back to parent authStatus on default prod plane
+		} finally {
+			if (seq === authCheckSeq) {
+				loadingPlaneAuth = false;
+			}
+		}
+		if (seq === authCheckSeq) {
+			planeAuthStatus =
+				targetPlane === DEFAULT_CONTROL_PLANE_URL
+					? authStatus
+					: { configured: false, source: 'none', hasRefreshToken: false };
+		}
+		return planeAuthStatus;
+	}
+
+	async function switchControlPlane(nextPlane: string) {
+		if (nextPlane === controlPlaneUrl) return;
+		controlPlaneUrl = nextPlane;
+		fleetLoadSeq += 1;
+		loadingFleet = false;
+		planeAuthStatus = null;
+		loginSessionId = null;
+		showReauthForm = false;
+		sessionExpired = false;
+		errorMessage = null;
+		statusMessage = null;
+		ownedCubis = [];
+		selectedFleetOrigin = '';
+		fleetError = null;
+		const resolved = await refreshPlaneAuthStatus(nextPlane);
+		if (!open || controlPlaneUrl !== nextPlane) return;
+		if (resolved?.configured || resolved?.hasRefreshToken) {
+			await loadOwnedCubis(true, nextPlane);
+		}
+	}
+
 	$effect(() => {
 		if (open && !wasOpen) {
 			wasOpen = true;
@@ -131,28 +203,37 @@
 			showReauthForm = false;
 			sessionExpired = false;
 			siteInput = !isPlaceholderSite(currentSiteUrl) ? currentSiteUrl : '';
-			controlPlaneUrl = inferControlPlaneUrl(siteInput);
+			const initialPlane = inferControlPlaneUrl(siteInput);
+			controlPlaneUrl = initialPlane;
+			planeAuthStatus = initialPlane === DEFAULT_CONTROL_PLANE_URL ? authStatus : null;
 			if (!emailInput && authStatus?.email) {
 				emailInput = authStatus.email;
 			}
 			errorMessage = null;
 			statusMessage = null;
-			if (authStatus?.configured) {
-				void loadOwnedCubis(false);
-				if (siteInput.trim()) {
-					void refreshCloudSummary(siteInput.trim());
+			void refreshPlaneAuthStatus(initialPlane).then((resolved) => {
+				if (!open || controlPlaneUrl !== initialPlane) return;
+				if (resolved?.configured || resolved?.hasRefreshToken) {
+					void loadOwnedCubis(false, initialPlane);
+					if (siteInput.trim()) {
+						void refreshCloudSummary(siteInput.trim());
+					} else {
+						snapshotSummary = null;
+					}
 				} else {
+					ownedCubis = [];
+					selectedFleetOrigin = '';
+					fleetError = null;
 					snapshotSummary = null;
 				}
-			} else {
-				ownedCubis = [];
-				selectedFleetOrigin = '';
-				fleetError = null;
-				snapshotSummary = null;
-			}
+			});
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 			loginSessionId = null;
+			planeAuthStatus = null;
+			loadingFleet = false;
+			authCheckSeq += 1;
+			fleetLoadSeq += 1;
 		}
 	});
 
@@ -201,34 +282,32 @@
 			});
 	}
 
-	async function loadOwnedCubis(forceHydrate = false) {
-		if (loadingFleet) return;
+	async function loadOwnedCubis(forceHydrate = false, targetPlane = controlPlaneUrl) {
+		const seq = ++fleetLoadSeq;
 		loadingFleet = true;
 		fleetError = null;
 		try {
 			if (!forceHydrate) {
 				const stateRes = await fetch('/api/plugins/cubicube-manager/state').then((r) => r.json());
-				if (stateRes?.ok && stateRes.state) {
-					if (
-						typeof stateRes.state.controlPlaneUrl === 'string' &&
-						stateRes.state.controlPlaneUrl.trim() &&
-						!siteInput.toLowerCase().includes('.cubicubes.ai')
-					) {
-						controlPlaneUrl = stateRes.state.controlPlaneUrl.trim();
-					}
-					if (stateRes.state.cubicubes) {
-						ownedCubis = mapFleetRecords(stateRes.state.cubicubes);
-					}
+				if (seq !== fleetLoadSeq || !open || controlPlaneUrl !== targetPlane) return;
+				if (
+					stateRes?.ok &&
+					stateRes.state &&
+					stateRes.state.controlPlaneUrl === targetPlane &&
+					stateRes.state.cubicubes
+				) {
+					ownedCubis = mapFleetRecords(stateRes.state.cubicubes);
 				}
 			}
 			const hydrateRes = await fetch('/api/plugins/cubicube-manager/hydrate', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
-					controlPlaneUrl,
+					controlPlaneUrl: targetPlane,
 					includeActiveProject: false
 				})
 			}).then((r) => r.json());
+			if (seq !== fleetLoadSeq || !open || controlPlaneUrl !== targetPlane) return;
 			if (hydrateRes?.ok && hydrateRes.state) {
 				ownedCubis = mapFleetRecords(hydrateRes.state.cubicubes);
 				const activeKey = normalizeOriginKey(siteInput || currentSiteUrl);
@@ -242,7 +321,17 @@
 					? String(hydrateRes.state.lastControlPlaneError)
 					: null;
 				fleetError = errText;
-				if (errText && errText.includes('401')) {
+				const connected = hydrateRes.state.connectedControlPlane === true;
+				if (connected && !effectiveAuthStatus?.configured) {
+					await refreshPlaneAuthStatus(targetPlane);
+					if (seq !== fleetLoadSeq || !open || controlPlaneUrl !== targetPlane) return;
+					await onRefreshAuth();
+					if (seq !== fleetLoadSeq || !open || controlPlaneUrl !== targetPlane) return;
+				}
+				if (
+					(errText && errText.includes('401')) ||
+					(!connected && Boolean(effectiveAuthStatus?.hasRefreshToken))
+				) {
 					sessionExpired = true;
 					showReauthForm = true;
 				} else {
@@ -252,7 +341,9 @@
 		} catch {
 			// Non-fatal: manual domain input still works even if control plane is unreachable
 		} finally {
-			loadingFleet = false;
+			if (seq === fleetLoadSeq) {
+				loadingFleet = false;
+			}
 		}
 	}
 
@@ -310,11 +401,18 @@
 		try {
 			siteInput = normalized;
 			if (!preserveControlPlane) {
-				controlPlaneUrl = inferControlPlaneUrl(normalized);
+				const inferredPlane = inferControlPlaneUrl(normalized);
+				if (inferredPlane !== controlPlaneUrl) {
+					controlPlaneUrl = inferredPlane;
+					fleetLoadSeq += 1;
+					ownedCubis = [];
+					selectedFleetOrigin = '';
+					await refreshPlaneAuthStatus(inferredPlane);
+				}
 			}
 			await onSaveSiteUrl(normalized);
 			// Register this exact operator-selected origin so Sync Cloud and OCME Publish can send the Keychain JWT
-			if (authStatus?.configured) {
+			if (effectiveAuthStatus?.configured || effectiveAuthStatus?.hasRefreshToken) {
 				await fetch('/api/publish/cubi', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
@@ -363,6 +461,7 @@
 					rememberMe: true
 				})
 			}).then((r) => r.json());
+			if (!open || controlPlaneUrl !== authOrigin) return;
 			if (!res.ok) {
 				errorMessage = res.error || 'Could not start Sentinel sign-in.';
 				return;
@@ -370,7 +469,9 @@
 			loginSessionId = res.loginSessionId ?? res.transactionId ?? 'pending';
 			statusMessage = `Magic link sent to ${email} via ${new URL(authOrigin).host}. Click Sign In in your email — Studio will detect it automatically.`;
 		} catch (err) {
-			errorMessage = err instanceof Error ? err.message : 'Network error starting sign-in.';
+			if (open && controlPlaneUrl === authOrigin) {
+				errorMessage = err instanceof Error ? err.message : 'Network error starting sign-in.';
+			}
 		} finally {
 			sendingLink = false;
 		}
@@ -391,6 +492,7 @@
 					loginSessionId: loginSessionId && loginSessionId !== 'pending' ? loginSessionId : undefined
 				})
 			}).then((r) => r.json());
+			if (!open || controlPlaneUrl !== authOrigin) return;
 			if (!res.ok || !res.authenticated) {
 				if (!silent) {
 					errorMessage =
@@ -405,12 +507,15 @@
 			statusMessage = `Signed in as ${res.email || emailInput} — loading your deployed Cubis…`;
 			onToast(`Signed in as ${res.email || emailInput}`);
 			await onRefreshAuth();
-			await loadOwnedCubis(true);
-			if (siteInput.trim() && !isPlaceholderSite(siteInput)) {
+			if (!open || controlPlaneUrl !== authOrigin) return;
+			await refreshPlaneAuthStatus(authOrigin);
+			if (!open || controlPlaneUrl !== authOrigin) return;
+			await loadOwnedCubis(true, authOrigin);
+			if (open && controlPlaneUrl === authOrigin && siteInput.trim() && !isPlaceholderSite(siteInput)) {
 				await refreshCloudSummary(normalizeSiteInput(siteInput));
 			}
 		} catch (err) {
-			if (!silent) {
+			if (!silent && open && controlPlaneUrl === authOrigin) {
 				errorMessage = err instanceof Error ? err.message : 'Unable to verify sign-in.';
 			}
 		} finally {
@@ -421,24 +526,29 @@
 	async function saveManualToken() {
 		const tok = tokenInput.trim();
 		if (!tok) return;
+		const targetPlane = controlPlaneUrl;
 		savingToken = true;
 		errorMessage = null;
 		try {
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'save_token', token: tok })
+				body: JSON.stringify({ action: 'save_token', token: tok, siteUrl: targetPlane })
 			}).then((r) => r.json());
+			if (!open || controlPlaneUrl !== targetPlane) return;
 			if (!res.ok) {
 				errorMessage = res.error || 'Unable to store token.';
 				return;
 			}
 			tokenInput = '';
 			advancedOpen = false;
-			statusMessage = `Token saved to ${res.backend ?? 'OS Keyring'}. Loading your deployed Cubis…`;
+			statusMessage = `Token saved to ${res.backend ?? 'OS Keyring'} (${new URL(targetPlane).host}). Loading your deployed Cubis…`;
 			await onRefreshAuth();
-			await loadOwnedCubis(true);
-			if (siteInput.trim()) {
+			if (!open || controlPlaneUrl !== targetPlane) return;
+			await refreshPlaneAuthStatus(targetPlane);
+			if (!open || controlPlaneUrl !== targetPlane) return;
+			await loadOwnedCubis(true, targetPlane);
+			if (open && controlPlaneUrl === targetPlane && siteInput.trim()) {
 				await refreshCloudSummary(normalizeSiteInput(siteInput));
 			}
 		} finally {
@@ -448,6 +558,7 @@
 
 	async function disconnectSite() {
 		disconnecting = true;
+		fleetLoadSeq += 1;
 		loginSessionId = null;
 		sessionExpired = false;
 		showReauthForm = false;
@@ -468,6 +579,9 @@
 				statusMessage = 'Site disconnected.';
 				onToast('Disconnected site');
 				await onRefreshAuth();
+				if (open) {
+					await refreshPlaneAuthStatus(controlPlaneUrl);
+				}
 			} else {
 				errorMessage = res.error || 'Unable to disconnect site.';
 			}
@@ -563,25 +677,43 @@
 
 				<!-- Step 1: Sentinel Account -->
 				<div class="space-y-3">
-					<div class="flex items-center justify-between gap-2">
-						<span class="bc-caption text-white">1. Sentinel Account</span>
-						<span class="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] {authStatus?.configured && !sessionExpired ? 'rounded-full border border-[#22c55e]/60 bg-[#22c55e]/15 px-2.5 py-0.5 text-[#4ade80]' : sessionExpired ? 'rounded-full border border-amber-400/50 bg-amber-500/10 px-2.5 py-0.5 text-amber-300' : 'text-[#737373]'}">
-							{#if authStatus?.configured && !sessionExpired}
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex items-center gap-2.5">
+							<span class="bc-caption text-white">1. Sentinel Account</span>
+							<button
+								type="button"
+								data-testid="connect-site-plane-toggle"
+								onclick={() =>
+									void switchControlPlane(
+										controlPlaneUrl === DEFAULT_CONTROL_PLANE_URL
+											? DEV_CONTROL_PLANE_URL
+											: DEFAULT_CONTROL_PLANE_URL
+									)}
+								class="rounded-full border border-[#2a2a2a] bg-[#060606] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#a3a3a3] transition-colors hover:border-white hover:text-white"
+								title="Switch Sentinel sign-in plane between production cubicube.com and dev.cubicube.com"
+							>
+								{controlPlaneUrl === DEV_CONTROL_PLANE_URL ? 'Dev · dev.cubicube.com' : 'Prod · cubicube.com'}
+							</button>
+						</div>
+						<span class="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] {effectiveAuthStatus?.configured && !sessionExpired ? 'rounded-full border border-[#22c55e]/60 bg-[#22c55e]/15 px-2.5 py-0.5 text-[#4ade80]' : sessionExpired ? 'rounded-full border border-amber-400/50 bg-amber-500/10 px-2.5 py-0.5 text-amber-300' : 'text-[#737373]'}">
+							{#if loadingPlaneAuth}
+								<span>Checking…</span>
+							{:else if effectiveAuthStatus?.configured && !sessionExpired}
 								<span class="h-1.5 w-1.5 rounded-full bg-[#22c55e]" aria-hidden="true"></span>
-								<span>Token Loaded{authStatus.email ? ` · ${authStatus.email}` : ''}</span>
+								<span>Token Loaded{effectiveAuthStatus.email ? ` · ${effectiveAuthStatus.email}` : ''}</span>
 							{:else if sessionExpired}
 								<span>Session Expired · Sign In</span>
 							{:else}
-								<span>Not Signed In</span>
+								<span>Not Signed In ({controlPlaneUrl === DEV_CONTROL_PLANE_URL ? 'Dev' : 'Prod'})</span>
 							{/if}
 						</span>
 					</div>
 
-					{#if authStatus?.configured && !showReauthForm && !sessionExpired}
+					{#if effectiveAuthStatus?.configured && !showReauthForm && !sessionExpired}
 						<div class="flex flex-wrap items-center justify-between gap-3 border border-[#1e1e1e] bg-[#060606] px-4 py-3">
 							<span class="text-[12px] text-[#d4d4d4]">
-								{authStatus.email ? `Signed in as ${authStatus.email}` : 'Refreshable session loaded in OS Keychain'}
-								{authStatus.hasRefreshToken ? ' · Auto-refresh active' : ''}
+								{effectiveAuthStatus.email ? `Signed in as ${effectiveAuthStatus.email}` : 'Refreshable session loaded in OS Keychain'}
+								{effectiveAuthStatus.hasRefreshToken ? ' · Auto-refresh active' : ''}
 							</span>
 							<button
 								type="button"
@@ -608,7 +740,7 @@
 								data-testid="connect-site-send-magic-btn"
 								class="bc-pill-cta shrink-0 py-2 text-[12px]"
 							>
-								{sendingLink ? 'Sending…' : authStatus?.configured && !sessionExpired ? 'Re-Sign In' : 'Send Magic Link'}
+								{sendingLink ? 'Sending…' : effectiveAuthStatus?.configured && !sessionExpired ? 'Re-Sign In' : 'Send Magic Link'}
 							</button>
 						</div>
 					{/if}
@@ -638,7 +770,7 @@
 						>
 							{advancedOpen
 								? '▾ Hide Manual Token'
-								: authStatus?.configured
+								: effectiveAuthStatus?.configured
 									? '▸ Token Loaded · Replace Manually'
 									: '▸ Have a Sentinel Token?'}
 						</button>
@@ -674,23 +806,22 @@
 						<div class="flex items-center gap-3">
 							<button
 								type="button"
-								onclick={() => {
-									controlPlaneUrl =
-										controlPlaneUrl === 'https://cubicube.com'
-											? 'https://dev.cubicube.com'
-											: 'https://cubicube.com';
-									if (authStatus?.configured) void loadOwnedCubis(true);
-								}}
+								onclick={() =>
+									void switchControlPlane(
+										controlPlaneUrl === DEFAULT_CONTROL_PLANE_URL
+											? DEV_CONTROL_PLANE_URL
+											: DEFAULT_CONTROL_PLANE_URL
+									)}
 								class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
 								title="Switch between production cubicube.com and dev.cubicube.com"
 							>
-								{controlPlaneUrl === 'https://dev.cubicube.com' ? 'Dev' : 'Prod'}
+								{controlPlaneUrl === DEV_CONTROL_PLANE_URL ? 'Dev' : 'Prod'}
 							</button>
-							{#if authStatus?.configured}
+							{#if effectiveAuthStatus?.configured || effectiveAuthStatus?.hasRefreshToken}
 								<button
 									type="button"
 									disabled={loadingFleet}
-									onclick={() => void loadOwnedCubis(true)}
+									onclick={() => void loadOwnedCubis(true, controlPlaneUrl)}
 									class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white disabled:opacity-40"
 								>
 									{loadingFleet ? 'Checking…' : 'Refresh'}
@@ -699,7 +830,7 @@
 						</div>
 					</div>
 
-					{#if authStatus?.configured && ownedCubis.length > 0}
+					{#if (effectiveAuthStatus?.configured || effectiveAuthStatus?.hasRefreshToken) && ownedCubis.length > 0}
 						<div class="flex gap-2" data-testid="owned-cubis-list">
 							<select
 								aria-label="Available deployed Cubi domains"
@@ -737,7 +868,7 @@
 								{/if}
 							</button>
 						</div>
-					{:else if authStatus?.configured && loadingFleet}
+					{:else if (effectiveAuthStatus?.configured || effectiveAuthStatus?.hasRefreshToken) && loadingFleet}
 						<p class="font-mono text-[11px] text-[#737373]">
 							Loading deployed Cubis for your account…
 						</p>
@@ -958,7 +1089,7 @@
 			<!-- Footer -->
 			<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#1e1e1e] px-6 py-4">
 				<div class="flex items-center gap-4">
-					{#if isConnected || authStatus?.configured}
+					{#if isConnected || effectiveAuthStatus?.configured}
 						<button
 							type="button"
 							disabled={disconnecting}

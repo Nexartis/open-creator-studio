@@ -52,6 +52,8 @@ import {
 	pairOwnedCreatorFork,
 	pairCreatorSchema,
 	pairOwnedCreatorSite,
+	pairOwnedSite,
+	pairOwnedSiteSchema,
 	reservedSubdomainSchema,
 	verifyCreatorHomepage,
 	verifyReservedSubdomain
@@ -1944,6 +1946,21 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 		maxTimeoutMs: 15000,
 		schema: creatorForkSchema,
 		run: (args, ctx) => pairOwnedCreatorFork(args, ctx.signal)
+	}),
+	defineAction({
+		name: 'studio_pair_owned_site',
+		description:
+			'Remember one exact HTTPS origin of any active owned CubiCube domain or custom-domain subdomain (Creator v2, Edge Omnicommerce, Showrunner v2, Broadcaster v2, or universal app) for future authenticated Studio requests. Verifies live control-plane ownership and requires non-bundleable individual operator approval.',
+		category: 'publish',
+		mutates: true,
+		authorityTier: 'operator_confirm',
+		riskLevel: 'high',
+		alwaysConfirm: true,
+		requiredConsent: 'safe_local_writes',
+		defaultTimeoutMs: 15_000,
+		maxTimeoutMs: 15_000,
+		schema: pairOwnedSiteSchema,
+		run: (args, ctx) => pairOwnedSite(args, ctx.signal)
 	}),
 	defineAction({
 		name: 'studio_pair_owned_creator_site',

@@ -100,6 +100,7 @@
 	let leftRailOpen = $state(true);
 	let leftRailWidth = $state(244);
 	let coDriveOpen = $state(false);
+	let focusedApprovalId = $state<string | null>(null);
 	let coDriveDock = $state<'side' | 'bottom'>('side');
 	let coDriveWidth = $state(340);
 	let coDriveHeight = $state(280);
@@ -793,6 +794,12 @@
 		}
 		if ((evtType === 'APPROVAL_REQUESTED' || evtType === 'APPROVAL_DECIDED') && evt.payload.prompt) {
 			const prompt = evt.payload.prompt as ApprovalPrompt;
+			if (evtType === 'APPROVAL_REQUESTED' && prompt.status === 'pending') {
+				coDriveOpen = true;
+			}
+			if (evtType === 'APPROVAL_DECIDED' && focusedApprovalId === prompt.id && prompt.status !== 'pending') {
+				focusedApprovalId = null;
+			}
 			const others = agentSnapshot.pendingApprovals.filter((p) => p.id !== prompt.id);
 			const nextApprovals =
 				prompt.status === 'pending' || prompt.status === 'approved' ? [...others, prompt] : others;
@@ -809,8 +816,11 @@
 			// Reconnect sends the latest snapshot before replaying missed events.
 			if (evt.seq <= scopeSnapshotSeq) return;
 			const scope = evt.payload.scope as ApprovalScopeGrant;
-			if (evtType === 'APPROVAL_SCOPE_REQUESTED' && scope.deploymentWindow && scope.status === 'pending') {
+			if (evtType === 'APPROVAL_SCOPE_REQUESTED' && scope.status === 'pending') {
 				coDriveOpen = true;
+			}
+			if (evtType === 'APPROVAL_SCOPE_UPDATED' && focusedApprovalId === scope.id && scope.status !== 'pending') {
+				focusedApprovalId = null;
 			}
 			const others = (agentSnapshot.approvalScopes ?? []).filter((s) => s.id !== scope.id);
 			const nextScopes =
@@ -2459,6 +2469,15 @@
 		void loadAgentBackendLabel();
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
+		const coDriveParam = params.get('codrive');
+		const rawApprovalParam = params.get('approval')?.trim() ?? '';
+		const validApprovalId = /^[a-zA-Z0-9_-]{4,64}$/.test(rawApprovalParam) ? rawApprovalParam : null;
+		if (coDriveParam === '1' || validApprovalId) {
+			coDriveOpen = true;
+			if (validApprovalId) {
+				focusedApprovalId = validApprovalId;
+			}
+		}
 		void loadAll().then(async () => {
 			if (autoPairCandidate) {
 				const ok = await completeAutoPairing(autoPairCandidate);
@@ -2653,6 +2672,7 @@
 				workflowTitle={activeWorkflow ? activeWorkflow.title : 'New Workflow'}
 				messages={activeWorkflowMessages}
 				snapshot={agentSnapshot}
+				{focusedApprovalId}
 				connected={agentStreamConnected}
 				sending={workflowSending}
 				agentLabel={agentBackendLabel}
@@ -3040,6 +3060,7 @@
 					<AgentCoDriveRail
 						bind:dock={coDriveDock}
 						bind:snapshot={agentSnapshot}
+						{focusedApprovalId}
 						connected={agentStreamConnected}
 						{activeStation}
 						{selfDevBranch}

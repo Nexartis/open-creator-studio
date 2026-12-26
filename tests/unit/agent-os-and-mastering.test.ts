@@ -294,7 +294,7 @@ describe('Co-Drive Server Plane (Keyring, ACP Guard, BYOK, Connectors, Actions, 
 			expect(readFileSync(codexRes.configPath, 'utf8')).toContain('[mcp_servers."open-creator-studio"]');
 
 			const list = listExternalConnectors({ homeDir: fakeHome, platform: 'linux' });
-			expect(list).toHaveLength(8);
+			expect(list).toHaveLength(10);
 			expect(list.find((c) => c.id === 'claude-desktop')?.installed).toBe(true);
 			expect(list.find((c) => c.id === 'codex-cli')?.installed).toBe(true);
 

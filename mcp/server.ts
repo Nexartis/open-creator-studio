@@ -36,7 +36,7 @@ const MCP_INSTRUCTIONS = [
 	'Use `studio_codrive_get_state` or read `studio://codrive/state` to inspect active station, project, mode, pending approvals, and active scope grants.',
 	'Use `studio_search_tools` to discover core and add-on tools (including CubiCube full-stack manager tools when activated).',
 	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
-	'For multi-step workflows, prefer `studio_codrive_request_scope` with an explicit domain/project target instead of prompting step-by-step. For single-action confirmation (`blockedBy: "approval_required"`), wait for operator approval in Vela (Studio Co-Drive) and retry the exact same arguments with `_approvalPromptId`.'
+	'For multi-step workflows, prefer `studio_codrive_request_scope` with an explicit domain/project target instead of prompting step-by-step. Whenever any call returns `blockedBy: "approval_required"` (or after requesting a scope), immediately block on `studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 })` until the operator approves in Vela (Studio Co-Drive), then auto-retry immediately with the exact same arguments plus `_approvalPromptId` (or approved scope).'
 ].join(' ');
 
 const server = new McpServer(
@@ -467,7 +467,10 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 		},
 		async (args, extra) => {
 			const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
-			const signal = action.name === 'cubi_code_push_preview' ? extra.signal : undefined;
+			const signal =
+				action.name === 'cubi_code_push_preview' || action.name === 'studio_codrive_wait_signal'
+					? extra.signal
+					: undefined;
 
 			// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
 			const proxied = await forwardStdioCallToDaemon(action.name, rawArgs, {

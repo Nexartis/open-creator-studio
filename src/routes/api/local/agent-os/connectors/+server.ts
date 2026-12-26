@@ -22,7 +22,9 @@ const VALID_CONNECTORS = new Set<ExternalConnectorId>([
 	'cursor',
 	'antigravity',
 	'windsurf',
-	'vscode'
+	'vscode',
+	'opencode',
+	'pi'
 ]);
 
 export const GET: RequestHandler = async ({ request, url }) => {

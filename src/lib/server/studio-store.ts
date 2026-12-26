@@ -321,7 +321,7 @@ class OpenCreatorStore {
 			id,
 			slug,
 			title,
-			subtitle: `${genre} · ${bpm} BPM · Created in Open Creator Studio`,
+			subtitle: `${genre} · ${bpm} BPM · Created in Human Creativity Studio`,
 			revision: 1,
 			bpmRange: `${bpm} BPM`,
 			targetLufs: defaultLufs,

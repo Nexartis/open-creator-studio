@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import {
 		MAX_HANDOFF_BYTES,
@@ -28,7 +29,7 @@
 	let stagedStatus = $state('');
 	let stagedNoteById = $state<Record<string, string>>({});
 
-	let review = $state.raw<{ source: PlaylistHandoffV1; digest: string; canReply: boolean } | null>(null);
+	let review = $state.raw<{ source: PlaylistHandoffV1; digest: string; canReply: boolean; exact: boolean } | null>(null);
 	let message = $state('');
 	let offset = $state<number | undefined>(0);
 	let note = $state('');
@@ -91,12 +92,65 @@
 		}
 	}
 
+	let reading = $state(false);
+	let lastReceipt = $state('');
+	let lookup: AbortController | undefined;
+
+	function clearReceipt() {
+		lookup?.abort();
+		lookup = undefined;
+		reading = false;
+		lastReceipt = '';
+	}
+	onDestroy(clearReceipt);
+
+	async function checkReceipt() {
+		if (!review?.exact || reading) return;
+		const selection = review;
+		const controller = new AbortController();
+		lookup = controller;
+		reading = true;
+		lastReceipt = '';
+		const unavailable = 'No matching local result available. Check the original selection before trying again.';
+		try {
+			if (location.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
+				lastReceipt = unavailable;
+				return;
+			}
+			const response = await fetch('/api/local/agent-os/playlist-review', {
+				method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'status', handoff: selection.source }),
+				signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+			});
+			const result = await response.json();
+			if (lookup !== controller) return;
+			const receipt = result?.receipt;
+			lastReceipt = response.ok && result?.ok === true &&
+				receipt?.schema_version === 'omarchy.playlist-review/v1' &&
+				receipt.handoff_id === selection.source.handoff_id &&
+				receipt.payload_sha256 === selection.digest &&
+				receipt.untrusted === true && receipt.executed === false &&
+				['pending', 'approved', 'rejected', 'cancelled'].includes(receipt.status)
+				? `Last local check · ${receipt.status}. Nothing executed. Peer delivery is unverified.`
+				: unavailable;
+		} catch {
+			if (lookup === controller) lastReceipt = unavailable;
+		} finally {
+			if (lookup === controller) {
+				lookup = undefined;
+				reading = false;
+			}
+		}
+	}
+
 	function clearReview() {
 		picker.value = '';
 		resetSelection();
 	}
 
 	function resetSelection() {
+		clearReceipt();
 		request++;
 		review = null;
 		message = '';
@@ -117,7 +171,8 @@
 		}
 		const current = request;
 		try {
-			const result = inspectBezzSelection(new Uint8Array(await file.arrayBuffer()));
+			const bytes = new Uint8Array(await file.arrayBuffer());
+			const result = inspectBezzSelection(bytes);
 			if (current !== request) return;
 			if (!result.ok) {
 				message =
@@ -133,7 +188,10 @@
 				canDraftNote(result.value)
 			]);
 			if (current !== request) return;
-			review = { source: result.value, digest, canReply };
+			// The pathless validator may clean display text. Only the exact original can query the ledger.
+			const original = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+			const exact = canonicalPlaylistJson(original) === canonicalPlaylistJson(result.value);
+			review = { source: result.value, digest, canReply, exact };
 		} catch {
 			if (current === request) message = 'Could not read the selection. Choose the file again.';
 		}
@@ -177,7 +235,9 @@
 	}
 </script>
 
-<details class="shrink-0 border-b border-[var(--border-panel)] text-xs text-[var(--ink-main)]" data-testid="playlist-review">
+<svelte:document onvisibilitychange={() => { if (document.hidden) clearReceipt(); }} />
+
+<details ontoggle={(event) => { if (!event.currentTarget.open) clearReceipt(); }} class="shrink-0 border-b border-[var(--border-panel)] text-xs text-[var(--ink-main)]" data-testid="playlist-review">
 	<summary class="cursor-pointer py-3 font-semibold text-[var(--ink-active)]">
 		Review a Bezz playlist{#if stagedReviews.length > 0} ({stagedReviews.filter((r) => r.status === 'pending').length} staged){/if}
 	</summary>
@@ -292,6 +352,15 @@
 				<p class="mt-2">Selection SHA-256</p>
 				<code class="break-all">{review.digest}</code>
 			</details>
+			{#if review.exact}
+				<div class="grid gap-1.5" data-oaei-ignore="true">
+					<p>Lost a reply? Compare this selection’s metadata with the review ledger on this device. No media or draft notes are sent.</p>
+					<button type="button" class="studio-btn min-h-11" disabled={reading} onclick={checkReceipt}>
+						{reading ? 'Checking…' : 'Check local receipt'}
+					</button>
+					<p aria-live="polite" class="empty:hidden" data-testid="playlist-local-result">{lastReceipt}</p>
+				</div>
+			{/if}
 			{#if review.canReply}
 				<details>
 					<summary class="cursor-pointer py-2 font-medium text-[var(--ink-active)]">Add a timecoded note</summary>

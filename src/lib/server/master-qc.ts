@@ -71,12 +71,19 @@ export interface MasterQcReport {
  * Extracts the trailing JSON stats object printed by FFmpeg's `loudnorm=...:print_format=json`.
  */
 export function parseLoudnormJson(stderr: string): LoudnormMeasurements | null {
-	const match = stderr.match(/\{\s*"input_i"\s*:[\s\S]*?\}/m);
-	if (!match) return null;
+	// File metadata can contain arbitrary JSON. Require a single filter diagnostic
+	// in subprocess output, or a complete standalone stats object.
+	const stats = [
+		...stderr.matchAll(/^\[Parsed_loudnorm_\d+ @ [^\]\r\n]+\]\s*(\{\s*"input_i"\s*:[^{}]*\})/gm)
+	];
+	const json = stats.length === 1 ? stats[0][1] : stderr.trim();
+	if (stats.length > 1 || !json.startsWith('{')) return null;
 	try {
-		const raw = JSON.parse(match[0]) as Record<string, string | number>;
+		const raw = JSON.parse(json) as Record<string, unknown>;
 		const reading = (value: unknown) =>
-			typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+			typeof value === 'number' || (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value))
+				? Number(value)
+				: NaN;
 		const inputI = reading(raw.input_i);
 		const inputTp = reading(raw.input_tp);
 		const inputLra = Number(raw.input_lra);

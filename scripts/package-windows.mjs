@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Package a self-contained Windows 11 ZIP bundle for Open Creator Studio
+// Package a self-contained Windows 11 ZIP bundle for Human Creativity Studio
 // (includes portable node.exe, StudioRuntime, PowerShell launcher, and user-level install.ps1).
 
 import { createHash } from 'node:crypto';
@@ -38,7 +38,7 @@ function sha256File(filePath) {
 	return hash.digest('hex');
 }
 
-console.log(`=== Packaging Open Creator Studio v${version} for Windows 11 (${arch}) ===`);
+console.log(`=== Packaging Human Creativity Studio v${version} for Windows 11 (${arch}) ===`);
 
 // 0. Enforce MIT open-source license & hygiene gates
 run(process.execPath, [join(REPO, 'scripts', 'audit-open-source.mjs')]);
@@ -68,6 +68,7 @@ writeFileSync(
 	'utf8'
 );
 
+// Keep existing shortcut filenames so upgrade and uninstall address the same links.
 // Per-user Windows installer script (installs into %LOCALAPPDATA%\Programs\Open Creator Studio)
 writeFileSync(
 	join(stageRoot, 'install.ps1'),
@@ -101,7 +102,7 @@ $StartShortcut = $WshShell.CreateShortcut((Join-Path $StartMenuDir "Open Creator
 $StartShortcut.TargetPath = "powershell.exe"
 $StartShortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$InstallDir\\open-creator-studio.ps1\`""
 $StartShortcut.WorkingDirectory = $InstallDir
-$StartShortcut.Description = "Open Creator Studio"
+$StartShortcut.Description = "Human Creativity Studio"
 $StartShortcut.Save()
 
 if ($DesktopShortcut) {
@@ -110,12 +111,12 @@ if ($DesktopShortcut) {
   $DesktopLink.TargetPath = "powershell.exe"
   $DesktopLink.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$InstallDir\\open-creator-studio.ps1\`""
   $DesktopLink.WorkingDirectory = $InstallDir
-  $DesktopLink.Description = "Open Creator Studio"
+  $DesktopLink.Description = "Human Creativity Studio"
   $DesktopLink.Save()
 }
 
-Write-Host "Installed Open Creator Studio to $InstallDir" -ForegroundColor Green
-Write-Host "Launch from Start Menu or run: & \`"$InstallDir\\Open-Creator-Studio.cmd\`"" -ForegroundColor Cyan
+Write-Host "Installed Human Creativity Studio to $InstallDir" -ForegroundColor Green
+Write-Host "Choose Open Creator Studio from the Start menu or run: & \`"$InstallDir\\Open-Creator-Studio.cmd\`"" -ForegroundColor Cyan
 `,
 	'utf8'
 );
@@ -151,7 +152,7 @@ if ($PurgeConfig) {
   }
 }
 
-Write-Host "Uninstalled Open Creator Studio. Local projects and media were preserved." -ForegroundColor Green
+Write-Host "Uninstalled Human Creativity Studio. Local projects and media were preserved." -ForegroundColor Green
 `,
 	'utf8'
 );

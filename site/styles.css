@@ -787,6 +787,12 @@ a {
 		grid-template-columns: 1fr;
 	}
 
+	.topbar .brand {
+		white-space: normal;
+		text-wrap: balance;
+		line-height: 1.2;
+	}
+
 	.topbar-actions .btn-ghost {
 		display: none;
 	}

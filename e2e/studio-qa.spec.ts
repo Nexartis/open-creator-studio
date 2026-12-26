@@ -11,7 +11,7 @@ async function openStationViaPalette(page: Page, query: string) {
 	await expect(page.getByTestId('command-palette')).toHaveCount(0);
 }
 
-test.describe('V2 Creator Studio — Blank Canvas Shell, Open Models & Timeline E2E', () => {
+test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Timeline E2E', () => {
 	test('loads Blank Canvas shell cleanly with zero console/page/HTTP errors on desktop & tiled viewports', async ({
 		page
 	}) => {
@@ -29,9 +29,10 @@ test.describe('V2 Creator Studio — Blank Canvas Shell, Open Models & Timeline 
 
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
-		await expect(page).toHaveTitle(/V2 Creator Studio/);
+		await expect(page).toHaveTitle(/Human Creativity Studio/);
 		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
-		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('V2 Creator Studio');
+		await expect(page.getByRole('heading', { name: 'Human Creativity Studio', level: 1 })).toBeVisible();
+		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('Human Creativity Studio');
 		await expect(page.getByTestId('blank-canvas-sidebar')).toBeVisible();
 		await expect(page.getByTestId('top-assets-tray-btn')).toBeVisible();
 		await expect(page.getByTestId('footer-connect-site-btn')).toBeVisible();
@@ -161,7 +162,7 @@ test.describe('V2 Creator Studio — Blank Canvas Shell, Open Models & Timeline 
 		await page
 			.getByTestId('video-clip-inspector')
 			.getByPlaceholder(/Optional title or lyric/i)
-			.fill('OPEN CREATOR STUDIO');
+			.fill('HUMAN CREATIVITY STUDIO');
 		await page.getByTestId('video-clip-inspector').getByLabel('Caption Style').selectOption('impact');
 		await page.getByTestId('video-clip-inspector').getByLabel('Visual FX').selectOption('neon-grade');
 		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
@@ -297,6 +298,48 @@ test.describe('V2 Creator Studio — Blank Canvas Shell, Open Models & Timeline 
 		await caption.fill('A new cut');
 		await caption.blur();
 		await expect(review).toHaveCount(0);
+
+		// Explicit CH01 mastering measures the new export. The download carries only technical fields.
+		const duration = page.getByTestId('video-clip-inspector').getByLabel('Duration (s)');
+		await duration.fill('6');
+		await duration.blur();
+		await page.getByLabel('Master loudness target').selectOption('-16');
+		const measured = page.waitForResponse(
+			(r) => new URL(r.url()).pathname === '/api/timeline' && r.request().method() === 'POST'
+		);
+		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
+		const response = await measured;
+		expect(response.request().postDataJSON().runMasterQc).toBe(true);
+		const exported = await response.json();
+		expect(exported.ok).toBe(true);
+		const file = exported.cueSheet.measurement;
+		expect(file?.master).toMatchObject({ durationMs: 6000, sha256: exported.receipt.sha256 });
+		expect(file.integratedLufs).toEqual(exported.qc.loudness.measured.inputI);
+		expect(file.truePeakDbtp).toEqual(exported.qc.loudness.measured.inputTp);
+		await review.locator(':scope > summary').click();
+		await intendedUse.selectOption('advertising');
+		const checks = review.getByTestId('sponsor-check');
+		await checks.locator('summary').click();
+		await checks.getByLabel('CH01 placement').selectOption('close');
+		await expect(checks.getByText(/needs exactly 15/)).toBeVisible();
+		await checks.getByLabel('CH01 placement').selectOption('open');
+		await expect(checks.getByText(/needs exactly/)).toHaveCount(0);
+		const heard = checks.getByLabel(/I heard/);
+		await heard.check();
+		await checks.getByLabel('CH01 placement').selectOption('wish');
+		await expect(heard).not.toBeChecked();
+		const download = page.waitForEvent('download');
+		await checks.getByRole('button', { name: 'Save measurements' }).click();
+		const saved = JSON.parse(readFileSync(await (await download).path(), 'utf8'));
+		expect(saved).toEqual(file);
+		expect(Object.keys(saved).sort()).toEqual(['integratedLufs', 'master', 'schema', 'truePeakDbtp']);
+		expect(Object.keys(saved.master).sort()).toEqual([
+			'durationMs',
+			'height',
+			'sha256',
+			'sizeBytes',
+			'width'
+		]);
 	});
 
 	test('1-click AEAD pairing handoff scrubs #fragment immediately, renders WCAG modal, and closes on Escape', async ({

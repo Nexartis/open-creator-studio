@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Cross-platform Desktop Installer for Open Creator Studio (Linux Omarchy ARM64/x86_64 + macOS Apple Silicon).
+// Cross-platform Desktop Installer for Human Creativity Studio (Linux Omarchy ARM64/x86_64 + macOS Apple Silicon).
 import { spawnSync } from 'node:child_process';
 import {
 	chmodSync,
@@ -80,12 +80,12 @@ const cubiUrlArg = parseCubiUrlArg(rawArgs);
 const currentPlatform = platform();
 
 if (currentPlatform === 'darwin') {
-	console.log('[open-creator-installer] macOS detected: run `pnpm run package:macos` to build Open Creator Studio.app / .dmg, or `pnpm run dev` for local dev.');
+	console.log('[open-creator-installer] macOS detected: run `pnpm run package:macos` to package Human Creativity Studio as Open Creator Studio.app in a DMG, or `pnpm run dev` for local dev.');
 	process.exit(0);
 }
 
 if (currentPlatform === 'win32') {
-	console.log('=== Installing Open Creator Studio (Windows 11) ===');
+	console.log('=== Installing Human Creativity Studio (Windows 11) ===');
 	if (cubiUrlArg) {
 		const validUrl = validateCubiUrl(cubiUrlArg);
 		const localAppData = process.env.LOCALAPPDATA?.trim() || join(homedir(), 'AppData', 'Local');
@@ -115,7 +115,7 @@ const launcherBin = join(binDir, 'open-creator-studio');
 const destBinary = join(installRoot, 'bin/Open-Creator-Studio');
 
 if (action === 'install') {
-	console.log('=== Installing V2 Creator Studio (Linux / Omarchy) ===');
+	console.log('=== Installing Human Creativity Studio (Linux / Omarchy) ===');
 	if (cubiUrlArg) {
 		saveCubiUrlEnv(validateCubiUrl(cubiUrlArg));
 	}
@@ -210,7 +210,7 @@ if [[ "$SHELL_MODE" != "webkit" ]] && [[ -f "$OPEN_CREATOR_RUNTIME_ROOT/studio-l
   fi
 fi
 
-# WebKitGTK fallback (prevents blank grey WebKitGTK windows on Wayland / Apple Silicon GPUs)
+# Source installs can use the Deno WebKit window. Without the binary, run the local server.
 export WEBKIT_DISABLE_DMABUF_RENDERER="\${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
 export WEBKIT_DISABLE_COMPOSITING_MODE="\${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
 if [[ -x "${destBinary}" ]]; then
@@ -229,7 +229,7 @@ exec node "$OPEN_CREATOR_RUNTIME_ROOT/build/index.js" "$@"
 	}
 
 	const desktopContent = `[Desktop Entry]
-Name=V2 Creator Studio
+Name=Human Creativity Studio
 Keywords=Open Creator Studio;Video;Audio;OCME;
 GenericName=Open-Source Media Studio
 Comment=Open-model media creation, multitrack BT.709 timeline, 10,000-bps splits, and native OCME / CubiCube publishing
@@ -245,7 +245,7 @@ StartupWMClass=Open-Creator-Studio
 	renameSync(tmp, desktopFile);
 	spawnSync('update-desktop-database', [appsDir]);
 
-	console.log(`✓ V2 Creator Studio installed to: ${installRoot}`);
+	console.log(`✓ Human Creativity Studio installed to: ${installRoot}`);
 	console.log(`✓ Launcher: ${launcherBin}`);
 	console.log(`✓ Desktop entry: ${desktopFile}`);
 } else if (action === 'status') {
@@ -258,5 +258,5 @@ StartupWMClass=Open-Creator-Studio
 	rmSync(launcherBin, { force: true });
 	rmSync(join(installRoot, 'bin'), { recursive: true, force: true });
 	rmSync(join(installRoot, 'StudioRuntime'), { recursive: true, force: true });
-	console.log('✓ V2 Creator Studio uninstalled (data preserved).');
+	console.log('✓ Human Creativity Studio uninstalled (data preserved).');
 }

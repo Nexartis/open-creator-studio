@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Open-Model Local Media Toolbox for Open Creator Studio.
+// Open-Model Local Media Toolbox for Human Creativity Studio.
 // Auto-discovers & runs open-source local generators on macOS Apple Silicon and Linux Omarchy:
 //   - Built-in $0 generators (always ready): Procedural Cover Art (Sharp/SVG), Still-to-Motion
 //     (FFmpeg Ken Burns zoompan), and Procedural Beat/Synth Audio Loop (FFmpeg lavfi).
@@ -527,7 +527,7 @@ export async function generateOpenImage(options: {
 			sanitizeHexColor(rawPal[2], '#468BE8'),
 			sanitizeHexColor(rawPal[3], '#22C55E')
 		];
-		const safeTitle = escapeXml((options.prompt || scene?.title || 'Open Creator Studio').trim().slice(0, 42));
+		const safeTitle = escapeXml((options.prompt || scene?.title || 'Human Creativity Studio').trim().slice(0, 42));
 		const safeBpm = Math.max(40, Math.min(260, Math.round(Number(scene?.bpm) || 120)));
 		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
   <defs>
@@ -547,7 +547,7 @@ export async function generateOpenImage(options: {
   <circle cx="640" cy="340" r="248" fill="none" stroke="${pal[2]}" stroke-width="1" stroke-dasharray="6 14" stroke-opacity="0.4" />
   <line x1="96" y1="596" x2="1184" y2="596" stroke="${pal[2]}" stroke-opacity="0.28" stroke-width="1" />
   <text x="96" y="640" fill="#EEEEEE" font-family="Inter, sans-serif" font-size="24" font-weight="600" letter-spacing="1.5">${safeTitle}</text>
-  <text x="1184" y="640" text-anchor="end" fill="${pal[2]}" font-family="Inter, sans-serif" font-size="16" letter-spacing="2.2">OPEN CREATOR STUDIO · ${safeBpm} BPM</text>
+  <text x="1184" y="640" text-anchor="end" fill="${pal[2]}" font-family="Inter, sans-serif" font-size="16" letter-spacing="2.2">HUMAN CREATIVITY STUDIO · ${safeBpm} BPM</text>
 </svg>`;
 		await sharp(Buffer.from(svg)).png().toFile(outPath);
 	}

@@ -186,10 +186,20 @@ export function validatePlaylistHandoffV1(raw: unknown, host?: { sameHost: boole
 	return parseHandoff(raw, 'wire', host);
 }
 
-function parseHandoff(raw: unknown, purpose: 'wire' | 'review', host?: { sameHost: boolean }): Result {
+// A decision must be recoverable from the original document, including when
+// staged from UTF-8 bytes or a JSON string. Never bind a cleaned substitute.
+export function validateLedgerHandoff(raw: unknown): Result {
+	return parseHandoff(raw, 'ledger', { sameHost: true });
+}
+
+function parseHandoff(raw: unknown, purpose: 'wire' | 'review' | 'ledger', host?: { sameHost: boolean }): Result {
 	try {
 		const input = readWire(raw);
 		const value = envelope.parse(input);
+		if (
+			purpose === 'ledger' &&
+			canonicalPlaylistJson(input as PlaylistHandoffV1) !== canonicalPlaylistJson(value)
+		) return { ok: false, error: 'invalid_playlist_handoff' };
 		if (
 			value.playlist.items.some((i) => i.local_path !== undefined || i.sidecar_path !== undefined) &&
 			!(host && Object.hasOwn(host, 'sameHost') && host.sameHost === true)

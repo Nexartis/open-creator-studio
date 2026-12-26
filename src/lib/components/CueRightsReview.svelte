@@ -1,11 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import SponsorMasterCheck from './SponsorMasterCheck.svelte';
 	import { coversEnd, evidenceRows, type ReviewSubject, reviewProgress, scopeComplete, type EvidenceNote, type ReviewScope } from '$lib/studio/rights-review';
 
 	let { sheet }: { sheet: ReviewSubject } = $props();
 	let scope = $state<ReviewScope>({ client: '', platform: '', territory: '', from: '', until: '' });
 	let notes = $state<Record<string, EvidenceNote>>({});
+	let playback = $state<string[]>([]);
 	let edits = $state(false);
 	let cleared = $state(false);
 	const utcDay = () => new Date().toISOString().slice(0, 10);
@@ -34,6 +36,7 @@
 
 	function resetNotes() {
 		cleared = edits || Object.keys(notes).length > 0 || cleared;
+		playback = [];
 		notes = {};
 		edits = false;
 	}
@@ -45,10 +48,12 @@
 	}
 </script>
 
+<SponsorMasterCheck {sheet} bind:playback rightsComplete={progress.complete} onChange={resetNotes} />
+
 <details class="worksheet" data-testid="cue-rights">
 	<summary>Check evidence <span>· {progress.pending.length} of {rows.length} entries open</span></summary>
 	<div class="fields">
-		<p>Use short local references. Keep names, contact details and documents out of this worksheet. Changing the client, placement, territory or dates clears all entries.</p>
+		<p>Use short local references. Keep names, contact details and documents out of this worksheet. Changing the client, placement, territory or dates clears the entries and playback checks.</p>
 		<fieldset class="scope">
 			<legend>CH01 advertising · {'cues' in sheet ? `Cut ${sheet.inputRevision}` : `Version ${sheet.version}`}</legend>
 			<label>Client code<input autocomplete="off" spellcheck="false" maxlength="60" bind:value={scope.client} oninput={resetNotes} /></label>

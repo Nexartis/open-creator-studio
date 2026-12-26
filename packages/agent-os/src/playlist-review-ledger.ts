@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { isCurrentStudioAgentId } from './agent-identity.ts';
 import {
 	canonicalPlaylistJson,
-	validatePlaylistHandoffV1,
+	validateLedgerHandoff,
 	type PlaylistHandoffV1
 } from './playlist-handoff.ts';
 
@@ -129,7 +129,7 @@ function reviewInput(input: unknown, peer: PlaylistPeerContext | null) {
 	if (!tiers.every((tier) => tier === 'standard' || tier === 'confidential')) {
 		throw new Error('playlist_review: privacy policy denied');
 	}
-	const parsed = validatePlaylistHandoffV1(input, { sameHost: true });
+	const parsed = validateLedgerHandoff(input);
 	if (!parsed.ok) {
 		throw new Error(`playlist_review: ${parsed.error}`);
 	}
@@ -212,6 +212,24 @@ export class PlaylistReviewLedger {
 			if (!pending) throw new Error('playlist_review: replay');
 		}
 		return receipt;
+	}
+
+	/** Read the exact bound receipt without staging, consuming consent or changing its state. */
+	lookup(input: PlaylistHandoffV1): PlaylistReviewReceipt | null {
+		const { receipt, binding, key } = reviewInput(input, this.#host.currentPeer());
+		this.#assertAutocommit();
+		const row = this.#db
+			.prepare(
+				`SELECT status FROM main.playlist_review_v1
+				WHERE handoff_id = ? AND key_hash = ? AND binding = ?`
+			)
+			.get(receipt.handoff_id, key, binding);
+		if (!row || typeof row !== 'object' || !('status' in row)) return null;
+		const { status } = row;
+		if (status !== 'pending' && status !== 'approved' && status !== 'rejected' && status !== 'cancelled') {
+			return null;
+		}
+		return Object.freeze({ ...receipt, status });
 	}
 
 	decide(input: unknown, decision: PlaylistReviewDecision): PlaylistReviewReceipt {

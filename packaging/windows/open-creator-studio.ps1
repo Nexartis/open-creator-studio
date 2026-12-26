@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Windows 11 Self-Contained Launcher for Open Creator Studio
+# Windows 11 Self-Contained Launcher for Human Creativity Studio
 param(
   [int]$Port = 5185,
   [switch]$NoBrowser,
@@ -51,7 +51,7 @@ $env:OPEN_CREATOR_MEDIA_ROOT = $MediaDir
 $env:OPEN_CREATOR_RUNTIME_ROOT = $RuntimeDir
 $env:NODE_ENV = "production"
 
-Write-Host "Starting Open Creator Studio on http://127.0.0.1:$Port ..." -ForegroundColor Cyan
+Write-Host "Starting Human Creativity Studio on http://127.0.0.1:$Port ..." -ForegroundColor Cyan
 
 if (-not $NoBrowser) {
   Start-Job -ScriptBlock {

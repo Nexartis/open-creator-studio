@@ -364,7 +364,7 @@ function resolveAgentToken(explicit?: string, controlPlaneUrl?: string): string 
 	const token = envToken || fallbackBearer;
 	if (!token) {
 		throw new Error(
-			'Pair your CubiCube account in Open Creator Studio or configure CUBICUBE_AGENT_TOKEN in the MCP host secret store.'
+			'Pair your CubiCube account in Human Creativity Studio or configure CUBICUBE_AGENT_TOKEN in the MCP host secret store.'
 		);
 	}
 	return token;

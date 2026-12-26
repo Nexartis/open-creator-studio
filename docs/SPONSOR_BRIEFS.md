@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Rehearse a CH01 sponsor cut
 
-Open **V2 Creator Studio**, choose a project and expand **Sponsor brief** below the launch artwork. You can use the checklist offline without an account or agent.
+Open **Human Creativity Studio**, choose a project and expand **Sponsor brief** below the launch artwork. You can use the checklist offline without an account or agent.
 
 1. Choose **Birthday card** (6 seconds), **Series opener** (6 seconds) or **Closing spot** (15 seconds). If you have a production brief from Sponsor Studio, use **Open brief JSON** to select the matching cut.
 2. Review the cut requirements, including the spoken and visible disclosure, captions and permission to use every asset in advertising.
@@ -26,7 +26,7 @@ No file is uploaded or added to the asset library by these controls. Pasting a f
 
 ## Existing installations
 
-The application uses the V2 Creator Studio display name. Existing package names, project paths, plugin IDs, Vela aliases, MCP server name and export identifier `open-creator-studio` are unchanged. Keep your existing profile and media folders in place. Updated Linux menu entries also include Open Creator Studio as a search keyword.
+The application uses the Human Creativity Studio display name. Existing package names, project paths, plugin IDs, Vela aliases, MCP server name and export identifier `open-creator-studio` are unchanged. Keep your existing profile and media folders in place. The Linux menu shows Human Creativity Studio and keeps Open Creator Studio as a search keyword.
 
 ## Review the sources in a new render
 
@@ -46,6 +46,36 @@ Choose **CH01 advertising** and expand **Check evidence**. Enter a client code, 
 4. **Draft permission request** shows a template with placeholders. Nothing is sent. The worksheet stays out of the project, media metadata and agent requests.
 
 A complete worksheet records what you checked in this window. It cannot verify a license, change split agreements, approve an ad or authorize delivery. Recheck the exact master and current permissions before any later use.
+
+## Compare timing, loudness and playback
+
+**For a Studio timeline**, select **−16 LUFS (CH01 sponsor · measure export)** in the master loudness menu and render. Open **Review sources**, select **CH01 advertising**, expand **Check master** and choose the placement. The timing check uses the edit and both encoded streams. A birthday card and a series opener each need exactly 6 seconds. A closing spot needs 15 seconds. Changing the placement clears the playback checks and permission entries.
+
+On an eligible export, **Save measurements** downloads one small JSON file. It contains a schema name, the master’s SHA-256 digest, byte count, dimensions, duration and measured levels. Keep this file private. **Clear file** cannot remove copies you have saved.
+
+**For a finished file**, enter the supplier version and expand **Check master**. Choose **Open measurements** and select that report. Studio accepts a UTF-8 `studio.sponsor-measurement/v1` file up to 16 KiB and compares every file property with the local video. A report can be edited outside Studio. Treat the readings as a claim until independently measured. The separate **Compare Sponsor check** button takes the partner’s cut report.
+
+Check for integrated loudness from −17 through −15 LUFS and a true peak at or below −1.5 dBTP. Missing readings need further investigation. Listen to the entire file, look for the paid sponsorship label and compare captions with speech. These are human checks. Complete the separate rights worksheet for the same use. Local completion grants no rights, booking, delivery or approval.
+
+### Measure an existing file from source
+
+The optional command runs from a matching Studio source checkout with the frozen workspace dependencies installed, Node 22.17 or later, FFmpeg and FFprobe. Desktop packages do not install this command. Use a file inside a configured Studio media folder. The default folder is `~/Media/open-creator-studio`. The example writes the result only after a successful run. Choose a new private output name.
+
+```sh
+report=$(node scripts/check-sponsor-master.mjs "$HOME/Media/open-creator-studio/spot.mp4") &&
+  (umask 077 && set -C && printf '%s\n' "$report" > spot-levels.json)
+```
+
+On Windows, save the report as UTF-8. Use a separate output file.
+
+```powershell
+$report = node scripts/check-sponsor-master.mjs "$HOME/Media/open-creator-studio/spot.mp4"
+if ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath .\spot-levels.json)) {
+    $report | Set-Content -Encoding utf8 -LiteralPath .\spot-levels.json
+}
+```
+
+Use a standalone MP4 or WebM up to 64 MiB with one picture track and at most one audio track. Extra streams, including separate subtitle tracks, require independent inspection. Container and track timestamps must describe the intended cut. Some encoders add padding. Verify timing and re-export if needed. The tool reads a bounded local snapshot in a temporary directory, removes it on normal exit and prints measurements without the source name or path. A missing or silent audio track produces unknown levels. Never overwrite the source with the report.
 
 ## How Studio checks a new master
 

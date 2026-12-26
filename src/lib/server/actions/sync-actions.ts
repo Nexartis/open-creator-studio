@@ -181,7 +181,7 @@ async function resolveAuthenticatedSyncContext(options?: SyncRequestOptions): Pr
 	const token = options?.token?.trim() || resolveCubiBearerToken(origin).token;
 	if (!token) {
 		throw new Error(
-			'missing_cubi_credentials: Creator Cubi pairing credentials are absent. Pair Open Creator Studio with Creator Cubi first.'
+			'missing_cubi_credentials: Creator Cubi pairing credentials are absent. Pair Human Creativity Studio with Creator Cubi first.'
 		);
 	}
 

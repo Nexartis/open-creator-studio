@@ -3,6 +3,7 @@
 // - GET: loopback-guarded staged playlist review inbox (pathless metadata only)
 // - POST action="stage": OPERATOR-ONLY (guardOperatorControlRequest), pathless-only over HTTP (`allowSameHostLocalPaths: false`),
 //   host-derived principal & Privacy Shield tier (never reads caller-supplied principal/privacyTier)
+// - POST action="status": OPERATOR-ONLY exact pathless handoff, local receipt only.
 // - POST action="decide": OPERATOR-ONLY (guardOperatorControlRequest) bound to persisted host principal & live host privacy tier.
 
 import { json } from '@sveltejs/kit';
@@ -11,6 +12,7 @@ import {
 	decideLocalPlaylistReview,
 	getAgentOsHub,
 	listStagedPlaylistReviews,
+	lookupLocalPlaylistReview,
 	stageLocalPlaylistReview
 } from '$lib/server/agent-os/hub';
 import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
@@ -46,7 +48,18 @@ export const POST: RequestHandler = async (event) => {
 		return json({ ok: false, error: 'invalid_json_body' }, { status: 400 });
 	}
 
-	const action = typeof body.action === 'string' ? body.action.trim() : '';
+	const action = typeof body?.action === 'string' ? body.action.trim() : '';
+	if (action === 'status') {
+		const receipt =
+			Object.keys(body).length === 2 && Object.hasOwn(body, 'handoff')
+				? lookupLocalPlaylistReview(body.handoff)
+				: null;
+		return json(receipt ? { ok: true, receipt } : { ok: false, error: 'review_unavailable' }, {
+			status: receipt ? 200 : 404,
+			headers: { 'cache-control': 'no-store' }
+		});
+	}
+
 	const hub = getAgentOsHub();
 
 	if (action === 'stage') {

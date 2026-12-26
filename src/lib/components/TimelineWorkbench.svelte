@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { SPOKEN_EDU_PROFILE } from '@open-creator-studio/media-engine/loudness';
 	import type {AgentOsSnapshot} from '@open-creator-studio/agent-os/types';
 	import type {EditorNotebook,TimeAnchor} from '$lib/studio/editor-notes';
 	import LiveAudioClip from './LiveAudioClip.svelte';
@@ -747,7 +748,7 @@
 	{:else}
 		<div class="first-shot">
 			<svg viewBox="0 0 280 76" aria-hidden="true" width="228" height="62">
-				{#each Array.from({ length: 49 }, (_, i) => i) as i}
+				{#each Array.from({ length: 49 }, (_, i) => i) as i (i)}
 					{const amplitude = $derived(4 + (1 + Math.sin(i * .42)) * (7 + Math.cos(i * 2) * 5) * Math.sin(i / 48 * Math.PI))}
 					<path d={`M ${20+i*5} ${38-amplitude} v ${2*amplitude}`} stroke={i>23?'#91dddf':'#b2a4ff'} stroke-linecap="round" stroke-width="2.7"/>
 				{/each}
@@ -929,6 +930,7 @@
 					class="studio-select"
 				>
 					<option value="-14">-14 LUFS (Web / CubiCube)</option>
+					<option value={String(SPOKEN_EDU_PROFILE.targetLufs)}>{SPOKEN_EDU_PROFILE.targetLufs} LUFS (CH01 sponsor · measure export)</option>
 					<option value="-23">-23 LUFS (Broadcast TV)</option>
 					<option value="-11">-11 LUFS (Club / DJ)</option>
 				</select>

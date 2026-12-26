@@ -43,6 +43,7 @@ export interface CubiClientRequestOptions {
 	lookupImpl?: DnsLookupFn;
 	allowedDomains?: readonly string[];
 	approvedSiteOrigin?: string;
+	signal?: AbortSignal;
 }
 
 function isPreviewOrigin(origin: string): boolean {
@@ -491,7 +492,13 @@ async function fetchJsonSafe(
 	retryAfterSeconds?: number;
 }> {
 	await assertSafeClientOutboundUrl(url, guardOptions);
+	const externalSignal = guardOptions?.signal;
+	if (externalSignal?.aborted) {
+		return { ok: false, status: 0, data: null };
+	}
 	const ctrl = new AbortController();
+	const onExternalAbort = () => ctrl.abort(externalSignal?.reason);
+	externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
 		const res = await fetchImpl(url, { ...init, redirect: 'error', signal: ctrl.signal });
@@ -535,6 +542,7 @@ async function fetchJsonSafe(
 		return { ok: false, status: 0, data: null };
 	} finally {
 		clearTimeout(timer);
+		externalSignal?.removeEventListener('abort', onExternalAbort);
 	}
 }
 
@@ -685,7 +693,7 @@ export async function requestPrivateDev(
 	return { status: result.status, body: { ok: true, dev: state.data } };
 }
 
-function parseReadiness(
+export function parseReadiness(
 	health: Record<string, unknown> | null,
 	versionInfo: Record<string, unknown> | null
 ): CubiCubeStackReadiness {
@@ -705,19 +713,29 @@ function parseReadiness(
 				? 'degraded'
 				: 'unknown';
 	const readiness =
-		health.readiness && typeof health.readiness === 'object'
+		health.readiness && typeof health.readiness === 'object' && !Array.isArray(health.readiness)
 			? (health.readiness as Record<string, unknown>)
 			: {};
+	const bindings =
+		health.bindings && typeof health.bindings === 'object' && !Array.isArray(health.bindings)
+			? (health.bindings as Record<string, unknown>)
+			: {};
 	const dbObj =
-		readiness.db && typeof readiness.db === 'object' ? (readiness.db as Record<string, unknown>) : {};
+		readiness.db && typeof readiness.db === 'object' && !Array.isArray(readiness.db)
+			? (readiness.db as Record<string, unknown>)
+			: {};
 	const stockLockObj =
-		readiness.stockLockDo && typeof readiness.stockLockDo === 'object'
+		readiness.stockLockDo &&
+		typeof readiness.stockLockDo === 'object' &&
+		!Array.isArray(readiness.stockLockDo)
 			? (readiness.stockLockDo as Record<string, unknown>)
 			: null;
 	const aiObj =
-		readiness.ai && typeof readiness.ai === 'object' ? (readiness.ai as Record<string, unknown>) : null;
+		readiness.ai && typeof readiness.ai === 'object' && !Array.isArray(readiness.ai)
+			? (readiness.ai as Record<string, unknown>)
+			: null;
 	const stripeObj =
-		readiness.stripe && typeof readiness.stripe === 'object'
+		readiness.stripe && typeof readiness.stripe === 'object' && !Array.isArray(readiness.stripe)
 			? (readiness.stripe as Record<string, unknown>)
 			: null;
 	return {
@@ -746,8 +764,13 @@ function parseReadiness(
 				: typeof dbObj.latencyMs === 'number'
 					? dbObj.latencyMs
 					: null,
-		dbOk: typeof dbObj.ok === 'boolean' ? dbObj.ok : null,
-		r2Bound: typeof readiness.r2Bound === 'boolean' ? readiness.r2Bound : null,
+		dbOk: typeof dbObj.ok === 'boolean' ? dbObj.ok : typeof bindings.db === 'boolean' ? bindings.db : null,
+		r2Bound:
+			typeof readiness.r2Bound === 'boolean'
+				? readiness.r2Bound
+				: typeof bindings.r2 === 'boolean'
+					? bindings.r2
+					: null,
 		commerceMode: typeof readiness.commerceMode === 'string' ? readiness.commerceMode : null,
 		sentinelConfigured:
 			typeof readiness.sentinelConfigured === 'boolean' ? readiness.sentinelConfigured : null,
@@ -760,7 +783,9 @@ function parseReadiness(
 					? stockLockObj.ok
 					: typeof health.stockLockDoOk === 'boolean'
 						? health.stockLockDoOk
-						: null,
+						: typeof bindings.stockLockDo === 'boolean'
+							? bindings.stockLockDo
+							: null,
 		aiBound:
 			typeof readiness.aiBound === 'boolean'
 				? readiness.aiBound
@@ -770,7 +795,9 @@ function parseReadiness(
 						? aiObj.ok
 						: typeof health.aiBound === 'boolean'
 							? health.aiBound
-							: null,
+							: typeof bindings.ai === 'boolean'
+								? bindings.ai
+								: null,
 		deploymentMode:
 			typeof readiness.deploymentMode === 'string'
 				? readiness.deploymentMode
@@ -792,12 +819,48 @@ function parseReadiness(
 	};
 }
 
-function extractProposals(
+function pickNonEmptyString(...values: unknown[]): string {
+	for (const value of values) {
+		if (typeof value === 'string') {
+			const trimmed = value.trim();
+			if (trimmed) return trimmed;
+		}
+	}
+	return '';
+}
+
+function isDotSegment(segment: string): boolean {
+	return segment === '.' || segment === '..';
+}
+
+function sanitizeSameOriginProposalUrl(raw: string, safeOrigin: string): string | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed || ASCII_CONTROL_CHARS_RE.test(trimmed)) return undefined;
+	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
+	if (beforeQueryOrHash.includes('\\')) return undefined;
+	const candidate = /^\/(?![/\\])/.test(trimmed) ? `${safeOrigin}${trimmed}` : trimmed;
+	try {
+		const parsed = new URL(candidate);
+		if (parsed.username || parsed.password) return undefined;
+		if (parsed.origin !== safeOrigin) return undefined;
+		return parsed.toString();
+	} catch {
+		return undefined;
+	}
+}
+
+export function extractProposals(
 	raw: Record<string, unknown> | null,
 	origin: string,
 	template?: string | null
 ): CubiCubeProposalSummary[] {
 	if (!raw) return [];
+	let safeOrigin: string;
+	try {
+		safeOrigin = normalizeSafeCubiOrigin(origin);
+	} catch {
+		return [];
+	}
 	const list = Array.isArray(raw.proposals)
 		? raw.proposals
 		: Array.isArray(raw.items)
@@ -811,29 +874,31 @@ function extractProposals(
 	for (const item of list) {
 		if (!item || typeof item !== 'object') continue;
 		const rec = item as Record<string, unknown>;
-		const proposalId = String(rec.proposalId ?? rec.intakeId ?? rec.id ?? '').trim();
-		if (!proposalId) continue;
+		const proposalId = pickNonEmptyString(rec.proposalId, rec.intakeId, rec.id);
+		if (!proposalId || isDotSegment(proposalId)) continue;
+		const rawBatchId = pickNonEmptyString(rec.batchId, rec.batch_id);
+		const batchId = rawBatchId && !isDotSegment(rawBatchId) ? rawBatchId : '';
 		const rawApprovalUrl = typeof rec.approvalUrl === 'string' ? rec.approvalUrl.trim() : '';
 		const validatedApprovalUrl = rawApprovalUrl
-			? sanitizeSafeExternalUrl(
-					/^\/(?!\/)/.test(rawApprovalUrl) ? `${origin}${rawApprovalUrl}` : rawApprovalUrl
-				)
+			? sanitizeSameOriginProposalUrl(rawApprovalUrl, safeOrigin)
 			: undefined;
-		const fallbackTemplateUrl = template
-			? sanitizeSafeExternalUrl(
-					/^\/(?!\/)/.test(template)
-						? `${origin}${template.replace('{proposalId}', encodeURIComponent(proposalId))}`
-						: template.replace('{proposalId}', encodeURIComponent(proposalId))
-				)
+		const trimmedTemplate = typeof template === 'string' ? template.trim() : '';
+		const expandedTemplate = trimmedTemplate
+			? trimmedTemplate
+					.replaceAll('{proposalId}', encodeURIComponent(proposalId))
+					.replaceAll('{batchId}', encodeURIComponent(batchId || proposalId))
+			: '';
+		const fallbackTemplateUrl = expandedTemplate
+			? sanitizeSameOriginProposalUrl(expandedTemplate, safeOrigin)
 			: undefined;
 		const approvalUrl =
 			validatedApprovalUrl ??
 			fallbackTemplateUrl ??
-			`${origin}/workspace/proposals/${encodeURIComponent(proposalId)}`;
+			`${safeOrigin}/workspace/proposals/${encodeURIComponent(proposalId)}`;
 		out.push({
 			proposalId,
-			actionName: String(rec.actionName ?? rec.action ?? rec.kind ?? 'proposal'),
-			status: String(rec.status ?? 'pending'),
+			actionName: pickNonEmptyString(rec.actionName, rec.actionType, rec.action, rec.kind) || 'proposal',
+			status: pickNonEmptyString(rec.status) || 'pending',
 			summary:
 				typeof rec.previewSummary === 'string' && rec.previewSummary.trim()
 					? rec.previewSummary.trim()
@@ -1645,10 +1710,50 @@ function sanitizeSafeEndpointUrl(raw: unknown): string | undefined {
 	if (typeof raw !== 'string') return undefined;
 	const trimmed = raw.trim();
 	if (!trimmed || ASCII_CONTROL_CHARS_RE.test(trimmed)) return undefined;
-	if (/^\/(?!\/)/.test(trimmed)) {
+	if (/^\/(?![/\\])/.test(trimmed)) {
 		return trimmed;
 	}
 	return sanitizeSafeExternalUrl(trimmed);
+}
+
+const CANONICAL_CONTROL_PLANE_ORIGINS = new Set(['https://cubicube.com', 'https://dev.cubicube.com']);
+
+export function sanitizeSafeDomainCheckoutUrl(raw: unknown, controlPlaneOrigin?: string): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || ASCII_CONTROL_CHARS_RE.test(trimmed)) return undefined;
+	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
+	if (beforeQueryOrHash.includes('\\')) return undefined;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.username || parsed.password) return undefined;
+		if (parsed.origin === 'https://checkout.stripe.com') {
+			return parsed.toString();
+		}
+		if (controlPlaneOrigin) {
+			try {
+				const allowedOrigin = normalizeSafeCubiOrigin(controlPlaneOrigin);
+				const isCanonicalOrLoopback =
+					CANONICAL_CONTROL_PLANE_ORIGINS.has(allowedOrigin) ||
+					isLoopbackHostname(new URL(allowedOrigin).hostname);
+				if (
+					isCanonicalOrLoopback &&
+					parsed.origin === allowedOrigin &&
+					(parsed.protocol === 'https:' ||
+						(parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)))
+				) {
+					return parsed.toString();
+				}
+			} catch {
+				return undefined;
+			}
+		} else if (parsed.protocol === 'https:' && CANONICAL_CONTROL_PLANE_ORIGINS.has(parsed.origin)) {
+			return parsed.toString();
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function isValidHttpStatus(value: unknown): value is number {
@@ -3349,7 +3454,10 @@ export async function purchaseControlPlaneDomain(
 		`${origin}/api/domains/checkout`,
 		{
 			method: 'POST',
-			headers: jsonHeaders,
+			headers: {
+				...jsonHeaders,
+				'X-CubiCube-Client': 'open-creator-studio-mcp'
+			},
 			body: JSON.stringify({
 				domain,
 				...(promoCode ? { promoCode } : {}),
@@ -3371,6 +3479,17 @@ export async function purchaseControlPlaneDomain(
 			checkoutRes.status,
 			checkoutRes.retryAfterSeconds
 		);
+		const topMissingFields = Array.isArray(checkoutRes.data?.missingFields)
+			? checkoutRes.data.missingFields.filter(
+					(field): field is string => typeof field === 'string' && field.trim().length > 0
+				)
+			: undefined;
+		const hasExistingMissingFields =
+			Array.isArray(extracted.details?.missingFields) && extracted.details.missingFields.length > 0;
+		const mergedDetails =
+			topMissingFields && topMissingFields.length > 0 && !hasExistingMissingFields
+				? { ...(extracted.details ?? {}), missingFields: topMissingFields }
+				: extracted.details;
 		const needsContact =
 			checkoutRes.status === 400 &&
 			(extracted.requiresContact === true ||
@@ -3379,8 +3498,10 @@ export async function purchaseControlPlaneDomain(
 		return {
 			ok: false,
 			...extracted,
+			...(mergedDetails ? { details: mergedDetails } : {}),
 			...(needsContact
 				? {
+						code: extracted.code ?? 'CONTACT_REQUIRED',
 						requiresContact: true,
 						requiredContactFields: [...REQUIRED_DOMAIN_CONTACT_FIELDS]
 					}
@@ -3458,20 +3579,21 @@ export async function purchaseControlPlaneDomain(
 		};
 	}
 
-	const checkoutUrl =
+	const rawCheckoutUrl =
 		(typeof checkoutRes.data.url === 'string' && checkoutRes.data.url.trim()) ||
 		(typeof checkoutRes.data.checkoutUrl === 'string' && checkoutRes.data.checkoutUrl.trim()) ||
 		'';
-	if (!checkoutUrl) {
+	if (!rawCheckoutUrl) {
 		return { ok: false, orderId, error: 'domain_checkout_missing_url' };
 	}
 	try {
-		const parsedCheckout = new URL(checkoutUrl);
-		if (parsedCheckout.protocol !== 'https:') {
-			return { ok: false, orderId, error: 'domain_checkout_unsafe_url' };
-		}
+		new URL(rawCheckoutUrl);
 	} catch {
 		return { ok: false, orderId, error: 'domain_checkout_invalid_url' };
+	}
+	const checkoutUrl = sanitizeSafeDomainCheckoutUrl(rawCheckoutUrl, origin);
+	if (!checkoutUrl) {
+		return { ok: false, orderId, error: 'domain_checkout_unsafe_url' };
 	}
 
 	const sessionId =
@@ -3495,12 +3617,53 @@ export async function purchaseControlPlaneDomain(
 	};
 }
 
-export async function getControlPlaneDomainOrderStatus(
-	controlPlaneUrl: string,
-	auth: PluginCubiAuthContext,
-	orderId: string,
-	options?: CubiClientRequestOptions
-): Promise<{
+export const MIN_DOMAIN_ORDER_WAIT_TIMEOUT_MS = 1_000;
+export const MAX_DOMAIN_ORDER_WAIT_TIMEOUT_MS = 55_000;
+export const DEFAULT_DOMAIN_ORDER_WAIT_TIMEOUT_MS = 45_000;
+const DEFAULT_DOMAIN_ORDER_POLL_INTERVAL_MS = 2_500;
+const MIN_DOMAIN_ORDER_POLL_INTERVAL_MS = 10;
+const MAX_DOMAIN_ORDER_POLL_INTERVAL_MS = 10_000;
+
+const TERMINAL_DOMAIN_ORDER_STATUSES = new Set([
+	'completed',
+	'complete',
+	'registered',
+	'active',
+	'failed',
+	'registration_failed',
+	'registration_failed_refunded',
+	'canceled',
+	'cancelled',
+	'expired',
+	'refunded'
+]);
+
+function isTerminalDomainOrderStatus(
+	status: string | undefined,
+	domainId: string | null | undefined
+): boolean {
+	if (typeof domainId === 'string' && domainId.trim().length > 0) return true;
+	const normalized = (status ?? '').trim().toLowerCase();
+	if (!normalized) return false;
+	if (TERMINAL_DOMAIN_ORDER_STATUSES.has(normalized)) return true;
+	return (
+		normalized.endsWith('_failed') ||
+		normalized.endsWith('_refunded') ||
+		normalized.endsWith('_canceled') ||
+		normalized.endsWith('_cancelled') ||
+		normalized.endsWith('_expired')
+	);
+}
+
+export interface DomainOrderStatusWaitOptions extends CubiClientRequestOptions {
+	waitForCompletion?: boolean;
+	timeoutMs?: number;
+	pollIntervalMs?: number;
+	sleepImpl?: (ms: number) => Promise<void>;
+	nowImpl?: () => number;
+}
+
+export interface DomainOrderStatusResult {
 	ok: boolean;
 	orderId?: string;
 	status?: string;
@@ -3515,47 +3678,21 @@ export async function getControlPlaneDomainOrderStatus(
 		hostedInvoiceUrl: string | null;
 		invoicePdf: string | null;
 	} | null;
+	timedOut?: boolean;
+	pollAttempts?: number;
 	error?: string;
 	code?: string;
 	httpStatus?: number;
 	errorId?: string;
 	details?: Record<string, unknown>;
 	retryAfterSeconds?: number;
-}> {
-	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
-	await assertSafeClientOutboundUrl(origin, options);
-	const fetchImpl = options?.fetchImpl ?? fetch;
-	if (!(await ensureLiveCubiAuth(origin, auth, fetchImpl, 8000, options))) {
-		return { ok: false, error: 'missing_sentinel_bearer_token' };
-	}
-	const id = orderId.trim();
-	if (!id) {
-		return { ok: false, error: 'order_id_required' };
-	}
-	const res = await fetchControlPlaneJson(
-		`${origin}/api/domains/orders/${encodeURIComponent(id)}/status`,
-		{ method: 'GET' },
-		auth,
-		fetchImpl,
-		7000,
-		options
-	);
-	if (!res.ok || !res.data) {
-		return {
-			ok: false,
-			...extractControlPlaneError(
-				res.data,
-				`domain_order_status_http_${res.status || 'network'}`,
-				res.status,
-				res.retryAfterSeconds
-			)
-		};
-	}
-	const orderError =
-		typeof res.data.error === 'string' && res.data.error.trim() ? res.data.error.trim() : undefined;
+}
+
+function parseDomainOrderStatusPayload(id: string, data: Record<string, unknown>): DomainOrderStatusResult {
+	const orderError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : undefined;
 	const rawInvoice =
-		res.data.invoice && typeof res.data.invoice === 'object' && !Array.isArray(res.data.invoice)
-			? (res.data.invoice as Record<string, unknown>)
+		data.invoice && typeof data.invoice === 'object' && !Array.isArray(data.invoice)
+			? (data.invoice as Record<string, unknown>)
 			: null;
 	const invoice = rawInvoice
 		? {
@@ -3567,14 +3704,199 @@ export async function getControlPlaneDomainOrderStatus(
 	return {
 		ok: true,
 		orderId: id,
-		status: typeof res.data.status === 'string' ? res.data.status : 'unknown',
-		domainName: typeof res.data.domainName === 'string' ? res.data.domainName : undefined,
-		domainId: typeof res.data.domainId === 'string' ? res.data.domainId : null,
-		amountCents: typeof res.data.amountCents === 'number' ? res.data.amountCents : null,
+		status: typeof data.status === 'string' ? data.status : 'unknown',
+		domainName: typeof data.domainName === 'string' ? data.domainName : undefined,
+		domainId: typeof data.domainId === 'string' ? data.domainId : null,
+		amountCents: typeof data.amountCents === 'number' ? data.amountCents : null,
 		...(orderError ? { orderError } : {}),
-		refundedCard: Boolean(res.data.refundedCard),
-		creditsRestored: Boolean(res.data.creditsRestored),
+		refundedCard: Boolean(data.refundedCard),
+		creditsRestored: Boolean(data.creditsRestored),
 		invoice
+	};
+}
+
+const FINAL_ORDER_CHECK_RESERVE_MS = 250;
+
+export async function getControlPlaneDomainOrderStatus(
+	controlPlaneUrl: string,
+	auth: PluginCubiAuthContext,
+	orderId: string,
+	options?: DomainOrderStatusWaitOptions
+): Promise<DomainOrderStatusResult> {
+	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
+	await assertSafeClientOutboundUrl(origin, options);
+	const fetchImpl = options?.fetchImpl ?? fetch;
+	const id = orderId.trim();
+	if (!id) {
+		return { ok: false, error: 'order_id_required' };
+	}
+	const statusUrl = `${origin}/api/domains/orders/${encodeURIComponent(id)}/status`;
+
+	if (options?.waitForCompletion !== true) {
+		if (!(await ensureLiveCubiAuth(origin, auth, fetchImpl, 8000, options))) {
+			return { ok: false, error: 'missing_sentinel_bearer_token' };
+		}
+		const res = await fetchControlPlaneJson(statusUrl, { method: 'GET' }, auth, fetchImpl, 7000, options);
+		if (!res.ok || !res.data) {
+			return {
+				ok: false,
+				...extractControlPlaneError(
+					res.data,
+					`domain_order_status_http_${res.status || 'network'}`,
+					res.status,
+					res.retryAfterSeconds
+				)
+			};
+		}
+		return parseDomainOrderStatusPayload(id, res.data);
+	}
+
+	const rawTimeout =
+		typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+			? Math.round(options.timeoutMs)
+			: DEFAULT_DOMAIN_ORDER_WAIT_TIMEOUT_MS;
+	const clampedTimeoutMs = Math.max(
+		MIN_DOMAIN_ORDER_WAIT_TIMEOUT_MS,
+		Math.min(MAX_DOMAIN_ORDER_WAIT_TIMEOUT_MS, rawTimeout)
+	);
+	const pollIntervalMs =
+		typeof options.pollIntervalMs === 'number' && Number.isFinite(options.pollIntervalMs)
+			? Math.max(
+					MIN_DOMAIN_ORDER_POLL_INTERVAL_MS,
+					Math.min(MAX_DOMAIN_ORDER_POLL_INTERVAL_MS, Math.round(options.pollIntervalMs))
+				)
+			: DEFAULT_DOMAIN_ORDER_POLL_INTERVAL_MS;
+	const nowImpl = options.nowImpl ?? Date.now;
+	const signal = options.signal;
+	const deadlineMs = nowImpl() + clampedTimeoutMs;
+
+	const sleepWithAbort = (ms: number): Promise<void> => {
+		if (signal?.aborted) return Promise.resolve();
+		if (options.sleepImpl) {
+			if (!signal) return options.sleepImpl(ms);
+			return new Promise<void>((resolve, reject) => {
+				const onAbort = () => resolve();
+				signal.addEventListener('abort', onAbort, { once: true });
+				options.sleepImpl!(ms).then(
+					() => {
+						signal.removeEventListener('abort', onAbort);
+						resolve();
+					},
+					(err) => {
+						signal.removeEventListener('abort', onAbort);
+						reject(err);
+					}
+				);
+			});
+		}
+		return new Promise<void>((resolve) => {
+			const onAbort = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+			const timer = setTimeout(() => {
+				signal?.removeEventListener('abort', onAbort);
+				resolve();
+			}, ms);
+			signal?.addEventListener('abort', onAbort, { once: true });
+		});
+	};
+
+	const authTimeoutMs = Math.max(250, Math.min(8000, clampedTimeoutMs));
+	if (!(await ensureLiveCubiAuth(origin, auth, fetchImpl, authTimeoutMs, options))) {
+		return { ok: false, error: 'missing_sentinel_bearer_token' };
+	}
+
+	let simulatedElapsedMs = 0;
+	let pollAttempts = 0;
+	let lastSuccess: DomainOrderStatusResult | null = null;
+	let lastResult: DomainOrderStatusResult | null = null;
+	const maxIterations = Math.ceil(clampedTimeoutMs / pollIntervalMs) + 3;
+
+	while (pollAttempts < maxIterations) {
+		if (signal?.aborted) {
+			return {
+				...(lastResult ?? { ok: false, orderId: id, error: 'domain_order_status_aborted' }),
+				timedOut: true,
+				pollAttempts
+			};
+		}
+		const remainingBefore = Math.min(deadlineMs - nowImpl(), clampedTimeoutMs - simulatedElapsedMs);
+		if (pollAttempts > 0 && remainingBefore <= 0) {
+			break;
+		}
+		const reqTimeoutMs = Math.max(250, Math.min(7_000, remainingBefore));
+		pollAttempts += 1;
+
+		const res = await fetchControlPlaneJson(
+			statusUrl,
+			{ method: 'GET' },
+			auth,
+			fetchImpl,
+			reqTimeoutMs,
+			options
+		);
+		if (signal?.aborted) {
+			return {
+				...(lastResult ?? { ok: false, orderId: id, error: 'domain_order_status_aborted' }),
+				timedOut: true,
+				pollAttempts
+			};
+		}
+		if (!res.ok || !res.data) {
+			const errResult: DomainOrderStatusResult = {
+				ok: false,
+				...extractControlPlaneError(
+					res.data,
+					`domain_order_status_http_${res.status || 'network'}`,
+					res.status,
+					res.retryAfterSeconds
+				)
+			};
+			const isTransient = res.status === 0 || res.status === 429 || (res.status >= 500 && res.status <= 599);
+			if (!isTransient) {
+				return { ...errResult, timedOut: false, pollAttempts };
+			}
+			lastResult = lastSuccess ?? errResult;
+			const remainingAfterErr = Math.min(deadlineMs - nowImpl(), clampedTimeoutMs - simulatedElapsedMs);
+			const sleepBudget = remainingAfterErr - FINAL_ORDER_CHECK_RESERVE_MS;
+			if (sleepBudget <= 0) {
+				return { ...lastResult, timedOut: true, pollAttempts };
+			}
+			const hasRetryAfter = typeof res.retryAfterSeconds === 'number' && res.retryAfterSeconds > 0;
+			const retryDelayMs = hasRetryAfter
+				? Math.max(pollIntervalMs, res.retryAfterSeconds! * 1000)
+				: pollIntervalMs;
+			if (res.status === 429 && hasRetryAfter && retryDelayMs > sleepBudget) {
+				return { ...lastResult, timedOut: true, pollAttempts };
+			}
+			const waitMs = Math.min(retryDelayMs, sleepBudget);
+			await sleepWithAbort(waitMs);
+			simulatedElapsedMs += waitMs;
+			continue;
+		}
+
+		const snapshot = parseDomainOrderStatusPayload(id, res.data);
+		lastSuccess = snapshot;
+		lastResult = snapshot;
+		if (isTerminalDomainOrderStatus(snapshot.status, snapshot.domainId)) {
+			return { ...snapshot, timedOut: false, pollAttempts };
+		}
+
+		const remainingAfter = Math.min(deadlineMs - nowImpl(), clampedTimeoutMs - simulatedElapsedMs);
+		const sleepBudget = remainingAfter - FINAL_ORDER_CHECK_RESERVE_MS;
+		if (sleepBudget <= 0) {
+			return { ...snapshot, timedOut: true, pollAttempts };
+		}
+		const waitMs = Math.min(pollIntervalMs, sleepBudget);
+		await sleepWithAbort(waitMs);
+		simulatedElapsedMs += waitMs;
+	}
+
+	return {
+		...(lastResult ?? { ok: false, orderId: id, error: 'domain_order_status_timeout' }),
+		timedOut: true,
+		pollAttempts
 	};
 }
 

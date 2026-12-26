@@ -897,28 +897,32 @@ export function createCubiCubeManagerPlugin(options?: {
 			host.registerAction({
 				name: 'cubicube_get_domain_order_status',
 				description:
-					'Inspect domain checkout/registration status and resulting domainId for a CubiCube order.',
+					'Inspect domain checkout/registration status and resulting domainId for a CubiCube order. Optionally set waitForCompletion: true (with optional timeoutMs clamped to 1,000-55,000 ms, default 45,000 ms) to poll until async Stripe webhook and registrar fulfillment reach a terminal status or mint domainId.',
 				category: 'cubicubes',
 				mutates: false,
 				authorityTier: 'observe',
 				riskLevel: 'low',
+				defaultTimeoutMs: 60_000,
+				maxTimeoutMs: 60_000,
 				schema: z.object({
 					controlPlaneUrl: z.string().optional(),
-					orderId: z.string().min(1)
+					orderId: z.string().min(1),
+					waitForCompletion: z.boolean().optional(),
+					timeoutMs: z.number().finite().positive().optional()
 				}),
-				run: async (args) => {
+				run: async (args, caller) => {
 					const state = readFleetState(host);
 					const cpUrl = await assertPluginTargetAllowed(
 						host,
 						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 					);
 					const auth = host.getCubiAuth(cpUrl);
-					return getControlPlaneDomainOrderStatus(
-						cpUrl,
-						auth,
-						args.orderId,
-						resolvePluginClientOptions(host)
-					);
+					return getControlPlaneDomainOrderStatus(cpUrl, auth, args.orderId, {
+						...resolvePluginClientOptions(host),
+						...(caller?.signal ? { signal: caller.signal } : {}),
+						...(args.waitForCompletion !== undefined ? { waitForCompletion: args.waitForCompletion } : {}),
+						...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {})
+					});
 				}
 			});
 
@@ -1789,7 +1793,10 @@ export function createCubiCubeManagerPlugin(options?: {
 						return { status: resolveErrorStatus(res), body: res };
 					}
 
-					if (req.method === 'GET' && (routePath === 'domains/order' || routePath === 'domains/order-status')) {
+					if (
+						req.method === 'GET' &&
+						(routePath === 'domains/order' || routePath === 'domains/order-status')
+					) {
 						const id = String(req.query.id ?? req.query.orderId ?? '').trim();
 						const state = readFleetState(host);
 						const cpUrl = await assertPluginTargetAllowed(
@@ -1797,12 +1804,16 @@ export function createCubiCubeManagerPlugin(options?: {
 							req.query.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
 						);
 						const auth = host.getCubiAuth(cpUrl);
-						const res = await getControlPlaneDomainOrderStatus(
-							cpUrl,
-							auth,
-							id,
-							resolvePluginClientOptions(host)
-						);
+						const waitForCompletion =
+							req.query.waitForCompletion === 'true' || req.query.waitForCompletion === '1';
+						const parsedTimeoutMs = Number(req.query.timeoutMs);
+						const res = await getControlPlaneDomainOrderStatus(cpUrl, auth, id, {
+							...resolvePluginClientOptions(host),
+							...(waitForCompletion ? { waitForCompletion: true } : {}),
+							...(Number.isFinite(parsedTimeoutMs) && parsedTimeoutMs > 0
+								? { timeoutMs: parsedTimeoutMs }
+								: {})
+						});
 						return { status: resolveErrorStatus(res), body: res };
 					}
 

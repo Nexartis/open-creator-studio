@@ -1,8 +1,8 @@
 #!/usr/bin/env tsx
 // SPDX-License-Identifier: MIT
-// Stdio MCP server for Open Creator Studio (`open-creator-studio`).
+// Stdio MCP server for Human Creativity Studio (`open-creator-studio`).
 // Dynamically mounts the EXACT same unified StudioActionRegistry as Streamable HTTP `/api/mcp`.
-// When the local Open Creator Studio HTTP daemon (`127.0.0.1:5185`) is running, forwards `tools/call`
+// When the local Human Creativity Studio HTTP daemon (`127.0.0.1:5185`) is running, forwards `tools/call`
 // over Streamable HTTP so Stdio agents share live Co-Drive UI approvals (zero approval deadlocks!),
 // Human Priority Law state, SQLite OAEI receipts, and GPU/FFmpeg job semaphores.
 
@@ -264,7 +264,7 @@ export async function forwardStdioCallToDaemon(
 				{
 					ok: false,
 					error: err instanceof Error ? err.message : String(err),
-					hint: 'Studio daemon call timed out or aborted; check the running Open Creator Studio UI before retrying mutating actions.'
+					hint: 'Studio daemon call timed out or aborted; check the running Human Creativity Studio UI before retrying mutating actions.'
 				},
 				null,
 				2
@@ -417,7 +417,7 @@ const STUDIO_STDIO_RESOURCES = [
 	{
 		name: 'Co-Drive Receipts',
 		uri: 'studio://codrive/receipts',
-		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Open Creator Studio.',
+		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Human Creativity Studio.',
 		mimeType: 'application/json'
 	},
 	{
@@ -496,7 +496,7 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 			if (!warnedEmbeddedFallback) {
 				warnedEmbeddedFallback = true;
 				console.warn(
-					'[open-creator-studio/mcp] Studio daemon unreachable; falling back to fail-closed read-only observe mode (safe_local_writes=false). Start Open Creator Studio on 127.0.0.1:5185 for interactive approvals and writes.'
+					'[open-creator-studio/mcp] Studio daemon unreachable; falling back to fail-closed read-only observe mode (safe_local_writes=false). Start Human Creativity Studio on 127.0.0.1:5185 for interactive approvals and writes.'
 				);
 			}
 
@@ -517,7 +517,7 @@ for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCom
 					? {
 							...res,
 							fallbackMode: 'observe_fail_closed',
-							hint: 'Open Creator Studio daemon (http://127.0.0.1:5185) is not reachable, so stdio MCP is running in fail-closed read-only observe mode (safe_local_writes=false). Start Open Creator Studio to enable interactive Vela approvals and local writes.'
+							hint: 'Human Creativity Studio daemon (http://127.0.0.1:5185) is not reachable, so stdio MCP is running in fail-closed read-only observe mode (safe_local_writes=false). Start Human Creativity Studio to enable interactive Vela approvals and local writes.'
 						}
 					: res;
 

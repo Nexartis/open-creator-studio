@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Standalone Linux Desktop Shell for V2 Creator Studio.
+// Standalone Linux Desktop Shell for Human Creativity Studio.
 // Boots the bundled StudioRuntime Node server on a free loopback port, waits
 // for /api/health, opens a dedicated Chromium/Chrome desktop window (--app=
 // with isolated profile & StartupWMClass=Open-Creator-Studio) for full
@@ -162,7 +162,7 @@ function notify(message) {
 	console.warn(`[open-creator-shell] ${message}`);
 	const show = (command, args, timeout) =>
 		spawnSync(command, args, { timeout, killSignal: 'SIGKILL', stdio: 'ignore' }).status === 0;
-	if (process.env.DBUS_SESSION_BUS_ADDRESS && show('notify-send', ['V2 Creator Studio', message], 1000))
+	if (process.env.DBUS_SESSION_BUS_ADDRESS && show('notify-send', ['Human Creativity Studio', message], 1000))
 		return true;
 	if (process.env.WAYLAND_DISPLAY) {
 		return show('swaynag', ['--config', '/dev/null', '--type', 'warning', '--message', message], 6000);
@@ -196,7 +196,7 @@ async function main() {
 	const browserBin = findChromiumBinary();
 	if (!browserBin) {
 		console.error(
-			'[open-creator-shell] No Chromium/Chrome binary found. Set OPEN_CREATOR_SHELL=webkit to use WebKitGTK fallback.'
+			'[open-creator-shell] No Chromium browser found. Run the launcher from a terminal with OPEN_CREATOR_SHELL=webkit. The Linux archive prints a local address to open in your browser.'
 		);
 		process.exit(2);
 	}
@@ -210,7 +210,7 @@ async function main() {
 		);
 		if (!acquired && !shown) process.exitCode = 1;
 	} else if (!acquired) {
-		notify('V2 Creator Studio is already open. Switch to the existing window.');
+		notify('Human Creativity Studio is already open. Switch to the existing window.');
 	}
 	if (!acquired) return;
 	const port = await pickFreePort();

@@ -2,7 +2,7 @@
 // Singleton server-side AgentOsSessionHub, AgentOsConsentStore, DoorRouter,
 // and local PlaylistReviewLedger for Open Creator Studio (Vela).
 
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { openPlaylistReviewDatabase } from '$lib/server/db/playlist-review';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -128,13 +128,15 @@ function createReviewLedgerHost(dbPath: string): ReviewLedgerHostState {
 	return state;
 }
 
+function reviewLedgerPath(): string {
+	return process.env.VITEST === 'true'
+		? ':memory:'
+		: join(resolveStudioDataDir(), 'playlist-review-ledger.sqlite');
+}
+
 function ensureReviewLedgerHost(): ReviewLedgerHostState {
 	if (!singletonReviewHost) {
-		const dbPath =
-			process.env.VITEST === 'true'
-				? ':memory:'
-				: join(resolveStudioDataDir(), 'playlist-review-ledger.sqlite');
-		singletonReviewHost = createReviewLedgerHost(dbPath);
+		singletonReviewHost = createReviewLedgerHost(reviewLedgerPath());
 	}
 	return singletonReviewHost;
 }
@@ -226,6 +228,31 @@ export function listStagedPlaylistReviews(): StagedPlaylistReviewSummary[] {
 
 export function getStagedPlaylistReviewEntry(handoffId: string): StagedPlaylistReviewEntry | null {
 	return ensureReviewLedgerHost().entries.get(handoffId) ?? null;
+}
+
+// A cold lookup must never initialize a ledger, migrate a database or reconstruct an inbox.
+export function lookupLocalPlaylistReview(rawHandoff: unknown): PlaylistReviewReceipt | null {
+	if (!rawHandoff || typeof rawHandoff !== 'object') return null;
+	if (!inspectBezzSelection(rawHandoff, { sameHost: false }).ok) return null;
+	let reader: Database.Database | undefined;
+	try {
+		const path = reviewLedgerPath();
+		if (path !== ':memory:') {
+			reader = new Database(path, { readonly: true, fileMustExist: true, timeout: 0 });
+		}
+		const db = reader ?? singletonReviewHost?.db;
+		if (!db) return null;
+		const ledger = new PlaylistReviewLedger(db, {
+			currentPeer: () => buildHostBoundRocksPeerContext(HOST_OPERATOR_PLAYLIST_PRINCIPAL),
+			consumeOperatorDecision: () => false
+		});
+		return ledger.lookup(rawHandoff as PlaylistHandoffV1);
+	} catch {
+		// Missing records, inaccessible stores and privacy refusals share one public outcome.
+		return null;
+	} finally {
+		reader?.close();
+	}
 }
 
 export function stageLocalPlaylistReview(

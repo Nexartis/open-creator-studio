@@ -97,7 +97,7 @@ export function compileSceneAss(options: {
 		);
 	}
 
-	const footer = `OPEN CREATOR STUDIO · ${options.project.title.toUpperCase()} · ${options.scene.genre.toUpperCase()}`;
+	const footer = `HUMAN CREATIVITY STUDIO · ${options.project.title.toUpperCase()} · ${options.scene.genre.toUpperCase()}`;
 	lines.push(
 		`Dialogue: 1,${assTime(0.4)},${assTime(Math.max(1.2, dur - 0.2))},Meta,,0,0,0,,{\\fad(350,450)}${escapeAss(footer)}`
 	);
@@ -209,7 +209,7 @@ function buildBeatVisualizerSvg(options: {
   <circle cx="${cx}" cy="${cy - 28}" r="${coreR.toFixed(1)}" fill="#09090B" stroke="${safeAccent}" stroke-opacity="${(0.55 + beatPulse * 0.4).toFixed(2)}" stroke-width="2" />
   <circle cx="${cx}" cy="${cy - 28}" r="${(coreR * 1.45).toFixed(1)}" fill="none" stroke="${safeGlow}" stroke-opacity="0.22" stroke-dasharray="5 10" stroke-width="1.2" />
   <g>${bars.join('')}</g>
-  <text x="${width - 72}" y="76" text-anchor="end" fill="#F4F4F5" fill-opacity="0.76" font-family="Inter, sans-serif" font-size="18" letter-spacing="2.4">OPEN CREATOR STUDIO · BT.709</text>
+  <text x="${width - 72}" y="76" text-anchor="end" fill="#F4F4F5" fill-opacity="0.76" font-family="Inter, sans-serif" font-size="18" letter-spacing="2.4">HUMAN CREATIVITY STUDIO · BT.709</text>
   <text x="${width - 72}" y="104" text-anchor="end" fill="${safeAccent}" fill-opacity="0.82" font-family="Inter, sans-serif" font-size="15" letter-spacing="2">${safeGenre} · ${safeBpm} BPM · T+${timeSec.toFixed(2)}S</text>
 </svg>`;
 }

@@ -23,6 +23,7 @@ import {
 } from '@open-creator-studio/media-engine';
 import {
 	CANONICAL_MASTERING_PROFILES,
+	SPOKEN_EDU_PROFILE,
 	resolveCanonicalMasteringProfile
 } from '@open-creator-studio/media-engine/loudness';
 import {
@@ -55,6 +56,7 @@ import { escapeFfmpegFilterValue } from '$lib/server/visual-engines';
 import { parseLoudnormJson, verifyMasterFile, type LoudnormMeasurements, type MasterQcReport } from '$lib/server/master-qc';
 import { parseGlslShaderMetadata } from '$lib/skins/registry';
 import type { CustomShaderDescriptor } from '$lib/skins/types';
+import { measurementReport } from '$lib/studio/sponsor-measurement';
 import type { RenderCueSheet, RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 import {
 	audioTiming,
@@ -1483,11 +1485,15 @@ export async function renderProjectTimeline(
 		}
 
 		let qc: MasterQcReport | undefined;
+		const beforeQc = options?.runMasterQc ? await streamSha256File(outMp4) : null;
 		if (options?.runMasterQc) {
 			qc = await verifyMasterFile(outMp4, {
 				targetLufs: preset.targetI,
 				targetTruePeak: preset.targetTp,
 				targetLra: preset.targetLra,
+				...(preset.id === SPOKEN_EDU_PROFILE.id
+					? { lufsTolerance: SPOKEN_EDU_PROFILE.toleranceLu, truePeakTolerance: 0 }
+					: {}),
 				timeoutMs: renderTimeoutMs
 			});
 		}
@@ -1523,6 +1529,25 @@ export async function renderProjectTimeline(
 		}
 
 		const sha256 = await streamSha256File(outMp4);
+		if (beforeQc !== null && sha256 !== beforeQc) throw new Error('master_changed_during_qc');
+		// Only expose measurements for this exact final encode. Exclude paths, source records and QC logs.
+		let measurement: RenderCueSheet['measurement'];
+		if (
+			options?.includeCueSheet && qc?.decodeClean && qc.ptsHealthy &&
+			qc.videoStream.present && qc.audioStream.present && videoMs === audioMs &&
+			(videoMs === 6000 || videoMs === 15000) && Math.round(qc.durationSeconds * 1000) === videoMs
+		) {
+			const report = measurementReport.safeParse({
+				schema: 'studio.sponsor-measurement/v1',
+				master: {
+					sha256, sizeBytes: statSync(outMp4).size, durationMs: videoMs,
+					width: qc.videoStream.width, height: qc.videoStream.height
+				},
+				integratedLufs: qc.loudness.measured?.inputI ?? null,
+				truePeakDbtp: qc.loudness.measured?.inputTp ?? null
+			});
+			if (report.success) measurement = report.data;
+		}
 		const finalSources = await observeSources(timeline);
 
 		const clipIngredients: C2paOriginAttribution[] = [];
@@ -1671,6 +1696,9 @@ export async function renderProjectTimeline(
 					: undefined
 			};
 		});
+		if (cueSheet && measurement && cueSheet.plannedMs === measurement.master.durationMs) {
+			cueSheet.measurement = measurement;
+		}
 		return { receipt, timeline: savedTimeline, qc, ...(cueSheet ? { cueSheet } : {}) };
 	} finally {
 		try {

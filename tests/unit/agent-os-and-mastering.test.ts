@@ -207,7 +207,7 @@ describe('Co-Drive Server Plane (Keyring, ACP Guard, BYOK, Connectors, Actions, 
 		expect(evaluateAcpPermission('studio_list_projects').allowed).toBe(true);
 		expect(evaluateAcpPermission('mcp__open-creator-studio__studio_dev_diff').allowed).toBe(true);
 		expect(evaluateAcpPermission('read_file', { path: 'src/lib/studio/types.ts' }).allowed).toBe(true);
-		expect(evaluateAcpPermission('read_file', { path: '.env.local' }).allowed).toBe(false);
+		expect(evaluateAcpPermission('read_file', { path: '.env.development' }).allowed).toBe(false);
 		expect(evaluateAcpPermission('run_command').allowed).toBe(false);
 		expect(evaluateAcpPermission('bash').allowed).toBe(false);
 		expect(evaluateAcpPermission('write_file').allowed).toBe(false);
@@ -379,7 +379,7 @@ describe('Self-Extensibility (`studio_dev_*`) Isolated Worktree Engine', () => {
 				if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
 			};
 			git(repoDir, ['init', '-b', 'main']);
-			git(repoDir, ['config', 'user.email', 'test@open-creator-studio.local']);
+			git(repoDir, ['config', 'user.email', 'test@open-creator-studio.example']);
 			git(repoDir, ['config', 'user.name', 'OCS Test']);
 			writeFileSync(join(repoDir, 'hello.ts'), '// SPDX-License-Identifier: MIT\nexport const n = 1;\n', 'utf8');
 			git(repoDir, ['add', '-A']);
@@ -397,7 +397,7 @@ describe('Self-Extensibility (`studio_dev_*`) Isolated Worktree Engine', () => {
 			// Strict path containment
 			expect(() => assertSafeRepoPath(repoDir, '../escape.ts')).toThrow(/path_traversal_blocked/);
 			expect(() => assertSafeRepoPath(repoDir, '.git/config')).toThrow(/git_dir_blocked/);
-			expect(() => assertSafeRepoPath(repoDir, '.env.local')).toThrow(/dotenv_blocked/);
+			expect(() => assertSafeRepoPath(repoDir, '.env.production')).toThrow(/dotenv_blocked/);
 			expect(() => assertSafeRepoPath(repoDir, 'certs/server.pem')).toThrow(/secret_key_file_blocked/);
 			expect(() => assertMitSpdxAndHygiene('bad.ts', 'export const x = 1;')).toThrow(/missing_mit_spdx_header/);
 
@@ -547,8 +547,16 @@ describe('Skins, Shaders, Multitrack Mastering QC & C2PA 2.4 Dual-Binding', () =
 		expect(fx.some((f) => f.includes('expansion=none'))).toBe(true);
 
 		// Loudnorm JSON parser
-		const parsedLn = parseLoudnormJson('info\n{"input_i":"-14.12","input_tp":"-1.15","input_lra":"6.2","input_thresh":"-24.0","target_offset":"0.12"}\n');
+		const parsedLn = parseLoudnormJson('info\n[Parsed_loudnorm_0 @ 0x123]\n{"input_i":"-14.12","input_tp":"-1.15","input_lra":"6.2","input_thresh":"-24.0","target_offset":"0.12"}\n');
 		expect(parsedLn?.inputI).toBeCloseTo(-14.12, 2);
+
+		const misleading = 'handler_name: {"input_i":"-16","input_tp":"-1.5"}';
+		const silence = '[Parsed_loudnorm_0 @ 0x123]\n{"input_i":"-inf","input_tp":"-inf"}';
+		const tone = '[Parsed_loudnorm_0 @ 0x123]\n{"input_i":"-14","input_tp":"-2"}';
+		expect(parseLoudnormJson(misleading)).toBeNull();
+		expect(parseLoudnormJson(`${misleading}\n${silence}`)).toBeNull();
+		expect(parseLoudnormJson(`${misleading}\n${tone}`)?.inputI).toBe(-14);
+		expect(parseLoudnormJson(`${tone}\n${silence}`)).toBeNull();
 
 		// Real FFmpeg BT.709 + EBU R128 master -> independent verifyMasterFile()
 		const dir = mkdtempSync(join(tmpdir(), 'ocs-qc-'));
@@ -608,6 +616,20 @@ describe('Skins, Shaders, Multitrack Mastering QC & C2PA 2.4 Dual-Binding', () =
 			expect(qc.ptsHealthy).toBe(true);
 			expect(qc.loudness.measured).not.toBeNull();
 			expect(qc.ok).toBe(true);
+			const silentMp4 = join(dir, 'silence.mp4');
+			const empty = spawnSync(
+				'ffmpeg',
+				[
+					'-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=160x120:d=6',
+					'-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=6', '-c:v', 'mpeg4', '-c:a', 'aac',
+					'-metadata:s:v:0', 'handler_name={"input_i":"-16","input_tp":"-1.5"}', silentMp4
+				],
+				{ encoding: 'utf8', timeout: 30_000 }
+			);
+			expect(empty.status).toBe(0);
+			const silentQc = await verifyMasterFile(silentMp4, { targetLufs: -16, targetTruePeak: -1.5 });
+			expect(silentQc.loudness.measured).toBeNull();
+			expect(silentQc.issues).toContain('loudness_measurement_unavailable');
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

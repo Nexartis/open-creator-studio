@@ -79,7 +79,7 @@ test('inspect a Bezz selection on-device without loading or authorizing media', 
 	await expect(input).toHaveValue('');
 	sample.target_agent = 'nabu';
 	await input.setInputFiles(file());
-	await expect(panel.getByRole('status')).toContainText('addressed to V2 Creator Studio');
+	await expect(panel.getByRole('status')).toContainText('addressed to Human Creativity Studio');
 	await expect(panel.getByTestId('review-range')).toHaveCount(0);
 });
 
@@ -169,6 +169,21 @@ test('refreshes review cards on a connected desk without a reload', async ({ pag
 		delete item.local_path;
 		delete item.sidecar_path;
 	}
+	const lookup = async (body: Record<string, unknown>) =>
+		page.evaluate(async (body) => {
+			const res = await fetch('/api/local/agent-os/playlist-review', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'status', ...body })
+			});
+			return { status: res.status, cache: res.headers.get('cache-control'), body: await res.json() };
+		}, body);
+	const missing = {
+		status: 404,
+		cache: 'no-store',
+		body: { ok: false, error: 'review_unavailable' }
+	};
+	expect(await lookup({ handoff: sample })).toEqual(missing);
 	const stageStatus = await page.evaluate(async (handoff) => {
 		const response = await fetch('/api/local/agent-os/playlist-review', {
 			method: 'POST',
@@ -178,6 +193,31 @@ test('refreshes review cards on a connected desk without a reload', async ({ pag
 		return response.status;
 	}, sample);
 	expect(stageStatus).toBe(201);
+	const pending = await lookup({ handoff: sample });
+	expect(pending).toEqual({
+		status: 200,
+		cache: 'no-store',
+		body: {
+			ok: true,
+			receipt: {
+				schema_version: 'omarchy.playlist-review/v1',
+				handoff_id: sample.handoff_id,
+				payload_sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+				source_app: 'omarchy-rocks',
+				target_app: 'open-creator-studio',
+				privacy_tier: 'standard',
+				status: 'pending',
+				untrusted: true,
+				executed: false
+			}
+		}
+	});
+	expect(await lookup({ handoffId: sample.handoff_id })).toEqual(missing);
+	expect(await lookup({ handoff: sample, principal: 'other' })).toEqual(missing);
+	expect(await lookup({ handoff: { ...sample, intent_brief: 'changed' } })).toEqual(missing);
+	const local = structuredClone(sample);
+	local.playlist.items[0].local_path = '/private/example';
+	expect(await lookup({ handoff: local })).toEqual(missing);
 	const inbox = panel.getByTestId('staged-playlist-inbox');
 	await expect(inbox).toContainText('Connected inbox');
 
@@ -212,6 +252,43 @@ test('refreshes review cards on a connected desk without a reload', async ({ pag
 		return response.status;
 	}, sample.handoff_id);
 	expect(decision).toBe(200);
+	expect(await lookup({ handoff: sample })).toEqual({
+		...pending,
+		body: { ok: true, receipt: { ...pending.body.receipt, status: 'cancelled' } }
+	});
 	await expect(inbox).toContainText('cancelled');
 	await expect(inbox.getByPlaceholder('Optional review note…')).toHaveCount(0);
+	// Picking the pathless file stays offline until the operator requests its receipt.
+	const file = panel.getByLabel('Playlist JSON');
+	const pick = (value: unknown) => file.setInputFiles({
+		name: 'review.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value))
+	});
+	let lookups = 0;
+	page.on('request', (r) => {
+		if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/playlist-review')) lookups++;
+	});
+	await pick(sample);
+	const check = panel.getByRole('button', { name: 'Check local receipt' });
+	const result = panel.getByTestId('playlist-local-result');
+	await expect(check).toBeVisible();
+	expect(lookups).toBe(0);
+	await check.click();
+	await expect(result).toContainText('Last local check · cancelled');
+	expect(lookups).toBe(1);
+	await pick({ ...sample, intent_brief: 'changed' });
+	await expect(result).toBeEmpty();
+	await check.click();
+	await expect(result).toContainText('No matching local result');
+	await pick({ ...sample, playlist: { ...sample.playlist, title: 'Connected\u200b inbox' } });
+	await expect(panel.getByText('Unverified sender', { exact: false })).toBeVisible();
+	await expect(check).toHaveCount(0);
+	expect(lookups).toBe(2);
+	await pick(sample);
+	await page.route('**/api/local/agent-os/playlist-review', route => route.fulfill({
+		json: { ok: true, receipt: { ...pending.body.receipt, payload_sha256: '0'.repeat(64), status: 'approved' } }
+	}));
+	await check.click();
+	await expect(result).toContainText('No matching local result');
+	await panel.getByRole('button', {name:'Clear review'}).click();
+	await expect(result).toHaveCount(0);
 });

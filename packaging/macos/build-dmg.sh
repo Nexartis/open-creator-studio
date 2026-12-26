@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# macOS Apple Silicon (.app + .dmg) Packager for Open Creator Studio.
+# macOS Apple Silicon (.app + .dmg) Packager for Human Creativity Studio.
 #
 # Environment variables:
 #   APP_VERSION              default: version from package.json (fallback 0.5.0)
@@ -21,13 +21,15 @@ fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_SLUG="open-creator-studio"
-APP_DISPLAY_NAME="Open Creator Studio"
+# Keep the installed .app path, bundle name and DMG volume stable across upgrades.
+APP_BUNDLE_NAME="Open Creator Studio"
+APP_DISPLAY_NAME="Human Creativity Studio"
 PKG_VERSION="$(node -e "import('node:fs').then(fs => console.log(JSON.parse(fs.readFileSync('${REPO_ROOT}/package.json','utf8')).version))" 2>/dev/null || echo "0.5.0")"
 APP_VERSION="${APP_VERSION:-${PKG_VERSION}}"
 BUNDLE_ID="${BUNDLE_ID:-org.opencreatorstudio.app}"
 SOURCE_SHA="${SOURCE_SHA:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo dev)}"
 DIST_DIR="${REPO_ROOT}/dist/macos"
-APP_BUNDLE="${DIST_DIR}/${APP_DISPLAY_NAME}.app"
+APP_BUNDLE="${DIST_DIR}/${APP_BUNDLE_NAME}.app"
 DMG_PATH="${DIST_DIR}/${APP_SLUG}-${APP_VERSION}-macos-arm64.dmg"
 STABLE_DMG_PATH="${DIST_DIR}/${APP_SLUG}-macos-arm64.dmg"
 ICON_SVG="${REPO_ROOT}/static/brand/open-creator-mark.svg"
@@ -142,7 +144,7 @@ rm -rf "${ICONSET_DIR}" "${DIST_DIR}/.ql-icon"
 # Update Studio branding without discarding Deno's WebView settings.
 plutil -replace CFBundleExecutable -string "${EXECUTABLE}" "${PLIST_PATH}"
 plutil -replace CFBundleDisplayName -string "${APP_DISPLAY_NAME}" "${PLIST_PATH}"
-plutil -replace CFBundleName -string "${APP_DISPLAY_NAME}" "${PLIST_PATH}"
+plutil -replace CFBundleName -string "${APP_BUNDLE_NAME}" "${PLIST_PATH}"
 plutil -replace CFBundleIconFile -string AppIcon "${PLIST_PATH}"
 plutil -replace CFBundleIdentifier -string "${BUNDLE_ID}" "${PLIST_PATH}"
 plutil -replace CFBundlePackageType -string APPL "${PLIST_PATH}"
@@ -180,7 +182,7 @@ rm -rf "${DMG_STAGE}"
 mkdir -p "${DMG_STAGE}"
 cp -a "${APP_BUNDLE}" "${DMG_STAGE}/"
 ln -s /Applications "${DMG_STAGE}/Applications"
-hdiutil create -volname "${APP_DISPLAY_NAME}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}"
+hdiutil create -volname "${APP_BUNDLE_NAME}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}"
 rm -rf "${DMG_STAGE}"
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" && -n "${APPLE_NOTARY_PROFILE:-}" && "${SKIP_CODESIGN:-0}" != "1" ]]; then

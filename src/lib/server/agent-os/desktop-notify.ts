@@ -52,7 +52,7 @@ export function formatApprovalNotification(input: {
 				: 1;
 		const safeLabel = sanitizeNotificationLabel(input.label);
 		return {
-			title: 'Open Creator Studio · Scope Approval',
+			title: 'Human Creativity Studio · Scope Approval',
 			body: safeLabel
 				? `MCP agent requested "${safeLabel}" (${count} action${count === 1 ? '' : 's'}). Review in Co-Drive.`
 				: `MCP agent requested a workflow scope (${count} action${count === 1 ? '' : 's'}). Review in Co-Drive.`
@@ -60,7 +60,7 @@ export function formatApprovalNotification(input: {
 	}
 	const safeAction = sanitizeNotificationAction(input.actionName ?? 'studio_action');
 	return {
-		title: 'Open Creator Studio · Approval Needed',
+		title: 'Human Creativity Studio · Approval Needed',
 		body: `MCP agent requested ${safeAction}. Review in Studio Co-Drive.`
 	};
 }
@@ -91,7 +91,7 @@ export function notifyMcpApprovalRequested(
 
 	const { title, body } = formatApprovalNotification(input);
 	const argv = [
-		'--app-name=Open Creator Studio',
+		'--app-name=Human Creativity Studio',
 		'--urgency=normal',
 		'--expire-time=10000',
 		'--',

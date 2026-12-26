@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Streamable HTTP MCP Endpoint (Protocol 2025-06-18) for Open Creator Studio.
+// Streamable HTTP MCP Endpoint (Protocol 2025-06-18) for Human Creativity Studio.
 // Handles `initialize` (with instructions + tool fingerprint + protocol negotiation),
 // `notifications/initialized` (HTTP 202), `ping`, `tools/list`, `tools/call`,
 // `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`.
@@ -139,7 +139,7 @@ const MCP_RESOURCES = [
 	{
 		uri: 'studio://codrive/receipts',
 		name: 'Co-Drive Receipts',
-		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Open Creator Studio.',
+		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Human Creativity Studio.',
 		mimeType: 'application/json'
 	},
 	{

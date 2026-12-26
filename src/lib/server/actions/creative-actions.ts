@@ -293,7 +293,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 	defineAction({
 		name: 'studio_health',
 		description:
-			'Check Open Creator Studio local runtime health, SQLite WAL status, media root, and Cubi auth.',
+			'Check Human Creativity Studio local runtime health, SQLite WAL status, media root, and Cubi auth.',
 		category: 'project',
 		mutates: false,
 		authorityTier: 'observe',
@@ -1514,7 +1514,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 							url: prop.approvalUrl,
 							tool: 'cubi_get_proposal_status',
 							target: 'remote_cubi',
-							note: 'Runs on the paired Creator Cubi MCP server rather than local Open Creator Studio.'
+							note: 'Runs on the paired Creator Cubi MCP server rather than local Human Creativity Studio.'
 						});
 					}
 				}

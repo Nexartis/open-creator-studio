@@ -1,10 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { RenderCueSheet } from '$lib/studio/types';
-	import { evidenceRows, reviewProgress, scopeComplete, type EvidenceNote, type ReviewScope } from '$lib/studio/rights-review';
+	import { coversEnd, evidenceRows, type ReviewSubject, reviewProgress, scopeComplete, type EvidenceNote, type ReviewScope } from '$lib/studio/rights-review';
 
-	let { sheet }: { sheet: RenderCueSheet } = $props();
+	let { sheet }: { sheet: ReviewSubject } = $props();
 	let scope = $state<ReviewScope>({ client: '', platform: '', territory: '', from: '', until: '' });
 	let notes = $state<Record<string, EvidenceNote>>({});
 	let edits = $state(false);
@@ -31,7 +30,7 @@
 	const rows = $derived(evidenceRows(sheet));
 	const progress = $derived(reviewProgress(sheet, notes, scope, edits, today));
 	const seconds = (ms: number) => (ms / 1000).toFixed(3);
-	const blank = (): EvidenceNote => ({ reference: '', credit: '', withdrawn: false });
+	const blank = (): EvidenceNote => ({ reference: '', credit: '', through: '', noExpiry: false, withdrawn: false });
 
 	function resetNotes() {
 		cleared = edits || Object.keys(notes).length > 0 || cleared;
@@ -51,7 +50,7 @@
 	<div class="fields">
 		<p>Use short local references. Keep names, contact details and documents out of this worksheet. Changing the client, placement, territory or dates clears all entries.</p>
 		<fieldset class="scope">
-			<legend>CH01 advertising · Cut {sheet.inputRevision}</legend>
+			<legend>CH01 advertising · {'cues' in sheet ? `Cut ${sheet.inputRevision}` : `Version ${sheet.version}`}</legend>
 			<label>Client code<input autocomplete="off" spellcheck="false" maxlength="60" bind:value={scope.client} oninput={resetNotes} /></label>
 			<label>Placement<input autocomplete="off" spellcheck="false" maxlength="80" bind:value={scope.platform} oninput={resetNotes} /></label>
 			<label>Territory<input autocomplete="off" spellcheck="false" maxlength="60" bind:value={scope.territory} oninput={resetNotes} /></label>
@@ -62,7 +61,10 @@
 		{#if !validScope}
 			<p>Enter the intended use and a valid date range ending today or later (UTC).</p>
 		{:else}
-			<p>Record a permission reference and credit for each use. For a non-musical sound, document why composition rights do not apply. A withdrawal clears that entry.</p>
+			<p>Record each permission, credit and expiry from the rights holder’s terms. For a non-musical sound, document why composition rights do not apply. A withdrawal clears that entry.</p>
+			{#if !('cues' in sheet)}
+				<p>Use references covering every contributor in this file. Check any underlying material against the supplier’s cue sheet. Studio cannot identify internal edits from a finished file.</p>
+			{/if}
 			{#each rows as item (item.key)}
 				<fieldset class="entry">
 					<legend>{item.track} · {item.right} · {seconds(item.startMs)}–{seconds(item.endMs)} s</legend>
@@ -72,10 +74,19 @@
 					<label>Credit
 						<input autocomplete="off" spellcheck="false" maxlength="120" disabled={notes[item.key]?.withdrawn} value={notes[item.key]?.credit ?? ''} oninput={(event) => update(item.key, { credit: event.currentTarget.value })} />
 					</label>
+					<label>Permission through
+						<input type="date" disabled={notes[item.key]?.withdrawn || notes[item.key]?.noExpiry} value={notes[item.key]?.through ?? ''} oninput={(event) => update(item.key, { through: event.currentTarget.value })} />
+					</label>
+					<label class="check"><input type="checkbox" disabled={notes[item.key]?.withdrawn} checked={notes[item.key]?.noExpiry ?? false} onchange={(event) => update(item.key, { through: '', noExpiry: event.currentTarget.checked })} />No expiry</label>
 					<label class="check"><input type="checkbox" checked={notes[item.key]?.withdrawn ?? false} onchange={(event) => update(item.key, { ...blank(), withdrawn: event.currentTarget.checked })} />Withdrawn</label>
+					{#if notes[item.key]?.withdrawn}
+						<p class="issue">Permission withdrawn. Replace this material or obtain fresh permission.</p>
+					{:else if notes[item.key]?.through && !coversEnd(notes[item.key], scope.until)}
+						<p class="issue">Permission ends before the last day of this use.</p>
+					{/if}
 				</fieldset>
 			{/each}
-			<label class="check"><input type="checkbox" bind:checked={edits} />I checked this cut’s edits, advertising use, voices, likenesses and logos against the references.</label>
+			<label class="check"><input type="checkbox" bind:checked={edits} />I checked this cut’s client, dates, territory, placement, edits, advertising use, voices, likenesses and logos against the references.</label>
 			<p role="status">
 				{#if progress.changed || progress.timing}
 					Resolve source and timing issues before another review. Check any generated bed separately.
@@ -88,7 +99,7 @@
 				{/if}
 			</p>
 		{/if}
-		<p>Choosing Keep private or leaving the editor clears these notes. Nothing is submitted.</p>
+		<p>Choosing {'cues' in sheet ? 'Keep private' : 'Clear file'} clears these notes. Nothing is submitted.</p>
 	</div>
 </details>
 
@@ -99,13 +110,15 @@
 	.fields { display: grid; gap: 14px; padding-bottom: 14px; }
 	fieldset { margin: 0; padding: 0; border: none; min-width: 0; display: grid; gap: 12px; }
 	.scope { grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); }
-	.entry { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+	.fields { container-type: inline-size; }
+	.entry { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(150px, 0.7fr) auto auto; }
+	.issue { grid-column: 1 / -1; color: #ffc098; }
 	legend { font-weight: 600; text-transform: capitalize; padding-bottom: 6px; }
 	p { margin: 0; }
 	label { display: grid; min-width: 0; color: var(--ink-main); gap: 4px; }
-	.check { display: flex; gap: 8px; align-items: center; align-self: end; min-height: 40px; }
+	.check { display: flex; gap: 8px; align-items: center; align-self: end; min-height: 44px; }
 	input:not([type='checkbox']) { box-sizing: border-box; border: 1px solid var(--ink-muted); border-radius: 5px; min-width: 0; width: 100%; background: var(--bg-inspector); padding: 8px; color: var(--ink-bright); font-size: 16px; }
 	input:disabled { opacity: 0.5; }
 	input:focus-visible, summary:focus-visible { outline: 2px solid var(--ink-bright); outline-offset: 2px; }
-	@media (max-width: 700px) { .entry { grid-template-columns: minmax(0, 1fr); } }
+	@container (max-width: 760px) { .entry { grid-template-columns: minmax(0, 1fr); } }
 </style>

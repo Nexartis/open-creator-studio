@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 import type { RenderCueSheet } from './types';
+import { BRIEF_CUTS } from './local-project-brief';
+import type { SuppliedCut } from './supplied-master';
+
+export type ReviewSubject = RenderCueSheet | SuppliedCut;
 
 export interface ReviewScope {
 	client: string;
@@ -12,6 +16,8 @@ export interface ReviewScope {
 export interface EvidenceNote {
 	reference: string;
 	credit: string;
+	through: string;
+	noExpiry: boolean;
 	withdrawn: boolean;
 }
 
@@ -35,7 +41,17 @@ export function scopeComplete(scope: ReviewScope, today = new Date().toISOString
 }
 
 // One entry per occurrence. Music on a voice or effects track still needs a composition check.
-export function evidenceRows(sheet: RenderCueSheet) {
+export function evidenceRows(sheet: ReviewSubject) {
+	if (!('cues' in sheet)) {
+		// A supplied file has no trustworthy edit list. Review coverage of the entire file.
+		return ['Picture', 'Recording', 'Composition'].map((right) => ({
+			key: `master-${right}`,
+			track: 'Whole master',
+			right,
+			startMs: 0,
+			endMs: sheet.file.durationMs
+		}));
+	}
 	return sheet.cues.flatMap((cue, i) => {
 		const picture = cue.lane === 'image' || cue.lane === 'video';
 		const rights = picture ? ['Picture'] : ['Recording', 'Composition'];
@@ -50,8 +66,12 @@ export function evidenceRows(sheet: RenderCueSheet) {
 	});
 }
 
+export function coversEnd(note: EvidenceNote, until: string) {
+	return note.noExpiry || (validDate(note.through) && note.through >= until);
+}
+
 export function reviewProgress(
-	sheet: RenderCueSheet,
+	sheet: ReviewSubject,
 	notes: Record<string, EvidenceNote>,
 	scope: ReviewScope,
 	edits: boolean,
@@ -60,12 +80,21 @@ export function reviewProgress(
 	const rows = evidenceRows(sheet);
 	const pending = rows.filter(({ key }) => {
 		const note = notes[key];
-		return !note || note.withdrawn || !note.reference.trim() || !note.credit.trim();
+		return (
+			!note ||
+			note.withdrawn ||
+			!note.reference.trim() ||
+			!note.credit.trim() ||
+			!coversEnd(note, scope.until)
+		);
 	});
-	const changed = sheet.cues.some(
-		(cue) => cue.rangeConflict || !['local', 'matched'].includes(cue.sourceCheck)
-	);
-	const timing = sheet.plannedMs !== sheet.videoMs || sheet.plannedMs !== sheet.audioMs;
+	const changed =
+		'cues' in sheet &&
+		sheet.cues.some((cue) => cue.rangeConflict || !['local', 'matched'].includes(cue.sourceCheck));
+	const timing =
+		'cues' in sheet
+			? sheet.plannedMs !== sheet.videoMs || sheet.plannedMs !== sheet.audioMs
+			: sheet.file.durationMs !== BRIEF_CUTS[sheet.cut].seconds * 1000;
 	return {
 		pending,
 		changed,

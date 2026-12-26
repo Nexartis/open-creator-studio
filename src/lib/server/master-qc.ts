@@ -75,8 +75,10 @@ export function parseLoudnormJson(stderr: string): LoudnormMeasurements | null {
 	if (!match) return null;
 	try {
 		const raw = JSON.parse(match[0]) as Record<string, string | number>;
-		const inputI = Number(raw.input_i);
-		const inputTp = Number(raw.input_tp);
+		const reading = (value: unknown) =>
+			typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+		const inputI = reading(raw.input_i);
+		const inputTp = reading(raw.input_tp);
 		const inputLra = Number(raw.input_lra);
 		const inputThresh = Number(raw.input_thresh);
 		const targetOffset = Number(raw.target_offset ?? 0);
@@ -308,7 +310,7 @@ export async function verifyMasterFile(
 			],
 			timeoutMs
 		);
-		measured = parseLoudnormJson(lnRes.stderr);
+		measured = lnRes.status === 0 ? parseLoudnormJson(lnRes.stderr) : null;
 		if (!measured) {
 			loudnessCompliant = false;
 			issues.push('loudness_measurement_unavailable');

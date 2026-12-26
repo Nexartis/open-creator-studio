@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import SuppliedMasterReview from './SuppliedMasterReview.svelte';
 	import { BRIEF_CUTS, readLocalBrief, type BriefCut } from '$lib/studio/local-project-brief';
 
 	let {
@@ -29,6 +30,14 @@
 		generation++;
 	});
 
+	// The surrounding canvas imports dropped files. A private brief only accepts deliberate picker selections.
+	function blockImport(event: DragEvent) {
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+		if (event.type === 'drop') message = 'Nothing imported. Use the file buttons for a private review.';
+	}
+
 	function choose(cut: BriefCut | null) {
 		generation++;
 		pending = false;
@@ -56,7 +65,15 @@
 	}
 </script>
 
-<details data-testid="local-brief" data-oaei-ignore="true">
+<details
+	data-testid="local-brief"
+	data-oaei-ignore="true"
+	ondragover={blockImport}
+	ondrop={blockImport}
+	ontoggle={(event) => {
+		if (!event.currentTarget.open) master = false;
+	}}
+>
 	<summary>
 		<svg viewBox="0 0 24 24" aria-hidden="true">
 			<path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h4"/>
@@ -77,7 +94,7 @@
 					{pending ? 'Reading…' : 'Open brief JSON'}
 				</button>
 			</div>
-			<p>Only the cut choice stays in this window until reload. Nothing is sent, booked or approved.</p>
+			<p>The cut choice stays in this window until reload. Nothing is sent, booked or approved.</p>
 			<div class="cuts" role="group" aria-label="CH01 cut">
 				{#each cuts as cut (cut)}
 					<button type="button" aria-pressed={selected === cut} onclick={() => choose(cut)}>
@@ -91,9 +108,6 @@
 					<h3>{preset.title} · {preset.seconds} seconds</h3>
 					<p>{preset.guidance}</p>
 					<p>Show and speak the paid sponsorship disclosure. Caption the dialogue and clear all music, footage and graphics for advertising.</p>
-					{#if master}
-						<p>Check the finished file against the duration and disclosures above. Keep the original private. A separate reviewer must confirm the exact version and rights.</p>
-					{/if}
 					<div class="row">
 						<button type="button" class="primary" onclick={onEditor}>Open editor</button>
 						<button type="button" aria-expanded={master} onclick={() => (master = !master)}>
@@ -101,6 +115,11 @@
 						</button>
 						<button type="button" class="clear" onclick={() => choose(null)}>Clear brief</button>
 					</div>
+					{#if master && selected}
+						{#key selected}
+							<SuppliedMasterReview cut={selected} />
+						{/key}
+					{/if}
 				</section>
 			{/if}
 		{/if}

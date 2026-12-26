@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 async function openStationViaPalette(page: Page, query: string) {
@@ -165,6 +166,8 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		await page.getByTestId('video-clip-inspector').getByLabel('Visual FX').selectOption('neon-grade');
 		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
 		await expect(page.getByText(/Mastered .* BT\.709 timeline/i)).toBeVisible({ timeout: 30_000 });
+		// Drain delayed saves before later edits can race browser teardown.
+		await page.unrouteAll({ behavior: 'wait' });
 
 		// 5. Verify mastered <video> renders, streams HTTP 200/206 video/mp4, and encodes real 1280x720 BT.709 H.264
 		const video = page.locator('video').first();
@@ -179,6 +182,9 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		const mediaUrl = new URL(src!, 'http://127.0.0.1:5185');
 		const outputFilePath = mediaUrl.searchParams.get('path') ?? '';
 		expect(outputFilePath.endsWith('.mp4')).toBe(true);
+		// The editor did not ask for a final-file loudness measurement.
+		const sidecar = JSON.parse(readFileSync(outputFilePath.replace(/\.mp4$/, '.omarchy-media.json'), 'utf8'));
+		expect(sidecar.technical).toMatchObject({ integrated_lufs: null, true_peak_dbtp: null });
 		const probe = spawnSync(
 			'ffprobe',
 			[
@@ -231,7 +237,7 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		await worksheet.locator('summary').click();
 		await worksheet.getByLabel('Client code').fill('LOCAL-01');
 		await worksheet.getByLabel('Placement').fill('CH01 spot');
-		await worksheet.getByLabel('Territory').fill('US');
+		await worksheet.getByLabel('Territory', { exact: true }).fill('US');
 		await worksheet.getByLabel('Start date').fill('2098-01-01');
 		await worksheet.getByLabel('End date').fill('2098-02-01');
 		await expect(worksheet.getByLabel('Permission reference')).toHaveCount(3);
@@ -239,11 +245,15 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 			const entry = worksheet.getByRole('group', { name: right });
 			await entry.getByLabel('Permission reference').fill('DEMO');
 			await entry.getByLabel('Credit').fill('Example');
+			await entry.getByLabel('Permission through').fill('2098-02-01');
 		}
 		await expect(worksheet.getByText(/Next check .* Composition/)).toBeVisible();
 		const composition = worksheet.getByRole('group', { name: /Composition/i });
 		await composition.getByLabel('Permission reference').fill('COMPOSITION');
 		await composition.getByLabel('Credit').fill('Example');
+		await composition.getByLabel('Permission through').fill('2098-01-31');
+		await expect(composition.getByText(/before the last day/)).toBeVisible();
+		await composition.getByLabel('No expiry').check();
 		const checked = worksheet.getByLabel(/I checked this cut/);
 		await checked.check();
 		await expect(worksheet.getByText(/complete for independent review/)).toBeVisible();
@@ -257,8 +267,9 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		await expect(recording.getByLabel('Credit')).toBeDisabled();
 		await recording.getByLabel('Withdrawn').uncheck();
 		await expect(recording.getByLabel('Credit')).toHaveValue('');
+		await expect(recording.getByLabel('Permission through')).toHaveValue('');
 		await expect(recording.getByLabel('Permission reference')).toHaveValue('');
-		await worksheet.getByLabel('Territory').fill('CA');
+		await worksheet.getByLabel('Territory', { exact: true }).fill('CA');
 		await expect(worksheet.getByText(/Use changed/)).toBeVisible();
 		await expect(worksheet.getByLabel('Permission reference').first()).toHaveValue('');
 		await review.getByRole('button', { name: 'Draft permission request' }).click();

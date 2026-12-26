@@ -10,6 +10,7 @@ import {
 	omarchyMediaSidecarPathFor,
 	writeOmarchyMediaSidecarAtomic
 } from '$lib/server/omarchy-media-sidecar';
+import { parseLoudnormJson } from '$lib/server/master-qc';
 
 const tempDirs: string[] = [];
 
@@ -20,6 +21,29 @@ afterEach(() => {
 });
 
 describe('Open Creator Studio .omarchy-media.json sidecar writer', () => {
+	it('keeps absent and silent loudness readings unknown, including malformed numeric values', () => {
+		for (const bad of [null, '', '  ', false, '-inf', 'NaN']) {
+			expect(parseLoudnormJson(JSON.stringify({ input_i: bad, input_tp: -2 }))).toBeNull();
+			expect(parseLoudnormJson(JSON.stringify({ input_i: -16, input_tp: bad }))).toBeNull();
+		}
+		expect(parseLoudnormJson('{"input_i":"-16.01","input_tp":"-2.42"}')).toMatchObject({
+			inputI: -16.01,
+			inputTp: -2.42
+		});
+		const dir = mkdtempSync(join(tmpdir(), 'ocs-sidecar-'));
+		tempDirs.push(dir);
+		const file = join(dir, 'unmeasured.mp4');
+		writeFileSync(file, 'fixture');
+		const { sidecar } = writeOmarchyMediaSidecarAtomic(file, {
+			title: 'Local',
+			durationSeconds: 6,
+			projectSlug: 'local',
+			tags: ['spoken-edu']
+		});
+		expect(sidecar.technical.integrated_lufs).toBeNull();
+		expect(sidecar.technical.true_peak_dbtp).toBeNull();
+	});
+
 	it('writes valid omarchy.media-sidecar/v1 JSON atomically alongside finished renders', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'ocs-sidecar-'));
 		tempDirs.push(dir);

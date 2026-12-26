@@ -10,7 +10,7 @@ async function openStationViaPalette(page: Page, query: string) {
 	await expect(page.getByTestId('command-palette')).toHaveCount(0);
 }
 
-test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timeline E2E', () => {
+test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Timeline E2E', () => {
 	test('loads Blank Canvas shell cleanly with zero console/page/HTTP errors on desktop & tiled viewports', async ({
 		page
 	}) => {
@@ -28,9 +28,9 @@ test.describe('Open Creator Studio — Blank Canvas Shell, Open Models & Timelin
 
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
-		await expect(page).toHaveTitle(/Open Creator Studio/);
+		await expect(page).toHaveTitle(/Human Creativity Studio/);
 		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
-		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('Open Creator Studio');
+		await expect(page.getByTestId('blank-canvas-headline')).toHaveText('Human Creativity Studio');
 		await expect(page.getByTestId('blank-canvas-sidebar')).toBeVisible();
 		await expect(page.getByTestId('top-assets-tray-btn')).toBeVisible();
 		await expect(page.getByTestId('footer-connect-site-btn')).toBeVisible();

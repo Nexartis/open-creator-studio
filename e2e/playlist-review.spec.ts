@@ -79,7 +79,7 @@ test('inspect a Bezz selection on-device without loading or authorizing media', 
 	await expect(input).toHaveValue('');
 	sample.target_agent = 'nabu';
 	await input.setInputFiles(file());
-	await expect(panel.getByRole('status')).toContainText('addressed to Open Creator');
+	await expect(panel.getByRole('status')).toContainText('addressed to Human Creativity Studio');
 	await expect(panel.getByTestId('review-range')).toHaveCount(0);
 });
 

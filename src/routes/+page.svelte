@@ -1,5 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
+	import type { BriefCut } from '$lib/studio/local-project-brief';
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount, untrack } from 'svelte';
 	import { setSongSession, type SongSession } from '$lib/studio/song-session';
 	import BlankCanvasSidebar, {
@@ -257,6 +260,8 @@
 	>([]);
 	let splitError = $state<string | null>(null);
 
+	// Scope local rehearsal choices to this page instance. Never serialize them into a project or agent prompt.
+	const projectBriefs = new SvelteMap<string, BriefCut>();
 	let activeProject = $derived(
 		projects.find((p) => p.id === selectedProjectId) ?? projects[0] ?? null
 	);
@@ -2669,6 +2674,7 @@
 
 		{#if viewMode === 'workflow'}
 			<BlankCanvasWorkflow
+				{projectBriefs}
 				workflowTitle={activeWorkflow ? activeWorkflow.title : 'New Workflow'}
 				messages={activeWorkflowMessages}
 				snapshot={agentSnapshot}
@@ -3005,7 +3011,7 @@
 				{:else}
 					<div class="studio-empty mx-auto my-12 max-w-md space-y-2">
 						<div class="text-[13px] font-semibold text-[var(--ink-bright)]">
-							{initialLoading ? 'Loading Open Creator Studio…' : 'No active project selected'}
+							{initialLoading ? `Loading ${STUDIO_DISPLAY_NAME}…` : 'No active project selected'}
 						</div>
 						<p class="text-[11px] text-[var(--ink-label)]">
 							{initialLoading

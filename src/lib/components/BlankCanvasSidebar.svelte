@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import type { CoDriveMessage } from '@open-creator-studio/agent-os/types';
 
 	export interface WorkflowThread {
@@ -131,7 +132,7 @@
 	>
 		<!-- Top Minimal Header -->
 		<div class="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1e1e] px-5">
-			<span class="bc-caption tracking-[0.14em] text-[#a3a3a3]">OPEN CREATOR STUDIO</span>
+			<span class="bc-caption tracking-[0.08em] text-[#a3a3a3] uppercase">{STUDIO_DISPLAY_NAME}</span>
 			<button
 				type="button"
 				onclick={() => onClose?.()}

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import {
 		MAX_HANDOFF_BYTES,
 		canDraftNote,
@@ -121,7 +122,7 @@
 			if (!result.ok) {
 				message =
 					result.error === 'wrong_destination'
-						? `Choose a Bezz selection addressed to Open Creator Studio (${STUDIO_AGENT_IDENTITY.displayName}).`
+						? `Choose a Bezz selection addressed to ${STUDIO_DISPLAY_NAME} (${STUDIO_AGENT_IDENTITY.displayName}).`
 						: result.error === 'local_paths_not_permitted'
 							? 'Export a selection without local file paths from Rocks.'
 							: 'Check the playlist format and time range, then export it again.';

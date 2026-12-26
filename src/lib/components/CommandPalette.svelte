@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { tick } from 'svelte';
 	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import { HOT_STUDIO_SKINS } from '$lib/skins/registry';
@@ -87,7 +88,7 @@
 						id: 'act:plugins',
 						group: 'Actions' as const,
 						label: 'Manage Add-On Packages',
-						hint: 'Activate, deactivate, or install external Open Creator Studio add-ons',
+						hint: `Activate, deactivate, or install external ${STUDIO_DISPLAY_NAME} add-ons`,
 						run: () => onOpenPlugins()
 					}
 				]

@@ -1,10 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { tick } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
 	import DeploymentWindow from './DeploymentWindow.svelte';
 	import { cubiApproval } from '$lib/studio/cubi-approval';
 	import StudioLaunch from './StudioLaunch.svelte';
+	import LocalProjectBrief from './LocalProjectBrief.svelte';
+	import type { BriefCut } from '$lib/studio/local-project-brief';
 	import CloudVideoPanel from './CloudVideoPanel.svelte';
 	import type {
 		ActiveTurnState,
@@ -126,6 +129,7 @@
 	};
 
 	let {
+		projectBriefs,
 		workflowTitle = 'New Workflow',
 		messages = [],
 		snapshot = null,
@@ -171,6 +175,7 @@
 		focusedApprovalId = null,
 		onAssetGenerated
 	}: {
+		projectBriefs: Map<string, BriefCut>;
 		workflowTitle?: string;
 		messages?: CoDriveMessage[];
 		snapshot?: AgentOsSnapshot | null;
@@ -1602,8 +1607,8 @@
 			{#if isEmptyCanvas}
 				{#if !showLaunch}
 					<header class="space-y-5">
-						<p class="bc-caption">Open Creator Studio · Workflow</p>
-						<h1 class="bc-display" data-testid="blank-canvas-headline">Open Creator Studio</h1>
+						<p class="bc-caption">{STUDIO_DISPLAY_NAME} · Workflow</p>
+						<h1 class="bc-display" data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
 						<hr class="bc-hairline" />
 						<p class="bc-body max-w-[60ch] text-[#a3a3a3]">
 							{activePreset?.description ?? 'Tell your agent what you want to create, edit, master, or publish.'}
@@ -1642,7 +1647,22 @@
 							queueMicrotask(() => promptTextareaEl?.focus());
 						}}
 						onPreset={selectPreset}
-					/>
+					>
+						{#key activeProjectId}
+							{const project = $derived(activeProjectId)}
+							<LocalProjectBrief
+								projectTitle={project ? activeProjectTitle : null}
+								selected={project ? projectBriefs.get(project) : undefined}
+								onChoose={(cut) => {
+									if (!project) return;
+									if (cut) projectBriefs.set(project, cut);
+									else projectBriefs.delete(project);
+								}}
+								onEditor={() => onOpenTool('editor')}
+								onProjects={() => onOpenTool('projects')}
+							/>
+						{/key}
+					</StudioLaunch>
 				{:else}
 					<!-- Selected Workflow / Custom Prompt Interface -->
 					<div class="mt-8 space-y-5">

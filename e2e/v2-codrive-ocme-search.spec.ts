@@ -46,7 +46,7 @@ async function runPaletteCommand(page: Page, query: string) {
 	await expect(page.getByTestId('command-palette')).toHaveCount(0);
 }
 
-test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OCME Search & Security Guard E2E', () => {
+test.describe('Human Creativity Studio v2 — Co-Drive, MCP Connectors, Federated OCME Search & Security Guard E2E', () => {
 	test('Blank Canvas Shell: loads with zero console/page errors and opens Connect Cubi & Assets tray cleanly', async ({
 		page
 	}) => {
@@ -64,7 +64,7 @@ test.describe('Open Creator Studio v2 — Co-Drive, MCP Connectors, Federated OC
 
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/');
-		await expect(page).toHaveTitle(/Open Creator Studio/);
+		await expect(page).toHaveTitle(/Human Creativity Studio/);
 		await expect(page.getByTestId('blank-canvas-workflow')).toBeVisible();
 		await expect(page.getByTestId('blank-canvas-sidebar')).toBeVisible();
 

@@ -1764,10 +1764,11 @@ export function sanitizeSafeBillingPortalUrl(raw: unknown): string | undefined {
 	if (!trimmed) return undefined;
 	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
 	if (beforeQueryOrHash.includes('\\')) return undefined;
-	const schemeMatch = /^https:\/\/([^/]+)(.*)$/i.exec(beforeQueryOrHash);
-	if (!schemeMatch) return undefined;
-	const rawAuthority = schemeMatch[1] ?? '';
-	if (rawAuthority.includes('@')) return undefined;
+	if (!beforeQueryOrHash.toLowerCase().startsWith('https://')) return undefined;
+	const afterScheme = beforeQueryOrHash.slice('https://'.length);
+	const firstSlashIdx = afterScheme.indexOf('/');
+	const rawAuthority = firstSlashIdx === -1 ? afterScheme : afterScheme.slice(0, firstSlashIdx);
+	if (!rawAuthority || rawAuthority.includes('@')) return undefined;
 	try {
 		const parsed = new URL(trimmed);
 		if (parsed.username || parsed.password) return undefined;
@@ -1809,11 +1810,18 @@ function sanitizeSameOriginUrl(raw: unknown, origin: string): string | undefined
 	if (!trimmed) return undefined;
 	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
 	if (beforeQueryOrHash.includes('\\')) return undefined;
-	const schemeMatch = /^https?:\/\/([^/]+)(.*)$/i.exec(beforeQueryOrHash);
-	if (!schemeMatch) return undefined;
-	const rawAuthority = schemeMatch[1] ?? '';
-	if (rawAuthority.includes('@')) return undefined;
-	const rawPath = schemeMatch[2] ?? '';
+	const lowerBefore = beforeQueryOrHash.toLowerCase();
+	const schemePrefix = lowerBefore.startsWith('https://')
+		? 'https://'
+		: lowerBefore.startsWith('http://')
+			? 'http://'
+			: null;
+	if (!schemePrefix) return undefined;
+	const afterScheme = beforeQueryOrHash.slice(schemePrefix.length);
+	const firstSlashIdx = afterScheme.indexOf('/');
+	const rawAuthority = firstSlashIdx === -1 ? afterScheme : afterScheme.slice(0, firstSlashIdx);
+	if (!rawAuthority || rawAuthority.includes('@')) return undefined;
+	const rawPath = firstSlashIdx === -1 ? '' : afterScheme.slice(firstSlashIdx);
 	for (const segment of rawPath.split('/')) {
 		if (!segment) continue;
 		let current = segment;

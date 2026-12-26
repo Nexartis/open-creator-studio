@@ -154,10 +154,11 @@ export function sanitizeSafeBillingPortalUrl(raw: unknown): string | undefined {
 	if (!trimmed) return undefined;
 	const beforeQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? '';
 	if (beforeQueryOrHash.includes('\\')) return undefined;
-	const schemeMatch = /^https:\/\/([^/]+)(.*)$/i.exec(beforeQueryOrHash);
-	if (!schemeMatch) return undefined;
-	const rawAuthority = schemeMatch[1] ?? '';
-	if (rawAuthority.includes('@')) return undefined;
+	if (!beforeQueryOrHash.toLowerCase().startsWith('https://')) return undefined;
+	const afterScheme = beforeQueryOrHash.slice('https://'.length);
+	const firstSlashIdx = afterScheme.indexOf('/');
+	const rawAuthority = firstSlashIdx === -1 ? afterScheme : afterScheme.slice(0, firstSlashIdx);
+	if (!rawAuthority || rawAuthority.includes('@')) return undefined;
 	try {
 		const parsed = new URL(trimmed);
 		if (parsed.username || parsed.password) return undefined;

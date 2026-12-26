@@ -45,6 +45,14 @@ import {
 } from '$lib/server/origin-attribution';
 import { streamSha256File } from '$lib/server/process-guard';
 import { getStudioStore, resolveMediaRoot, type StudioStore } from '$lib/server/studio-store';
+import {
+	changedSourceMessage,
+	contributingImports,
+	observeMasterInputs,
+	reviewSources,
+	sourceBinding,
+	type SourceObservations
+} from '$lib/server/master-sources';
 import { conflictsWithSource, planContributions, renderTimingKey } from '$lib/server/timeline-cues';
 import { resolveDefaultCubiSiteUrl } from '$lib/studio/config';
 
@@ -3953,20 +3961,27 @@ function resolveClipSourceWindowMs(
 export function resolveProjectAttributionLineage(
 	projectId: string,
 	store: StudioStore,
-	master?: { canonicalPath: string; sha256: string }
+	master?: { canonicalPath: string; sha256: string; sources?: SourceObservations }
 ): {
 	derivations: CanonicalOcmeDerivationWire[];
 	attributionSegments: CanonicalOcmeAttributionSegmentWire[];
 } {
 	const binding = master ? store.getMeta(renderTimingKey(projectId, master.canonicalPath)) : null;
-	const joined = store.listProjectAttributionWithAssets(projectId);
+	let joined = store.listProjectAttributionWithAssets(projectId);
 	if (binding === null && joined.length === 0) return { derivations: [], attributionSegments: [] };
-	const grants = joined.map((j) => j.grant);
 	const timeline = store.getTimeline(projectId);
-	if (binding !== null && binding !== `${timeline.revision}:${master?.sha256}`) {
+	if (binding?.startsWith('sources-v1:')) {
+		if (!master?.sources || !timeline.revision) throw new Error(changedSourceMessage);
+		joined = contributingImports(timeline, joined);
+		const { fingerprint } = reviewSources(timeline, joined, master.sources);
+		if (!fingerprint || binding !== sourceBinding(timeline.revision, master.sha256, fingerprint)) {
+			throw new Error(changedSourceMessage);
+		}
+	} else if (binding !== null && binding !== `${timeline.revision}:${master?.sha256}`) {
 		throw new Error('The selected timeline master or cut changed. Render again before attribution.');
 	}
 
+	const grants = joined.map((j) => j.grant);
 	const derivationsByPair = new Map<string, CanonicalOcmeDerivationWire>();
 	const attributionSegments: CanonicalOcmeAttributionSegmentWire[] = [];
 
@@ -4375,11 +4390,17 @@ export async function uploadAndPublishToOcme(options: {
 		}
 	}
 
-	const fileHash = await streamSha256File(filePath);
 	const store = options.store ?? (options.projectId ? getStudioStore() : null);
+	const sources =
+		options.projectId && store ? await observeMasterInputs(store, options.projectId, filePath) : undefined;
+	const fileHash = await streamSha256File(filePath);
 	const autoLineage =
 		options.projectId && store
-			? resolveProjectAttributionLineage(options.projectId, store, { canonicalPath: filePath, sha256: fileHash })
+			? resolveProjectAttributionLineage(options.projectId, store, {
+					canonicalPath: filePath,
+					sha256: fileHash,
+					sources
+				})
 			: { derivations: [], attributionSegments: [] };
 
 	const { derivations: mergedDerivations, attributionSegments: mergedAttributionSegments } =

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Arch Linux / Omarchy (ARM64 & x86_64) PKGBUILD for Open Creator Studio.
+# Arch Linux / Omarchy (ARM64 & x86_64) PKGBUILD for Human Creativity Studio.
 # Build locally with: `makepkg -si`
 
 pkgname='open-creator-studio'
@@ -115,7 +115,8 @@ LAUNCHER
   cat > "${pkgdir}/usr/share/applications/${pkgname}.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Open Creator Studio
+Name=Human Creativity Studio
+Keywords=Open Creator Studio;Video;Audio;OCME;
 GenericName=Open-Source Media Studio
 Comment=Beat-locked video/audio creation, 10,000-bps split sheets, and Creator Cubi v2 publishing
 Exec=/usr/bin/open-creator-studio %u

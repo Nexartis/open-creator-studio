@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Self-Contained Linux / Omarchy Binary Bundle Packager for Open Creator Studio.
+// Self-Contained Linux / Omarchy Binary Bundle Packager for Human Creativity Studio.
 // Produces a relocatable .tar.gz containing StudioRuntime + portable Node.js binary +
 // offline install.sh / uninstall.sh + icon + plain-English instructions.
 
@@ -51,7 +51,7 @@ function targetArch() {
 function buildInstallScript(version, arch) {
 	return `#!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Offline 1-command installer for Open Creator Studio v${version} (Linux / Omarchy ${arch}).
+# Offline 1-command installer for Human Creativity Studio v${version} (Linux / Omarchy ${arch}).
 set -euo pipefail
 
 BUNDLE_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
@@ -72,13 +72,13 @@ CUBI_URL=""
 
 usage() {
   cat <<'USAGE'
-Open Creator Studio — Offline Linux / Omarchy Installer
+Human Creativity Studio — Offline Linux / Omarchy Installer
 
 Usage:
   ./install.sh [--cubi-url <https://your-cubi.example>]
 
 Options:
-  --cubi-url <url>   Pre-pair Open Creator Studio with your Creator Cubi v2 URL
+  --cubi-url <url>   Pre-pair Human Creativity Studio with your Creator Cubi v2 URL
                      (saved to ~/.config/open-creator-studio/env with chmod 600).
   -h, --help         Show this help message.
 USAGE
@@ -129,7 +129,7 @@ if [[ ! -x "\${BUNDLE_DIR}/StudioRuntime/node" ]] || [[ ! -f "\${BUNDLE_DIR}/Stu
   exit 1
 fi
 
-echo "=== Installing Open Creator Studio v${version} (Linux / Omarchy ${arch}) ==="
+echo "=== Installing Human Creativity Studio v${version} (Linux / Omarchy ${arch}) ==="
 
 mkdir -p "\${INSTALL_ROOT}" "\${BIN_DIR}" "\${APPS_DIR}" "\${ICON_DIR}"
 
@@ -206,7 +206,7 @@ fi
 export HOST="\${HOST:-127.0.0.1}"
 export PORT="\${PORT:-5185}"
 export ORIGIN="\${ORIGIN:-http://\${HOST}:\${PORT}}"
-echo "Open Creator Studio running at \${ORIGIN} (install chromium for a standalone desktop app window)"
+echo "Human Creativity Studio running at \${ORIGIN} (install chromium for a standalone desktop app window)"
 exec "\${NODE_BIN}" "\${RUNTIME_ROOT}/build/index.js" "$@"
 LAUNCHER
 chmod 755 "\${LAUNCHER_BIN}"
@@ -214,7 +214,8 @@ chmod 755 "\${LAUNCHER_BIN}"
 tmp_desktop="\${DESKTOP_FILE}.$$.tmp"
 cat > "\${tmp_desktop}" <<DESKTOP
 [Desktop Entry]
-Name=Open Creator Studio
+Name=Human Creativity Studio
+Keywords=Open Creator Studio;Video;Audio;OCME;
 GenericName=Open-Source Media Studio
 Comment=Open-model media creation, multitrack BT.709 timeline, 10,000-bps splits, and native OCME / CubiCube publishing
 Exec=\${LAUNCHER_BIN} %u
@@ -231,14 +232,14 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 echo ""
-echo "✓ Open Creator Studio installed!"
+echo "✓ Human Creativity Studio installed!"
 echo "  Runtime:       \${RUNTIME_DEST}"
 echo "  Launcher:      \${LAUNCHER_BIN}"
 echo "  Desktop Entry: \${DESKTOP_FILE}"
 echo "  Icon:          \${ICON_DEST}"
 echo ""
 echo "Next steps:"
-echo "  1. Open 'Open Creator Studio' from your Omarchy / Linux app launcher,"
+echo "  1. Open 'Human Creativity Studio' from your Omarchy / Linux app launcher,"
 echo "     or run: \${LAUNCHER_BIN}"
 if [[ ":\${PATH}:" != *":\${BIN_DIR}:"* ]]; then
   echo "  2. Optional: add ~/.local/bin to your PATH so 'open-creator-studio' works from any terminal:"
@@ -256,7 +257,7 @@ fi
 function buildUninstallScript() {
 	return `#!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Clean uninstaller for Open Creator Studio (Linux / Omarchy).
+# Clean uninstaller for Human Creativity Studio (Linux / Omarchy).
 set -euo pipefail
 
 DATA_HOME="\${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -282,9 +283,9 @@ fi
 
 if [[ "\${PURGE_CONFIG}" == "1" ]]; then
   rm -rf "\${CONFIG_DIR}"
-  echo "✓ Removed Open Creator Studio runtime, launcher, desktop entry, icon, and config."
+  echo "✓ Removed Human Creativity Studio runtime, launcher, desktop entry, icon, and config."
 else
-  echo "✓ Removed Open Creator Studio runtime, launcher, desktop entry, and icon."
+  echo "✓ Removed Human Creativity Studio runtime, launcher, desktop entry, and icon."
   echo "  Your projects, media (~/Media/open-creator-studio), and config (\${CONFIG_DIR}) were preserved."
   echo "  Pass '--purge-config' to also remove \${CONFIG_DIR}."
 fi
@@ -292,7 +293,7 @@ fi
 }
 
 function buildReadmeInstall(version, arch) {
-	return `Open Creator Studio v${version} — Linux / Omarchy (${arch})
+	return `Human Creativity Studio v${version} — Linux / Omarchy (${arch})
 ============================================================
 License: MIT (SPDX-License-Identifier: MIT)
 
@@ -311,14 +312,14 @@ Quick 3-Step Install
    Want to pre-pair with your Creator Cubi v2 website? Pass --cubi-url:
      ./install.sh --cubi-url https://your-cubi-domain.example
 
-3. Launch Open Creator Studio:
-   - Press your Omarchy / Linux app launcher hotkey and open "Open Creator Studio"
+3. Launch Human Creativity Studio:
+   - Press your Omarchy / Linux app launcher hotkey and open "Human Creativity Studio"
    - Or run from a terminal: ~/.local/bin/open-creator-studio
 
 Optional System Packages (Recommended)
 --------------------------------------
 - ffmpeg    Enables local BT.709 video rendering & EBU R128 loudness mastering
-- chromium  Opens Open Creator Studio in a dedicated standalone desktop window
+- chromium  Opens Human Creativity Studio in a dedicated standalone desktop window
 
 Uninstall
 ---------

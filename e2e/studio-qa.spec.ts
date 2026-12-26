@@ -227,11 +227,49 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		await expect(intendedUse).toHaveValue('private');
 		await intendedUse.selectOption('advertising');
 		await expect(review.getByText('Advertising rights unresolved.')).toBeVisible();
+		const worksheet = review.getByTestId('cue-rights');
+		await worksheet.locator('summary').click();
+		await worksheet.getByLabel('Client code').fill('LOCAL-01');
+		await worksheet.getByLabel('Placement').fill('CH01 spot');
+		await worksheet.getByLabel('Territory').fill('US');
+		await worksheet.getByLabel('Start date').fill('2098-01-01');
+		await worksheet.getByLabel('End date').fill('2098-02-01');
+		await expect(worksheet.getByLabel('Permission reference')).toHaveCount(3);
+		for (const right of [/Picture/i, /Recording/i]) {
+			const entry = worksheet.getByRole('group', { name: right });
+			await entry.getByLabel('Permission reference').fill('DEMO');
+			await entry.getByLabel('Credit').fill('Example');
+		}
+		await expect(worksheet.getByText(/Next check .* Composition/)).toBeVisible();
+		const composition = worksheet.getByRole('group', { name: /Composition/i });
+		await composition.getByLabel('Permission reference').fill('COMPOSITION');
+		await composition.getByLabel('Credit').fill('Example');
+		const checked = worksheet.getByLabel(/I checked this cut/);
+		await checked.check();
+		await expect(worksheet.getByText(/complete for independent review/)).toBeVisible();
+		await composition.getByLabel('Credit').fill('Revised');
+		await expect(checked).not.toBeChecked();
+		await checked.check();
+		const recording = worksheet.getByRole('group', { name: /Recording/i });
+		await recording.getByLabel('Withdrawn').check();
+		await expect(checked).not.toBeChecked();
+		await expect(worksheet.getByText(/complete for independent review/)).toHaveCount(0);
+		await expect(recording.getByLabel('Credit')).toBeDisabled();
+		await recording.getByLabel('Withdrawn').uncheck();
+		await expect(recording.getByLabel('Credit')).toHaveValue('');
+		await expect(recording.getByLabel('Permission reference')).toHaveValue('');
+		await worksheet.getByLabel('Territory').fill('CA');
+		await expect(worksheet.getByText(/Use changed/)).toBeVisible();
+		await expect(worksheet.getByLabel('Permission reference').first()).toHaveValue('');
 		await review.getByRole('button', { name: 'Draft permission request' }).click();
 		await expect(review.getByText('Local draft · Nothing sent')).toBeVisible();
 		await review.getByRole('button', { name: 'Keep private' }).click();
 		await expect(intendedUse).toHaveValue('private');
 		await expect(review.locator('blockquote')).toHaveCount(0);
+		await expect(worksheet).toHaveCount(0);
+		await intendedUse.selectOption('advertising');
+		await expect(worksheet.getByLabel('Client code')).toHaveValue('');
+		await intendedUse.selectOption('private');
 
 		// 6. Verify Station 3 Audio & Waveform peaks.json
 		await openStationViaPalette(page, 'Audio & Loudness');

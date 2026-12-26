@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Turnkey non-developer installer for Open Creator Studio (macOS Apple Silicon + Linux Omarchy).
+# Turnkey non-developer installer for Human Creativity Studio (macOS Apple Silicon + Linux Omarchy).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,13 +9,13 @@ CUBI_URL=""
 
 usage() {
   cat <<'USAGE'
-Open Creator Studio — Turnkey Setup (macOS Apple Silicon + Linux / Omarchy)
+Human Creativity Studio — Turnkey Setup (macOS Apple Silicon + Linux / Omarchy)
 
 Usage:
   ./install-studio.sh [--cubi-url <https://your-cubi.example>]
 
 Options:
-  --cubi-url <url>   Optional Creator Cubi v2 URL to pre-pair with Open Creator Studio
+  --cubi-url <url>   Optional Creator Cubi v2 URL to pre-pair with Human Creativity Studio
                      (validated and saved to ~/.config/open-creator-studio/env with chmod 600).
   -h, --help         Show this help message.
 USAGE
@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "=== Open Creator Studio — Turnkey Setup (${OS} / $(uname -m)) ==="
+echo "=== Human Creativity Studio — Turnkey Setup (${OS} / $(uname -m)) ==="
 
 if [[ -n "$CUBI_URL" ]]; then
   validate_cubi_url "$CUBI_URL"

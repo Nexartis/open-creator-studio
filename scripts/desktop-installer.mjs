@@ -115,7 +115,7 @@ const launcherBin = join(binDir, 'open-creator-studio');
 const destBinary = join(installRoot, 'bin/Open-Creator-Studio');
 
 if (action === 'install') {
-	console.log('=== Installing Open Creator Studio (Linux / Omarchy) ===');
+	console.log('=== Installing Human Creativity Studio (Linux / Omarchy) ===');
 	if (cubiUrlArg) {
 		saveCubiUrlEnv(validateCubiUrl(cubiUrlArg));
 	}
@@ -229,7 +229,8 @@ exec node "$OPEN_CREATOR_RUNTIME_ROOT/build/index.js" "$@"
 	}
 
 	const desktopContent = `[Desktop Entry]
-Name=Open Creator Studio
+Name=Human Creativity Studio
+Keywords=Open Creator Studio;Video;Audio;OCME;
 GenericName=Open-Source Media Studio
 Comment=Open-model media creation, multitrack BT.709 timeline, 10,000-bps splits, and native OCME / CubiCube publishing
 Exec=${launcherBin} %u
@@ -244,7 +245,7 @@ StartupWMClass=Open-Creator-Studio
 	renameSync(tmp, desktopFile);
 	spawnSync('update-desktop-database', [appsDir]);
 
-	console.log(`✓ Open Creator Studio installed to: ${installRoot}`);
+	console.log(`✓ Human Creativity Studio installed to: ${installRoot}`);
 	console.log(`✓ Launcher: ${launcherBin}`);
 	console.log(`✓ Desktop entry: ${desktopFile}`);
 } else if (action === 'status') {
@@ -257,5 +258,5 @@ StartupWMClass=Open-Creator-Studio
 	rmSync(launcherBin, { force: true });
 	rmSync(join(installRoot, 'bin'), { recursive: true, force: true });
 	rmSync(join(installRoot, 'StudioRuntime'), { recursive: true, force: true });
-	console.log('✓ Open Creator Studio uninstalled (data preserved).');
+	console.log('✓ Human Creativity Studio uninstalled (data preserved).');
 }

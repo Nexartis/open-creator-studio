@@ -658,22 +658,31 @@ class OpenCreatorStore {
 	): Array<{
 		grant: AttributionGrantRecord;
 		assetOutputPath: string | null;
+		assetSha256: string | null;
 		assetDurationSeconds: number | null;
 	}> {
 		const rows = this.drizzleDb
 			.select({
 				grant: schema.attributionGrants,
 				assetOutputPath: schema.localAssets.outputPath,
+				assetSha256: schema.localAssets.sha256,
 				assetDurationSeconds: schema.localAssets.durationSeconds
 			})
 			.from(schema.attributionGrants)
-			.leftJoin(schema.localAssets, eq(schema.attributionGrants.assetId, schema.localAssets.id))
+			.leftJoin(
+				schema.localAssets,
+				and(
+					eq(schema.attributionGrants.assetId, schema.localAssets.id),
+					eq(schema.attributionGrants.projectId, schema.localAssets.projectId)
+				)
+			)
 			.where(eq(schema.attributionGrants.projectId, projectId))
 			.orderBy(desc(schema.attributionGrants.createdAt))
 			.all();
 		return rows.map((row) => ({
 			grant: this.mapAttributionGrantRow(row.grant),
 			assetOutputPath: row.assetOutputPath ?? null,
+			assetSha256: row.assetSha256 ?? null,
 			assetDurationSeconds: row.assetDurationSeconds ?? null
 		}));
 	}

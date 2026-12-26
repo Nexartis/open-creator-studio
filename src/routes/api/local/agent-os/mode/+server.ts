@@ -59,6 +59,12 @@ export const POST: RequestHandler = async (event) => {
 		typeof body.promptId === 'string' &&
 		(body.decision === 'approved' || body.decision === 'rejected')
 	) {
+		// A second window must not treat the first operator's renewal choice as
+		// confirmation of its own stale checkbox, even if both approved purchase.
+		const existing = hub.getApproval(body.promptId);
+		if (existing?.actionName === 'cubicube_purchase_domain' && existing.status !== 'pending') {
+			return json({ ok: false, error: 'domain_approval_already_decided' }, { status: 409 });
+		}
 		const executionTtlMs =
 			typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
 				? Math.max(1, Math.min(120, Math.round(body.durationMinutes))) * 60_000

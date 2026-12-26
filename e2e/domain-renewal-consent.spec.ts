@@ -37,6 +37,7 @@ test('a domain purchase prompt starts unchecked and the local operator decides o
 		});
 		const card = page.getByTestId('approval-card').filter({ hasText: domain });
 		await expect(card).toBeVisible();
+		await expect(card).toContainText('controlPlaneUrl=https://cubicube.com');
 		const checkbox = card.getByRole('checkbox', { name: /Allow automatic renewal/ });
 		if (choice === 'no-terms') {
 			await expect(checkbox).toHaveCount(0);
@@ -59,5 +60,13 @@ test('a domain purchase prompt starts unchecked and the local operator decides o
 		expect(response.request().postDataJSON().domainRenewalAccepted).toBe(choice === 'opt-in');
 		expect((await response.json()).prompt.domainRenewalAccepted === true).toBe(choice === 'opt-in');
 		await expect(card).toHaveCount(0);
+		if (choice !== 'no-terms') {
+			const stale = await page.request.post('/api/local/agent-os/mode', {
+				headers: { origin: new URL(page.url()).origin },
+				data: { ...response.request().postDataJSON(), domainRenewalAccepted: choice !== 'opt-in' }
+			});
+			expect(stale.status()).toBe(409);
+			expect((await stale.json()).error).toBe('domain_approval_already_decided');
+		}
 	}
 });

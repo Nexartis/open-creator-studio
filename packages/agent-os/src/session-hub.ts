@@ -638,6 +638,10 @@ export class AgentOsSessionHub {
 	private activeTurn: ActiveTurnState | null = null;
 	private activeTurnController: AbortController | null = null;
 	private readonly approvals = new Map<string, ApprovalPrompt>();
+	private readonly approvalCleanup = new WeakMap<
+		ApprovalPrompt,
+		{ dispose: () => void; timer: ReturnType<typeof setTimeout> }
+	>();
 	private readonly approvalScopes = new Map<string, ApprovalScopeGrant>();
 	private readonly consumedPromptIds = new Map<string, number>();
 	private readonly choices = new Map<string, InteractiveChoicePrompt>();
@@ -1386,6 +1390,31 @@ export class AgentOsSessionHub {
 		return prompt;
 	}
 
+	// Keep private, process-local input only for the lifetime of a live prompt.
+	// Approval replaces the pending deadline with a separate execution deadline.
+	trackApprovalLifetime(prompt: ApprovalPrompt, onClose?: () => void): void {
+		const previous = this.approvalCleanup.get(prompt);
+		const dispose = previous?.dispose ?? onClose;
+		if (!dispose) return;
+		if (previous) clearTimeout(previous.timer);
+		const expire = () => {
+			this.approvalCleanup.delete(prompt);
+			dispose();
+		};
+		const remaining = Date.parse(prompt.executionExpiresAt ?? prompt.expiresAt) - Date.now();
+		if (
+			(prompt.status !== 'pending' && prompt.status !== 'approved') ||
+			!Number.isFinite(remaining) ||
+			remaining <= 0
+		) {
+			expire();
+			return;
+		}
+		const timer = setTimeout(expire, remaining);
+		timer.unref?.();
+		this.approvalCleanup.set(prompt, { dispose, timer });
+	}
+
 	decideApproval(
 		promptId: string,
 		decision: 'approved' | 'rejected',
@@ -1399,6 +1428,7 @@ export class AgentOsSessionHub {
 		if (!Number.isFinite(pendingDeadlineMs) || pendingDeadlineMs < nowMs) {
 			prompt.status = 'expired';
 			prompt.decidedAt = new Date(nowMs).toISOString();
+			this.trackApprovalLifetime(prompt);
 			this.persistState();
 			this.emit('APPROVAL_DECIDED', { prompt });
 			return prompt;
@@ -1422,6 +1452,7 @@ export class AgentOsSessionHub {
 			prompt.executionExpiresAt = execDeadlineIso;
 			prompt.expiresAt = execDeadlineIso;
 		}
+		this.trackApprovalLifetime(prompt);
 		this.persistState();
 		this.emit('APPROVAL_DECIDED', { prompt });
 		return prompt;
@@ -1449,6 +1480,7 @@ export class AgentOsSessionHub {
 		const deadlineMs = Date.parse(prompt.executionExpiresAt ?? prompt.expiresAt);
 		if (!Number.isFinite(deadlineMs) || deadlineMs < Date.now()) {
 			prompt.status = 'expired';
+			this.trackApprovalLifetime(prompt);
 			this.persistState();
 			return { ok: false, reason: 'expired', prompt };
 		}
@@ -1463,6 +1495,7 @@ export class AgentOsSessionHub {
 			return { ok: false, reason: 'args_digest_mismatch', prompt };
 		}
 		prompt.status = 'consumed';
+		this.trackApprovalLifetime(prompt);
 		this.consumedPromptIds.set(promptId, Date.now());
 		this.persistState();
 		this.emit('APPROVAL_DECIDED', { prompt });
@@ -1485,6 +1518,7 @@ export class AgentOsSessionHub {
 				(!Number.isFinite(deadline) || deadline < now)
 			) {
 				p.status = 'expired';
+				this.trackApprovalLifetime(p);
 				changed = true;
 			}
 			if (p.status === 'pending' || p.status === 'approved') {

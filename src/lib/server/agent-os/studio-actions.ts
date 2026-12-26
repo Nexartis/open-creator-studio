@@ -16,6 +16,11 @@ import {
 import { mediaCapabilities } from './editor-commands';
 import { draftSchema, quoteCloudClip } from '../cloud-clip-service';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import {
+	normalizeSafeCubiOrigin,
+	prepareDomainPurchaseApproval
+} from '@open-creator-studio/addon-cubicube-manager';
 import {
 	canonicalPlaylistJson,
 	inspectBezzSelection,
@@ -1412,6 +1417,37 @@ const singleTimelineWrites = new Set([
 	'studio_set_timeline_settings'
 ]);
 
+// Only this process can associate an operator's prompt with its original
+// private checkout session. The prompt, event stream and receipts stay public-safe.
+const domainApprovals = new WeakMap<ApprovalPrompt, ReturnType<typeof prepareDomainPurchaseApproval>>();
+const uiDomainContacts = new WeakMap<
+	ApprovalPrompt,
+	{ contact: unknown; preview: Record<string, unknown> }
+>();
+
+// Upstream messages and error details can echo submitted contact fields.
+// Return the checkout link and order tracking fields without that free text.
+const privateCheckoutError = 'Check the domain order in CubiCube before trying again.';
+function publicUiCheckoutResult(result: unknown) {
+	const data = result && typeof result === 'object' ? (result as Record<string, unknown>) : {};
+	const orderId = typeof data.orderId === 'string' ? data.orderId : undefined;
+	if (data.ok !== true) {
+		return data.code === 'DOMAIN_APPROVAL_INVALID'
+			? { ok: false, code: data.code, error: 'Check your CubiCube sign-in and request fresh approval.' }
+			: { ok: false, orderId, error: privateCheckoutError };
+	}
+	return {
+		ok: true,
+		orderId,
+		status: typeof data.status === 'string' ? data.status : undefined,
+		domain: typeof data.domain === 'string' ? data.domain : undefined,
+		domainId: typeof data.domainId === 'string' ? data.domainId : undefined,
+		amount: typeof data.amount === 'number' ? data.amount : undefined,
+		savedCardCharged: data.savedCardCharged === true,
+		checkoutUrl: data.status === 'checkout_required' ? data.checkoutUrl : undefined
+	};
+}
+
 export async function executeStudioAction(
 	actionName: string,
 	rawArgs: Record<string, unknown>,
@@ -1435,8 +1471,38 @@ export async function executeStudioAction(
 
 	const t0 = performance.now();
 
+	// Local approval cards post only their redacted preview. Rehydrate an exact
+	// match before normal schema, full argument digest and account verification.
+	let input = rawArgs;
+	if (
+		actionName === 'cubicube_purchase_domain' &&
+		options?.approvalPromptId &&
+		options.approvalSource !== 'mcp'
+	) {
+		const prompt = hub.getApproval(options.approvalPromptId);
+		if (prompt?.argsPreview.contact !== undefined) {
+			const saved = uiDomainContacts.get(prompt);
+			if (
+				!saved ||
+				prompt.source !== 'ui' ||
+				prompt.actionName !== actionName ||
+				prompt.status !== 'approved' ||
+				!(Date.parse(prompt.executionExpiresAt ?? prompt.expiresAt) > Date.now()) ||
+				!isDeepStrictEqual(rawArgs, saved.preview)
+			) {
+				return {
+					ok: false,
+					actionName,
+					blockedBy: 'approval_invalid',
+					error: 'Use the original approved Studio card or request fresh approval.'
+				};
+			}
+			input = { ...rawArgs, contact: saved.contact };
+		}
+	}
+
 	// 1. Validate arguments with Zod
-	const parsed = def.schema.safeParse(rawArgs ?? {});
+	const parsed = def.schema.safeParse(input ?? {});
 	if (!parsed.success) {
 		return {
 			ok: false,
@@ -1598,6 +1664,7 @@ export async function executeStudioAction(
 			}
 			if (!options?.approvalPromptId) {
 				let summary = `${def.name}: ${def.description}`;
+				let purchase: ReturnType<typeof prepareDomainPurchaseApproval> | undefined;
 				if (singleTimelineWrites.has(actionName)) {
 					summary += ` Project ${validatedArgs.projectId} · revision ${validatedArgs.expectedRevision}.`;
 				}
@@ -1622,6 +1689,20 @@ export async function executeStudioAction(
 					summary = `${def.name}: Pair owned site ${siteUrl || '(unspecified)'} · domainId=${domainId || '(unspecified)'} · controlPlaneUrl=${cpUrl}`;
 				}
 				if (actionName === 'cubicube_purchase_domain') {
+					try {
+						purchase = prepareDomainPurchaseApproval(
+							def.schema,
+							typeof validatedArgs.controlPlaneUrl === 'string' ? validatedArgs.controlPlaneUrl : undefined
+						);
+					} catch {
+						return {
+							ok: false,
+							actionName,
+							blockedBy: 'validation_error',
+							error: 'Check the CubiCube control plane and sign in before requesting approval.'
+						};
+					}
+					validatedArgs.controlPlaneUrl = purchase.origin;
 					const domain = typeof validatedArgs.domain === 'string' ? validatedArgs.domain.trim() : '';
 					const purchaseMode = validatedArgs.mode === 'preview' ? 'preview' : 'checkout';
 					const useCredits =
@@ -1630,11 +1711,10 @@ export async function executeStudioAction(
 						validatedArgs.useSavedCard === true
 							? ` · useSavedCard=true${typeof validatedArgs.expectedAmountCents === 'number' ? ` · expectedAmountCents=${validatedArgs.expectedAmountCents}` : ''}`
 							: '';
-					const cpUrl =
-						typeof validatedArgs.controlPlaneUrl === 'string' && validatedArgs.controlPlaneUrl.trim()
-							? validatedArgs.controlPlaneUrl.trim()
-							: 'default';
-					summary = `${def.name}: Purchase domain ${domain || '(unspecified)'} · mode=${purchaseMode} · useCredits=${useCredits}${savedCardSummary} · controlPlaneUrl=${cpUrl}`;
+					summary = `${def.name}: Purchase domain ${domain || '(unspecified)'} · mode=${purchaseMode} · useCredits=${useCredits}${savedCardSummary} · controlPlaneUrl=${purchase.origin}`;
+					summary += purchase.signedIn
+						? ' · This approval is valid only for the current sign-in.'
+						: ' · Signed out. This prompt cannot run a purchase. Sign in and request fresh approval.';
 				}
 				if (actionName === 'cubicube_open_billing_portal') {
 					const flow =
@@ -1680,6 +1760,14 @@ export async function executeStudioAction(
 					source: options?.approvalSource ?? 'ui',
 					agentId: options?.agentId
 				});
+				if (purchase) domainApprovals.set(prompt, purchase);
+				if (purchase?.signedIn && prompt.source === 'ui' && validatedArgs.contact !== undefined) {
+					uiDomainContacts.set(prompt, {
+						contact: validatedArgs.contact,
+						preview: structuredClone(prompt.argsPreview)
+					});
+					hub.trackApprovalLifetime(prompt, () => uiDomainContacts.delete(prompt));
+				}
 				if (options?.approvalSource === 'mcp') {
 					notifyMcpApprovalRequested({
 						kind: 'approval',
@@ -1700,10 +1788,41 @@ export async function executeStudioAction(
 					approvalPrompt: prompt,
 					reviewUrl,
 					retryWith: {
-						...Object.fromEntries(Object.entries(validatedArgs).filter(([key]) => key !== 'agentToken')),
+						...(purchase && prompt.source === 'ui'
+							? prompt.argsPreview
+							: Object.fromEntries(Object.entries(validatedArgs).filter(([key]) => key !== 'agentToken'))),
 						_approvalPromptId: prompt.id
 					}
 				};
+			}
+			if (actionName === 'cubicube_purchase_domain') {
+				const prompt = hub.getApproval(options.approvalPromptId);
+				const binding = prompt && domainApprovals.get(prompt);
+				if (
+					!prompt ||
+					!binding ||
+					prompt.source !== (options.approvalSource ?? 'ui') ||
+					(prompt.source === 'mcp' && (!prompt.agentId || prompt.agentId !== options.agentId))
+				) {
+					return {
+						ok: false,
+						actionName,
+						blockedBy: 'approval_invalid',
+						error: 'Use the original Studio session or request fresh approval.'
+					};
+				}
+				try {
+					validatedArgs.controlPlaneUrl = validatedArgs.controlPlaneUrl
+						? normalizeSafeCubiOrigin(String(validatedArgs.controlPlaneUrl))
+						: binding.origin;
+				} catch {
+					return {
+						ok: false,
+						actionName,
+						blockedBy: 'approval_invalid',
+						error: 'Invalid CubiCube control plane.'
+					};
+				}
 			}
 			const consumed = hub.consumeApprovedPrompt(
 				options.approvalPromptId,
@@ -1725,18 +1844,34 @@ export async function executeStudioAction(
 					error: `Approval rejected: ${consumed.reason}${extraHint}`
 				};
 			}
-			// The MCP schema has no consent field. Only a consumed, argument-bound
-			// local approval may add it to the private client call.
-			if (
-				actionName === 'cubicube_purchase_domain' &&
-				consumed.prompt?.domainRenewalAccepted === true &&
-				validatedArgs.renewalTerms
-			) {
-				validatedArgs.renewalConsent = {
-					...(validatedArgs.renewalTerms as object),
-					accepted: true,
-					locale: 'en'
-				};
+			if (actionName === 'cubicube_purchase_domain') {
+				const prompt = consumed.prompt;
+				const binding = prompt && domainApprovals.get(prompt);
+				if (prompt) domainApprovals.delete(prompt);
+				let authorized = false;
+				try {
+					authorized = binding?.authorize(validatedArgs) === true;
+				} catch {
+					// A changed or unreadable local configuration invalidates the consumed decision.
+				}
+				if (!authorized) {
+					return {
+						ok: false,
+						actionName,
+						blockedBy: 'approval_invalid',
+						error:
+							'Check the CubiCube account and control plane, sign in again if needed and request fresh approval.'
+					};
+				}
+				// The MCP schema has no consent field. Only a consumed, argument-bound
+				// local approval may add it to the private client call.
+				if (prompt?.domainRenewalAccepted === true && validatedArgs.renewalTerms) {
+					validatedArgs.renewalConsent = {
+						...(validatedArgs.renewalTerms as object),
+						accepted: true,
+						locale: 'en'
+					};
+				}
 			}
 		}
 	}
@@ -1843,8 +1978,14 @@ export async function executeStudioAction(
 		}
 	};
 
+	const privateCheckout =
+		actionName === 'cubicube_purchase_domain' &&
+		options?.approvalSource !== 'mcp' &&
+		executionArgs.contact !== undefined &&
+		executionArgs.mode !== 'preview';
 	try {
-		const data = await runWithGuards();
+		const result = await runWithGuards();
+		const data = privateCheckout ? publicUiCheckoutResult(result) : result;
 		const deployed = actionName === 'cubicube_deploy_stack';
 		const isDomainEnvelopeAction = DOMAIN_RESULT_ENVELOPE_ACTIONS.has(actionName);
 		const domainReturnedFailure =
@@ -1963,6 +2104,9 @@ export async function executeStudioAction(
 		return {
 			ok,
 			...(!ok ? { error: deployed ? summary : (dataErrorMessage ?? summary) } : {}),
+			...(!ok && actionName === 'cubicube_purchase_domain' && rawDataObj?.code === 'DOMAIN_APPROVAL_INVALID'
+				? { blockedBy: 'approval_invalid' as const }
+				: {}),
 			actionName,
 			...(authorizedScopeId ? { approvalScopeId: authorizedScopeId } : {}),
 			...(validatedCheckoutUrl ? { checkoutUrl: validatedCheckoutUrl } : {}),
@@ -1971,7 +2115,7 @@ export async function executeStudioAction(
 			receipt
 		};
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+		const message = privateCheckout ? privateCheckoutError : err instanceof Error ? err.message : String(err);
 		const durationMs = performance.now() - t0;
 		const receipt = hub.recordReceipt({
 			actionName,

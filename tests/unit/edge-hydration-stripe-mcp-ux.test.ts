@@ -41,6 +41,7 @@ const sampleContact = {
 };
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	resetAgentOsSingletons({ consentPath: null, persistence: null });
 });
@@ -465,6 +466,7 @@ describe('Stripe Phase 1 MCP UX wins (purchaseDomain, PII redaction, checkoutUrl
 	});
 
 	it('redacts contact PII across Co-Drive prompts/events/receipts and safely exposes validated checkoutUrl/reviewUrl only on approved cubicube_purchase_domain', async () => {
+		vi.stubEnv('CUBI_BEARER_TOKEN', 'fixture-owner');
 		await ensurePluginsBootstrapped();
 		const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
 		hub.setMode('codrive');

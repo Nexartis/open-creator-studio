@@ -80,6 +80,8 @@ Call `cubicube_preview_domain_purchase` and show the buyer the price due today. 
 
 Only the person at the approval screen can opt in. Leaving the box empty approves one registration. Selecting it authorizes the use of a saved payment method at each expiry, starting up to 24 hours beforehand. The prompt shows the term, price basis and how to withdraw. Change the setting in **CubiCube → Account → Domains** before the next payment starts. A different domain or term requires a new review.
 
+Check the control plane shown in the prompt and the account signed in to Studio. Approval is valid only for that session. A signed-out prompt cannot run a purchase. After a sign-in change, session refresh, Studio restart or change to the selected control plane, check the account and request fresh approval. If another window already decided, refresh Co-Drive to see the recorded choice. Check any existing order before starting another purchase.
+
 ---
 
 ## 4. Tool Surface Overview

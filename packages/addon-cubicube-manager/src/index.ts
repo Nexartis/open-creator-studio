@@ -6,6 +6,7 @@
 // - Registers Copilot skill (`cubicube-fullstack-builder`)
 // - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
 
+import { createHash } from 'node:crypto';
 import {
 	assertAllowedPluginDomain,
 	type DnsLookupFn,
@@ -176,6 +177,70 @@ function readFleetState(host: PluginHostContext): CubiCubeFleetState {
 function writeFleetState(host: PluginHostContext, state: CubiCubeFleetState): void {
 	host.setMeta(FLEET_META_KEY, JSON.stringify(state));
 }
+
+// Registration, approval and execution share object identity in this process.
+// Neither a JSON argument nor a restored prompt carries checkout authority.
+const purchaseHosts = new WeakMap<object, PluginHostContext>();
+const approvedPurchases = new WeakMap<
+	object,
+	{
+		host: PluginHostContext;
+		origin: string;
+		owner: string;
+		fromFleet: boolean;
+	}
+>();
+
+function purchaseSchema<T extends z.ZodTypeAny>(host: PluginHostContext, schema: T): T {
+	purchaseHosts.set(schema, host);
+	return schema;
+}
+
+function ownerBinding(origin: string, token: string | null) {
+	// The host's email is only a hint. Pin the precise bearer instead, including
+	// for opaque sessions. A token rotation requires a new individual decision.
+	return token?.trim()
+		? createHash('sha256')
+				.update(JSON.stringify([origin, token]))
+				.digest('hex')
+		: null;
+}
+
+function purchaseOrigin(host: PluginHostContext, requested?: string) {
+	const origin = normalizeSafeCubiOrigin(requested || readFleetState(host).controlPlaneUrl);
+	assertAllowedPluginDomain(origin, host.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains, {
+		allowLoopback: true,
+		pluginId: CUBICUBE_MANAGER_MANIFEST.id
+	});
+	return origin;
+}
+
+export function prepareDomainPurchaseApproval(schema: object, requested?: string) {
+	const host = purchaseHosts.get(schema);
+	if (!host) throw new Error('Domain purchase unavailable');
+	const origin = purchaseOrigin(host, requested);
+	const owner = ownerBinding(origin, host.getCubiAuth(origin).token);
+	return {
+		origin,
+		signedIn: !!owner,
+		authorize(args: object) {
+			if (
+				!owner ||
+				purchaseOrigin(host, requested) !== origin ||
+				ownerBinding(origin, host.getCubiAuth(origin).token) !== owner
+			)
+				return false;
+			approvedPurchases.set(args, { host, origin, owner, fromFleet: !requested });
+			return true;
+		}
+	};
+}
+
+const invalidPurchase = {
+	ok: false,
+	code: 'DOMAIN_APPROVAL_INVALID',
+	error: 'Check the CubiCube account and control plane, sign in again if needed and request a fresh approval.'
+};
 
 function upsertFleetRecord(
 	list: HydratedCubiCubeRecord[],
@@ -874,35 +939,49 @@ export function createCubiCubeManagerPlugin(options?: {
 				riskLevel: 'high',
 				alwaysConfirm: true,
 				spotlightTarget: 'station-cubicubes',
-				schema: z.object({
-					controlPlaneUrl: z.string().optional(),
-					domain: z.string().min(3).max(253),
-					mode: z.enum(['preview', 'checkout']).optional(),
-					promoCode: z.string().min(1).max(64).optional(),
-					useCredits: z.boolean().optional(),
-					returnUrl: z.string().url().optional(),
-					flowSessionId: z.string().min(1).optional(),
-					autoRegisterIfCoveredByCredits: z.boolean().optional(),
-					contact: domainContactSchema.optional(),
-					renewalTerms: z
-						.object({
-							version: z.literal('domain-renewal-v1'),
-							domain: z.string().min(3).max(253),
-							years: z.number().int().positive().max(10)
-						})
-						.strict()
-						.optional(),
-					useSavedCard: z.boolean().optional(),
-					expectedAmountCents: z.number().int().finite().positive().optional()
-				}),
+				schema: purchaseSchema(
+					host,
+					z.object({
+						controlPlaneUrl: z.string().optional(),
+						domain: z.string().min(3).max(253),
+						mode: z.enum(['preview', 'checkout']).optional(),
+						promoCode: z.string().min(1).max(64).optional(),
+						useCredits: z.boolean().optional(),
+						returnUrl: z.string().url().optional(),
+						flowSessionId: z.string().min(1).optional(),
+						autoRegisterIfCoveredByCredits: z.boolean().optional(),
+						contact: domainContactSchema.optional(),
+						renewalTerms: z
+							.object({
+								version: z.literal('domain-renewal-v1'),
+								domain: z.string().min(3).max(253),
+								years: z.number().int().positive().max(10)
+							})
+							.strict()
+							.optional(),
+						useSavedCard: z.boolean().optional(),
+						expectedAmountCents: z.number().int().finite().positive().optional()
+					})
+				),
 				run: async (args) => {
-					const state = readFleetState(host);
-					const cpUrl = await assertPluginTargetAllowed(
-						host,
-						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					const approved = approvedPurchases.get(args);
+					approvedPurchases.delete(args);
+					if (!approved || approved.host !== host || args.controlPlaneUrl !== approved.origin)
+						return invalidPurchase;
+					const cpUrl = await assertPluginTargetAllowed(host, approved.origin);
+					if (approved.fromFleet && purchaseOrigin(host) !== cpUrl) return invalidPurchase;
+					const { token, source } = host.getCubiAuth(cpUrl);
+					if (ownerBinding(cpUrl, token) !== approved.owner) return invalidPurchase;
+					// Snapshot only the approved access token. Never refresh, replay or
+					// switch identities between checkout and credit-covered registration.
+					const options = { ...resolvePluginClientOptions(host), allowCookieFallback: false };
+					const result = await purchaseControlPlaneDomain(
+						cpUrl,
+						{ token, source, hasRefreshToken: false },
+						args,
+						options
 					);
-					const auth = host.getCubiAuth(cpUrl);
-					return purchaseControlPlaneDomain(cpUrl, auth, args, resolvePluginClientOptions(host));
+					return result.httpStatus === 401 && !result.orderId ? invalidPurchase : result;
 				}
 			});
 

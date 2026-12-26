@@ -47,11 +47,16 @@ function registerIssuedMcpSession(sessionId: string): void {
 const MCP_PROMPTS = [
 	{
 		name: 'plan_music_video',
-		description: 'Plan a beat-locked music video project with scenes, visual director preset, and audio/video generation sequence.',
+		description:
+			'Plan a beat-locked music video project with scenes, visual director preset, and audio/video generation sequence.',
 		arguments: [
 			{ name: 'concept', description: 'Creative concept or song mood', required: false },
 			{ name: 'bpm', description: 'Target tempo in BPM (e.g. 124)', required: false },
-			{ name: 'styleTheme', description: 'Director style preset (cyber, noir, goldcel, etc.)', required: false }
+			{
+				name: 'styleTheme',
+				description: 'Director style preset (cyber, noir, goldcel, etc.)',
+				required: false
+			}
 		],
 		build: (args: Record<string, string>) =>
 			[
@@ -62,7 +67,8 @@ const MCP_PROMPTS = [
 	},
 	{
 		name: 'master_and_qc',
-		description: 'Render the active timeline or director cut and verify broadcast Master QC (BT.709, EBU R128 loudness, A/V sync).',
+		description:
+			'Render the active timeline or director cut and verify broadcast Master QC (BT.709, EBU R128 loudness, A/V sync).',
 		arguments: [
 			{ name: 'projectId', description: 'Studio project ID', required: false },
 			{ name: 'targetLufs', description: 'Target integrated loudness in LUFS (e.g. -14)', required: false }
@@ -76,7 +82,8 @@ const MCP_PROMPTS = [
 	},
 	{
 		name: 'publish_to_cubi',
-		description: 'Validate 10,000-bps splits, probe paired Creator Cubi v2, and prepare a resumable OCME release pipeline.',
+		description:
+			'Validate 10,000-bps splits, probe paired Creator Cubi v2, and prepare a resumable OCME release pipeline.',
 		arguments: [
 			{ name: 'projectId', description: 'Studio project ID', required: false },
 			{ name: 'collectionSlug', description: 'Target Creator Cubi collection slug', required: false }
@@ -90,7 +97,8 @@ const MCP_PROMPTS = [
 	},
 	{
 		name: 'inspect_cubicube_fleet',
-		description: 'Inspect connected CubiCube full-stack sites, readiness, archetypes, and pending human-approval proposals.',
+		description:
+			'Inspect connected CubiCube full-stack sites, readiness, archetypes, and pending human-approval proposals.',
 		arguments: [
 			{ name: 'siteUrl', description: 'Optional specific CubiCube origin URL to hydrate', required: false }
 		],
@@ -117,7 +125,8 @@ const MCP_RESOURCES = [
 	{
 		uri: 'studio://codrive/state',
 		name: 'Co-Drive Live State',
-		description: 'Live OAEI 2.0 session snapshot: autonomy mode, wheel lock, active project, telemetry, pending approvals, and choices.',
+		description:
+			'Live OAEI 2.0 session snapshot: autonomy mode, wheel lock, active project, telemetry, pending approvals, and choices.',
 		mimeType: 'application/json'
 	},
 	{
@@ -135,7 +144,8 @@ const MCP_RESOURCES = [
 	{
 		uri: 'studio://cubicubes/fleet',
 		name: 'CubiCube Fleet Snapshot',
-		description: 'Current status of the CubiCube Full-Stack Manager add-on and hydrated CubiCube fleet (when activated).',
+		description:
+			'Current status of the CubiCube Full-Stack Manager add-on and hydrated CubiCube fleet (when activated).',
 		mimeType: 'application/json'
 	}
 ] as const;
@@ -231,7 +241,9 @@ async function readBoundedTextBody(
 	return { ok: true, text };
 }
 
-async function readStudioResource(uri: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+async function readStudioResource(
+	uri: string
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
 	const hub = getAgentOsHub();
 	if (uri === 'studio://codrive/state') {
 		return {
@@ -281,9 +293,7 @@ async function readStudioResource(uri: string): Promise<{ ok: true; text: string
 		return {
 			ok: true,
 			text: JSON.stringify(
-				listRes.ok
-					? listRes.data
-					: { active: false, message: listRes.error ?? 'cubicube_addon_not_active' },
+				listRes.ok ? listRes.data : { active: false, message: listRes.error ?? 'cubicube_addon_not_active' },
 				null,
 				2
 			)
@@ -299,7 +309,8 @@ export const GET: RequestHandler = async ({ request }) => {
 		{
 			ok: false,
 			error: 'method_not_allowed',
-			message: 'Streamable HTTP MCP endpoint does not serve SSE on GET. Use POST for JSON-RPC 2.0 requests or DELETE to end a session.'
+			message:
+				'Streamable HTTP MCP endpoint does not serve SSE on GET. Use POST for JSON-RPC 2.0 requests or DELETE to end a session.'
 		},
 		{
 			status: 405,
@@ -379,9 +390,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	if (method === 'initialize') {
 		const requestedProtocol =
-			typeof payload.params?.protocolVersion === 'string'
-				? payload.params.protocolVersion.trim()
-				: '';
+			typeof payload.params?.protocolVersion === 'string' ? payload.params.protocolVersion.trim() : '';
 		const negotiatedProtocol = SUPPORTED_PROTOCOL_VERSIONS.has(requestedProtocol)
 			? requestedProtocol
 			: MCP_PROTOCOL_VERSION;
@@ -411,13 +420,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	if (incomingSessionId && !issuedMcpSessions.has(incomingSessionId)) {
-		return rpcError(
-			id,
-			-32000,
-			'Unknown or expired Mcp-Session-Id; call initialize first',
-			404,
-			{ code: 'mcp_session_required' }
-		);
+		return rpcError(id, -32000, 'Unknown or expired Mcp-Session-Id; call initialize first', 404, {
+			code: 'mcp_session_required'
+		});
 	}
 
 	// Notification: MUST return 202 Accepted with empty body per Streamable HTTP 2025-06-18
@@ -570,7 +575,8 @@ export const POST: RequestHandler = async ({ request }) => {
 				'cubi_code_push_preview',
 				'studio_codrive_wait_signal',
 				'studio_generate_song_acemusic',
-				'studio_generate_song_acestep'
+				'studio_generate_song_acestep',
+				'cubicube_get_domain_order_status'
 			].includes(toolName)
 				? request.signal
 				: undefined,

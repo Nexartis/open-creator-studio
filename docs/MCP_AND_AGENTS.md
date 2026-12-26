@@ -74,6 +74,14 @@ Every agent session operates under **Human Priority Law**:
 - **Co-Drive:** Safe local edits and media generation alongside you; the agent yields immediately whenever you interact with the UI.
 - **Autopilot** can execute multiple steps. High-risk actions require operator approval. An active approval scope may authorize a matching call within its limits. Actions marked individual-only (such as `studio_pair_owned_site` and `cubicube_purchase_domain`) and stack replacement require a separate confirmation. When a tool returns `blockedBy: "approval_required"`, Studio auto-opens Co-Drive, returns a direct `reviewUrl` (`/?codrive=1&approval=<id>`), and agents should block on `studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 })` and retry immediately once approved. Check mode, consent and scope on the connected Studio session before acting.
 
+### Registering a domain
+
+Call `cubicube_preview_domain_purchase` and show the buyer the price due today. When the preview includes `data.preview.renewalTerms`, pass that object unchanged as `renewalTerms` to `cubicube_purchase_domain`. This opens a separate, unchecked renewal choice in the individual Co-Drive prompt. If the preview has no terms, the purchase is one-time. A saved-card purchase also needs `expectedAmountCents` matching the current order.
+
+Only the person at the approval screen can opt in. Leaving the box empty approves one registration. Selecting it authorizes the use of a saved payment method at each expiry, starting up to 24 hours beforehand. The prompt shows the term, price basis and how to withdraw. Change the setting in **CubiCube → Account → Domains** before the next payment starts. A different domain or term requires a new review.
+
+Check the control plane shown in the prompt and the account signed in to Studio. Approval is valid only for that session. A signed-out prompt cannot run a purchase. After a sign-in change, session refresh, Studio restart or change to the selected control plane, check the account and request fresh approval. If another window already decided, refresh Co-Drive to see the recorded choice. Check any existing order before starting another purchase.
+
 ---
 
 ## 4. Tool Surface Overview

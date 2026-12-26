@@ -3600,6 +3600,8 @@ export async function purchaseControlPlaneDomain(
 		flowSessionId?: string;
 		autoRegisterIfCoveredByCredits?: boolean;
 		contact?: DomainContactInput;
+		// Supplied only by the individual Co-Drive decision, excluded from tool input.
+		renewalConsent?: { accepted: true; version: string; domain: string; years: number; locale: 'en' };
 		useSavedCard?: boolean;
 		expectedAmountCents?: number;
 	},
@@ -3801,6 +3803,7 @@ export async function purchaseControlPlaneDomain(
 				...(validatedReturnUrl ? { returnUrl: validatedReturnUrl } : {}),
 				...(payload.flowSessionId?.trim() ? { flowSessionId: payload.flowSessionId.trim() } : {}),
 				...(validatedContact ? { contact: validatedContact } : {}),
+				...(payload.renewalConsent ? { renewalConsent: payload.renewalConsent } : {}),
 				...(isSavedCardCheckout
 					? {
 							useSavedCard: true,

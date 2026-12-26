@@ -2144,7 +2144,8 @@
 		args: Record<string, unknown>,
 		decision: 'approved' | 'rejected',
 		executeImmediately = true,
-		grantScope?: { durationMinutes: number; includeRelated?: boolean }
+		grantScope?: { durationMinutes: number; includeRelated?: boolean },
+		domainRenewalAccepted = false
 	) {
 		workflowNotice = null;
 		const res = await fetch('/api/local/agent-os/mode', {
@@ -2154,6 +2155,7 @@
 				action: 'decide_approval',
 				promptId,
 				decision,
+				domainRenewalAccepted,
 				...(grantScope ? { grantScope } : {})
 			})
 		});
@@ -2173,6 +2175,13 @@
 			workflowNotice = {
 				tone: 'error',
 				text: `Approval ${promptId} expired before confirmation. Ask the agent to re-request or approve a scoped bundle.`
+			};
+			return;
+		}
+		if (!res.ok || decidedPromptStatus !== decision) {
+			workflowNotice = {
+				tone: 'error',
+				text: 'The requested decision was not confirmed. Refresh the approval before trying again.'
 			};
 			return;
 		}

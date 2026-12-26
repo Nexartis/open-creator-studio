@@ -6,6 +6,7 @@
 // - Registers Copilot skill (`cubicube-fullstack-builder`)
 // - Exposes plugin HTTP sub-routes (`/api/plugins/cubicube-manager/*`)
 
+import { createHash } from 'node:crypto';
 import {
 	assertAllowedPluginDomain,
 	type DnsLookupFn,
@@ -176,6 +177,70 @@ function readFleetState(host: PluginHostContext): CubiCubeFleetState {
 function writeFleetState(host: PluginHostContext, state: CubiCubeFleetState): void {
 	host.setMeta(FLEET_META_KEY, JSON.stringify(state));
 }
+
+// Registration, approval and execution share object identity in this process.
+// Neither a JSON argument nor a restored prompt carries checkout authority.
+const purchaseHosts = new WeakMap<object, PluginHostContext>();
+const approvedPurchases = new WeakMap<
+	object,
+	{
+		host: PluginHostContext;
+		origin: string;
+		owner: string;
+		fromFleet: boolean;
+	}
+>();
+
+function purchaseSchema<T extends z.ZodTypeAny>(host: PluginHostContext, schema: T): T {
+	purchaseHosts.set(schema, host);
+	return schema;
+}
+
+function ownerBinding(origin: string, token: string | null) {
+	// The host's email is only a hint. Pin the precise bearer instead, including
+	// for opaque sessions. A token rotation requires a new individual decision.
+	return token?.trim()
+		? createHash('sha256')
+				.update(JSON.stringify([origin, token]))
+				.digest('hex')
+		: null;
+}
+
+function purchaseOrigin(host: PluginHostContext, requested?: string) {
+	const origin = normalizeSafeCubiOrigin(requested || readFleetState(host).controlPlaneUrl);
+	assertAllowedPluginDomain(origin, host.allowedDomains ?? CUBICUBE_MANAGER_MANIFEST.allowedDomains, {
+		allowLoopback: true,
+		pluginId: CUBICUBE_MANAGER_MANIFEST.id
+	});
+	return origin;
+}
+
+export function prepareDomainPurchaseApproval(schema: object, requested?: string) {
+	const host = purchaseHosts.get(schema);
+	if (!host) throw new Error('Domain purchase unavailable');
+	const origin = purchaseOrigin(host, requested);
+	const owner = ownerBinding(origin, host.getCubiAuth(origin).token);
+	return {
+		origin,
+		signedIn: !!owner,
+		authorize(args: object) {
+			if (
+				!owner ||
+				purchaseOrigin(host, requested) !== origin ||
+				ownerBinding(origin, host.getCubiAuth(origin).token) !== owner
+			)
+				return false;
+			approvedPurchases.set(args, { host, origin, owner, fromFleet: !requested });
+			return true;
+		}
+	};
+}
+
+const invalidPurchase = {
+	ok: false,
+	code: 'DOMAIN_APPROVAL_INVALID',
+	error: 'Check the CubiCube account and control plane, sign in again if needed and request a fresh approval.'
+};
 
 function upsertFleetRecord(
 	list: HydratedCubiCubeRecord[],
@@ -482,7 +547,7 @@ export function createCubiCubeManagerPlugin(options?: {
 					'Check the Sentinel account and control plane with `cubicube_list_fleet`. This is a cache. Page through `cubicube_account_inventory` for owned sites and use `cubi_code_status` on the exact domain.',
 					'When `cubicube_hydrate_fleet` reports `untrustedCustomDomains`, pair any active owned domain or custom subdomain (including `core-cubi-edge-omnicommerce-v1`, `showrunner-v2`, `broadcaster-v2`, or universal apps) with `studio_pair_owned_site` after individual operator confirmation in Co-Drive. Keep `studio_pair_owned_creator_site` for pinned Creator v2 release verification.',
 					'When any mutating tool returns `blockedBy: "approval_required"`, call `studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 })` to block until the operator approves in Vela (Studio Co-Drive), then retry immediately with the exact same arguments plus `_approvalPromptId`.',
-					'For domain registration: check availability via `cubicube_search_domains`, run `cubicube_preview_domain_purchase` first (checking `requiresContact` / `requiredContactFields` for WHOIS preflight), then call `cubicube_purchase_domain` with individual Co-Drive approval (optionally passing `useSavedCard: true` and `expectedAmountCents` for saved-card checkout) and track completion with `cubicube_get_domain_order_status`. To set up/update a saved card, view invoices, manage tax IDs, or cancel a subscription, use `cubicube_open_billing_portal` and present the returned `billing.stripe.com` URL directly to the operator without automating card entry.',
+					'For domain registration: check availability via `cubicube_search_domains`, run `cubicube_preview_domain_purchase` first (checking `requiresContact` / `requiredContactFields` for WHOIS preflight), then call `cubicube_purchase_domain` with individual Co-Drive approval (passing preview renewalTerms unchanged for an optional human opt-in, plus `useSavedCard: true` and `expectedAmountCents` only for saved-card checkout) and track completion with `cubicube_get_domain_order_status`. To set up/update a saved card, view invoices, manage tax IDs, or cancel a subscription, use `cubicube_open_billing_portal` and present the returned `billing.stripe.com` URL directly to the operator without automating card entry.',
 					'To deploy onto a custom-domain subdomain inline, pass `parentDomainId` (or `parentDomainName`) + `subdomainName` + `coreCubiId` (e.g. `core-cubi-edge-omnicommerce-v1`) on `cubicube_deploy_stack`.',
 					'Check the owner record with `cubicube_get_creator_connect_registration` on the exact control plane and domain ID. Match the app, deployment and commit to the live workspace. Registration alone cannot prove that the deployed app authenticates. A null authenticatedAt means unknown.',
 					'Pull verified source with `cubi_code_pull` (active_release). Read the workspace guide. Keep managed changes inside customizablePages. Never substitute a draft or scaffold.',
@@ -867,34 +932,56 @@ export function createCubiCubeManagerPlugin(options?: {
 			host.registerAction({
 				name: 'cubicube_purchase_domain',
 				description:
-					'Initiate Stripe Checkout, charge a saved card off-session (`useSavedCard: true` + optional `expectedAmountCents` price guard; falls back to Stripe Checkout if SCA is required), or complete credit/promo-covered domain registration on cubicube.com. Accepts optional WHOIS/billing contact ({ firstName, lastName, email, phone, address1, address2?, city, state, zip, country } with 2-letter ISO country). For read-only price/credit checks without approval prompts, use cubicube_preview_domain_purchase. To add or update a saved card, use cubicube_open_billing_portal.',
+					'Initiate Stripe Checkout, charge a saved card off-session (`useSavedCard: true` + required `expectedAmountCents` price guard; falls back to Stripe Checkout if SCA is required), or complete credit/promo-covered domain registration on cubicube.com. Accepts optional WHOIS/billing contact ({ firstName, lastName, email, phone, address1, address2?, city, state, zip, country } with 2-letter ISO country). First use cubicube_preview_domain_purchase. Pass data.preview.renewalTerms unchanged to offer the operator an optional renewal checkbox in Co-Drive. Approval of this purchase alone never enables renewal. To add or update a saved card, use cubicube_open_billing_portal.',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
 				riskLevel: 'high',
 				alwaysConfirm: true,
 				spotlightTarget: 'station-cubicubes',
-				schema: z.object({
-					controlPlaneUrl: z.string().optional(),
-					domain: z.string().min(3).max(253),
-					mode: z.enum(['preview', 'checkout']).optional(),
-					promoCode: z.string().min(1).max(64).optional(),
-					useCredits: z.boolean().optional(),
-					returnUrl: z.string().url().optional(),
-					flowSessionId: z.string().min(1).optional(),
-					autoRegisterIfCoveredByCredits: z.boolean().optional(),
-					contact: domainContactSchema.optional(),
-					useSavedCard: z.boolean().optional(),
-					expectedAmountCents: z.number().int().finite().positive().optional()
-				}),
+				schema: purchaseSchema(
+					host,
+					z.object({
+						controlPlaneUrl: z.string().optional(),
+						domain: z.string().min(3).max(253),
+						mode: z.enum(['preview', 'checkout']).optional(),
+						promoCode: z.string().min(1).max(64).optional(),
+						useCredits: z.boolean().optional(),
+						returnUrl: z.string().url().optional(),
+						flowSessionId: z.string().min(1).optional(),
+						autoRegisterIfCoveredByCredits: z.boolean().optional(),
+						contact: domainContactSchema.optional(),
+						renewalTerms: z
+							.object({
+								version: z.literal('domain-renewal-v1'),
+								domain: z.string().min(3).max(253),
+								years: z.number().int().positive().max(10)
+							})
+							.strict()
+							.optional(),
+						useSavedCard: z.boolean().optional(),
+						expectedAmountCents: z.number().int().finite().positive().optional()
+					})
+				),
 				run: async (args) => {
-					const state = readFleetState(host);
-					const cpUrl = await assertPluginTargetAllowed(
-						host,
-						args.controlPlaneUrl || state.controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL
+					const approved = approvedPurchases.get(args);
+					approvedPurchases.delete(args);
+					if (!approved || approved.host !== host || args.controlPlaneUrl !== approved.origin)
+						return invalidPurchase;
+					const cpUrl = await assertPluginTargetAllowed(host, approved.origin);
+					if (approved.fromFleet && purchaseOrigin(host) !== cpUrl) return invalidPurchase;
+					const { token, source } = host.getCubiAuth(cpUrl);
+					if (ownerBinding(cpUrl, token) !== approved.owner) return invalidPurchase;
+					// Snapshot only the approved access token. Never refresh, replay or
+					// switch identities between checkout and credit-covered registration.
+					const options = { ...resolvePluginClientOptions(host), allowCookieFallback: false };
+					const result = await purchaseControlPlaneDomain(
+						cpUrl,
+						{ token, source, hasRefreshToken: false },
+						args,
+						options
 					);
-					const auth = host.getCubiAuth(cpUrl);
-					return purchaseControlPlaneDomain(cpUrl, auth, args, resolvePluginClientOptions(host));
+					return result.httpStatus === 401 && !result.orderId ? invalidPurchase : result;
 				}
 			});
 
@@ -933,9 +1020,7 @@ export function createCubiCubeManagerPlugin(options?: {
 						{
 							...(args.flow !== undefined ? { flow: args.flow } : {}),
 							...(args.returnUrl !== undefined ? { returnUrl: args.returnUrl } : {}),
-							...(args.clientOperationId !== undefined
-								? { clientOperationId: args.clientOperationId }
-								: {})
+							...(args.clientOperationId !== undefined ? { clientOperationId: args.clientOperationId } : {})
 						},
 						resolvePluginClientOptions(host)
 					);

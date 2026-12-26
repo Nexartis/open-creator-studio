@@ -111,7 +111,32 @@
 	let coDriveHeight = $state(280);
 	let connectAgentOpen = $state(false);
 	let connectSiteOpen = $state(false);
+	let fleetDomains = $state<
+		Array<{ origin: string; domainName: string; title: string; readinessStatus?: string }>
+	>([]);
 	let pluginManagerOpen = $state(false);
+
+	async function loadFleetDomains() {
+		try {
+			const res = await fetch('/api/plugins/cubicube-manager/state').then((r) => r.json());
+			const raw = Array.isArray(res?.state?.cubicubes)
+				? (res.state.cubicubes as Array<Record<string, unknown>>)
+				: [];
+			fleetDomains = raw
+				.map((item) => ({
+					origin: String(item.origin ?? '').trim(),
+					domainName: String(item.domainName ?? item.origin ?? '').trim(),
+					title: String(item.title ?? item.domainName ?? item.origin ?? '').trim(),
+					readinessStatus:
+						item.readiness && typeof item.readiness === 'object'
+							? String((item.readiness as Record<string, unknown>).status ?? '')
+							: undefined
+				}))
+				.filter((d) => Boolean(d.origin) && Boolean(d.domainName));
+		} catch {
+			// non-fatal
+		}
+	}
 	let pluginStations = $state<StationMeta[]>([]);
 	let activeAddonsCount = $state(0);
 	let pendingPairing = $state<PendingCubiPairing | null>(null);
@@ -2519,6 +2544,7 @@
 			} else {
 				void checkAutoConnectBootstrap();
 			}
+			void loadFleetDomains();
 			if (st && allStations.some((s) => s.id === st)) {
 				openTool(st);
 			}
@@ -2561,6 +2587,9 @@
 
 	<ConnectAgentModal
 		open={connectAgentOpen}
+		cubiDomain={pairedDomainLabel}
+		cubiEmail={health?.cubiAuth?.email ?? null}
+		projectTitle={activeProject?.title ?? null}
 		onClose={() => {
 			connectAgentOpen = false;
 			void loadAgentBackendLabel();
@@ -2573,14 +2602,19 @@
 		currentSiteUrl={activeProject?.cubiSiteUrl || health?.cubiAuth?.siteUrl || ''}
 		isConnected={Boolean(pairedDomainLabel)}
 		authStatus={health?.cubiAuth ?? null}
-		onClose={() => (connectSiteOpen = false)}
+		onClose={() => {
+			connectSiteOpen = false;
+			void loadFleetDomains();
+		}}
 		onSaveSiteUrl={async (url) => {
 			lastProbedCubiOrigin = '';
 			await saveCubiSiteUrl(url);
+			void loadFleetDomains();
 		}}
 		onRefreshAuth={async () => {
 			lastProbedCubiOrigin = '';
 			await loadAll();
+			void loadFleetDomains();
 		}}
 		onOpenOcmeCloud={() => openTool('publish')}
 		onOpenCubiCubesManager={() => openTool('cubicubes')}
@@ -2713,6 +2747,12 @@
 				cubiEmail={health?.cubiAuth?.email ?? null}
 				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel && cubiSiteReachable === 'online')}
 				cubiOffline={Boolean(pairedDomainLabel && cubiSiteReachable === 'offline')}
+				{fleetDomains}
+				onSelectDomain={async (origin) => {
+					lastProbedCubiOrigin = '';
+					await saveCubiSiteUrl(origin);
+					showToast(`Switched active domain to ${origin.replace(/^https?:\/\//i, '')}`);
+				}}
 				sidebarOpen={leftRailOpen}
 				activeTasksCount={liveAttentionTasksCount}
 				controlState={liveControlState}

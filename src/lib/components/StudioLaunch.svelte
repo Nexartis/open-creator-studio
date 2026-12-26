@@ -2,7 +2,6 @@
 <script lang="ts">
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount, type Snippet } from 'svelte';
-	import LaunchReel from './LaunchReel.svelte';
 	import type { WorkflowPreset } from './BlankCanvasWorkflow.svelte';
 
 	let {
@@ -16,6 +15,7 @@
 		onProjects,
 		onImport,
 		onAsk,
+		onConnectAgent,
 		onPreset
 	}: {
 		children: Snippet;
@@ -28,6 +28,7 @@
 		onProjects: () => void;
 		onImport: () => void;
 		onAsk: () => void;
+		onConnectAgent?: () => void;
 		onPreset: (preset: WorkflowPreset) => void;
 	} = $props();
 
@@ -40,163 +41,426 @@
 		'customize-cubicube': 'M12 3l9 5v9l-9 5-9-5V8zM3 8l9 5 9-5m-9 5v9'
 	};
 
-	// Only animate the first visit in this window. The artwork never blocks input.
-	const seenKey = 'ocs.launch.seen.v1';
-	let showGuide = $state(false);
-	let motionAllowed = $state(false);
-	let playing = $state(false);
+	let stageEl: HTMLElement | undefined = $state();
+	let tiltX = $state(0);
+	let tiltY = $state(0);
+	let floatY = $state(0);
+	let floatRoll = $state(0);
+	let shimmerPos = $state(28);
+	let targetTiltX = 0;
+	let targetTiltY = 0;
+
 	onMount(() => {
 		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
-		function syncMotion() {
-			motionAllowed = !preference.matches;
-			if (!motionAllowed) playing = false;
-		}
-		syncMotion();
-		preference.addEventListener('change', syncMotion);
-		try {
-			playing = motionAllowed && !sessionStorage.getItem(seenKey);
-			sessionStorage.setItem(seenKey, '1');
-		} catch {
-			// Storage may be disabled. Leave replay available without repeated autoplay.
-		}
-		return () => preference.removeEventListener('change', syncMotion);
+		if (preference.matches) return;
+
+		let rafId = 0;
+		const start = performance.now();
+		const tick = (now: number) => {
+			if (preference.matches) {
+				floatY = 0;
+				floatRoll = 0;
+				tiltX = 0;
+				tiltY = 0;
+				return;
+			}
+			const t = (now - start) / 1000;
+			const tau = Math.PI * 2;
+			floatY =
+				Math.sin((t * tau) / 11) * 4.2 +
+				Math.sin((t * tau) / 19) * 2.0 +
+				Math.sin((t * tau) / 29) * 1.0;
+			floatRoll = Math.sin((t * tau) / 15) * 1.3 + Math.sin((t * tau) / 23) * 0.65;
+			shimmerPos = 50 + Math.sin((t * tau) / 9.5) * 38;
+
+			tiltX += (targetTiltX - tiltX) * 0.085;
+			tiltY += (targetTiltY - tiltY) * 0.085;
+			rafId = window.requestAnimationFrame(tick);
+		};
+		rafId = window.requestAnimationFrame(tick);
+
+		return () => window.cancelAnimationFrame(rafId);
 	});
-	$effect(() => {
-		if (!playing) return;
-		const timer = window.setTimeout(() => (playing = false), 2300);
-		return () => window.clearTimeout(timer);
-	});
+
+	function handlePointerMove(event: PointerEvent) {
+		if (!stageEl) return;
+		const rect = stageEl.getBoundingClientRect();
+		const nx = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
+		const ny = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
+		targetTiltY = Math.max(-1, Math.min(1, nx)) * 9;
+		targetTiltX = Math.max(-1, Math.min(1, -ny)) * 6.5;
+	}
+
+	function handlePointerLeave() {
+		targetTiltX = 0;
+		targetTiltY = 0;
+	}
+
+	const visorTransform = $derived(
+		`perspective(1100px) translate3d(${(tiltY * 1.05).toFixed(2)}px, ${(floatY - tiltX * 0.75).toFixed(2)}px, 28px) rotateX(${tiltX.toFixed(2)}deg) rotateY(${tiltY.toFixed(2)}deg) rotateZ(${floatRoll.toFixed(2)}deg)`
+	);
+
+	const wordmarkTransform = $derived(
+		`perspective(1200px) translate3d(${(-tiltY * 0.55).toFixed(2)}px, ${(tiltX * 0.45).toFixed(2)}px, 0px) rotateX(${(tiltX * 0.22).toFixed(2)}deg) rotateY(${(tiltY * 0.22).toFixed(2)}deg)`
+	);
 </script>
 
 <div class="launch" data-testid="studio-launch">
-	<header class="hero">
-		<div class={['art', { 'ocs-intro': playing }]}>
-			<LaunchReel />
-		</div>
-		<div class="copy">
-			<button
-				type="button"
-				class="project"
-				data-testid="launch-projects"
-				onclick={onProjects}
-				title="Choose or create a project"
-			>
-				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 3h9v11H3zm0 6h18" /></svg>
-				<span>{projectTitle || 'Choose a project'}</span>
-				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5" /></svg>
-			</button>
-			<h1 data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
-			<p>
-				Make music, edit video or start a sponsor brief. Work on your device, with or without Vela.
-			</p>
-			<div class="actions">
-				<button type="button" class="primary" data-testid="launch-collab" onclick={onEditor}>
-					Open Collab editor
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg>
-				</button>
-				<button type="button" class="import" data-testid="launch-song" disabled={projectsLoading} onclick={onSong}>
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13M9 18a3.5 3 0 1 1-7 0a3.5 3 0 1 1 7 0M21 16a3.5 3 0 1 1-7 0a3.5 3 0 1 1 7 0" /></svg>
-					Create song
-				</button>
-				<button
-					type="button"
-					class="import"
-					data-testid="launch-import"
-					onclick={onImport}
-					disabled={importing}
-				>
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v5h16v-5M12 15V4m-5 5 5-5 5 5" /></svg>
-					{importing ? 'Importing…' : 'Import files'}
-				</button>
+	<h1 class="sr-only" data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
+
+	<!-- Single Unified Container: V2 + Floating Goggles Stage above Workflow Cards -->
+	<section class="studio-hub" aria-label="Studio workflows">
+		<div
+			class="v2-stage"
+			bind:this={stageEl}
+			onpointermove={handlePointerMove}
+			onpointerleave={handlePointerLeave}
+			aria-hidden="true"
+		>
+			<!-- Brushed Metallic V2 Wordmark -->
+			<div class="v2-wordmark" style:transform={wordmarkTransform}>
+				<svg viewBox="0 0 1100 540" preserveAspectRatio="xMidYMid meet" class="v2-svg">
+					<defs>
+						<linearGradient id="ocs-launch-metal-base" x1="0%" y1="0%" x2="0%" y2="100%">
+							<stop offset="0%" stop-color="#3e3c39" />
+							<stop offset="16%" stop-color="#69655f" />
+							<stop offset="30%" stop-color="#edeae4" />
+							<stop offset="42%" stop-color="#9e9991" />
+							<stop offset="56%" stop-color="#4c4945" />
+							<stop offset="72%" stop-color="#c6c1b8" />
+							<stop offset="88%" stop-color="#e5e1da" />
+							<stop offset="100%" stop-color="#76716a" />
+						</linearGradient>
+
+						<linearGradient
+							id="ocs-launch-specular-sweep"
+							x1="0%"
+							y1={`${Math.max(0, shimmerPos - 26)}%`}
+							x2="12%"
+							y2={`${Math.min(100, shimmerPos + 26)}%`}
+						>
+							<stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+							<stop offset="42%" stop-color="#faf8f5" stop-opacity="0.34" />
+							<stop offset="50%" stop-color="#ffffff" stop-opacity="0.72" />
+							<stop offset="58%" stop-color="#efeae1" stop-opacity="0.28" />
+							<stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+						</linearGradient>
+
+						<pattern id="ocs-launch-brushed-grain" width="120" height="6" patternUnits="userSpaceOnUse">
+							<line
+								x1="0"
+								y1="1"
+								x2="120"
+								y2="1"
+								stroke="#000000"
+								stroke-opacity="0.14"
+								stroke-width="0.8"
+							/>
+							<line
+								x1="0"
+								y1="3.5"
+								x2="120"
+								y2="3.5"
+								stroke="#ffffff"
+								stroke-opacity="0.09"
+								stroke-width="0.6"
+							/>
+							<line
+								x1="0"
+								y1="5.2"
+								x2="120"
+								y2="5.2"
+								stroke="#000000"
+								stroke-opacity="0.1"
+								stroke-width="0.5"
+							/>
+						</pattern>
+					</defs>
+
+					<text x="550" y="456" text-anchor="middle" class="v2-text" fill="url(#ocs-launch-metal-base)">
+						V2
+					</text>
+					<text
+						x="550"
+						y="456"
+						text-anchor="middle"
+						class="v2-text"
+						fill="url(#ocs-launch-brushed-grain)"
+					>
+						V2
+					</text>
+					<text
+						x="550"
+						y="456"
+						text-anchor="middle"
+						class="v2-text"
+						fill="url(#ocs-launch-specular-sweep)"
+					>
+						V2
+					</text>
+				</svg>
+			</div>
+
+			<!-- Floating 3D Spatial Visor -->
+			<div class="visor-wrap">
+				<div class="visor-rig" style:transform={visorTransform}>
+					<img
+						src="/brand/open-creator-studio-visor.png"
+						alt=""
+						class="visor-img"
+						draggable="false"
+					/>
+				</div>
 			</div>
 		</div>
-		{#if motionAllowed}
-			<button type="button" class="replay" data-testid="launch-motion" onclick={() => (playing = !playing)}>
-				<svg viewBox="0 0 24 24" aria-hidden="true">
-					<path d={playing ? 'M6 5l10 7-10 7zM19 5v14' : 'M4 3v6h6M4 9a8.5 8.5 0 1 1-.1 6'} />
-				</svg>
-				{playing ? 'Skip intro' : 'Replay intro'}
-			</button>
-		{/if}
-	</header>
 
-	{@render children()}
+		<!-- Workflow Tabs & Quick Actions Docked Inside the Same Container -->
+		<div class="workflows-dock">
+			<div class="dock-bar">
+				<div class="dock-left">
+					<button
+						type="button"
+						class="quick-chip"
+						data-testid="launch-projects"
+						onclick={onProjects}
+						title="Choose or create a project"
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 3h9v11H3zm0 6h18" /></svg>
+						<span>{projectTitle || 'Choose a project'}</span>
+						<svg viewBox="0 0 24 24" aria-hidden="true" class="caret"><path d="M7 10l5 5 5-5" /></svg>
+					</button>
+					<button type="button" class="quick-chip primary-chip" data-testid="launch-collab" onclick={onEditor}>
+						<span>Collab editor</span>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg>
+					</button>
+					<button
+						type="button"
+						class="quick-chip"
+						data-testid="launch-song"
+						disabled={projectsLoading}
+						onclick={onSong}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path d="M9 18V5l12-2v13M9 18a3.5 3 0 1 1-7 0a3.5 3 0 1 1 7 0M21 16a3.5 3 0 1 1-7 0a3.5 3 0 1 1 7 0" />
+						</svg>
+						<span>Create song</span>
+					</button>
+					<button
+						type="button"
+						class="quick-chip"
+						data-testid="launch-import"
+						onclick={onImport}
+						disabled={importing}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v5h16v-5M12 15V4m-5 5 5-5 5 5" /></svg>
+						<span>{importing ? 'Importing…' : 'Import files'}</span>
+					</button>
+				</div>
 
-	<section aria-label="Common workflows">
-		<div class="heading">
-			<h2>Start with a workflow</h2>
-			<button
-				type="button"
-				class="guide-toggle"
-				aria-expanded={showGuide}
-				onclick={() => (showGuide = !showGuide)}
-				>{showGuide ? 'Hide guide' : 'Getting started'}<svg viewBox="0 0 24 24" aria-hidden="true"
-					><path d={showGuide ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'} /></svg
-				></button
-			>
-			<button type="button" data-testid="open-custom-prompt-btn" onclick={onAsk}>
-				<svg viewBox="0 0 24 24" aria-hidden="true"
-					><path d="M5 4h14q2 0 2 2v9q0 2-2 2h-9l-6 4v-4q-1 0-1-2V6q0-2 2-2zM8 9h8m-8 4h5" /></svg
-				>
-				Ask agent
-			</button>
-		</div>
-		{#if showGuide}
-			<ol class="guide">
-				<li>Choose a project using the folder above, or create a new one.</li>
-				<li>Drop local media here or choose Generate Media to make a take.</li>
-				<li>Open the Collab editor. Add your takes, mark a section and ask the agent for a change.</li>
-			</ol>
-		{/if}
-		<div class="workflows" data-testid="workflow-presets-grid">
-			{#each presets as preset (preset.id)}
-				<button
-					type="button"
-					class="workflow"
-					data-testid="preset-{preset.id}"
-					onclick={() => onPreset(preset)}
-				>
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons[preset.id]} /></svg>
-					<span class="title">{preset.title}</span>
-					<svg viewBox="0 0 24 24" aria-hidden="true" class="arrow"><path d="M5 19 19 5M6 5h13v13" /></svg>
-					<span class="description">{preset.description}</span>
-				</button>
-			{/each}
+				<div class="dock-right">
+					{#if onConnectAgent}
+						<button
+							type="button"
+							class="quick-chip ask-chip"
+							data-testid="launch-handoff-agent-btn"
+							onclick={onConnectAgent}
+							title="Download Studio skill or connect Claude, ChatGPT, Antigravity, or Cursor over MCP"
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+							</svg>
+							<span>Give to AI agent</span>
+						</button>
+					{/if}
+					<button type="button" class="quick-chip ask-chip" data-testid="open-custom-prompt-btn" onclick={onAsk}>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path d="M5 4h14q2 0 2 2v9q0 2-2 2h-9l-6 4v-4q-1 0-1-2V6q0-2 2-2zM8 9h8m-8 4h5" />
+						</svg>
+						<span>Ask agent</span>
+					</button>
+				</div>
+			</div>
+
+			<div class="workflows" data-testid="workflow-presets-grid">
+				{#each presets as preset (preset.id)}
+					<button
+						type="button"
+						class="workflow"
+						data-testid="preset-{preset.id}"
+						onclick={() => onPreset(preset)}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true" class="wf-icon"><path d={icons[preset.id]} /></svg>
+						<span class="title">{preset.title}</span>
+						<svg viewBox="0 0 24 24" aria-hidden="true" class="arrow"><path d="M5 19 19 5M6 5h13v13" /></svg>
+						<span class="description">{preset.description}</span>
+					</button>
+				{/each}
+			</div>
 		</div>
 	</section>
+
+	{@render children()}
 </div>
 
 <style>
 	.launch {
 		container-type: inline-size;
-		--accent: #9df8ef;
-		--line: #27282d;
-		--white: #fbfbff;
-		color: var(--white);
+		color: #f4f4f5;
 	}
+
+	.studio-hub {
+		position: relative;
+		border-radius: 18px;
+		overflow: hidden;
+		background: radial-gradient(
+			ellipse 76% 58% at 50% 24%,
+			#1a1a1a 0%,
+			#0f0f0f 52%,
+			#090909 100%
+		);
+		border: 1px solid rgba(255, 255, 255, 0.05);
+		transition: border-color 0.25s ease;
+	}
+
+	.studio-hub:hover {
+		border-color: rgba(255, 255, 255, 0.11);
+	}
+
+	/* Pure V2 + Goggles Visual Stage */
+	.v2-stage {
+		position: relative;
+		width: 100%;
+		height: clamp(235px, 35vh, 330px);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		isolation: isolate;
+		user-select: none;
+		overflow: hidden;
+	}
+
+	.v2-stage::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(
+			circle at 50% 22%,
+			rgba(255, 255, 255, 0.07) 0%,
+			transparent 60%
+		);
+		pointer-events: none;
+		z-index: 0;
+	}
+
+	.v2-wordmark {
+		position: absolute;
+		inset: 10px 6%;
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+		will-change: transform;
+	}
+
+	.v2-svg {
+		width: 100%;
+		height: 100%;
+		max-width: 720px;
+		overflow: visible;
+		filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.56));
+	}
+
+	.v2-text {
+		font-family: var(--font-display, var(--font-sans));
+		font-size: 470px;
+		font-weight: 900;
+		letter-spacing: -0.045em;
+		paint-order: stroke fill;
+		stroke: rgba(255, 255, 255, 0.14);
+		stroke-width: 1.5px;
+	}
+
+	.visor-wrap {
+		position: relative;
+		z-index: 2;
+		width: 100%;
+		height: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+		padding: 16px;
+	}
+
+	.visor-rig {
+		width: clamp(220px, 34%, 360px);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		will-change: transform;
+		transform-style: preserve-3d;
+	}
+
+	.visor-img {
+		width: 100%;
+		height: auto;
+		display: block;
+		filter: drop-shadow(0 28px 34px rgba(0, 0, 0, 0.68)) drop-shadow(0 6px 14px rgba(0, 0, 0, 0.4));
+	}
+
+	/* Workflow Tabs Docked Directly Below V2 + Goggles */
+	.workflows-dock {
+		border-top: 1px solid rgba(255, 255, 255, 0.06);
+		padding: clamp(14px, 1.8cqw, 20px) clamp(16px, 2cqw, 24px) clamp(18px, 2.2cqw, 24px);
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.dock-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.dock-left,
+	.dock-right {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+
 	button {
 		cursor: pointer;
 		text-align: left;
 		display: inline-flex;
 		align-items: center;
-		gap: 8px;
+		gap: 7px;
 		transition:
-			color 0.16s,
-			background 0.16s,
-			border-color 0.16s;
+			color 0.16s ease,
+			background-color 0.16s ease,
+			border-color 0.16s ease,
+			transform 0.16s ease;
 	}
+
 	button:disabled {
 		cursor: progress;
-		opacity: 0.65;
+		opacity: 0.45;
 	}
+
 	button:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 3px;
+		outline: 1px solid #ffffff;
+		outline-offset: 2px;
 		z-index: 1;
 	}
+
 	button svg {
-		width: 17px;
-		height: 17px;
+		width: 15px;
+		height: 15px;
 		flex: none;
 		stroke: currentColor;
 		fill: none;
@@ -204,261 +468,144 @@
 		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
-	.hero {
-		position: relative;
-		isolation: isolate;
-		overflow: hidden;
-		background: #0c0d1a;
-		border: 1px solid #292639;
-		border-radius: 16px;
-	}
-	.art {
-		position: absolute;
-		inset: 0 0 0 25%;
-		z-index: -2;
-	}
-	.hero::before {
-		content: '';
-		position: absolute;
-		inset: 0;
-		z-index: -1;
-		background: linear-gradient(
-			90deg,
-			#090b14 3%,
-			#090b14 25%,
-			#090b14de 35%,
-			#090b1455 49%,
-			transparent 62%
-		);
-	}
-	.copy {
-		padding: clamp(27px, 3.5cqw, 48px);
-	}
-	.project {
+
+	.quick-chip {
+		height: 32px;
+		padding: 0 12px;
+		border-radius: 999px;
+		border: 1px solid transparent;
+		background: rgba(255, 255, 255, 0.04);
+		color: #b4b4bb;
 		font-size: 12px;
-		max-width: 44%;
-		color: #bcbfd3;
-		line-height: 1.5;
+		font-weight: 500;
+		letter-spacing: -0.01em;
+		max-width: 240px;
 	}
-	.project span {
+
+	.quick-chip span {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.project svg:first-child {
-		color: var(--accent);
+
+	.quick-chip:hover:not(:disabled) {
+		background: rgba(255, 255, 255, 0.09);
+		border-color: rgba(255, 255, 255, 0.16);
+		color: #ffffff;
 	}
-	.project:hover,
-	.heading button:hover {
-		color: white;
+
+	.quick-chip .caret {
+		width: 13px;
+		height: 13px;
+		opacity: 0.6;
 	}
-	h1 {
-		margin: clamp(21px, 2.5cqw, 32px) 0 15px;
-		max-width: 9.4em;
-		text-wrap: balance;
-		font: 700 clamp(38px, 5cqw, 60px)/1.04 var(--font-display);
-		letter-spacing: -0.062em;
+
+	.primary-chip {
+		background: #f4f4f5;
+		color: #09090b;
+		font-weight: 600;
 	}
-	.copy p {
-		max-width: min(39%, 380px);
-		color: #c9cad9;
-		font-size: clamp(14px, 1.45cqw, 16px);
-		line-height: 1.52;
+
+	.primary-chip:hover:not(:disabled) {
+		background: #ffffff;
+		color: #000000;
+		border-color: transparent;
 	}
-	.actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 10px;
-		margin-top: clamp(20px, 2.4cqw, 32px);
+
+	.ask-chip {
+		background: transparent;
+		color: #a1a1aa;
 	}
-	.actions button {
-		border-radius: 50px;
-		padding: 0 18px;
-		min-height: 42px;
-		justify-content: center;
-		font-size: 13px;
-		font-weight: 700;
-		letter-spacing: -0.02em;
+
+	.ask-chip:hover:not(:disabled) {
+		background: rgba(255, 255, 255, 0.07);
+		border-color: rgba(255, 255, 255, 0.14);
+		color: #ffffff;
 	}
-	.primary {
-		background: var(--accent);
-		color: #091819;
-	}
-	.primary:hover {
-		background: #d1fff9;
-	}
-	.import {
-		border: 1px solid #ffffff50;
-		background: #0d0f1cce;
-	}
-	.import:hover {
-		background: #191c31;
-		border-color: #ffffffaa;
-	}
-	.replay {
-		position: absolute;
-		right: 17px;
-		top: 17px;
-		border-radius: 20px;
-		border: 1px solid #ffffff36;
-		padding: 6px 11px;
-		background: #0a0b1aa8;
-		font-size: 11px;
-		color: #e4e4f0;
-	}
-	.replay:hover {
-		background: #0b0c1c;
-	}
-	.replay svg {
-		width: 14px;
-		height: 14px;
-	}
-	.heading {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 10px;
-		justify-content: space-between;
-		align-items: center;
-		margin: 28px 0 14px;
-	}
-	h2 {
-		font: 500 19px/1.25 var(--font-display);
-		letter-spacing: -0.036em;
-	}
-	.heading button {
-		font-size: 13px;
-		color: var(--accent);
-		min-height: 32px;
-	}
-	.guide {
-		list-style: decimal;
-		padding: 14px 16px 14px 32px;
-		margin: 0 0 16px;
-		border-inline-start: 2px solid var(--accent);
-		background: #111116;
-		font-size: 14px;
-		line-height: 1.65;
-	}
-	.guide li::marker {
-		color: var(--accent);
-	}
-	.heading .guide-toggle {
-		margin-right: auto;
-		color: #bcbfd3;
-		gap: 3px;
-	}
+
 	.workflows {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 10px;
+		gap: 8px;
 	}
+
 	.workflow {
 		display: grid;
-		grid-template-columns: 20px 1fr auto;
+		grid-template-columns: 18px 1fr auto;
 		align-content: start;
-		gap: 8px 10px;
-		border-radius: 10px;
-		border: 1px solid var(--line);
-		background: #101012;
-		padding: clamp(14px, 1.65cqw, 20px);
+		gap: 7px 10px;
+		border-radius: 12px;
+		border: 1px solid transparent;
+		background: rgba(255, 255, 255, 0.025);
+		padding: clamp(13px, 1.45cqw, 17px);
 	}
+
 	.workflow:hover {
-		border-color: #4b5359;
-		background: #16171b;
+		border-color: rgba(255, 255, 255, 0.14);
+		background: rgba(255, 255, 255, 0.055);
 	}
-	.workflow svg {
-		color: var(--accent);
-		width: 20px;
-		height: 20px;
+
+	.workflow .wf-icon {
+		color: #d4d4d8;
+		width: 18px;
+		height: 18px;
+		margin-top: 1px;
 	}
-	.workflow:nth-child(2n) svg {
-		color: #ffc098;
+
+	.workflow:hover .wf-icon {
+		color: #ffffff;
 	}
+
 	.workflow svg.arrow {
-		width: 14px;
-		height: 14px;
-		color: #8e9099;
+		width: 13px;
+		height: 13px;
+		color: #52525b;
+		margin-top: 2px;
 	}
+
 	.workflow:hover svg.arrow {
-		color: white;
+		color: #f4f4f5;
 	}
+
 	.title {
-		font-size: 14px;
-		font-weight: 700;
-		letter-spacing: -0.03em;
+		font-size: 13.5px;
+		font-weight: 600;
+		letter-spacing: -0.02em;
+		color: #f4f4f5;
 	}
+
 	.description {
 		grid-column: 2 / -1;
-		color: #a8a9b2;
-		font-size: 13px;
-		line-height: 1.5;
+		color: #8b8b94;
+		font-size: 12.5px;
+		line-height: 1.48;
 	}
-	@container (max-width: 900px) {
+
+	.workflow:hover .description {
+		color: #a1a1aa;
+	}
+
+	@container (max-width: 860px) {
 		.workflows {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
-		.copy p {
-			max-width: 43%;
-		}
-		.art {
-			left: 30%;
-		}
-		.hero::before {
-			background: linear-gradient(90deg, #090b14 30%, #090b14ca 43%, transparent 65%);
-		}
-		.actions button {
-			padding: 0 14px;
+		.visor-rig {
+			width: clamp(200px, 44%, 310px);
 		}
 	}
-	@container (max-width: 660px) {
-		.art {
-			inset: 0 0 auto;
-			height: 43cqw;
-		}
-		.hero::before {
-			background: linear-gradient(0deg, #090b14 calc(100% - 43cqw), transparent calc(100% - 26cqw));
-		}
-		.copy {
-			padding: 38cqw 20px 22px;
-		}
-		.project {
-			max-width: 100%;
-			color: white;
-		}
-		.copy p {
-			max-width: 44ch;
-		}
-		h1 {
-			font-size: clamp(32px, 7.7cqw, 44px);
-			line-height: 1.05;
-			margin: 16px 0 12px;
-			max-width: 100%;
-			overflow-wrap: anywhere;
-		}
-		.replay {
-			top: 10px;
-			right: 10px;
-		}
-		.heading {
-			margin-top: 18px;
-		}
-	}
+
 	@container (max-width: 560px) {
+		.v2-stage {
+			height: 210px;
+		}
+		.visor-rig {
+			width: clamp(180px, 64%, 260px);
+		}
 		.workflows {
 			grid-template-columns: 1fr;
 		}
-		.heading {
-			gap: 5px;
-		}
-		h2 {
-			font-size: 17px;
-		}
 	}
-	@container (max-width: 366px) {
-		.actions button {
-			width: 100%;
-		}
-	}
+
 	@media (prefers-reduced-motion: reduce) {
 		button {
 			transition: none;

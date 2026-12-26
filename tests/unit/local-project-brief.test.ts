@@ -71,7 +71,7 @@ describe('local sponsor brief', () => {
 	});
 
 	it('keeps native and web labels aligned while preserving technical identities', () => {
-		expect(STUDIO_DISPLAY_NAME).toBe('Human Creativity Studio');
+		expect(STUDIO_DISPLAY_NAME).toBe('V2 Creator Studio');
 		expect(readFileSync('src/app.html', 'utf8')).toContain(`<title>${STUDIO_DISPLAY_NAME}</title>`);
 		expect(readFileSync('desktop/main.ts', 'utf8')).toContain(`title: '${STUDIO_DISPLAY_NAME}'`);
 		expect(STUDIO_AGENT_IDENTITY).toMatchObject({

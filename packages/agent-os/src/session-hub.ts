@@ -1389,7 +1389,7 @@ export class AgentOsSessionHub {
 	decideApproval(
 		promptId: string,
 		decision: 'approved' | 'rejected',
-		options?: { executionTtlMs?: number }
+		options?: { executionTtlMs?: number; domainRenewalAccepted?: boolean }
 	): ApprovalPrompt | null {
 		const prompt = this.approvals.get(promptId);
 		if (!prompt) return null;
@@ -1406,6 +1406,13 @@ export class AgentOsSessionHub {
 		prompt.status = decision;
 		prompt.decidedAt = new Date(nowMs).toISOString();
 		if (decision === 'approved') {
+			if (
+				prompt.actionName === 'cubicube_purchase_domain' &&
+				prompt.argsPreview.renewalTerms &&
+				prompt.argsPreview.mode !== 'preview'
+			) {
+				prompt.domainRenewalAccepted = options?.domainRenewalAccepted === true;
+			}
 			const execTtlMs = clampNumber(
 				options?.executionTtlMs ?? DEFAULT_EXECUTION_APPROVAL_TTL_MS,
 				MIN_EXECUTION_APPROVAL_TTL_MS,

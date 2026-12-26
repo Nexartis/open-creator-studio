@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import DomainRenewalConsent from './DomainRenewalConsent.svelte';
+	let renewals = $state<Record<string, boolean>>({});
 	import { onMount, tick } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
 	import DeploymentWindow from './DeploymentWindow.svelte';
@@ -275,6 +277,7 @@
 				action: 'decide_approval',
 				promptId,
 				decision,
+				domainRenewalAccepted: renewals[promptId] === true,
 				...(grantScope ? { grantScope } : {})
 			})
 		});
@@ -294,6 +297,13 @@
 			approvalNotice = {
 				tone: 'error',
 				text: `Prompt ${promptId} expired before confirmation. Re-trigger or request a scoped approval.`
+			};
+			return;
+		}
+		if (!res.ok || decidedStatus !== decision) {
+			approvalNotice = {
+				tone: 'error',
+				text: 'The requested decision was not confirmed. Refresh the approval before trying again.'
 			};
 			return;
 		}
@@ -910,6 +920,9 @@
 						</div>
 					</div>
 					<p class="mt-1 text-[11px] text-[var(--ink-main)]">{prompt.summary}</p>
+{#if prompt.actionName === 'cubicube_purchase_domain'}
+						<DomainRenewalConsent args={prompt.argsPreview} bind:checked={renewals[prompt.id]} />
+					{/if}
 {#if cubiApproval(prompt.actionName,prompt.argsPreview)}<p class="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--ink-main)]" dir="ltr">{cubiApproval(prompt.actionName,prompt.argsPreview)}</p>{/if}
 					{#if argRows.length > 0 && !cubiApproval(prompt.actionName,prompt.argsPreview)}
 						<dl class="mt-1.5 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 rounded bg-[var(--bg-inspector)] px-2 py-1.5 font-mono text-[9px]">

@@ -482,7 +482,7 @@ export function createCubiCubeManagerPlugin(options?: {
 					'Check the Sentinel account and control plane with `cubicube_list_fleet`. This is a cache. Page through `cubicube_account_inventory` for owned sites and use `cubi_code_status` on the exact domain.',
 					'When `cubicube_hydrate_fleet` reports `untrustedCustomDomains`, pair any active owned domain or custom subdomain (including `core-cubi-edge-omnicommerce-v1`, `showrunner-v2`, `broadcaster-v2`, or universal apps) with `studio_pair_owned_site` after individual operator confirmation in Co-Drive. Keep `studio_pair_owned_creator_site` for pinned Creator v2 release verification.',
 					'When any mutating tool returns `blockedBy: "approval_required"`, call `studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 })` to block until the operator approves in Vela (Studio Co-Drive), then retry immediately with the exact same arguments plus `_approvalPromptId`.',
-					'For domain registration: check availability via `cubicube_search_domains`, run `cubicube_preview_domain_purchase` first (checking `requiresContact` / `requiredContactFields` for WHOIS preflight), then call `cubicube_purchase_domain` with individual Co-Drive approval (optionally passing `useSavedCard: true` and `expectedAmountCents` for saved-card checkout) and track completion with `cubicube_get_domain_order_status`. To set up/update a saved card, view invoices, manage tax IDs, or cancel a subscription, use `cubicube_open_billing_portal` and present the returned `billing.stripe.com` URL directly to the operator without automating card entry.',
+					'For domain registration: check availability via `cubicube_search_domains`, run `cubicube_preview_domain_purchase` first (checking `requiresContact` / `requiredContactFields` for WHOIS preflight), then call `cubicube_purchase_domain` with individual Co-Drive approval (passing preview renewalTerms unchanged for an optional human opt-in, plus `useSavedCard: true` and `expectedAmountCents` only for saved-card checkout) and track completion with `cubicube_get_domain_order_status`. To set up/update a saved card, view invoices, manage tax IDs, or cancel a subscription, use `cubicube_open_billing_portal` and present the returned `billing.stripe.com` URL directly to the operator without automating card entry.',
 					'To deploy onto a custom-domain subdomain inline, pass `parentDomainId` (or `parentDomainName`) + `subdomainName` + `coreCubiId` (e.g. `core-cubi-edge-omnicommerce-v1`) on `cubicube_deploy_stack`.',
 					'Check the owner record with `cubicube_get_creator_connect_registration` on the exact control plane and domain ID. Match the app, deployment and commit to the live workspace. Registration alone cannot prove that the deployed app authenticates. A null authenticatedAt means unknown.',
 					'Pull verified source with `cubi_code_pull` (active_release). Read the workspace guide. Keep managed changes inside customizablePages. Never substitute a draft or scaffold.',
@@ -867,7 +867,7 @@ export function createCubiCubeManagerPlugin(options?: {
 			host.registerAction({
 				name: 'cubicube_purchase_domain',
 				description:
-					'Initiate Stripe Checkout, charge a saved card off-session (`useSavedCard: true` + optional `expectedAmountCents` price guard; falls back to Stripe Checkout if SCA is required), or complete credit/promo-covered domain registration on cubicube.com. Accepts optional WHOIS/billing contact ({ firstName, lastName, email, phone, address1, address2?, city, state, zip, country } with 2-letter ISO country). For read-only price/credit checks without approval prompts, use cubicube_preview_domain_purchase. To add or update a saved card, use cubicube_open_billing_portal.',
+					'Initiate Stripe Checkout, charge a saved card off-session (`useSavedCard: true` + required `expectedAmountCents` price guard; falls back to Stripe Checkout if SCA is required), or complete credit/promo-covered domain registration on cubicube.com. Accepts optional WHOIS/billing contact ({ firstName, lastName, email, phone, address1, address2?, city, state, zip, country } with 2-letter ISO country). First use cubicube_preview_domain_purchase. Pass data.preview.renewalTerms unchanged to offer the operator an optional renewal checkbox in Co-Drive. Approval of this purchase alone never enables renewal. To add or update a saved card, use cubicube_open_billing_portal.',
 				category: 'cubicubes',
 				mutates: true,
 				authorityTier: 'operator_confirm',
@@ -884,6 +884,14 @@ export function createCubiCubeManagerPlugin(options?: {
 					flowSessionId: z.string().min(1).optional(),
 					autoRegisterIfCoveredByCredits: z.boolean().optional(),
 					contact: domainContactSchema.optional(),
+					renewalTerms: z
+						.object({
+							version: z.literal('domain-renewal-v1'),
+							domain: z.string().min(3).max(253),
+							years: z.number().int().positive().max(10)
+						})
+						.strict()
+						.optional(),
 					useSavedCard: z.boolean().optional(),
 					expectedAmountCents: z.number().int().finite().positive().optional()
 				}),
@@ -933,9 +941,7 @@ export function createCubiCubeManagerPlugin(options?: {
 						{
 							...(args.flow !== undefined ? { flow: args.flow } : {}),
 							...(args.returnUrl !== undefined ? { returnUrl: args.returnUrl } : {}),
-							...(args.clientOperationId !== undefined
-								? { clientOperationId: args.clientOperationId }
-								: {})
+							...(args.clientOperationId !== undefined ? { clientOperationId: args.clientOperationId } : {})
 						},
 						resolvePluginClientOptions(host)
 					);

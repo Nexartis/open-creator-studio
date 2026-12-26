@@ -142,6 +142,8 @@ export interface ApprovalPrompt {
 	summary: string;
 	argsDigest: string;
 	argsPreview: Record<string, unknown>;
+	/** Optional separate choice made in the local individual approval dialog. */
+	domainRenewalAccepted?: boolean;
 	riskLevel: ApprovalRiskLevel;
 	source?: 'ui' | 'mcp';
 	agentId?: string;

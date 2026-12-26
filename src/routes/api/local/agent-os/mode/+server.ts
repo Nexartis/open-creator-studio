@@ -66,7 +66,7 @@ export const POST: RequestHandler = async (event) => {
 		const prompt = hub.decideApproval(
 			body.promptId,
 			body.decision,
-			executionTtlMs ? { executionTtlMs } : undefined
+			{ executionTtlMs, domainRenewalAccepted: body.domainRenewalAccepted === true }
 		);
 		if (!prompt) {
 			return json({ ok: false, error: 'approval_prompt_not_found' }, { status: 404 });

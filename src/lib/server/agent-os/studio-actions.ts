@@ -1446,6 +1446,20 @@ export async function executeStudioAction(
 		};
 	}
 	const validatedArgs = parsed.data as Record<string, unknown>;
+	if (actionName === 'cubicube_purchase_domain' && validatedArgs.renewalTerms) {
+		const terms = validatedArgs.renewalTerms as { domain: string };
+		if (
+			terms.domain !== String(validatedArgs.domain).trim().toLowerCase() ||
+			validatedArgs.mode === 'preview'
+		) {
+			return {
+				ok: false,
+				actionName,
+				blockedBy: 'validation_error',
+				error: 'Use renewal terms from the checkout preview for this domain.'
+			};
+		}
+	}
 
 	// 2. Human Priority Law: operator wheel preemption blocks mutating & UI-driving actions
 	const isUiDrivingAction =
@@ -1709,6 +1723,19 @@ export async function executeStudioAction(
 					actionName,
 					blockedBy: 'approval_invalid',
 					error: `Approval rejected: ${consumed.reason}${extraHint}`
+				};
+			}
+			// The MCP schema has no consent field. Only a consumed, argument-bound
+			// local approval may add it to the private client call.
+			if (
+				actionName === 'cubicube_purchase_domain' &&
+				consumed.prompt?.domainRenewalAccepted === true &&
+				validatedArgs.renewalTerms
+			) {
+				validatedArgs.renewalConsent = {
+					...(validatedArgs.renewalTerms as object),
+					accepted: true,
+					locale: 'en'
 				};
 			}
 		}

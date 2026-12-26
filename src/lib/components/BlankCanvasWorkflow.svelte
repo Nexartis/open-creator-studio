@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import DomainRenewalConsent from './DomainRenewalConsent.svelte';
+	let renewals = $state<Record<string, boolean>>({});
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { tick } from 'svelte';
 	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
@@ -207,7 +209,8 @@
 			args: Record<string, unknown>,
 			decision: 'approved' | 'rejected',
 			executeImmediately?: boolean,
-			grantScope?: { durationMinutes: number; includeRelated?: boolean }
+			grantScope?: { durationMinutes: number; includeRelated?: boolean },
+			domainRenewalAccepted?: boolean
 		) => Promise<void> | void;
 		onDecideScope?: (
 			scopeId: string,
@@ -2772,6 +2775,9 @@
 							>
 								<span class="bc-caption text-white">Confirm Action · {copy.title}</span>
 								<p class="bc-body text-[#d4d4d4]">{copy.body}</p>
+{#if approval.actionName === 'cubicube_purchase_domain'}
+						<DomainRenewalConsent args={approval.argsPreview} bind:checked={renewals[approval.id]} />
+					{/if}
 {#if cubiApproval(approval.actionName,approval.argsPreview)}<p class="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--ink-main)]" dir="ltr">{cubiApproval(approval.actionName,approval.argsPreview)}</p>{/if}
 								<p class="font-mono text-[11px] text-[#737373]">
 									Expires in {formatRemainingMinutes(approval.expiresAt)} · {approval.id}
@@ -2785,7 +2791,9 @@
 												approval.actionName,
 												approval.argsPreview ?? {},
 												'approved',
-												approval.source !== 'mcp'
+												approval.source !== 'mcp',
+												undefined,
+												renewals[approval.id] === true
 											)}
 										class="bc-pill-cta py-2 text-[12px]"
 									>

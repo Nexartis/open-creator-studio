@@ -790,6 +790,64 @@ describe('Saved-card Phase 2 pass-through in purchaseControlPlaneDomain & cubicu
 		expect(blocked.approvalPrompt?.summary).toContain('expectedAmountCents=1499');
 	});
 
+	it.each([true, false, undefined])(
+		'binds renewal permission to the individual local approval (%s)',
+		async (accepted) => {
+			await ensurePluginsBootstrapped();
+			const action = getStudioAction('cubicube_purchase_domain')!;
+			const { hub, consent } = resetAgentOsSingletons({ consentPath: null, persistence: null });
+			hub.setMode('codrive');
+			const args = {
+				domain: 'saved.example',
+				useSavedCard: true,
+				expectedAmountCents: 1499,
+				renewalTerms: { domain: 'saved.example', years: 1, version: 'domain-renewal-v1' },
+				renewalConsent: { accepted: true },
+				domainRenewalAccepted: true
+			};
+			const options = { hub, consent, approvalSource: 'mcp' as const, agentId: 'studio-test' };
+			const run = vi.spyOn(action, 'run').mockImplementation(async (input) => {
+				return purchaseControlPlaneDomain(
+					'https://cubicube.com',
+					testAuth,
+					input as Parameters<typeof purchaseControlPlaneDomain>[2],
+					{
+						resolveDns: false,
+						fetchImpl: async (_url, init) => {
+							const body = JSON.parse(String(init?.body));
+							posted.push(body);
+							return Response.json({ orderId: 'ord_example', savedCardCharged: true });
+						}
+					}
+				);
+			});
+			const posted: Record<string, unknown>[] = [];
+			const prompt = await executeStudioAction(action.name, args, options);
+			expect(prompt.blockedBy).toBe('approval_required');
+			expect(prompt.approvalPrompt?.argsPreview.renewalConsent).toBeUndefined();
+			const approvalPromptId = prompt.approvalPrompt!.id;
+			hub.decideApproval(approvalPromptId, 'approved', { domainRenewalAccepted: accepted });
+			const runOptions = { ...options, approvalPromptId };
+			const changed = await executeStudioAction(
+				action.name,
+				{
+					...args,
+					renewalTerms: { ...args.renewalTerms, years: 2 }
+				},
+				runOptions
+			);
+			expect(changed.blockedBy).toBe('approval_invalid');
+			await executeStudioAction(action.name, args, runOptions);
+			await executeStudioAction(action.name, args, runOptions);
+			expect(run).toHaveBeenCalledOnce();
+			expect(posted).toHaveLength(1);
+			expect(posted[0]?.savedCardApproved).toBe(true);
+			expect(posted[0]?.renewalConsent).toEqual(
+				accepted ? { ...args.renewalTerms, accepted: true, locale: 'en' } : undefined
+			);
+		}
+	);
+
 	it('strips useSavedCard and expectedAmountCents on plugin HTTP POST domains/purchase so savedCardApproved is never sent without Co-Drive approval', async () => {
 		const postedBodies: Array<Record<string, unknown>> = [];
 		const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
@@ -827,6 +885,7 @@ describe('Saved-card Phase 2 pass-through in purchaseControlPlaneDomain & cubicu
 			query: {},
 			body: {
 				domain: 'http-route.cubicubes.ai',
+				renewalConsent: { accepted: true },
 				mode: 'checkout',
 				useSavedCard: true,
 				savedCardApproved: true,

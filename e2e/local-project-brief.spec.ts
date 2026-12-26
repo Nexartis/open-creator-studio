@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 const input = {
@@ -121,4 +124,132 @@ test('a late file read cannot change a newer manual selection', async ({ page })
 	await page.evaluate(() => window.dispatchEvent(new Event('release-brief-read')));
 	await expect(page.locator('body')).toHaveAttribute('data-brief-read', 'complete');
 	await expect(brief.locator('summary')).toContainText('Birthday card');
+});
+
+test('a supplied master stays private and requires a fresh review for a new version, report or video', async ({
+	page
+}) => {
+	const path = test.info().outputPath('synthetic.webm');
+	execFileSync('ffmpeg', [
+		'-nostdin',
+		'-loglevel',
+		'error',
+		'-f',
+		'lavfi',
+		'-i',
+		'color=c=blue:s=160x120:r=10:d=6',
+		'-c:v',
+		'libvpx',
+		'-threads',
+		'1',
+		'-f',
+		'webm',
+		'-y',
+		path
+	]);
+	const video = readFileSync(path);
+	const sha256 = createHash('sha256').update(video).digest('hex');
+	const report = {
+		...input,
+		cut: 'open',
+		seconds: 6,
+		sidecarMatched: false,
+		master: { sha256, sizeBytes: video.length, durationMs: 6000, width: 160, height: 120 }
+	};
+	const leaked: string[] = [];
+	await page.route('**/*', (route) => {
+		const req = route.request();
+		const url = new URL(req.url());
+		const body = req.postDataBuffer();
+		if (
+			url.hostname !== '127.0.0.1' ||
+			body?.includes(video) ||
+			(url.pathname === '/api/assets' && req.method() === 'POST') ||
+			[sha256, 'private-supplied', 'private-client', 'Private example'].some(
+				(v) => body?.includes(v) || req.url().includes(v)
+			)
+		) {
+			leaked.push(req.method());
+			return route.abort();
+		}
+		return route.continue();
+	});
+	await page.goto('/');
+	await expect(page.getByTestId('launch-song')).toBeEnabled();
+	const brief = page.getByTestId('local-brief');
+	await brief.locator('summary').click();
+	await brief.getByRole('button', { name: /Series opener/ }).click();
+	await brief.getByRole('button', { name: /finished master/ }).click();
+	const panel = brief.getByTestId('supplied-master');
+	const choose = panel.getByRole('button', { name: 'Choose video' });
+	await choose.evaluate((el) => {
+		const dataTransfer = new DataTransfer();
+		dataTransfer.items.add(new File(['private-supplied'], 'private-supplied.webm', { type: 'video/webm' }));
+		for (const type of ['dragover', 'drop']) {
+			el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+		}
+	});
+	await expect(brief.getByText(/Nothing imported/)).toBeVisible();
+	const attach = async (label: string, type: string, buffer: Buffer) => {
+		const [picker] = await Promise.all([
+			page.waitForEvent('filechooser'),
+			panel.getByRole('button', { name: label }).click()
+		]);
+		await picker.setFiles({ name: 'private-supplied', mimeType: type, buffer });
+	};
+	const compare = (value: unknown) =>
+		attach('Compare Sponsor check', 'application/json', Buffer.from(JSON.stringify(value)));
+	await attach('Choose video', 'video/webm', video);
+	await expect(panel.getByText(/Duration matches/)).toBeVisible();
+	await expect(panel).not.toContainText('private-supplied');
+	await compare({ ...report, cut: 'wish', product: 'wish' });
+	await expect(panel.getByText(/different cut/)).toBeVisible();
+	const version = panel.getByLabel('Supplier version');
+	await expect(version).toHaveCount(0);
+	await compare(report);
+	await expect(panel.getByText(/cannot confirm the version/)).toBeVisible();
+	await expect(panel).not.toContainText('Private example');
+	await version.fill('2');
+	const worksheet = panel.getByTestId('cue-rights');
+	await worksheet.locator('summary').click();
+	await worksheet.getByLabel('Client code').fill('private-client');
+	await version.fill('3');
+	await expect(worksheet.getByLabel('Client code')).toHaveValue('');
+	await worksheet.locator('summary').click();
+	await worksheet.getByLabel('Client code').fill('private-client');
+	await compare(report);
+	await expect(worksheet.getByLabel('Client code')).toHaveValue('');
+	await compare({ ...report, master: { ...report.master, sha256: 'f'.repeat(64) } });
+	await expect(panel.getByText(/file and report differ/)).toBeVisible();
+	await expect(worksheet).toHaveCount(0);
+	await attach('Replace video', 'video/webm', video);
+	await expect(version).toHaveValue('');
+	await expect(panel.locator('video')).toHaveCount(1);
+	await version.fill('3');
+	await worksheet.locator('summary').click();
+	await worksheet.getByLabel('Client code').fill('private-client');
+	const preview = await panel.locator('video').evaluateHandle(async (el) => {
+		if (!(el instanceof HTMLVideoElement)) throw new Error('Expected a video preview');
+		await el.play();
+		return el;
+	});
+	const toggle = brief.locator(':scope > summary');
+	await toggle.click();
+	await expect(panel).toHaveCount(0);
+	expect(await preview.evaluate((el) => el.paused)).toBe(true);
+	await toggle.click();
+	await brief.getByRole('button', { name: /finished master/ }).click();
+	await expect(panel.locator('video')).toHaveCount(0);
+	await expect(worksheet).toHaveCount(0);
+	await attach('Choose video', 'video/webm', video);
+	await expect(panel.getByText(/Duration matches/)).toBeVisible();
+	await panel.getByRole('button', { name: 'Clear file' }).click();
+	await expect(panel.locator('video')).toHaveCount(0);
+	await expect(panel).not.toContainText(sha256);
+	await brief.getByRole('button', { name: /Closing spot/ }).click();
+	await brief.getByRole('button', { name: /finished master/ }).click();
+	await attach('Choose video', 'video/webm', video);
+	await expect(panel.getByText(/15-second file/)).toBeVisible();
+	await expect(worksheet).toHaveCount(0);
+	expect(leaked).toEqual([]);
 });

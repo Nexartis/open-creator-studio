@@ -1617,8 +1617,9 @@ export async function renderProjectTimeline(
 				fpsDen: 1,
 				videoCodec: qc?.videoStream.codec ?? encoder,
 				audioCodec: qc?.audioStream.codec ?? 'aac',
-				integratedLufs: qc?.loudness.measured?.inputI ?? preset.targetI,
-				truePeakDbtp: qc?.loudness.measured?.inputTp ?? preset.targetTp,
+				// A preset is a target. Only report measurements from the encoded file.
+				integratedLufs: qc?.loudness.measured?.inputI ?? null,
+				truePeakDbtp: qc?.loudness.measured?.inputTp ?? null,
 				bpm,
 				c2paPresent: true,
 				c2paManifestSha256: c2paClaim.claimSha256,

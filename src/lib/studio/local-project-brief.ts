@@ -27,7 +27,7 @@ export const BRIEF_CUTS = {
 export type BriefCut = keyof typeof BRIEF_CUTS;
 export const BRIEF_BYTE_LIMIT = 16 * 1024;
 
-const briefEnvelope = z.strictObject({
+export const briefEnvelope = z.strictObject({
 	schema: z.literal('ch01.production-brief/v1'),
 	channel: z.literal('CH01'),
 	cut: z.enum(['wish', 'open', 'close']),

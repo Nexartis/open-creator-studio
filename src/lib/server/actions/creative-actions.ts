@@ -3,7 +3,7 @@
 // Shared single source of truth mounted by both Streamable HTTP `/api/mcp` and Stdio `mcp/server.ts`.
 
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { assertPathWithinMediaRoots, resolveMediaRoots } from '@open-creator-studio/desktop-shell';
 import { catalog } from '$lib/server/cloud-sandbox';
 import { allocateHamiltonBasisPoints, TOTAL_BASIS_POINTS } from '@open-creator-studio/platform-ports';
@@ -1218,7 +1218,23 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			description: z.string().optional(),
 			genre: z.string().optional(),
 			collectionSlug: z.string().optional(),
-			allocations: z.array(z.record(z.string(), z.unknown())).min(1),
+			allocations: z
+				.array(
+					z
+						.object({
+							creatorEmail: z.string().optional(),
+							email: z.string().optional(),
+							creatorName: z.string().optional(),
+							label: z.string().optional(),
+							creatorDid: z.string().optional(),
+							role: z.enum(['primary', 'collaborator', 'featured']).optional(),
+							basisPoints: z.number().int().positive().optional(),
+							shares: z.number().int().positive().optional(),
+							percentage: z.number().positive().optional()
+						})
+						.passthrough()
+				)
+				.min(1),
 			derivations: z.array(ocmeDerivationInputSchema).max(500).optional(),
 			attributionSegments: z.array(ocmeAttributionSegmentInputSchema).max(500).optional(),
 			originAttribution: originAttributionSchema.optional()
@@ -1236,11 +1252,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				args.audioProxyPath,
 				args.peaksPath
 			);
-			return uploadAndPublishToOcme({
+			const result = await uploadAndPublishToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				projectId: args.projectId,
 				renderReceiptId: renditions.renderReceiptId,
 				localFilePath: args.filePath,
+				allowedBaseRoot: dirname(resolve(args.filePath)),
 				audioProxyPath: renditions.audioProxyPath,
 				peaksPath: renditions.peaksPath,
 				title: args.title,
@@ -1252,6 +1269,10 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				attributionSegments: args.attributionSegments,
 				originAttribution: args.originAttribution
 			});
+			if (!result.ok) {
+				throw new Error(result.error || 'ocme_upload_publish_failed');
+			}
+			return result;
 		}
 	}),
 	defineAction({
@@ -1727,7 +1748,32 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			folderPath: z.string().min(1),
 			execute: z.boolean().default(false),
 			collectionSlug: z.string().optional(),
-			allocations: z.array(z.record(z.string(), z.unknown())).optional(),
+			files: z
+				.array(
+					z.object({
+						localPath: z.string().min(1),
+						title: z.string().optional(),
+						genre: z.string().optional()
+					})
+				)
+				.optional(),
+			allocations: z
+				.array(
+					z
+						.object({
+							creatorEmail: z.string().optional(),
+							email: z.string().optional(),
+							creatorName: z.string().optional(),
+							label: z.string().optional(),
+							creatorDid: z.string().optional(),
+							role: z.enum(['primary', 'collaborator', 'featured']).optional(),
+							basisPoints: z.number().int().positive().optional(),
+							shares: z.number().int().positive().optional(),
+							percentage: z.number().positive().optional()
+						})
+						.passthrough()
+				)
+				.optional(),
 			originAttribution: originAttributionSchema.optional()
 		}),
 		run: async (args) => {
@@ -1740,13 +1786,18 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 			if (!validatedSplits.ok) {
 				throw new Error(validatedSplits.error || 'Invalid OCME 10,000-bps split allocations');
 			}
-			return bulkPortLocalFilesToOcme({
+			const result = await bulkPortLocalFilesToOcme({
 				siteUrl: args.siteUrl || getStudioStore().getLatestProjectCubiUrl(),
 				folderPath: args.folderPath,
+				files: args.files,
 				collectionSlug: args.collectionSlug,
 				allocations: validatedSplits.allocations,
 				originAttribution: args.originAttribution
 			});
+			if (!result.ok) {
+				throw new Error(result.error || 'bulk_port_failed');
+			}
+			return result;
 		}
 	}),
 	defineAction({

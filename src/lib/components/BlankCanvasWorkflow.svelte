@@ -1496,7 +1496,17 @@
 		}
 	};
 
-	function humanizeApproval(actionName: string, rawSummary: string): { title: string; body: string } {
+	function humanizeApproval(
+		actionName: string,
+		rawSummary: string,
+		argsPreview?: Record<string, unknown>
+	): { title: string; body: string } {
+		if (actionName === 'studio_bulk_port_folder' && argsPreview?.execute === false) {
+			return {
+				title: 'Scan Local Folder (Read-Only)',
+				body: 'Inspect local media files in the selected folder without uploading or publishing anything.'
+			};
+		}
 		const mapped = HUMAN_APPROVAL_COPY[actionName];
 		if (mapped) return mapped;
 		const cleanTitle = actionName
@@ -3064,7 +3074,7 @@
 
 					{#if pendingApprovals.length > 0}
 						{#each pendingApprovals as approval (approval.id)}
-							{const copy = $derived(humanizeApproval(approval.actionName, approval.summary))}
+							{const copy = $derived(humanizeApproval(approval.actionName, approval.summary, approval.argsPreview))}
 							<div
 								data-approval-id={approval.id}
 								data-focused-approval={focusedApprovalId === approval.id ? 'true' : undefined}

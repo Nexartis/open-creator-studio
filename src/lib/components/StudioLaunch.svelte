@@ -1,10 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
+	import { onMount, type Snippet } from 'svelte';
 	import LaunchReel from './LaunchReel.svelte';
 	import type { WorkflowPreset } from './BlankCanvasWorkflow.svelte';
 
 	let {
+		children,
 		presets,
 		projectTitle,
 		projectsLoading,
@@ -16,6 +18,7 @@
 		onAsk,
 		onPreset
 	}: {
+		children: Snippet;
 		presets: WorkflowPreset[];
 		projectTitle: string | null;
 		projectsLoading: boolean;
@@ -82,9 +85,9 @@
 				<span>{projectTitle || 'Choose a project'}</span>
 				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5" /></svg>
 			</button>
-			<h1 data-testid="blank-canvas-headline">Open Creator <br />Studio</h1>
+			<h1 data-testid="blank-canvas-headline">{STUDIO_DISPLAY_NAME}</h1>
 			<p>
-				Create a song on your device or bring your own music. Cut video to the beat with your AI agent.
+				Make music, edit video or start a sponsor brief. Work on your device, with or without Vela.
 			</p>
 			<div class="actions">
 				<button type="button" class="primary" data-testid="launch-collab" onclick={onEditor}>
@@ -116,6 +119,8 @@
 			</button>
 		{/if}
 	</header>
+
+	{@render children()}
 
 	<section aria-label="Common workflows">
 		<div class="heading">
@@ -249,7 +254,9 @@
 	}
 	h1 {
 		margin: clamp(21px, 2.5cqw, 32px) 0 15px;
-		font: 700 clamp(44px, 5.9cqw, 74px)/0.99 var(--font-display);
+		max-width: 9.4em;
+		text-wrap: balance;
+		font: 700 clamp(38px, 5cqw, 60px)/1.04 var(--font-display);
 		letter-spacing: -0.062em;
 	}
 	.copy p {
@@ -425,9 +432,8 @@
 			font-size: clamp(32px, 7.7cqw, 44px);
 			line-height: 1.05;
 			margin: 16px 0 12px;
-		}
-		h1 br {
-			display: none;
+			max-width: 100%;
+			overflow-wrap: anywhere;
 		}
 		.replay {
 			top: 10px;

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type { ConsentCapability, ConsentState } from '@open-creator-studio/agent-os/types';
 	import type {
@@ -681,7 +682,7 @@
 					<div class="space-y-4">
 						<p class="text-[13px] leading-relaxed text-[#9a9a9a]">
 							Connect your terminal or desktop coding agent (Claude Code, Gemini CLI, Codex, OpenCode,
-							Pi, Cursor, Antigravity) directly to Open Creator Studio over local MCP.
+							Pi, Cursor, Antigravity) directly to {STUDIO_DISPLAY_NAME} over local MCP.
 						</p>
 						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 							{#each connectors as conn (conn.id)}

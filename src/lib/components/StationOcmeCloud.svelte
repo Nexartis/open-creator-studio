@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount } from 'svelte';
 	import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
 	import { isValidOcmeEmail, resolveOcmePublishAllocations } from '$lib/studio/split-validation';
@@ -863,7 +864,7 @@
 	>
 		<div class="relative z-10 flex flex-wrap items-center justify-between gap-4">
 			<div class="flex items-center gap-3.5">
-				<img src="/brand/open-creator-mark.svg" alt="Open Creator Studio" class="h-11 w-11 shrink-0" />
+				<img src="/brand/open-creator-mark.svg" alt={STUDIO_DISPLAY_NAME} class="h-11 w-11 shrink-0" />
 				<div>
 					<div class="flex flex-wrap items-center gap-2">
 						<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">
@@ -1769,7 +1770,7 @@
 	<!-- Standard Open-Source Attribution Footer -->
 	<footer class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3.5 py-2 text-[10px] text-[var(--ink-label)]">
 		<span>
-			<strong class="text-[var(--ink-main)]">Open Creator Studio</strong> · MIT License · Initial codebase produced by DJ Squircle &amp; Tony Rose
+			<strong class="text-[var(--ink-main)]">{STUDIO_DISPLAY_NAME}</strong> · MIT License · Initial codebase produced by DJ Squircle &amp; Tony Rose
 		</span>
 		<span>
 			© 2026 The AI Music Studios, LLC &amp; Nexartis, LLC · Built for OCME &amp; CubiCube®

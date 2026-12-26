@@ -5,7 +5,7 @@
 :root[data-skin='midnight-console'],
 :root[data-skin='studio-obsidian'] {
 	--font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-	--font-display: 'Space Grotesk', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+	--font-display: 'Space Grotesk', 'BL Inter', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
 	--font-mono: 'JetBrainsMono Nerd Font', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
 	/* Blank Canvas Monochrome Surface Ladder */

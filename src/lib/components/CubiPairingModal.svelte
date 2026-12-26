@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount } from 'svelte';
 
 	export interface PendingCubiPairing {
@@ -109,7 +110,7 @@
 			OAEI 1-CLICK PAIRING
 		</div>
 		<h2 id="pair-modal-title" class="m-0 text-[17px] font-semibold text-[var(--ink-bright)]">
-			Pair Open Creator Studio with your Cubi?
+			Pair {STUDIO_DISPLAY_NAME} with your Cubi?
 		</h2>
 		<p id="pair-modal-desc" class="m-0 text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
 			Your browser requested a single-use AEAD-encrypted session handoff from:

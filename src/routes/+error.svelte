@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { page } from '$app/state';
 </script>
 
@@ -14,7 +15,7 @@
 			{/if}
 		</div>
 		<h1 class="text-[16px] font-bold text-[var(--ink-bright)]">
-			{page.error?.message || 'Something went wrong in Open Creator Studio.'}
+			{page.error?.message || `Something went wrong in ${STUDIO_DISPLAY_NAME}.`}
 		</h1>
 		<p class="text-[11px] text-[var(--ink-label)]">
 			Your local projects and SQLite database are safe. Reload the workspace to recover cleanly.

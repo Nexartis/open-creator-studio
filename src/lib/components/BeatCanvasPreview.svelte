@@ -1,11 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount } from 'svelte';
 	import type { StudioScene } from '$lib/studio/types';
 
 	let {
 		scene,
-		projectTitle = 'Open Creator Studio'
+		projectTitle = STUDIO_DISPLAY_NAME
 	}: {
 		scene: StudioScene;
 		projectTitle?: string;

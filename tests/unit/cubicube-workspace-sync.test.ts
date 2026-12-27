@@ -543,6 +543,82 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 		}
 	});
 
+	it.each([
+		[401, 'UNAUTHORIZED', 'connection'],
+		[403, 'INSUFFICIENT_SCOPE', 'diagnostics:read'],
+		[403, 'DOMAIN_ACCESS_DENIED', 'domain owner'],
+		[403, 'ACCOUNT_NOT_ACTIVE', 'account status'],
+		[403, 'REQUIRED_AGREEMENTS_PENDING', 'agreements'],
+		[403, 'unknown-private-detail', 'Workspace Sync'],
+		[410, 'PREVIEW_EXPIRED', 'expired'],
+		[503, 'PREVIEW_SIGNING_UNCONFIGURED', 'signing']
+	] as const)('reports safe preview ticket guidance for HTTP %i and %s', async (status, code, hint) => {
+		const result = cubiCodePreviewTicket({
+			domainId: 'dom-999',
+			previewId: 'prv_abc',
+			agentToken: 'fixture',
+			controlPlaneUrl: 'https://dev.cubicube.com',
+			fetchFn: async () =>
+				Response.json(
+					{ ok: false, code, message: 'private-detail', error: '?__preview_ticket=private-detail' },
+					{ status }
+				)
+		});
+		await expect(result).rejects.toThrow(`Preview ticket mint failed (${status})`);
+		await expect(result).rejects.toThrow(hint);
+		await expect(result).rejects.not.toThrow(/private-detail|__preview_ticket/);
+	});
+
+	it.each(['<html>private-detail</html>', 'null', '{"message":"private-detail"}'])(
+		'handles unclassified preview ticket denial %# without reflecting the response or retrying',
+		async (body) => {
+			const fetchFn = vi.fn(async () => new Response(body, { status: 403 }));
+			const result = cubiCodePreviewTicket({
+				domainId: 'dom-999',
+				previewId: 'prv_abc',
+				agentToken: 'fixture',
+				controlPlaneUrl: 'https://dev.cubicube.com',
+				fetchFn
+			});
+			await expect(result).rejects.toThrow(/403.*Workspace Sync/);
+			await expect(result).rejects.not.toThrow('private-detail');
+			expect(fetchFn).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it.each([undefined, 'prv_other'])(
+		'rejects a missing or mismatched preview identity %#',
+		async (returnedId) => {
+			await expect(
+				cubiCodePreviewTicket({
+					domainId: 'dom-999',
+					previewId: 'prv_abc',
+					agentToken: 'fixture',
+					controlPlaneUrl: 'https://dev.cubicube.com',
+					fetchFn: async () =>
+						Response.json({
+							ok: true,
+							previewId: returnedId,
+							ticketUrl: 'https://site--preview.cubicubes.ai/?__preview_ticket=fixture'
+						})
+				})
+			).rejects.toThrow('does not match the requested preview');
+		}
+	);
+
+	it('requires an explicit successful preview ticket response', async () => {
+		await expect(
+			cubiCodePreviewTicket({
+				domainId: 'dom-999',
+				previewId: 'prv_abc',
+				agentToken: 'fixture',
+				controlPlaneUrl: 'https://dev.cubicube.com',
+				fetchFn: async () =>
+					Response.json({ ok: 'false', ticketUrl: 'https://preview.cubicubes.ai/?__preview_ticket=fixture' })
+			})
+		).rejects.toThrow(/Preview ticket mint failed \(200\)/);
+	});
+
 	it('mints short-lived preview ticket URL via cubi_code_preview_ticket with Bearer auth and fail-closed guards', async () => {
 		const prevAgentToken = process.env.CUBICUBE_AGENT_TOKEN;
 		const prevAllowHttp = process.env.OPEN_CREATOR_ALLOW_LOCAL_CUBICUBE_HTTP;
@@ -563,6 +639,10 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 					expect(init?.method).toBe('POST');
 					expect(init?.redirect).toBe('error');
 					const headers = new Headers(init?.headers);
+					expect(headers.get('content-type')).toBe('application/json');
+					expect(headers.get('accept')).toBe('application/json');
+					expect(init?.body).toBe('{}');
+					expect(headers.has('origin')).toBe(false);
 					expect(headers.get('authorization')).toBe(`Bearer cubi_dev_abc123_${'c'.repeat(48)}`);
 					expect(headers.get('cookie')).toBeNull();
 					return new Response(

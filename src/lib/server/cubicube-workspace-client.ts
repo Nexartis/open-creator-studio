@@ -1402,6 +1402,33 @@ export interface WorkspacePreviewTicketResult {
 	[key: string]: unknown;
 }
 
+// Only expose known guidance to Studio and MCP. Upstream text can include private URLs.
+function previewTicketFailureHint(status: number, code: unknown): string {
+	switch (code) {
+		case 'INSUFFICIENT_SCOPE':
+			return 'Opening a preview requires diagnostics:read for this domain.';
+		case 'DOMAIN_ACCESS_DENIED':
+		case 'DOMAIN_FORBIDDEN':
+			return 'Check that the connected account is the domain owner.';
+		case 'ACCOUNT_NOT_ACTIVE':
+			return 'Check the connected CubiCube account status.';
+		case 'REQUIRED_AGREEMENTS_PENDING':
+			return 'Check required agreements in the connected CubiCube account.';
+		case 'PREVIEW_NOT_READY':
+			return 'Preview URL is not ready yet. Check the latest preview status.';
+		case 'PREVIEW_NOT_FOUND':
+		case 'PREVIEW_EXPIRED':
+			return 'The preview is missing or expired. Check the latest preview for this domain.';
+		case 'PREVIEW_SIGNING_UNCONFIGURED':
+			return 'Ask the CubiCube operator to check preview signing for this environment.';
+		default:
+			if (status === 401) return 'Check the CubiCube connection for this environment.';
+			if (status === 403)
+				return 'Access denied. Check account access and the latest preview in Workspace Sync.';
+			return 'Check the latest preview in Workspace Sync.';
+	}
+}
+
 /**
  * 8. Mint a short-lived signed preview ticket URL (`?__preview_ticket=...`) for inspecting
  * a private isolated preview build in a browser or automated verification flow.
@@ -1426,14 +1453,26 @@ export async function cubiCodePreviewTicket(options: {
 		fetchFn,
 		`${baseUrl}/api/v1/workspace/${encodeURIComponent(domainId)}/previews/${encodeURIComponent(previewId)}/ticket`,
 		{
+			// Match CubiCube's server-side viewer. An untyped POST is treated as a form submission.
 			method: 'POST',
-			headers: { Authorization: `Bearer ${token}` }
+			headers: {
+				Authorization: `Bearer ${token}`,
+				'Content-Type': 'application/json',
+				Accept: 'application/json'
+			},
+			body: JSON.stringify({})
 		},
 		resolveDns
 	);
-	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-	if (!res.ok || !data.ok) {
-		throw new Error(String(data.error || `Preview ticket mint failed (${res.status})`));
+	const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!res.ok || data?.ok !== true) {
+		throw new Error(
+			`Preview ticket mint failed (${res.status}). ${previewTicketFailureHint(res.status, data?.code)}`
+		);
+	}
+
+	if (data.previewId !== previewId) {
+		throw new Error('Preview ticket response does not match the requested preview.');
 	}
 
 	const ticketUrl = typeof data.ticketUrl === 'string' ? data.ticketUrl.trim() : '';
@@ -1451,13 +1490,13 @@ export async function cubiCodePreviewTicket(options: {
 		throw new Error('Preview ticket URL missing __preview_ticket query parameter.');
 	}
 	if (!isAllowedPreviewTicketHost(parsedTicket, baseUrl)) {
-		throw new Error(`Preview ticket returned untrusted host: ${parsedTicket.hostname}`);
+		throw new Error('Preview ticket returned an untrusted host.');
 	}
 
 	return {
 		...data,
 		ok: true,
-		previewId: typeof data.previewId === 'string' ? data.previewId : previewId,
+		previewId,
 		ticketUrl: parsedTicket.toString(),
 		...(typeof data.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {})
 	};

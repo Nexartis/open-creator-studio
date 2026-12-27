@@ -16,6 +16,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	openSync,
+	readdirSync,
 	readSync,
 	realpathSync,
 	renameSync,
@@ -205,7 +206,133 @@ async function tryActivation() {
 	}
 }
 
-async function listenForActivation(activate) {
+// The desktop integration is opt-in and navigation-only. Neither the browser
+// nor MCP can query this channel. A missing prerequisite keeps it offline.
+const inboxQuery = Buffer.from('--approval-inbox\n');
+function voyagerBinary() {
+	if (process.env.OPEN_CREATOR_REVIEW_CONTEXT !== 'work') return null;
+	try {
+		const uid = process.getuid();
+		const shield = `/run/user/${uid}/omarchy/privacy-shield.d`;
+		const dir = lstatSync(shield);
+		if (
+			!dir.isDirectory() ||
+			dir.uid !== uid ||
+			(dir.mode & 0o777) !== 0o700 ||
+			realpathSync(shield) !== shield ||
+			readdirSync(shield).length !== 0
+		)
+			return null;
+		for (const file of [join(homedir(), '.local/bin/voyager-approvals'), '/usr/bin/voyager-approvals']) {
+			const parent = lstatSync(dirname(file), { throwIfNoEntry: false });
+			if (!parent?.isDirectory() || ![uid, 0].includes(parent.uid) || parent.mode & 0o022) continue;
+			const info = lstatSync(file, { throwIfNoEntry: false });
+			if (
+				info?.isFile() &&
+				[uid, 0].includes(info.uid) &&
+				!(info.mode & 0o022) &&
+				info.mode & 0o111 &&
+				realpathSync(file) === file
+			)
+				return file;
+		}
+	} catch {
+		// No disclosure or launch if privacy or the installed host cannot be established.
+	}
+	return null;
+}
+
+// Node's net.Socket lacks SO_PEERCRED. Pass only the accepted socket on fd 3
+// to the isolated system interpreter, without a shell or inherited user settings.
+async function isVoyagerPeer(socket, file) {
+	const check = `
+import os, socket, struct, sys
+sock = socket.socket(fileno=3)
+pid, uid, _ = struct.unpack('iII', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+if pid < 2 or uid != os.getuid() or os.readlink(f'/proc/{pid}/exe') != sys.argv[1]:
+    sys.exit(1)
+`;
+	try {
+		const child = spawn('/usr/bin/python3', ['-I', '-S', '-c', check, file], {
+			timeout: 500,
+			killSignal: 'SIGKILL',
+			env: {},
+			stdio: ['ignore', 'ignore', 'ignore', socket]
+		});
+		const [code] = await once(child, 'close');
+		return code === 0;
+	} catch {
+		return false;
+	}
+}
+
+async function sendInbox(socket, server) {
+	const file = voyagerBinary();
+	if (!file || !(await isVoyagerPeer(socket, file)) || socket.destroyed || !server.connected) {
+		return socket.destroy();
+	}
+	const requestId = randomUUID();
+	const reply = (message) => {
+		if (message?.type !== 'studio:inbox' || message.requestId !== requestId) return;
+		server.off('message', reply);
+		const s = message.summary;
+		if (
+			s?.schema !== 'studio.approval-inbox/v1' ||
+			s.context !== 'work' ||
+			!Array.isArray(s.items) ||
+			s.items.length > 256 ||
+			s.items.length !== s.pendingCount ||
+			s.items.some((item) => typeof item?.ref !== 'string' || !/^[0-9a-f]{32}$/.test(item.ref)) ||
+			socket.destroyed ||
+			voyagerBinary() !== file
+		)
+			return socket.destroy();
+		// Reconstruct an explicit allowlist, never forward the runtime's object.
+		socket.end(
+			`${JSON.stringify({
+				schema: s.schema,
+				context: s.context,
+				pendingCount: s.items.length,
+				items: s.items.map(({ ref }) => ({ ref }))
+			})}\n`
+		);
+	};
+	server.on('message', reply);
+	socket.once('close', () => server.off('message', reply));
+	server.send({ type: 'studio:inbox', requestId }, (error) => {
+		if (error) socket.destroy();
+	});
+}
+
+async function openVoyager() {
+	const file = voyagerBinary();
+	if (!file) return false;
+	const env = {};
+	for (const name of [
+		'HOME',
+		'LANG',
+		'WAYLAND_DISPLAY',
+		'DISPLAY',
+		'XDG_RUNTIME_DIR',
+		'XDG_DATA_HOME',
+		'XDG_CONFIG_HOME',
+		'XDG_STATE_HOME',
+		'HYPRLAND_INSTANCE_SIGNATURE',
+		'DBUS_SESSION_BUS_ADDRESS'
+	]) {
+		if (process.env[name]) env[name] = process.env[name];
+	}
+	try {
+		const viewer = spawn(file, [], { detached: true, env, stdio: 'ignore', cwd: homedir() });
+		await once(viewer, 'spawn');
+		viewer.unref();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function listenForActivation(server, activate) {
 	let endpoint;
 	try {
 		endpoint = activationEndpoint(true);
@@ -213,18 +340,32 @@ async function listenForActivation(activate) {
 			boundLifetime(socket);
 			// One empty request for focus, or one fixed approvals action followed by EOF.
 			let data = Buffer.alloc(0);
+			let reading = false;
 			socket.on('data', (chunk) => {
 				if (data.length + chunk.length > APPROVALS.length + 1 + 32) return socket.destroy();
+				if (reading) return socket.destroy();
 				data = Buffer.concat([data, chunk]);
+				if (data.equals(inboxQuery)) {
+					reading = true;
+					void sendInbox(socket, server).catch(() => socket.destroy());
+				}
 			});
 			socket.once('end', async () => {
+				if (reading) return;
 				const action = parseApprovals(data.toString());
 				if (socket.destroyed || (data.length && !action)) return socket.destroy();
 				socket.end((await activate(action)) ? '1' : '0');
 			});
 		});
 		listener.maxConnections = 8;
-		listener.listen(endpoint.path);
+		// Bind with owner-only read/write permissions from the first instant.
+		// libuv binds Unix paths synchronously in this single-process launcher.
+		const oldMask = process.umask(0o177);
+		try {
+			listener.listen(endpoint.path);
+		} finally {
+			process.umask(oldMask);
+		}
 		await once(listener, 'listening');
 		listener.unref();
 		return () => listener.close(() => closeSync(endpoint.fd));
@@ -360,6 +501,7 @@ async function main() {
 		env: {
 			...process.env,
 			OPEN_CREATOR_DESKTOP_SHELL: '1',
+			OPEN_CREATOR_VOYAGER_READY: voyagerBinary() ? '1' : '0',
 			HOST: '127.0.0.1',
 			PORT: String(port),
 			ORIGIN: origin
@@ -397,13 +539,27 @@ async function main() {
 	serverChild.on('error', () => shutdown(1));
 	serverChild.on('exit', (code) => shutdown(code || 1));
 	serverChild.on('message', (message) => {
+		if (message?.type === 'studio:open-voyager' && typeof message.requestId === 'string') {
+			void openVoyager().then((opened) => {
+				if (serverChild.connected)
+					serverChild.send(
+						{
+							type: 'studio:open-voyager',
+							requestId: message.requestId,
+							opened
+						},
+						() => {}
+					);
+			});
+			return;
+		}
 		if (message?.type === 'studio:focus' && Object.keys(message).length === 1) {
 			void focusWindow(browserChild, stopping.signal);
 		}
 	});
 
 	try {
-		stopActivation = await listenForActivation(async (approvals) => {
+		stopActivation = await listenForActivation(serverChild, async (approvals) => {
 			if (stopping.signal.aborted) return false;
 			if (!browserChild) {
 				if (approvals) initialReview = approvals;

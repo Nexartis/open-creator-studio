@@ -150,6 +150,8 @@ describe.runIf(process.platform === 'linux')('standalone Linux shell', () => {
 		try {
 			expect(await owner.ready).toContain('--class=Open-Creator-Studio');
 			expect(statSync(directory).mode & 0o777).toBe(0o700);
+			expect(statSync(join(directory, 'activate.sock')).mode & 0o777).toBe(0o600);
+			await invalidActivation(directory, '--approval-inbox\n');
 			const record = JSON.parse(readFileSync(metadata, 'utf8'));
 			const replacement = JSON.stringify({ ...record, windowPid: 1, url: 'https://example.invalid/' });
 			writeFileSync(metadata, replacement);

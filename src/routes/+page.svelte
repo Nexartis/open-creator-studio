@@ -12,6 +12,7 @@
 		type RevealableTool,
 		type WorkflowThread
 	} from '$lib/components/BlankCanvasSidebar.svelte';
+	import { watchStudioDoor } from '$lib/studio/door-presence';
 	import ApprovalInbox from '$lib/components/ApprovalInbox.svelte';
 	import ApprovalCards from '$lib/components/ApprovalCards.svelte';
 	import { approvalQueue, type ApprovalConnection, type ApprovalNotice } from '$lib/studio/approvals';
@@ -147,6 +148,7 @@
 	let pairingBusy = $state(false);
 	let pairingError = $state<string | null>(null);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
+	let voyagerAvailable = $state(false);
 	let approvalConnection = $state<ApprovalConnection>('connecting');
 	let agentStreamConnected = $derived(approvalConnection === 'live');
 	let streamRevision = $state(0);
@@ -1042,7 +1044,9 @@
 		if (typeof EventSource === 'undefined') return;
 		void streamRevision;
 		approvalConnection = 'connecting';
-		const es = new EventSource('/api/local/agent-os/stream');
+		const doorId = crypto.randomUUID();
+		const es = new EventSource(`/api/local/agent-os/stream?window=${doorId}`);
+		const stopPresence = watchStudioDoor(es, doorId, (available) => { voyagerAvailable = available; });
 		es.onerror = () => {
 			approvalConnection = 'offline';
 		};
@@ -1084,6 +1088,7 @@
 		}
 
 		return () => {
+			stopPresence();
 			es.close();
 		};
 	});
@@ -2565,7 +2570,7 @@
 {/snippet}
 
 {#if inboxOpen}
-	<ApprovalInbox {queue} showAll={() => openApprovals()} connection={approvalConnection} {focusedApprovalId} {inboxRevision} {cards}
+	<ApprovalInbox {voyagerAvailable} {queue} showAll={() => openApprovals()} connection={approvalConnection} {focusedApprovalId} {inboxRevision} {cards}
 		reconnect={() => (streamRevision += 1)}
 		onClose={() => {
 			inboxOpen = false;

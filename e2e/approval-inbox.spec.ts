@@ -116,7 +116,7 @@ async function pauseReviewStream(page: Page, path: string) {
 		window.EventSource = class extends Original {
 			constructor(url: string | URL, init?: EventSourceInit) {
 				super(url, init);
-				if (!String(url).endsWith('/agent-os/stream')) return;
+				if (!new URL(url, location.href).pathname.endsWith('/agent-os/stream')) return;
 				this.addEventListener(
 					'SNAPSHOT',
 					(e) => {
@@ -351,7 +351,7 @@ test('a confirmed decision leaves the inbox even when the stream has not caught 
 		window.EventSource = class extends Original {
 			constructor(url: string | URL, init?: EventSourceInit) {
 				super(url, init);
-				if (!String(url).endsWith('/agent-os/stream')) return;
+				if (!new URL(url, location.href).pathname.endsWith('/agent-os/stream')) return;
 				this.addEventListener(
 					'SNAPSHOT',
 					(e) => {
@@ -444,4 +444,34 @@ test('a confirmed decision leaves the inbox even when the stream has not caught 
 	await page.getByTestId('open-approvals').click();
 	await expect(reject).toHaveCount(0);
 	expect(decisions).toBe(1);
+});
+test('window presence belongs to the shell through rail changes, reload and disconnect', async ({ page, context }) => {
+	const endpoint = '/api/local/agent-os/door';
+	const ids = async () => page.evaluate(async (url) => {
+		const res = await fetch(url);
+		const { status } = await res.json();
+		return status.doors.map((door: { doorId: string }) => door.doorId) as string[];
+	}, endpoint);
+	await page.goto('/');
+	await expect(page.getByTestId('open-approvals')).toBeVisible();
+	await expect.poll(ids).toHaveLength(1);
+	const [first] = await ids();
+	expect(first).toMatch(/^[0-9a-f-]{36}$/);
+	const other = await context.newPage();
+	try {
+		await other.goto('/?station=editor');
+		await expect.poll(ids).toHaveLength(2);
+		const second = (await ids()).find((id) => id !== first);
+		expect(second).toBeDefined();
+		await other.reload();
+		await expect.poll(ids).toHaveLength(2);
+		await expect.poll(ids).not.toContain(second);
+		await expect.poll(ids).toContain(first);
+	} finally {
+		await other.close();
+	}
+	await expect.poll(ids).toEqual([first]);
+	await page.getByTestId('open-approvals').click();
+	await expect(page.getByTestId('approval-inbox')).toBeVisible();
+	await expect(page.getByRole('button', { name: /Open all approvals in Voyager/ })).toHaveCount(0);
 });

@@ -31,6 +31,18 @@ describe('Active HITL DoorRouter (presence, fail-closed chain verify, local_only
 		expect(router.getActiveDoor()).toBeNull();
 	});
 
+	it('expires at equality, breaks ties deterministically and never selects a foreign app', () => {
+		let now = Date.parse('2026-12-25T02:00:00.000Z');
+		const router = new DoorRouter({nowMs: () => now});
+		for (const doorId of ['s2','s1']) router.recordFocusHeartbeat({ doorId, focused: false, ttlMs: 5000 });
+		expect(router.getActiveDoor()?.doorId).toBe('s1');
+		router.unregisterDoor('s1');
+		router.recordFocusHeartbeat({ doorId: 'foreign', appId: 'other', focused: true });
+		expect(router.getActiveDoor()?.doorId).toBe('s2');
+		now += 5000;
+		expect(router.getActiveDoor()).toBeNull();
+	});
+
 	it('hard-blocks inbound delegated approvals under local_only / existence_hidden Privacy Shield', () => {
 		const router = new DoorRouter({ nowMs: () => Date.parse('2026-12-25T02:00:00.000Z') });
 		router.setHostPrivacyTier('local_only');
@@ -54,7 +66,7 @@ describe('Active HITL DoorRouter (presence, fail-closed chain verify, local_only
 
 		// Also blocks when request itself declares local_only even if host is standard
 		router.setHostPrivacyTier('standard');
-		const reqBlocked = router.submitDelegatedApproval({
+		const request = {
 			schema: DELEGATED_APPROVAL_REQUEST_SCHEMA_V1,
 			peer_app: 'squircle',
 			peer_agent: 'nabu',
@@ -63,13 +75,16 @@ describe('Active HITL DoorRouter (presence, fail-closed chain verify, local_only
 			gate_tier: 'ExceptionGate',
 			action_name: 'studio_upload_owned_media',
 			summary: 'Upload private master',
-			requested_scopes: ['studio:upload_owned'],
-			privacy_tier: 'local_only'
-		});
-		expect(reqBlocked.ok).toBe(false);
-		if (!reqBlocked.ok) {
-			expect(reqBlocked.errorCode).toBe('approval_routing_privacy_blocked');
+			requested_scopes: ['studio:upload_owned']
+		};
+		for (const privacy_tier of ['local_only', 'existence_hidden', null, 'unknown', 0]) {
+			const malformed = { ...request, privacy_tier } as Parameters<typeof router.submitDelegatedApproval>[0];
+			expect(router.submitDelegatedApproval(malformed)).toMatchObject({
+				ok: false,
+				errorCode: 'approval_routing_privacy_blocked'
+			});
 		}
+		expect(router.listRequests()).toHaveLength(0);
 	});
 
 	it('verifies inbound AuthorityGrantV1 chain, mints attenuated child grant, and cascades revocation', () => {

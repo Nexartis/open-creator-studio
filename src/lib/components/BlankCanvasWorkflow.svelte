@@ -1,13 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import DomainRenewalConsent from './DomainRenewalConsent.svelte';
-	let renewals = $state<Record<string, boolean>>({});
+	import type { Snippet } from 'svelte';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { buildDesktopAgentHandoffPrompt } from '$lib/studio/agent-skill';
-	import { tick } from 'svelte';
-	import ActiveDeploymentWindow from './ActiveDeploymentWindow.svelte';
-	import DeploymentWindow from './DeploymentWindow.svelte';
-	import { cubiApproval } from '$lib/studio/cubi-approval';
 	import StudioLaunch from './StudioLaunch.svelte';
 	import LocalProjectBrief from './LocalProjectBrief.svelte';
 	import type { BriefCut } from '$lib/studio/local-project-brief';
@@ -18,12 +13,6 @@
 		CoDriveMessage,
 		InteractiveChoicePrompt
 	} from '@open-creator-studio/agent-os/types';
-	import {
-		canOfferApprovalBundle,
-		formatRemainingMinutes,
-		scopeMinutes, durationOptions, durationLabel,
-		formatScopeTarget
-	} from '$lib/studio/format';
 	import type { LocalAssetRecord, RenderCueSheet, RenderReceipt, StudioTimeline } from '$lib/studio/types';
 	import {
 		type BatchShowrunnersDispatchOutcome,
@@ -157,9 +146,9 @@
 		onConsumeInitialPrompt,
 		onSend,
 		onAbort,
-		onDecideApproval,
-		onDecideScope,
-		onRevokeScope,
+		approvalEntry,
+		approvalCards,
+		pendingCount,
 		onAnswerChoice,
 		onToggleSidebar,
 		onTakeControl,
@@ -177,7 +166,6 @@
 		activeProjectTitle = null,
 		projectsLoading = false,
 		activeSceneId = null,
-		focusedApprovalId = null,
 		onMasterRendered,
 		onAutoCutFailure,
 		onAssetGenerated
@@ -186,7 +174,6 @@
 		workflowTitle?: string;
 		messages?: CoDriveMessage[];
 		snapshot?: AgentOsSnapshot | null;
-		focusedApprovalId?: string | null;
 		connected?: boolean;
 		sending?: boolean;
 		agentLabel?: string;
@@ -208,21 +195,9 @@
 		onConsumeInitialPrompt?: () => void;
 		onSend: (text: string) => Promise<void> | void;
 		onAbort: () => Promise<void> | void;
-		onDecideApproval: (
-			promptId: string,
-			actionName: string,
-			args: Record<string, unknown>,
-			decision: 'approved' | 'rejected',
-			executeImmediately?: boolean,
-			grantScope?: { durationMinutes: number; includeRelated?: boolean },
-			domainRenewalAccepted?: boolean
-		) => Promise<void> | void;
-		onDecideScope?: (
-			scopeId: string,
-			decision: 'approved' | 'rejected',
-			durationMinutes?: number
-		) => Promise<void> | void;
-		onRevokeScope?: (scopeId: string) => Promise<void> | void;
+		approvalEntry: Snippet;
+		approvalCards: Snippet;
+		pendingCount: number;
 		onAnswerChoice: (choiceId: string, optionId: string) => Promise<void> | void;
 		onToggleSidebar: () => void;
 		onTakeControl?: () => void;
@@ -288,39 +263,16 @@
 		}
 	}
 	let busyChoiceId = $state<string | null>(null);
-	let selectedScopeDurations = $state<Record<string, number>>({});
 	let dragActive = $state(false);
 	let scrollContainer = $state<HTMLElement | null>(null);
 	let multiFileInputEl = $state<HTMLInputElement | null>(null);
 
-	$effect(() => {
-		const targetId = focusedApprovalId;
-		const approvalsLen = snapshot?.pendingApprovals?.length ?? 0;
-		const scopesLen = snapshot?.approvalScopes?.length ?? 0;
-		if (!targetId || !scrollContainer || (approvalsLen === 0 && scopesLen === 0)) return;
-		void tick().then(() => {
-			const card = scrollContainer?.querySelector<HTMLElement>('[data-focused-approval="true"]');
-			if (card) {
-				card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-				card.querySelector<HTMLButtonElement>('button')?.focus();
-			}
-		});
-	});
 	let folderInputEl = $state<HTMLInputElement | null>(null);
 	let singleAudioInputEl = $state<HTMLInputElement | null>(null);
 	let singleVideoInputEl = $state<HTMLInputElement | null>(null);
 	let promptTextareaEl = $state<HTMLTextAreaElement | null>(null);
 
 	let activeTurn = $derived<ActiveTurnState | null>(snapshot?.activeTurn ?? null);
-	let pendingApprovals = $derived(
-		(snapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending')
-	);
-	let pendingScopes = $derived(
-		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'pending')
-	);
-	let activeScopes = $derived(
-		(snapshot?.approvalScopes ?? []).filter((s) => s.status === 'active')
-	);
 	let pendingChoices = $derived<InteractiveChoicePrompt[]>(
 		(snapshot?.pendingChoices ?? []).filter((c) => c.status === 'pending')
 	);
@@ -534,9 +486,6 @@
 			!activeTurn &&
 			!directBuild &&
 			!directSyncJob &&
-			pendingApprovals.length === 0 &&
-			pendingScopes.length === 0 &&
-			activeScopes.length === 0 &&
 			pendingChoices.length === 0
 	);
 	let activePreset = $derived<WorkflowPreset | null>(
@@ -1453,73 +1402,6 @@
 		return 0;
 	}
 
-	const HUMAN_APPROVAL_COPY: Record<string, { title: string; body: string }> = {
-		cubi_code_pull: {
-			title: 'Download Site Files',
-			body: 'Download an editable copy of your CubiCube website to your computer so changes can be made safely (existing files are backed up automatically).'
-		},
-		cubi_code_push_preview: {
-			title: 'Build Live Preview',
-			body: 'Upload your site edits and build a private preview link so you can review them before anything goes live.'
-		},
-		cubi_code_promote_preview: {
-			title: 'Publish Site Live',
-			body: 'Promote your reviewed preview live to your connected CubiCube domain.'
-		},
-		cubi_code_rollback: {
-			title: 'Restore Previous Version',
-			body: 'Roll your CubiCube website back to a previous working deployment.'
-		},
-		cubicube_deploy_stack: {
-			title: 'Deploy CubiCube',
-			body: 'Start a new build and deployment for your CubiCube site.'
-		},
-		studio_ocme_upload_publish: {
-			title: 'Upload & Register on OCME',
-			body: 'Upload your finished media to OCME Cloud and register its provenance and ownership splits.'
-		},
-		studio_publish_showrunner: {
-			title: 'Send to Showrunner',
-			body: 'Publish your release to the selected Showrunner channel.'
-		},
-		studio_batch_publish_showrunners: {
-			title: 'Send to Showrunners',
-			body: 'Publish your selected release or album to your chosen Showrunner channels.'
-		},
-		studio_bulk_port_folder: {
-			title: 'Bulk Upload Folder to OCME',
-			body: 'Upload and register all media files from your selected folder onto OCME Cloud.'
-		},
-		studio_usb_apply: {
-			title: 'Export to USB Drive',
-			body: 'Copy your planned project masters onto the selected removable USB drive.'
-		}
-	};
-
-	function humanizeApproval(
-		actionName: string,
-		rawSummary: string,
-		argsPreview?: Record<string, unknown>
-	): { title: string; body: string } {
-		if (actionName === 'studio_bulk_port_folder' && argsPreview?.execute === false) {
-			return {
-				title: 'Scan Local Folder (Read-Only)',
-				body: 'Inspect local media files in the selected folder without uploading or publishing anything.'
-			};
-		}
-		const mapped = HUMAN_APPROVAL_COPY[actionName];
-		if (mapped) return mapped;
-		const cleanTitle = actionName
-			.replace(/^(studio_|cubi_code_|cubicube_)/, '')
-			.replace(/_/g, ' ')
-			.replace(/\b\w/g, (c) => c.toUpperCase());
-		const cleanBody = rawSummary.replace(new RegExp(`^${actionName}:\\s*`, 'i'), '').trim();
-		return {
-			title: cleanTitle || 'Confirm Action',
-			body: cleanBody || 'Confirm that you want Studio to run this step.'
-		};
-	}
-
 	function formatTime(iso?: string): string {
 		if (!iso) return '';
 		try {
@@ -1553,6 +1435,7 @@
 	<input
 		bind:this={multiFileInputEl}
 		type="file"
+		tabindex="-1"
 		multiple
 		accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.wav,.m4a,.mp3,.flac"
 		onchange={handleFileInputChange}
@@ -1561,6 +1444,7 @@
 	<input
 		bind:this={folderInputEl}
 		type="file"
+		tabindex="-1"
 		multiple
 		webkitdirectory
 		onchange={handleFileInputChange}
@@ -1569,6 +1453,7 @@
 	<input
 		bind:this={singleAudioInputEl}
 		type="file"
+		tabindex="-1"
 		accept=".wav,.m4a,.mp3,.flac"
 		onchange={handleFileInputChange}
 		class="sr-only"
@@ -1576,6 +1461,7 @@
 	<input
 		bind:this={singleVideoInputEl}
 		type="file"
+		tabindex="-1"
 		accept=".mp4,.webm,.mov"
 		onchange={handleFileInputChange}
 		class="sr-only"
@@ -1602,14 +1488,14 @@
 	></audio>
 
 	<!-- Minimal Command Strip (Top-Right: Domain Switcher + Assets Tab + Command) -->
-	<div class="flex h-12 shrink-0 items-center justify-between px-6">
-		<div class="flex items-center gap-4">
+	<div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1">
+		<div class="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1">
 			{#if !sidebarOpen}
 				<button
 					type="button"
 					onclick={onToggleSidebar}
 					aria-label="Open sidebar"
-					class="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em] text-[#737373] transition-colors hover:text-white"
+					class="inline-flex shrink-0 items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em] text-[#acb2b2] transition-colors hover:text-white"
 				>
 					<span>☰ Menu</span>
 					{#if activeTasksCount > 0}
@@ -1620,10 +1506,11 @@
 					{/if}
 				</button>
 			{/if}
+			{@render approvalEntry()}
 			{#if controlState.actor !== 'you' || controlState.paused}
 				<div
 					data-testid="topbar-control-pill"
-					class="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] {controlState.paused
+					class="inline-flex min-w-0 items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] {controlState.paused
 						? 'border-[#2a2a2a] bg-[#0e0e0e] text-[#a3a3a3]'
 						: controlState.actor === 'external-mcp'
 							? 'border-sky-400/50 bg-sky-500/10 text-sky-200'
@@ -1637,7 +1524,7 @@
 								: 'animate-pulse bg-[#22c55e]'}"
 						aria-hidden="true"
 					></span>
-					<span>
+					<span class="truncate">
 						{controlState.paused
 							? 'Agent Paused'
 							: controlState.actor === 'external-mcp'
@@ -1664,7 +1551,7 @@
 				</div>
 			{/if}
 		</div>
-		<div class="flex items-center gap-4">
+		<div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
 			<!-- Domain Switcher Pill -->
 			<div class="relative">
 				{#if fleetDomains.length > 0 && cubiDomain}
@@ -2682,7 +2569,7 @@
 							Customize My Site
 						{:else if directSyncJob}
 							Publish &amp; Distribution
-						{:else if pendingApprovals.length > 0}
+						{:else if pendingCount > 0}
 							Action Confirmation
 						{:else}
 							{workflowTitle}
@@ -2986,163 +2873,7 @@
 						{/each}
 					{/if}
 
-					{#if activeScopes.length > 0}
-						<div class="flex flex-wrap items-center gap-2">
-							{#each activeScopes as scope (scope.id)}
-								<div
-									data-testid="workflow-active-scope-pill"
-									class="inline-flex items-center gap-3 border border-[#22c55e]/40 bg-[#22c55e]/10 px-3 py-1.5 font-mono text-[11px] text-[#bbf7d0]"
-								>
-									{#if scope.deploymentWindow}
-										<div class="min-w-0">{scope.label}<ActiveDeploymentWindow {scope} /></div>
-									{:else}
-									<span>✓ {scope.label} · {scope.usedCalls}/{scope.maxCalls} · {formatRemainingMinutes(scope.expiresAt)}</span>
-									{/if}
-									{#if onRevokeScope}
-										<button
-											type="button"
-											onclick={() => void onRevokeScope(scope.id)}
-											class="text-[10px] uppercase tracking-[0.08em] text-[#86efac] underline-offset-2 hover:text-white hover:underline"
-										>
-											Revoke
-										</button>
-									{/if}
-								</div>
-							{/each}
-						</div>
-					{/if}
-
-					{#if pendingScopes.length > 0 && onDecideScope}
-						{#each pendingScopes as scope (scope.id)}
-							{const mins = $derived(selectedScopeDurations[scope.id] ?? scopeMinutes(scope))}
-							<div
-								data-testid="workflow-scope-card"
-								data-approval-id={scope.id}
-								data-focused-approval={focusedApprovalId === scope.id ? 'true' : undefined}
-								class="space-y-4 border bg-[#0e0e0e] p-6 {focusedApprovalId === scope.id
-									? 'border-white ring-2 ring-white/70'
-									: 'border-[#333333]'}"
-							>
-								<div class="flex flex-wrap items-center justify-between gap-2">
-									<span class="bc-caption text-white">Allow Workflow Scope · {scope.label}</span>
-									{#if scope.includesHighRisk}
-										<span class="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#fbbf24]">
-											High Risk Included
-										</span>
-									{/if}
-								</div>
-								<p class="bc-body text-[#d4d4d4]">{scope.summary}</p>
-								<div class="font-mono text-[11px] text-[#737373]">
-									{#if scope.deploymentWindow}
-									<DeploymentWindow window={scope.deploymentWindow} maxCalls={scope.maxCalls} />
-									{:else}
-									Target: {formatScopeTarget(scope.target)} · Up to {scope.maxCalls} calls{scope.allowedActions.includes('cubicube_deploy_stack') ? '' : ' · Enables local workspace writes'} · Actions: {scope.allowedActions.join(', ')}
-									{/if}
-								</div>
-								<div class="flex flex-wrap items-center gap-2">
-									{#each durationOptions(scope) as opt (opt)}
-										<button
-											type="button"
-											aria-pressed={mins === opt} onclick={() => (selectedScopeDurations = { ...selectedScopeDurations, [scope.id]: opt })}
-											class="border px-2.5 py-1 font-mono text-[11px] {mins === opt
-												? 'border-white bg-white text-black'
-												: 'border-[#262626] bg-[#060606] text-[#a3a3a3] hover:text-white'}"
-										>
-											{durationLabel(opt)}
-										</button>
-									{/each}
-								</div>
-								<div class="flex flex-wrap items-center gap-3 pt-1">
-									<button
-										type="button"
-										onclick={() => void onDecideScope(scope.id, 'approved', mins)}
-										class="bc-pill-cta py-2 text-[12px]"
-									>
-										Approve Scope ({durationLabel(mins)})
-									</button>
-									<button
-										type="button"
-										onclick={() => void onDecideScope(scope.id, 'rejected', mins)}
-										class="bc-pill-ghost py-2 text-[12px]"
-									>
-										Decline
-									</button>
-								</div>
-							</div>
-						{/each}
-					{/if}
-
-					{#if pendingApprovals.length > 0}
-						{#each pendingApprovals as approval (approval.id)}
-							{const copy = $derived(humanizeApproval(approval.actionName, approval.summary, approval.argsPreview))}
-							<div
-								data-approval-id={approval.id}
-								data-focused-approval={focusedApprovalId === approval.id ? 'true' : undefined}
-								class="space-y-4 border bg-[#0e0e0e] p-6 {focusedApprovalId === approval.id
-									? 'border-white ring-2 ring-white/70'
-									: 'border-[#222222]'}"
-							>
-								<span class="bc-caption text-white">Confirm Action · {copy.title}</span>
-								<p class="bc-body text-[#d4d4d4]">{copy.body}</p>
-{#if approval.actionName === 'cubicube_purchase_domain'}
-						<DomainRenewalConsent args={approval.argsPreview} bind:checked={renewals[approval.id]} />
-					{/if}
-{#if cubiApproval(approval.actionName,approval.argsPreview)}<p class="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--ink-main)]" dir="ltr">{cubiApproval(approval.actionName,approval.argsPreview)}</p>{/if}
-								<p class="font-mono text-[11px] text-[#737373]">
-									Expires in {formatRemainingMinutes(approval.expiresAt)} · {approval.id}
-								</p>
-								<div class="flex flex-wrap items-center gap-3 pt-1">
-									<button
-										type="button"
-										onclick={() =>
-											void onDecideApproval(
-												approval.id,
-												approval.actionName,
-												approval.argsPreview ?? {},
-												'approved',
-												approval.source !== 'mcp',
-												undefined,
-												renewals[approval.id] === true
-											)}
-										class="bc-pill-cta py-2 text-[12px]"
-									>
-										{approval.source === 'mcp' ? 'Approve for Agent' : 'Approve & Run'}
-									</button>
-									{#if approval.source === 'mcp' && canOfferApprovalBundle(approval)}
-										<button
-											type="button"
-											onclick={() =>
-												void onDecideApproval(
-													approval.id,
-													approval.actionName,
-													approval.argsPreview ?? {},
-													'approved',
-													false,
-													{ durationMinutes: 45, includeRelated: true }
-												)}
-											class="bc-pill-ghost py-2 text-[12px]"
-										>
-											Approve + Allow 45m
-										</button>
-									{/if}
-									<button
-										type="button"
-										onclick={() =>
-											void onDecideApproval(
-												approval.id,
-												approval.actionName,
-												approval.argsPreview ?? {},
-												'rejected',
-												false
-											)}
-										class="bc-pill-ghost py-2 text-[12px]"
-									>
-										Decline
-									</button>
-								</div>
-							</div>
-						{/each}
-					{/if}
+					{@render approvalCards()}
 
 					{#if notice}
 						{#if isProviderKeyError}

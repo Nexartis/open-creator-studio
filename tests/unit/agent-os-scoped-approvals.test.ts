@@ -503,6 +503,20 @@ describe('Agent OS 2.1 Approval Windows & Scoped Approval Grants', () => {
 		]);
 		expect(upgradeJson.grantedScope?.target).toEqual({ projectId: 'proj-alpha' });
 
+		// A second window can receive the decision event after the HTTP response.
+		// Repeating either confirmation must leave the original grants unchanged.
+		const granted = hub.getSnapshot().approvalScopes;
+		for (const decision of [
+			{ action: 'decide_approval', promptId: pSingle.id, decision: 'approved', grantScope: { durationMinutes: 45, includeRelated: true } },
+			{ action: 'decide_scope', scopeId, decision: 'approved', durationMinutes: 60 }
+		]) {
+			const repeated = await modePost({
+				request: makeLoopbackRequest('/api/local/agent-os/mode', decision)
+			} as never);
+			expect(repeated.status).toBe(409);
+			expect(hub.getSnapshot().approvalScopes).toEqual(granted);
+		}
+
 		// 6. Operator revokes scope via /api/local/agent-os/mode
 		const revokeRes = await modePost({
 			request: makeLoopbackRequest('/api/local/agent-os/mode', {

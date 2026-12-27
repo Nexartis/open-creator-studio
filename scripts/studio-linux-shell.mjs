@@ -352,7 +352,7 @@ async function main() {
 	const stopping = new AbortController();
 	let browserChild;
 	let stopActivation;
-	let showApprovals = Boolean(openApprovals);
+	let initialReview = openApprovals;
 	let runtimeFile;
 
 	const serverChild = spawn(process.execPath, [SERVER_ENTRY], {
@@ -406,7 +406,7 @@ async function main() {
 		stopActivation = await listenForActivation(async (approvals) => {
 			if (stopping.signal.aborted) return false;
 			if (!browserChild) {
-				showApprovals ||= Boolean(approvals);
+				if (approvals) initialReview = approvals;
 				return true;
 			}
 			if (approvals && serverChild.connected) {
@@ -419,8 +419,13 @@ async function main() {
 		console.log(
 			`[open-creator-shell] Runtime healthy at ${origin} (${health.platform}/${health.arch} · ${health.hardwareAcceleration})`
 		);
+		// The health check loads the runtime's review listener. A targeted
+		// activation must stay isolated, even before the browser has connected.
+		if (initialReview?.ref && serverChild.connected) {
+			serverChild.send(initialReview, () => {});
+		}
 		const browserArgs = [
-			`--app=${startUrl}${showApprovals ? '?codrive=1' : ''}`,
+			`--app=${startUrl}${initialReview && !initialReview.ref ? '?codrive=1' : ''}`,
 			'--class=Open-Creator-Studio',
 			`--user-data-dir=${PROFILE_DIR}`,
 			'--ozone-platform-hint=auto',

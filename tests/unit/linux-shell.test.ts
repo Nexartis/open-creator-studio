@@ -74,7 +74,16 @@ function fixture() {
 			}
 		});
 		const body = JSON.stringify({ok: !process.env.FAIL_HEALTH, service:process.env.SERVICE || 'open-creator-studio'});
-		require('node:http').createServer((_req, res) => res.end(body)).listen(Number(process.env.PORT), process.env.HOST);
+		require('node:http').createServer((_req, res) => {
+			if (!process.env.HOLD_HEALTH) return res.end(body);
+			const fs = require('node:fs');
+			fs.writeFileSync('waiting', '');
+			const timer = setInterval(() => {
+				if (!fs.existsSync('continue')) return;
+				clearInterval(timer);
+				res.end(body);
+			}, 20);
+		}).listen(Number(process.env.PORT), process.env.HOST);
 	`
 	);
 	writeFileSync(
@@ -180,19 +189,40 @@ describe.runIf(process.platform === 'linux')('standalone Linux shell', () => {
 	});
 
 	it('keeps cold approval launches on the local inbox and out of the server URL and logs', async () => {
-		const { start, metadata } = fixture();
+		const { start, metadata, events } = fixture();
 		for (const arg of ['--approvals', `--approvals=${ref}`]) {
 			const owner = start([arg], { OPEN_CREATOR_DESKTOP_SHELL: 'inherited' });
 			try {
 				const flags = await owner.ready;
 				const record = readFileSync(metadata, 'utf8');
 				const { port } = JSON.parse(record);
-				expect(flags).toContain(`--app=http://127.0.0.1:${port}/?codrive=1`);
+				const targeted = arg !== '--approvals';
+				expect(flags).toContain(`--app=http://127.0.0.1:${port}/${targeted ? '' : '?codrive=1'}`);
+				if (targeted) {
+					await vi.waitFor(() => expect(events('messages')).toEqual([{ type: 'studio:approvals', ref }]));
+				} else expect(events('messages')).toEqual([]);
 				expect([record, ...flags, owner.errors()].join('')).not.toContain(ref);
 			} finally {
 				owner.child.kill();
 				await owner.exit;
 			}
+		}
+	});
+
+	it('keeps a notification target when activation arrives during startup', async () => {
+		const { home, start, metadata, events } = fixture();
+		const owner = start(['--approvals'], { HOLD_HEALTH: '1' });
+		try {
+			await vi.waitFor(() => expect(existsSync(join(home, 'waiting'))).toBe(true), { timeout: 3000 });
+			expect(await start([`--approvals=${ref}`]).exit).toBe(0);
+			writeFileSync(join(home, 'continue'), '');
+			const flags = await owner.ready;
+			const record = JSON.parse(readFileSync(metadata, 'utf8'));
+			expect(flags).toContain(`--app=${record.url}`);
+			await vi.waitFor(() => expect(events('messages')).toEqual([{ type: 'studio:approvals', ref }]));
+		} finally {
+			owner.child.kill();
+			await owner.exit;
 		}
 	});
 

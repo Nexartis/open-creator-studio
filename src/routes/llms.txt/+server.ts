@@ -46,7 +46,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 		`- MCP Discovery Manifest: ${origin}/.well-known/mcp.json`,
 		`- Agent Card: ${origin}/.well-known/agent-card.json`,
 		`- Stdio MCP Server: mcp/server.ts (auto-forwards to running loopback daemon at ${origin}/api/mcp)`,
-		`- Browser WebMCP: navigator.modelContext (curated read-only & approval-gated surface)`,
+		`- Browser WebMCP uses document.modelContext for curated read-only tools`,
 		'',
 		'## MCP Protocol & Transports',
 		`- Protocol Version: ${MCP_PROTOCOL_VERSION}`,

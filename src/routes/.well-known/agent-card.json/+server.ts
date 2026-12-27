@@ -57,7 +57,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 			},
 			webmcp: {
 				enabled: true,
-				namespace: 'navigator.modelContext',
+				namespace: 'document.modelContext',
 				backingEndpoint: `${origin}/api/mcp`,
 				antiSelfApprovalGuard: true,
 				curatedToolSurface: true

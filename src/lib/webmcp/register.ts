@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Browser WebMCP (`navigator.modelContext`) registration for Human Creativity Studio.
+// Browser WebMCP (`document.modelContext`) registration for Human Creativity Studio.
 // Mirrors Creator Cubi v2's curated WebMCP surface, backed by local loopback POST /api/mcp
 // with strict anti-self-approval blocking.
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
+const FLEET_TOOL = 'cubicube_list_fleet';
 
 const FORBIDDEN_WEBMCP_TOOL_RE =
 	/(?:decide_approval|decide_scope|approve_scope|revoke_scope|grant_scope|decide_delegated|door_decide|revoke_grant|revoke_delegation|decide_playlist_review|playlist_review_decide|set_privacy_tier|mint_grant|(?:commit|approve)_proposal)/i;
@@ -21,16 +22,38 @@ export interface WebMcpToolSpec {
 }
 
 interface BrowserModelContextTool extends WebMcpToolSpec {
-	execute: (input: Record<string, unknown>) => Promise<unknown>;
+	execute: (input: Record<string, unknown>, context?: { signal: AbortSignal }) => Promise<unknown>;
 }
 
 export interface BrowserModelContext {
-	registerTool?: (tool: BrowserModelContextTool) => { unregister?: () => void } | (() => void) | undefined;
-	unregisterTool?: (name: string) => void;
-	provideContext?: (context: { tools: BrowserModelContextTool[] }) => void;
-	clearContext?: () => void;
+	registerTool: (tool: BrowserModelContextTool, options: { signal: AbortSignal }) => Promise<void>;
 }
 
+export interface WebMcpPlugin {
+	id: string;
+	source: string;
+	enabled: boolean;
+	status: string;
+	activeMcpTools: string[];
+}
+
+export function hasWebMcpFleetTool(plugins?: readonly WebMcpPlugin[]): boolean {
+	return (
+		Array.isArray(plugins) &&
+		plugins.some(
+			(plugin) =>
+				plugin?.id === 'cubicube-manager' &&
+				plugin.source === 'bundled' &&
+				plugin.enabled === true &&
+				plugin.status === 'active' &&
+				Array.isArray(plugin.activeMcpTools) &&
+				plugin.activeMcpTools.includes(FLEET_TOOL)
+		)
+	);
+}
+
+// Keep browser metadata independent of server modules. The cross-repo
+// parity test compares this reviewed subset with the bootstrapped MCP tools/list.
 export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 	{
 		name: 'studio_health',
@@ -50,7 +73,7 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 		inputSchema: {
 			type: 'object',
 			properties: {
-				projectId: { type: 'string', description: 'Studio project ID' }
+				projectId: { type: 'string', minLength: 1 }
 			},
 			required: ['projectId']
 		},
@@ -58,7 +81,8 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 	},
 	{
 		name: 'studio_codrive_get_state',
-		description: 'Inspect live OAEI 2.0 Co-Drive state: autonomy mode, wheel lock, active project, and pending approvals.',
+		description:
+			'Inspect live OAEI 2.0 Co-Drive state: autonomy mode, wheel lock, active project, and pending approvals.',
 		inputSchema: { type: 'object', properties: {} },
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	},
@@ -70,7 +94,8 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 	},
 	{
 		name: 'studio_list_director_presets',
-		description: 'List all 10 multi-genre Video Director Presets with shaders, HUD palettes, and mastering targets.',
+		description:
+			'List all 10 multi-genre Video Director Presets with shaders, HUD palettes, and mastering targets.',
 		inputSchema: { type: 'object', properties: {} },
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	},
@@ -81,31 +106,52 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 			type: 'object',
 			properties: {
 				query: { type: 'string' },
+				cubiSiteUrl: { type: 'string' },
+				sites: { type: 'array', items: { type: 'string' } },
 				mediaType: { type: 'string', enum: ['all', 'audio', 'video'] },
 				purpose: {
 					type: 'string',
-					enum: ['any', 'dj_set_derivative', 'music_video_sync', 'ocme_broadcast', 'lossless_download']
+					enum: [
+						'any',
+						'dj_set_derivative',
+						'music_video_sync',
+						'ocme_broadcast',
+						'lossless_download',
+						'dj_set',
+						'music_video',
+						'broadcast'
+					]
 				},
-				limit: { type: 'number' }
+				genre: { type: 'string' },
+				bpmMin: { type: 'number', minimum: 20, maximum: 300 },
+				bpmMax: { type: 'number', minimum: 20, maximum: 300 },
+				musicalKey: { type: 'string' },
+				revShareMode: {
+					type: 'string',
+					enum: ['any', 'pro_rata_audible', 'fixed_pool_bps', 'equal_split', 'negotiated']
+				},
+				limit: { type: 'number', minimum: 1, maximum: 100 }
 			}
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
 	},
 	{
 		name: 'studio_allocate_splits',
-		description: 'Compute exact 10,000 basis-point Hamilton split-sheet allocations with zero rounding drift.',
+		description:
+			'Compute exact 10,000 basis-point Hamilton split-sheet allocations with zero rounding drift.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				participants: {
 					type: 'array',
+					minItems: 1,
 					items: {
 						type: 'object',
 						properties: {
-							id: { type: 'string' },
+							id: { type: 'string', minLength: 1 },
 							label: { type: 'string' },
 							did: { type: 'string' },
-							weight: { type: 'number' }
+							weight: { type: 'number', minimum: 0 }
 						},
 						required: ['id', 'weight']
 					}
@@ -116,8 +162,9 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	},
 	{
-		name: 'cubicube_list_fleet',
-		description: 'List hydrated CubiCube full-stack sites, stack roles, readiness, and pending human-approval proposals.',
+		name: FLEET_TOOL,
+		description:
+			'List hydrated CubiCube full-stack sites, stack roles, readiness, and pending human-approval proposals.',
 		inputSchema: { type: 'object', properties: {} },
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
 	},
@@ -127,29 +174,54 @@ export const WEBMCP_CURATED_TOOLS: readonly WebMcpToolSpec[] = [
 		inputSchema: {
 			type: 'object',
 			properties: {
-				query: { type: 'string' },
-				category: { type: 'string' }
+				query: { type: 'string', maxLength: 120 },
+				category: { type: 'string', maxLength: 40 }
 			}
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	}
 ];
 
+// Registration hooks may select a subset but cannot introduce a tool or widen
+// its fields. Keep the policy separate from metadata exposed to the browser.
+const curatedByName = new Map(WEBMCP_CURATED_TOOLS.map((spec) => [spec.name, structuredClone(spec)]));
+
 export function assertSafeWebMcpToolName(name: string): void {
-	if (FORBIDDEN_WEBMCP_TOOL_RE.test(name)) {
+	if (FORBIDDEN_WEBMCP_TOOL_RE.test(name) || !curatedByName.has(name)) {
 		throw new Error(`forbidden_webmcp_tool:${name}`);
 	}
 }
 
+// Only declared fields may leave the browser, including inside split participants.
+// Studio's action registry remains responsible for validating argument values.
+function assertDeclaredFields(value: unknown, schema: Record<string, unknown>): void {
+	if (value === null || typeof value !== 'object') return;
+	if (Array.isArray(value)) {
+		if (schema.type !== 'array') throw new Error('forbidden_webmcp_argument');
+		for (const item of value) assertDeclaredFields(item, schema.items as Record<string, unknown>);
+		return;
+	}
+	if (schema.type !== 'object') throw new Error('forbidden_webmcp_argument');
+	const fields = schema.properties as Record<string, Record<string, unknown>>;
+	for (const [key, child] of Object.entries(value)) {
+		if (!Object.hasOwn(fields, key)) throw new Error('forbidden_webmcp_argument');
+		assertDeclaredFields(child, fields[key]);
+	}
+}
+
 async function callLocalStudioMcpTool(
-	toolName: string,
+	tool: WebMcpToolSpec,
 	args: Record<string, unknown>,
 	endpoint: string,
-	fetchImpl: typeof fetch
+	fetchImpl: typeof fetch,
+	signal?: AbortSignal
 ): Promise<unknown> {
-	assertSafeWebMcpToolName(toolName);
+	signal?.throwIfAborted();
+	const input = structuredClone(args && typeof args === 'object' ? args : {});
+	assertDeclaredFields(input, tool.inputSchema);
 	const res = await fetchImpl(endpoint, {
 		method: 'POST',
+		signal,
 		headers: {
 			'content-type': 'application/json',
 			'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION
@@ -159,8 +231,8 @@ async function callLocalStudioMcpTool(
 			id: `webmcp_${Date.now()}`,
 			method: 'tools/call',
 			params: {
-				name: toolName,
-				arguments: args && typeof args === 'object' ? args : {}
+				name: tool.name,
+				arguments: input
 			}
 		})
 	});
@@ -168,6 +240,7 @@ async function callLocalStudioMcpTool(
 		error?: { code?: number; message?: string };
 		result?: { structuredContent?: unknown; content?: Array<{ text?: string }>; isError?: boolean };
 	} | null;
+	signal?.throwIfAborted();
 	if (!res.ok || !body || body.error) {
 		throw new Error(body?.error?.message || `studio_mcp_http_${res.status}`);
 	}
@@ -190,15 +263,16 @@ export function registerStudioWebMcpTools(options?: {
 	endpoint?: string;
 	fetchImpl?: typeof fetch;
 	tools?: readonly WebMcpToolSpec[];
+	scope?: 'core' | 'fleet';
 }): () => void {
 	const modelContext =
 		options?.modelContext !== undefined
 			? options.modelContext
-			: typeof navigator !== 'undefined'
-				? ((navigator as unknown as { modelContext?: BrowserModelContext }).modelContext ?? null)
+			: typeof document !== 'undefined'
+				? (document as Document & { modelContext?: BrowserModelContext }).modelContext
 				: null;
 
-	if (!modelContext) {
+	if (typeof modelContext?.registerTool !== 'function') {
 		return () => {};
 	}
 
@@ -206,42 +280,28 @@ export function registerStudioWebMcpTools(options?: {
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const specs = options?.tools ?? WEBMCP_CURATED_TOOLS;
 
+	const controller = new AbortController();
+	const { signal } = controller;
 	const safeTools: BrowserModelContextTool[] = [];
-	for (const spec of specs) {
-		assertSafeWebMcpToolName(spec.name);
+	for (const { name } of specs) {
+		assertSafeWebMcpToolName(name);
+		if ((name === FLEET_TOOL) !== (options?.scope === 'fleet')) continue;
+		const spec = curatedByName.get(name)!;
 		safeTools.push({
-			...spec,
-			execute: (input) => callLocalStudioMcpTool(spec.name, input, endpoint, fetchImpl)
+			...structuredClone(spec),
+			execute: async (input, context) => {
+				if (signal.aborted) throw new Error('webmcp_tool_unregistered');
+				return callLocalStudioMcpTool(spec, input, endpoint, fetchImpl, context?.signal);
+			}
 		});
 	}
 
-	const cleanups: Array<() => void> = [];
-
-	if (typeof modelContext.registerTool === 'function') {
-		for (const tool of safeTools) {
-			const handle = modelContext.registerTool(tool);
-			if (typeof handle === 'function') {
-				cleanups.push(handle);
-			} else if (handle && typeof handle.unregister === 'function') {
-				cleanups.push(() => handle.unregister?.());
-			} else if (typeof modelContext.unregisterTool === 'function') {
-				cleanups.push(() => modelContext.unregisterTool?.(tool.name));
-			}
-		}
-	} else if (typeof modelContext.provideContext === 'function') {
-		modelContext.provideContext({ tools: safeTools });
-		if (typeof modelContext.clearContext === 'function') {
-			cleanups.push(() => modelContext.clearContext?.());
-		}
-	}
-
-	return () => {
-		for (const fn of cleanups) {
-			try {
-				fn();
-			} catch {
-				// Best-effort unregister on teardown
-			}
-		}
-	};
+	// Each mount owns its registrations, even while Chrome is resolving them.
+	// Capture both synchronous exceptions and promise rejections in the batch.
+	void Promise.all(safeTools.map(async (tool) => modelContext.registerTool(tool, { signal }))).catch(() => {
+		if (signal.aborted) return;
+		controller.abort();
+		console.warn('Studio could not register the requested WebMCP tools.');
+	});
+	return () => controller.abort();
 }

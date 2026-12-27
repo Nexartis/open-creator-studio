@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
-import { describe, expect, it } from 'vitest';
-import { STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { STUDIO_MCP_SERVER, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
 import {
 	executeStudioAction,
+	computeStudioToolSurfaceFingerprint,
 	listMcpToolDefinitions,
 	registerStudioAction,
 	STUDIO_ACTIONS,
@@ -19,31 +22,179 @@ import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/age
 import { z } from 'zod';
 
 describe('Phase 3: Middleware, Zod API Envelopes, Structured Logger & Unified MCP/Action Parity', () => {
-	it('maintains 100% tool parity between Stdio MCP (mcp/server.ts) and Streamable HTTP /api/mcp', async () => {
-		const httpTools = listMcpToolDefinitions();
-		const httpNames = httpTools.map((t) => t.name).sort();
-		const stdioNames = [...STUDIO_MCP_TOOL_NAMES].sort();
+	const client = new Client({ name: 'studio-parity', version: '1' });
 
-		expect(httpNames.length).toBeGreaterThanOrEqual(45);
-		expect(stdioNames).toEqual(httpNames);
-
-		// Verify auto-derived JSON Schema from Zod v4 is populated (no opaque degraded schemas)
-		const patchTool = httpTools.find((t) => t.name === 'studio_dev_apply_patch');
-		expect(patchTool).toBeDefined();
-		const opsProp = (patchTool?.inputSchema?.properties as Record<string, Record<string, unknown>>)?.operations;
-		expect(opsProp?.items).toBeDefined();
-
-		// Verify /api/mcp tools/list returns the full unified catalog
-		const res = await mcpPost({
+	const post = (method: string, params: object = {}, session?: string) =>
+		mcpPost({
 			request: new Request('http://127.0.0.1:5195/api/mcp', {
 				method: 'POST',
-				headers: { host: '127.0.0.1:5195', 'content-type': 'application/json' },
-				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+				headers: {
+					host: '127.0.0.1:5195',
+					'content-type': 'application/json',
+					...(session ? { 'mcp-session-id': session } : {})
+				},
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
 			})
 		} as Parameters<typeof mcpPost>[0]);
+
+	beforeAll(async () => {
+		const [caller, transport] = InMemoryTransport.createLinkedPair();
+		await STUDIO_MCP_SERVER.connect(transport);
+		await client.connect(caller);
+	});
+
+	afterAll(async () => {
+		await client.close();
+		await STUDIO_MCP_SERVER.close();
+	});
+
+	it('serves identical descriptions, schemas, annotations and fingerprints over the SDK and HTTP', async () => {
+		const res = await post('tools/list');
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { result: { tools: Array<{ name: string }> } };
-		expect(body.result.tools.map((t) => t.name).sort()).toEqual(stdioNames);
+		const { result } = await res.json();
+		const stdio = await client.listTools();
+		expect(stdio.tools.length).toBeGreaterThanOrEqual(45);
+		expect(stdio.tools.map((tool) => tool.name)).toEqual(STUDIO_MCP_TOOL_NAMES);
+		expect(stdio.tools).toEqual(listMcpToolDefinitions());
+		expect(stdio.tools).toEqual(result.tools);
+		expect(stdio._meta?.fingerprint).toEqual(computeStudioToolSurfaceFingerprint());
+		expect(stdio._meta?.fingerprint).toEqual(result._meta.fingerprint);
+
+		const schema = (name: string) => stdio.tools.find((tool) => tool.name === name)?.inputSchema;
+		expect(schema('studio_dev_apply_patch')?.properties?.operations).toHaveProperty('items');
+		expect(schema('studio_inspect_playlist_handoff')?.additionalProperties).toBe(false);
+		expect(schema('cubicube_deploy_stack')).toMatchObject({
+			additionalProperties: false,
+			properties: {
+				incremental: { const: true },
+				clientOperationId: { type: 'string' },
+				aiPrompt: { maxLength: 4000 },
+				_approvalPromptId: { type: 'string' },
+				_approvalScopeId: { type: 'string' }
+			}
+		});
+	});
+
+	it('serves the same resource descriptors, prompt arguments and rendered prompts over both transports', async () => {
+		const http = async (method: string, params?: object) => (await post(method, params)).json();
+		const { result } = await http('initialize');
+		const capabilities = client.getServerCapabilities();
+		expect(capabilities?.resources).toEqual(result.capabilities.resources);
+		expect(capabilities?.prompts).toEqual(result.capabilities.prompts);
+
+		const { resources } = await client.listResources();
+		expect(resources).toEqual((await http('resources/list')).result.resources);
+		expect(resources.map(({ uri }) => uri)).toEqual([
+			'studio://codrive/state',
+			'studio://codrive/receipts',
+			'studio://plugins/skills',
+			'studio://cubicubes/fleet'
+		]);
+
+		const { prompts } = await client.listPrompts();
+		expect(prompts).toEqual((await http('prompts/list')).result.prompts);
+		expect(prompts.map(({ name }) => name)).toEqual([
+			'plan_music_video',
+			'master_and_qc',
+			'publish_to_cubi',
+			'inspect_cubicube_fleet'
+		]);
+		for (const prompt of prompts) {
+			const args = Object.fromEntries((prompt.arguments ?? []).map(({ name }) => [name, `  ${name}-value  `]));
+			for (const params of [{ name: prompt.name }, { name: prompt.name, arguments: args }]) {
+				const rendered = await client.getPrompt(params);
+				expect(rendered).toEqual((await http('prompts/get', params)).result);
+				expect(rendered.messages[0]).toMatchObject({ role: 'user', content: { type: 'text' } });
+				for (const value of Object.values(params.arguments ?? {})) {
+					expect(rendered.messages[0].content).toMatchObject({ text: expect.stringContaining(value.trim()) });
+				}
+			}
+		}
+		const missing = { name: 'not_a_studio_prompt' };
+		const { error } = await http('prompts/get', missing);
+		expect(error.code).toBe(-32602);
+		await expect(client.getPrompt(missing)).rejects.toMatchObject({
+			code: error.code,
+			message: expect.stringContaining(error.message)
+		});
+	});
+
+	it('rejects malformed and read-only approval arguments consistently before dispatch', async () => {
+		const init = await post('initialize', {});
+		const session = init.headers.get('mcp-session-id');
+		expect(session).toBeTruthy();
+		const { result } = await init.json();
+		expect(result.capabilities.tools).toEqual({ listChanged: false });
+		expect(client.getServerCapabilities()?.tools).toEqual(result.capabilities.tools);
+
+		const forward = vi.fn();
+		vi.stubGlobal('fetch', forward);
+		try {
+			for (const params of [
+				{ name: 'studio_search_tools', arguments: { _approvalPromptId: 'fixture' } },
+				{ name: 'studio_search_tools', arguments: { _approvalScopeId: 'fixture' } },
+				{ name: 'studio_update_scene', arguments: { _approvalPromptId: null } },
+				{ name: 'studio_update_scene', arguments: { _approvalScopeId: 1 } },
+				{ name: 'studio_update_scene', arguments: { _approvalScopeId: '  ' } }
+			]) {
+				const stdio = await client.callTool(params);
+				const http = await post('tools/call', params, session!);
+				expect(stdio).toMatchObject({
+					isError: true,
+					content: [{ type: 'text', text: expect.stringContaining('Invalid approval metadata') }]
+				});
+				expect((await http.json()).result).toEqual(stdio);
+			}
+			expect(forward).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('uses the current plugin schema for discovery, validation and dispatch after startup', async () => {
+		const name = 'plugin_test_live_schema';
+		const run = vi.fn(({ count }: { count: number }) => ({ count }));
+		const listed = async () => (await client.listTools()).tools.some((tool) => tool.name === name);
+		registerStudioAction({
+			name,
+			description: 'Test live registration',
+			category: 'plugin',
+			mutates: false,
+			riskLevel: 'low',
+			schema: z.strictObject({ count: z.number() }).refine(({ count }) => count > 0),
+			run
+		});
+		try {
+			vi.stubEnv('OPEN_CREATOR_MCP_FORCE_EMBEDDED', '1');
+			expect(await listed()).toBe(true);
+			for (const args of [{ count: 1, extra: true }, { count: 0 }]) {
+				expect(await client.callTool({ name, arguments: args })).toMatchObject({ isError: true });
+			}
+			expect(run).not.toHaveBeenCalled();
+			expect(await client.callTool({ name, arguments: { count: 1 } })).toMatchObject({ isError: false });
+			expect(run).toHaveBeenCalledOnce();
+
+			// Replacing an action must immediately change both its schema and validation.
+			registerStudioAction({
+				name,
+				description: 'Test updated registration',
+				category: 'plugin',
+				mutates: false,
+				riskLevel: 'low',
+				schema: z.object({ count: z.number().default(5) }),
+				run
+			});
+			expect((await client.listTools()).tools.find((tool) => tool.name === name)?.inputSchema)
+				.toMatchObject({ properties: { count: { default: 5 } } });
+			expect(await client.callTool({ name, arguments: { extra: true } })).toMatchObject({ isError: false });
+			expect(run.mock.calls.at(-1)?.[0]).toEqual({ count: 5 });
+		} finally {
+			unregisterStudioAction(name);
+			vi.unstubAllEnvs();
+		}
+		expect(await listed()).toBe(false);
+		expect(await client.callTool({ name, arguments: { count: 1 } })).toMatchObject({ isError: true });
+		expect(run).toHaveBeenCalledTimes(2);
 	});
 
 	it('supports dynamic plugin action registration and enforces operator_confirm authorityTier even in autopilot', async () => {

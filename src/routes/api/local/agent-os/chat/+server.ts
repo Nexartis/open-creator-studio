@@ -92,9 +92,12 @@ export const POST: RequestHandler = async (event) => {
 		if (res.receipt) {
 			hub.addMessage({
 				role: 'agent',
-				text: res.ok
-					? `Executed \`${actionName}\` cleanly.`
-					: `\`${actionName}\` did not complete: ${res.error ?? res.blockedBy ?? 'failed'}.`,
+				text:
+					actionName === 'cubi_code_rollback' || actionName === 'cubicube_get_deployment_status'
+						? res.receipt.summary
+						: res.ok
+							? `Executed \`${actionName}\` cleanly.`
+							: `\`${actionName}\` did not complete: ${res.error ?? res.blockedBy ?? 'failed'}.`,
 				receiptId: res.receipt.id,
 				toolCalls: [
 					{

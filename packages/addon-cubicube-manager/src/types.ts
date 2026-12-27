@@ -86,7 +86,22 @@ export interface CubiCubeDeploymentSummary {
 	startedAt?: string | null;
 	completedAt?: string | null;
 	createdAt?: string | null;
-	phases?: Array<{ name?: string; phase?: string; status?: string; detail?: string }>;
+	phases?: Array<{ phase_name?: string; name?: string; phase?: string; status?: string; detail?: string }>;
+}
+
+export function deploymentFailureMessage(status: string, domainFailed: boolean): string | null {
+	switch (status) {
+		case 'failed':
+			return 'Pegasus deployment failed.';
+		case 'queue_failed':
+			return 'Pegasus could not queue the deployment.';
+		case 'partial_success':
+			return 'Pegasus reported partial success. Check the deployment before continuing.';
+		case 'completed':
+			return domainFailed ? 'CubiCube reports a domain setup failure.' : null;
+		default:
+			return null;
+	}
 }
 
 export interface CubiCubeTemplateSummary {

@@ -1336,6 +1336,26 @@ export function deriveMcpToolAnnotations(action: StudioActionDefinition): Studio
 	};
 }
 
+// Discovery is refreshed on tools/list. Neither transport sends change notifications.
+export const STUDIO_MCP_TOOL_CAPABILITIES = { listChanged: false } as const;
+
+export function parseMcpToolArguments(
+	action: StudioActionDefinition | undefined,
+	args: Record<string, unknown>
+) {
+	const { _approvalPromptId: approvalPromptId, _approvalScopeId: approvalScopeId, ...cleanedArgs } = args;
+	const validId = (value: unknown): value is string | undefined =>
+		value === undefined || (action?.mutates === true && typeof value === 'string' && value.trim() !== '');
+	if (!validId(approvalPromptId) || !validId(approvalScopeId)) {
+		const text = `Invalid approval metadata for tool ${action?.name ?? 'unknown'}`;
+		return {
+			ok: false as const,
+			result: { isError: true, content: [{ type: 'text' as const, text }] }
+		};
+	}
+	return { ok: true as const, cleanedArgs, approvalPromptId, approvalScopeId };
+}
+
 export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
 	const actions = [...listAllStudioActions()].sort((a, b) => a.name.localeCompare(b.name));
 	assertNoForbiddenMcpTools(actions);
@@ -1445,6 +1465,40 @@ function publicUiCheckoutResult(result: unknown) {
 		savedCardCharged: data.savedCardCharged === true,
 		checkoutUrl: data.status === 'checkout_required' ? data.checkoutUrl : undefined
 	};
+}
+
+function deploymentReceiptSummary(
+	actionName: string,
+	args: Record<string, unknown>,
+	result: Record<string, unknown> | null
+): string | undefined {
+	if (actionName === 'cubi_code_rollback') {
+		// The workspace client already checked the approved target and queue receipt.
+		if (result?.ok !== true || result.queued !== true || result.status !== 'rolling_back') {
+			throw new Error('Invalid rollback acknowledgment');
+		}
+		return 'Rollback queued. Verify the active release and artifact digest with cubi_code_status.';
+	}
+	if (actionName !== 'cubicube_get_deployment_status') return;
+	if (result?.ok === false) return;
+	const job = z
+		.object({ deploymentId: z.string().min(1), status: z.string(), domainReady: z.boolean().optional() })
+		.safeParse(result?.deployment);
+	if (result?.ok !== true || !job.success || job.data.deploymentId !== String(args.deploymentId).trim()) {
+		throw new Error('Could not confirm the requested deployment status.');
+	}
+	switch (job.data.status) {
+		case 'queued':
+			return 'Pegasus deployment queued.';
+		case 'in_progress':
+			return 'Deployment in progress. Wait for build and domain setup to finish.';
+		case 'completed':
+			return job.data.domainReady
+				? 'Build completed. CubiCube reports the domain ready. Verify the live revision.'
+				: 'Build completed. Verify domain readiness and the live revision.';
+		default:
+			throw new Error('Could not confirm the requested deployment status.');
+	}
 }
 
 export async function executeStudioAction(
@@ -1986,18 +2040,14 @@ export async function executeStudioAction(
 	try {
 		const result = await runWithGuards();
 		const data = privateCheckout ? publicUiCheckoutResult(result) : result;
+		const rawDataObj =
+			data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+		const deploymentSummary = deploymentReceiptSummary(actionName, executionArgs, rawDataObj);
 		const deployed = actionName === 'cubicube_deploy_stack';
-		const isDomainEnvelopeAction = DOMAIN_RESULT_ENVELOPE_ACTIONS.has(actionName);
-		const domainReturnedFailure =
-			isDomainEnvelopeAction &&
-			Boolean(
-				data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === false
-			);
-		let ok = deployed
-			? Boolean(
-					data && typeof data === 'object' && 'ok' in data && (data as Record<string, unknown>).ok === true
-				)
-			: !domainReturnedFailure;
+		let ok =
+			deployed || actionName === 'cubicube_get_deployment_status'
+				? rawDataObj?.ok === true
+				: !(DOMAIN_RESULT_ENVELOPE_ACTIONS.has(actionName) && rawDataObj?.ok === false);
 		let dataErrorMessage =
 			!ok &&
 			data &&
@@ -2007,8 +2057,6 @@ export async function executeStudioAction(
 			String((data as Record<string, unknown>).error).trim()
 				? String((data as Record<string, unknown>).error).trim()
 				: undefined;
-		const rawDataObj =
-			data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
 		const isDomainPurchaseCheckout =
 			actionName === 'cubicube_purchase_domain' && ok && rawDataObj?.status === 'checkout_required';
 		const isBillingPortalResult = actionName === 'cubicube_open_billing_portal' && ok;
@@ -2062,7 +2110,7 @@ export async function executeStudioAction(
 				: validatedPortalUrl
 					? 'Stripe Billing Portal session created. Open reviewUrl to manage saved cards, invoices, or subscription.'
 					: ok
-						? `${actionName} completed cleanly.`
+						? (deploymentSummary ?? `${actionName} completed cleanly.`)
 						: `${actionName} failed: ${dataErrorMessage ?? 'upstream_error'}`;
 		if (actionName.startsWith('studio_generate_') || actionName.startsWith('studio_render_')) {
 			hub.emitUiCommand('studio.mediaCreated', { projectId: executionArgs.projectId });
@@ -2115,7 +2163,12 @@ export async function executeStudioAction(
 			receipt
 		};
 	} catch (err) {
-		const message = privateCheckout ? privateCheckoutError : err instanceof Error ? err.message : String(err);
+		let message = privateCheckout ? privateCheckoutError : err instanceof Error ? err.message : String(err);
+		if (actionName === 'cubi_code_rollback') {
+			message = 'Rollback was not confirmed. Check cubi_code_status before retrying.';
+		} else if (actionName === 'cubicube_get_deployment_status') {
+			message = 'Could not confirm the requested deployment status.';
+		}
 		const durationMs = performance.now() - t0;
 		const receipt = hub.recordReceipt({
 			actionName,

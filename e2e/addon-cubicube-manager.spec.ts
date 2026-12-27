@@ -106,15 +106,18 @@ test.describe('Private Dev tenant review', () => {
 		await expect(panel.getByRole('heading', { name: 'Private Dev' })).toBeFocused();
 		await panel.getByRole('combobox', { name: 'Language' }).selectOption('es');
 		const spanish = page.getByRole('region', { name: 'Dev privado' });
+		const currentBuild = spanish.locator('dt:text-is("Versión actual") + dd');
 		await expect(page.getByRole('button', { name: 'Probar en Dev' })).toBeVisible();
 		await expect(spanish).toContainText('Tu equipo comparte un sitio privado de Dev');
+		await expect(currentBuild).toHaveText('release-one');
 		await spanish.getByRole('button', { name: 'Probar versión' }).click();
 		await expect(spanish.getByRole('group')).toContainText('Marisol está revisando release-one');
 		await spanish.getByRole('button', { name: 'Mantener revisión' }).click();
+		await expect(currentBuild).toHaveText('release-one');
 		expect(mutations).toEqual([]);
 		await spanish.getByRole('button', { name: 'Probar versión' }).click();
 		await spanish.getByRole('button', { name: 'Reemplazar versión de Dev' }).click();
-		await expect(spanish).toContainText('candidate-two');
+		await expect(currentBuild).toHaveText('candidate-two');
 		expect(mutations).toEqual([{
 			domainId: 'domain-one', action: 'replace', generation: 2, activity: 7,
 			releaseId: 'release-one', candidateId: 'candidate-two', confirmed: true

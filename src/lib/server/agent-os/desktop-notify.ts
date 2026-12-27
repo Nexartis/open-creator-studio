@@ -1,114 +1,128 @@
 // SPDX-License-Identifier: MIT
-// Fail-silent, sanitized Linux desktop notification helper for MCP Co-Drive approvals.
-// Strictly uses `execFile('notify-send', [...])` with an explicit argv array (never shell interpolation)
-// and emits ONLY the sanitized action name and a non-sensitive label — zero secrets, tokens, args, or PII.
-
+// Notification text is visible outside Studio. Keep labels, request IDs,
+// deployment targets, permission arguments and operator data out of it.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path/posix';
+import { desktopReviewRef, desktopReviews } from './desktop-review';
 
 export type ExecFileLike = (
 	file: string,
 	args: readonly string[],
 	options: { timeout?: number; windowsHide?: boolean },
-	callback: (err: Error | null) => void
+	callback: (err: Error | null, stdout?: string) => void
 ) => unknown;
 
-const SAFE_ACTION_RE = /[^a-zA-Z0-9_.:-]/g;
-const MAX_ACTION_CHARS = 64;
-const MAX_LABEL_CHARS = 80;
-
-function sanitizeNotificationAction(actionName: string): string {
-	const cleaned = String(actionName ?? '')
-		.replace(SAFE_ACTION_RE, '')
-		.slice(0, MAX_ACTION_CHARS);
-	return cleaned || 'studio_action';
-}
-
-function sanitizeNotificationLabel(rawLabel?: string): string {
-	if (typeof rawLabel !== 'string') return '';
-	// Strip ASCII control chars, whitespace runs, URLs, JWTs, and common token/secret patterns.
-	const stripped = rawLabel
-		.replace(/[\u0000-\u001f\u007f]/g, ' ')
-		.replace(/https?:\/\/\S+/gi, '')
-		.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '')
-		.replace(/\b(?:ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, '')
-		.replace(/\b(?:sk-[a-zA-Z0-9_-]+|AIza[a-zA-Z0-9_-]+|Bearer\s+\S+)\b/gi, '')
-		.replace(/[^a-zA-Z0-9 _.:/()-]/g, '')
-		.replace(/\s+/g, ' ')
-		.trim()
-		.slice(0, MAX_LABEL_CHARS);
-	return stripped;
-}
-
-export function formatApprovalNotification(input: {
-	kind: 'approval' | 'scope';
+interface ApprovalNotification {
+	kind: 'approval' | 'scope' | 'delegated';
 	actionName?: string;
 	label?: string;
 	actionCount?: number;
-}): { title: string; body: string } {
+	deployment?: boolean;
+	target?: { sessionId: string; id: string; createdAt: string };
+}
+
+export function formatApprovalNotification(input: ApprovalNotification): { title: string; body: string } {
+	if (input.kind === 'delegated') {
+		return { title: 'Review a delegated request', body: 'Check the requested permissions in Co-Drive.' };
+	}
 	if (input.kind === 'scope') {
-		const count =
-			typeof input.actionCount === 'number' && Number.isFinite(input.actionCount) && input.actionCount > 0
-				? Math.min(99, Math.trunc(input.actionCount))
-				: 1;
-		const safeLabel = sanitizeNotificationLabel(input.label);
+		if (input.deployment) {
+			return {
+				title: 'Review deployment access',
+				body: 'Check the sites, environment and time limit in Co-Drive.'
+			};
+		}
+		const count = Math.min(99, Math.max(1, Math.trunc(input.actionCount ?? 1) || 1));
 		return {
-			title: 'Human Creativity Studio · Scope Approval',
-			body: safeLabel
-				? `MCP agent requested "${safeLabel}" (${count} action${count === 1 ? '' : 's'}). Review in Co-Drive.`
-				: `MCP agent requested a workflow scope (${count} action${count === 1 ? '' : 's'}). Review in Co-Drive.`
+			title: 'Review workflow access',
+			body: `An agent requested access to ${count} action${count === 1 ? '' : 's'}. Review in Co-Drive.`
 		};
 	}
-	const safeAction = sanitizeNotificationAction(input.actionName ?? 'studio_action');
+	const action = input.actionName?.match(/^[a-zA-Z0-9_.:-]{1,64}/)?.[0] ?? 'a Studio action';
 	return {
-		title: 'Human Creativity Studio · Approval Needed',
-		body: `MCP agent requested ${safeAction}. Review in Studio Co-Drive.`
+		title: 'Review a Co-Drive request',
+		body: `An agent requested ${action}. Open Approvals to review.`
 	};
 }
 
+const OMARCHY_SEND = '/usr/share/omarchy/bin/omarchy-notification-send';
+
+function installedLauncher(env: NodeJS.ProcessEnv, exists: (file: string) => boolean) {
+	if (
+		env.OPEN_CREATOR_DESKTOP_SHELL !== '1' ||
+		!env.HYPRLAND_INSTANCE_SIGNATURE ||
+		!env.HOME ||
+		!isAbsolute(env.HOME)
+	)
+		return;
+	const root = join(
+		env.XDG_DATA_HOME || join(env.HOME, '.local', 'share'),
+		'open-creator-studio',
+		'StudioRuntime'
+	);
+	const launcher = join(env.HOME, '.local', 'bin', 'open-creator-studio');
+	if (env.OPEN_CREATOR_RUNTIME_ROOT === root && exists(launcher) && exists(OMARCHY_SEND)) return launcher;
+}
+
 export function notifyMcpApprovalRequested(
-	input: {
-		kind: 'approval' | 'scope';
-		actionName?: string;
-		label?: string;
-		actionCount?: number;
-	},
+	input: ApprovalNotification,
 	options?: {
 		platform?: NodeJS.Platform;
 		env?: NodeJS.ProcessEnv;
 		execFileImpl?: ExecFileLike;
+		exists?: (file: string) => boolean;
 		allowInTest?: boolean;
+		onReview?: (ref: string) => void;
 	}
 ): boolean {
 	const env = options?.env ?? process.env;
-	const platform = options?.platform ?? process.platform;
-	if (platform !== 'linux') return false;
-	if (!options?.allowInTest && (env.NODE_ENV === 'test' || env.VITEST === 'true')) {
-		return false;
-	}
-	if (!env.DISPLAY && !env.WAYLAND_DISPLAY && !env.DBUS_SESSION_BUS_ADDRESS) {
-		return false;
-	}
+	if ((options?.platform ?? process.platform) !== 'linux') return false;
+	// Packaged Playwright uses a production build with a disposable cloud sandbox.
+	// Never send simulated requests from that runtime to the operator's desktop.
+	if (env.OPEN_CREATOR_CLOUD_SANDBOX) return false;
+	if (!options?.allowInTest && (env.NODE_ENV === 'test' || env.VITEST === 'true')) return false;
+	if (!env.DISPLAY && !env.WAYLAND_DISPLAY && !env.DBUS_SESSION_BUS_ADDRESS) return false;
 
 	const { title, body } = formatApprovalNotification(input);
-	const argv = [
-		'--app-name=Human Creativity Studio',
-		'--urgency=normal',
-		'--expire-time=10000',
-		'--',
-		title,
-		body
-	];
+	const ref = input.target && desktopReviewRef(input.target.sessionId, input.target);
+	const launcher = ref && installedLauncher(env, options?.exists ?? existsSync);
 	const runner: ExecFileLike =
 		options?.execFileImpl ??
-		((file, args, execOpts, cb) => {
-			execFile(file, [...args], execOpts, (err) => cb(err));
+		((file, args, opts, cb) => {
+			execFile(file, [...args], opts, (err, stdout) => cb(err, stdout));
 		});
+	const flags = ['--app-name=Human Creativity Studio', '--urgency=normal', '--expire-time=15000'];
 	try {
-		runner('notify-send', argv, { timeout: 3000, windowsHide: true }, () => {
-			// Fail-silent: missing notify-send or D-Bus session must never fail MCP tool calls.
-		});
+		if (launcher) {
+			// Omarchy persists the first action for both card and history clicks.
+			// Use the fixed installed binary. No shell strings or caller-supplied URLs.
+			runner(
+				OMARCHY_SEND,
+				[...flags, title, body, '--action', 'Review request', launcher, `--approvals=${ref}`],
+				{ timeout: 3000, windowsHide: true },
+				() => {}
+			);
+		} else {
+			const actions = ref ? ['--action=default=Review request', '--action=review=Review request'] : [];
+			runner(
+				'notify-send',
+				[...flags, ...actions, '--', title, body],
+				{ timeout: 60_000, windowsHide: true },
+				(err, stdout) => {
+					const action = stdout?.trim();
+					if (err || !ref || (action !== 'default' && action !== 'review')) return;
+					if (options?.onReview) return options.onReview(ref);
+					desktopReviews.receive({ type: 'studio:approvals', ref });
+					if (env.OPEN_CREATOR_DESKTOP_SHELL === '1' && process.connected) {
+						process.send?.({ type: 'studio:focus' }, () => {});
+					}
+				}
+			);
+		}
 		return true;
 	} catch {
+		// A missing desktop service must never fail the pending request.
 		return false;
 	}
 }

@@ -8,6 +8,7 @@ import {
 	redactEventForClient,
 	redactSnapshotForClient
 } from '@open-creator-studio/agent-os/session-hub';
+import { desktopReviews } from '$lib/server/agent-os/desktop-review';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 
@@ -29,6 +30,7 @@ export const GET: RequestHandler = async ({ request }) => {
 	const lastSeq = rawLastEventId && /^\d+$/.test(rawLastEventId) ? Number(rawLastEventId) : 0;
 
 	const encoder = new TextEncoder();
+	let detachReview: (() => void) | null = null;
 	let unsubscribe: (() => void) | null = null;
 	let heartbeat: ReturnType<typeof setInterval> | null = null;
 	let cleaned = false;
@@ -36,6 +38,7 @@ export const GET: RequestHandler = async ({ request }) => {
 	const cleanup = () => {
 		if (cleaned) return;
 		cleaned = true;
+		detachReview?.();
 		if (heartbeat) {
 			clearInterval(heartbeat);
 			heartbeat = null;
@@ -95,6 +98,7 @@ export const GET: RequestHandler = async ({ request }) => {
 				sendRaw(formatSseEvent(frame));
 			});
 
+			detachReview = desktopReviews.connect(hub);
 			heartbeat = setInterval(() => {
 				sendRaw(`: heartbeat ${Date.now()}\n\n`);
 			}, 15_000);

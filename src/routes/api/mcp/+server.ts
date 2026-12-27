@@ -11,8 +11,16 @@ import {
 	computeStudioToolSurfaceFingerprint,
 	executeStudioAction,
 	getStudioAction,
-	listMcpToolDefinitions
+	listMcpToolDefinitions,
+	parseMcpToolArguments,
+	STUDIO_MCP_TOOL_CAPABILITIES
 } from '$lib/server/agent-os/studio-actions';
+import {
+	getMcpPrompt,
+	listMcpPrompts,
+	MCP_CATALOG_CAPABILITIES,
+	MCP_RESOURCES
+} from '$lib/server/agent-os/mcp-catalog';
 import { getAgentOsHub } from '$lib/server/agent-os/hub';
 import { collectStudioLiveContext } from '$lib/server/agent-os/context-builder';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
@@ -51,74 +59,6 @@ function registerIssuedMcpSession(sessionId: string): void {
 	issuedMcpSessions.set(sessionId, Date.now());
 }
 
-const MCP_PROMPTS = [
-	{
-		name: 'plan_music_video',
-		description:
-			'Plan a beat-locked music video project with scenes, visual director preset, and audio/video generation sequence.',
-		arguments: [
-			{ name: 'concept', description: 'Creative concept or song mood', required: false },
-			{ name: 'bpm', description: 'Target tempo in BPM (e.g. 124)', required: false },
-			{
-				name: 'styleTheme',
-				description: 'Director style preset (cyber, noir, goldcel, etc.)',
-				required: false
-			}
-		],
-		build: (args: Record<string, string>) =>
-			[
-				'Inspect active projects (`studio_list_projects`) and local engines (`studio_model_registry`, `studio_list_director_presets`).',
-				`Plan a beat-locked music video${args.concept ? ` for "${args.concept}"` : ''}${args.bpm ? ` at ${args.bpm} BPM` : ''}${args.styleTheme ? ` using the "${args.styleTheme}" director preset` : ''}.`,
-				'Propose scene breakdowns, keyframe/video generation passes, and audio mastering steps before mutating.'
-			].join(' ')
-	},
-	{
-		name: 'master_and_qc',
-		description:
-			'Render the active timeline or director cut and verify broadcast Master QC (BT.709, EBU R128 loudness, A/V sync).',
-		arguments: [
-			{ name: 'projectId', description: 'Studio project ID', required: false },
-			{ name: 'targetLufs', description: 'Target integrated loudness in LUFS (e.g. -14)', required: false }
-		],
-		build: (args: Record<string, string>) =>
-			[
-				`Inspect project state${args.projectId ? ` for ${args.projectId}` : ' via studio_codrive_get_state'}.`,
-				'Render the timeline (`studio_render_timeline`) or verify an existing render (`studio_verify_master_pack`)' +
-					`${args.targetLufs ? ` targeting ${args.targetLufs} LUFS` : ''}, and report loudness, BT.709 color tags, and SHA-256 receipt.`
-			].join(' ')
-	},
-	{
-		name: 'publish_to_cubi',
-		description:
-			'Validate 10,000-bps splits, probe paired Creator Cubi v2, and prepare a resumable OCME release pipeline.',
-		arguments: [
-			{ name: 'projectId', description: 'Studio project ID', required: false },
-			{ name: 'collectionSlug', description: 'Target Creator Cubi collection slug', required: false }
-		],
-		build: (args: Record<string, string>) =>
-			[
-				'First run `studio_cubi_probe` and `studio_cloud_snapshot` to verify Sentinel auth and cloud collections.',
-				`Confirm exact 10,000-bps splits via \`studio_allocate_splits\`${args.projectId ? ` for project ${args.projectId}` : ''}.`,
-				`Stage publication with \`studio_publish_release_pipeline\`${args.collectionSlug ? ` targeting collection "${args.collectionSlug}"` : ''}, honoring operator approval cards.`
-			].join(' ')
-	},
-	{
-		name: 'inspect_cubicube_fleet',
-		description:
-			'Inspect connected CubiCube full-stack sites, readiness, archetypes, and pending human-approval proposals.',
-		arguments: [
-			{ name: 'siteUrl', description: 'Optional specific CubiCube origin URL to hydrate', required: false }
-		],
-		build: (args: Record<string, string>) =>
-			[
-				'Read `studio://cubicubes/fleet` or call `cubicube_list_fleet` to inspect your hydrated CubiCubes.',
-				args.siteUrl
-					? `Hydrate ${args.siteUrl} and summarize its stack role, readiness, archetype modules, and any pending proposals.`
-					: 'Summarize each site stack role, health readiness, archetype modules, and pending proposal approval links.'
-			].join(' ')
-	}
-] as const;
-
 const MCP_INSTRUCTIONS = [
 	`${STUDIO_AGENT_IDENTITY.fullName} (OAEI 2.0, agent ID: ${STUDIO_AGENT_IDENTITY.id}) local-first media production & CubiCube full-stack MCP server.`,
 	'Always call `initialize` once and send the returned `Mcp-Session-Id` header on every subsequent request so approval cards and scoped grants stay bound to your agent session.',
@@ -127,35 +67,6 @@ const MCP_INSTRUCTIONS = [
 	'Respect Human Priority Law: if `wheelHeldByOperator` is true, wait via `studio_codrive_wait_signal` until the operator resumes.',
 	'For multi-step workflows, prefer calling `studio_codrive_request_scope` once with an explicit domain/project target. Whenever any call returns `blockedBy: "approval_required"` (or after requesting a scope), immediately block on `studio_codrive_wait_signal({ types: ["APPROVAL_DECIDED", "APPROVAL_SCOPE_UPDATED"], timeoutMs: 120000 })` until the operator approves in Vela (Studio Co-Drive), then auto-retry immediately with the exact same arguments plus `_approvalPromptId` (or approved scope).'
 ].join(' ');
-
-const MCP_RESOURCES = [
-	{
-		uri: 'studio://codrive/state',
-		name: 'Co-Drive Live State',
-		description:
-			'Live OAEI 2.0 session snapshot: autonomy mode, wheel lock, active project, telemetry, pending approvals, and choices.',
-		mimeType: 'application/json'
-	},
-	{
-		uri: 'studio://codrive/receipts',
-		name: 'Co-Drive Receipts',
-		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Human Creativity Studio.',
-		mimeType: 'application/json'
-	},
-	{
-		uri: 'studio://plugins/skills',
-		name: 'Installed Plugins & Copilot Skills',
-		description: 'Active external/default add-on packages and their registered Copilot skill instructions.',
-		mimeType: 'application/json'
-	},
-	{
-		uri: 'studio://cubicubes/fleet',
-		name: 'CubiCube Fleet Snapshot',
-		description:
-			'Current status of the CubiCube Full-Stack Manager add-on and hydrated CubiCube fleet (when activated).',
-		mimeType: 'application/json'
-	}
-] as const;
 
 interface JsonRpcRequest {
 	jsonrpc?: string;
@@ -409,9 +320,8 @@ export const POST: RequestHandler = async ({ request }) => {
 			{
 				protocolVersion: negotiatedProtocol,
 				capabilities: {
-					tools: { listChanged: true },
-					resources: { subscribe: false, listChanged: false },
-					prompts: { listChanged: false }
+					tools: STUDIO_MCP_TOOL_CAPABILITIES,
+					...MCP_CATALOG_CAPABILITIES
 				},
 				instructions: MCP_INSTRUCTIONS,
 				serverInfo: {
@@ -453,57 +363,13 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	if (method === 'prompts/list') {
-		return rpcResult(
-			id,
-			{
-				prompts: MCP_PROMPTS.map((p) => ({
-					name: p.name,
-					description: p.description,
-					arguments: p.arguments
-				}))
-			},
-			sessionId
-		);
+		return rpcResult(id, listMcpPrompts(), sessionId);
 	}
 
 	if (method === 'prompts/get') {
-		const params = payload.params ?? {};
-		const promptName = typeof params.name === 'string' ? params.name.trim() : '';
-		if (!promptName) {
-			return rpcError(id, -32602, 'Invalid params: prompt name required', 200, undefined, sessionId);
-		}
-		const found = MCP_PROMPTS.find((p) => p.name === promptName);
-		if (!found) {
-			return rpcError(id, -32602, `Unknown prompt: ${promptName}`, 200, undefined, sessionId);
-		}
-		const rawPromptArgs =
-			params.arguments && typeof params.arguments === 'object'
-				? (params.arguments as Record<string, unknown>)
-				: {};
-		const stringArgs: Record<string, string> = {};
-		for (const [k, v] of Object.entries(rawPromptArgs)) {
-			if (typeof v === 'string' && v.trim()) {
-				stringArgs[k] = v.trim();
-			} else if (typeof v === 'number' || typeof v === 'boolean') {
-				stringArgs[k] = String(v);
-			}
-		}
-		return rpcResult(
-			id,
-			{
-				description: found.description,
-				messages: [
-					{
-						role: 'user',
-						content: {
-							type: 'text',
-							text: found.build(stringArgs)
-						}
-					}
-				]
-			},
-			sessionId
-		);
+		const prompt = getMcpPrompt(payload.params ?? {});
+		if (!prompt.ok) return rpcError(id, -32602, prompt.error, 200, undefined, sessionId);
+		return rpcResult(id, prompt.result, sessionId);
 	}
 
 	if (method === 'resources/list') {
@@ -542,13 +408,6 @@ export const POST: RequestHandler = async ({ request }) => {
 			params.arguments && typeof params.arguments === 'object'
 				? (params.arguments as Record<string, unknown>)
 				: {};
-		const approvalPromptId =
-			typeof toolArgs._approvalPromptId === 'string' ? toolArgs._approvalPromptId : undefined;
-		const approvalScopeId =
-			typeof toolArgs._approvalScopeId === 'string' ? toolArgs._approvalScopeId : undefined;
-		const cleanedArgs = { ...toolArgs };
-		delete cleanedArgs._approvalPromptId;
-		delete cleanedArgs._approvalScopeId;
 
 		if (!toolName) {
 			return rpcError(id, -32602, 'Invalid params: tool name required', 200, undefined, sessionId);
@@ -557,8 +416,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		const actionDef = getStudioAction(toolName);
 		const requiresIssuedSession =
 			toolName === 'studio_codrive_request_scope' ||
-			Boolean(approvalPromptId) ||
-			Boolean(approvalScopeId) ||
+			'_approvalPromptId' in toolArgs ||
+			'_approvalScopeId' in toolArgs ||
 			Boolean(actionDef?.mutates);
 
 		let boundAgentId: string;
@@ -577,6 +436,9 @@ export const POST: RequestHandler = async ({ request }) => {
 			boundAgentId = `ocs_mcp_ephem_${randomUUID().slice(0, 12)}`;
 		}
 
+		const input = parseMcpToolArguments(actionDef, toolArgs);
+		if (!input.ok) return rpcResult(id, input.result, sessionId);
+		const { approvalPromptId, approvalScopeId, cleanedArgs } = input;
 		const result = await executeStudioAction(toolName, cleanedArgs, {
 			signal: [
 				'cubi_code_push_preview',

@@ -14,12 +14,13 @@ import {
 	completeCubiPairingHandoff,
 	decryptCubiPairingCiphertext
 } from '../../src/lib/server/studio-pairing-client';
-import { buildStdioToolInputShape, forwardStdioCallToDaemon, STUDIO_MCP_SERVER, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
+import { forwardStdioCallToDaemon, STUDIO_MCP_SERVER, STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
 import { STUDIO_VERSION } from '../../src/lib/server/version';
 import { resolveTimelineHistoryStacks } from '../../src/lib/server/timeline-history';
 import { resolveOcmePublishAllocations, validateExplicitOcmeAllocations } from '../../src/lib/studio/split-validation';
 import { bindReleaseToCubiCollection, proposeShowrunnerPublish } from '../../src/lib/server/creator-cubi-client';
-import { z } from 'zod';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { AgentOsConsentStore, AgentOsSessionHub } from '@open-creator-studio/agent-os';
 
 describe('OAEI / Creator Cubi V2 integration clear wins', () => {
@@ -81,6 +82,7 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 		expect(discoveryBody.version).toBe(STUDIO_VERSION);
 		expect(discoveryBody.endpoint).toBe('http://127.0.0.1:5185/api/mcp');
 		expect(discoveryBody.toolCount).toBe(tools.length);
+		expect(discoveryBody).toMatchObject({ capabilities: { tools: { listChanged: false } } });
 	});
 
 	it('rejects set_visibility without valid 64-char fileHash instead of sending invalid schema to Cubi V2', async () => {
@@ -429,17 +431,7 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 		expect(afterSecondUndo.redoStack[0].after.bpm).toBe(128);
 	});
 
-	it('preserves _approvalPromptId in Stdio MCP schema and tags /api/mcp prompts with source=mcp', async () => {
-		const shape = buildStdioToolInputShape({
-			schema: z.object({ projectId: z.string() }),
-			mutates: true
-		});
-		const parsed = z.object(shape).parse({
-			projectId: 'proj-1',
-			_approvalPromptId: 'apr_123456'
-		});
-		expect(parsed._approvalPromptId).toBe('apr_123456');
-
+	it('advertises _approvalPromptId and tags /api/mcp prompts with source=mcp', async () => {
 		const tools = listMcpToolDefinitions();
 		const mutTool = tools.find((t) => t.name === 'studio_update_scene');
 		const props = (mutTool?.inputSchema.properties ?? {}) as Record<string, unknown>;
@@ -580,24 +572,50 @@ describe('OAEI / Creator Cubi V2 integration clear wins', () => {
 
 it('preserves incremental deploy prompts and approval metadata through stdio and rejects misspelled fields', async () => {
 	const name = 'cubicube_deploy_stack';
-	const server = STUDIO_MCP_SERVER as unknown as {
-		_registeredTools: Record<string, unknown>;
-		validateToolInput: (tool: unknown, args: Record<string, unknown>, toolName: string) => Promise<unknown>;
-	};
-	const parse = (args: Record<string, unknown>) =>
-		server.validateToolInput(server._registeredTools[name], args, name);
+	const client = new Client({ name: 'studio-incremental', version: '1' });
+	const [caller, transport] = InMemoryTransport.createLinkedPair();
+	const sent: unknown[] = [];
+	vi.stubEnv('OPEN_CREATOR_STUDIO_URL', 'http://127.0.0.1:5197');
+	vi.stubEnv('OPEN_CREATOR_MCP_FORCE_EMBEDDED', '0');
+	vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+		const { method, params } = JSON.parse(String(init.body));
+		if (method === 'initialize') {
+			return Response.json({}, { headers: { 'mcp-session-id': 'test-stdio-session' } });
+		}
+		sent.push(params);
+		return Response.json({ result: { structuredContent: { ok: true } } });
+	});
+	const call = (args: Record<string, unknown>) => client.callTool({ name, arguments: args });
 	const input = {
 		incremental: true,
 		domainId: 'qa-domain',
 		clientOperationId: crypto.randomUUID(),
 		controlPlaneUrl: 'https://cubicube.com'
 	};
-	for (const meta of [{ _approvalScopeId: 'fixture' }, { _approvalPromptId: 'fixture' }]) {
-		const plain = { ...input, ...meta };
-		const prompted = { ...plain, aiPrompt: 'Add a subtitle' };
-		expect(await parse(plain)).toEqual(plain);
-		expect(await parse(prompted)).toEqual(prompted);
-		await expect(parse({ ...plain, ai_prompt: 'Add a subtitle' })).rejects.toThrow();
-		await expect(parse({ ...plain, base_ref: 'prod' })).rejects.toThrow();
+	try {
+		await STUDIO_MCP_SERVER.connect(transport);
+		await client.connect(caller);
+		for (const meta of [{ _approvalScopeId: 'fixture' }, { _approvalPromptId: 'fixture' }]) {
+			const plain = { ...input, ...meta };
+			for (const args of [plain, { ...plain, aiPrompt: 'Add a subtitle' }]) {
+				expect(await call(args)).toMatchObject({ isError: false, structuredContent: { ok: true } });
+				expect(sent.at(-1)).toEqual({ name, arguments: args });
+			}
+			for (const invalid of [{ ai_prompt: 'Add a subtitle' }, { base_ref: 'prod' }, { coreCubiId: 'core' }]) {
+				expect(await call({ ...plain, ...invalid })).toMatchObject({ isError: true });
+			}
+		}
+		expect(await call({ ...input, _approvalScopeId: 1 })).toMatchObject({ isError: true });
+		vi.stubEnv('OPEN_CREATOR_MCP_FORCE_EMBEDDED', '1');
+		expect(await call(input)).toMatchObject({
+			isError: true,
+			structuredContent: { blockedBy: 'observe_mode', fallbackMode: 'observe_fail_closed' }
+		});
+		expect(sent).toHaveLength(4);
+	} finally {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		await client.close();
+		await STUDIO_MCP_SERVER.close();
 	}
 });

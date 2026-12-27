@@ -17,8 +17,10 @@ import {
 	listMcpToolDefinitions
 } from '$lib/server/agent-os/studio-actions';
 import { callCubiMcpTool, startSentinelLogin } from '$lib/server/creator-cubi-client';
+import { listInstalledPlugins } from '$lib/server/plugins/manager';
 import {
 	assertSafeWebMcpToolName,
+	hasWebMcpFleetTool,
 	registerStudioWebMcpTools,
 	WEBMCP_CURATED_TOOLS
 } from '$lib/webmcp/register';
@@ -546,6 +548,7 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		expect(card.legacyAgentIds).toEqual(['co-drive', 'studio-codrive']);
 		expect(card.mcp.endpoint).toBe('http://127.0.0.1:5185/api/mcp');
 		expect(card.webmcp.enabled).toBe(true);
+		expect(card.webmcp.namespace).toBe('document.modelContext');
 		expect(card.codrive.humanPriorityLaw).toBe(true);
 		expect(card.ocme.splitTotalBasisPoints).toBe(10000);
 		expect(card.studioArsenal.otioInterchange).toBe(true);
@@ -564,6 +567,7 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		const llmsText = await llmsRes.text();
 		expect(llmsText).toContain(`# ${card.name} (v${card.version})`);
 		expect(llmsText).toContain('/.well-known/agent-card.json');
+		expect(llmsText).toContain('document.modelContext');
 		expect(llmsText).toContain('Human Priority Law');
 
 		const llmsOptRes = await llmsTxtOptions({
@@ -650,6 +654,44 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		}
 	});
 
+	it('matches every curated WebMCP schema and annotation to a single read-only Studio action', async () => {
+		const response = await mcpPost({
+			request: makeLoopbackReq('/api/mcp', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'mcp-protocol-version': '2025-06-18' },
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+			})
+		} as never);
+		expect(response.status).toBe(200);
+		const { result } = (await response.json()) as {
+			result: { tools: ReturnType<typeof listMcpToolDefinitions> };
+		};
+		expect(hasWebMcpFleetTool(listInstalledPlugins())).toBe(true);
+		expect(WEBMCP_CURATED_TOOLS.map(({ name }) => name).sort()).toEqual([
+			'cubicube_list_fleet',
+			'studio_allocate_splits',
+			'studio_codrive_get_state',
+			'studio_get_project',
+			'studio_health',
+			'studio_list_director_presets',
+			'studio_list_projects',
+			'studio_model_registry',
+			'studio_search_ocme_catalog',
+			'studio_search_tools'
+		]);
+		for (const tool of WEBMCP_CURATED_TOOLS) {
+			const matches = result.tools.filter(({ name }) => name === tool.name);
+			expect(matches, tool.name).toHaveLength(1);
+			expect(getStudioAction(tool.name), tool.name).toMatchObject({
+				mutates: false,
+				authorityTier: 'observe'
+			});
+			expect(tool.annotations, tool.name).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+			expect(tool.annotations, tool.name).toEqual(matches[0].annotations);
+			expect(tool.inputSchema, tool.name).toEqual(matches[0].inputSchema);
+		}
+	});
+
 	it('registers curated WebMCP tools, blocks self-approval tools, and verifies Stdio MCP loopback & structuredContent parity', async () => {
 		expect(() => assertSafeWebMcpToolName('studio_decide_approval')).toThrow(/forbidden_webmcp_tool/);
 		expect(() => assertSafeWebMcpToolName('cubi_commit_proposal')).toThrow(/forbidden_webmcp_tool/);
@@ -657,33 +699,40 @@ describe('OAEI cross-repo wire contracts, MCP 2025-06-18 parity, discovery & Web
 		const registered: Array<{ name: string; execute: (args: Record<string, unknown>) => Promise<unknown> }> =
 			[];
 		let unregisteredCount = 0;
-		const cleanup = registerStudioWebMcpTools({
-			modelContext: {
-				registerTool(tool) {
-					registered.push(tool);
-					return () => {
-						unregisteredCount++;
-					};
-				}
-			},
-			fetchImpl: vi.fn(async (_url, init) => {
-				expect(new Headers(init?.headers).get('mcp-protocol-version')).toBe('2025-06-18');
-				return new Response(
-					JSON.stringify({
-						jsonrpc: '2.0',
-						id: 'webmcp_1',
-						result: { structuredContent: { ok: true, projects: [] } }
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
-			}) as unknown as typeof fetch
-		});
+		const cleanups = (['core', 'fleet'] as const).map((scope) =>
+			registerStudioWebMcpTools({
+				scope,
+				modelContext: {
+					async registerTool(tool, { signal }) {
+						registered.push(tool);
+						signal.addEventListener(
+							'abort',
+							() => {
+								unregisteredCount++;
+							},
+							{ once: true }
+						);
+					}
+				},
+				fetchImpl: vi.fn(async (_url, init) => {
+					expect(new Headers(init?.headers).get('mcp-protocol-version')).toBe('2025-06-18');
+					return new Response(
+						JSON.stringify({
+							jsonrpc: '2.0',
+							id: 'webmcp_1',
+							result: { structuredContent: { ok: true, projects: [] } }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}) as unknown as typeof fetch
+			})
+		);
 		expect(registered.length).toBe(WEBMCP_CURATED_TOOLS.length);
 		const listTool = registered.find((t) => t.name === 'studio_list_projects');
 		expect(listTool).toBeDefined();
 		const res = await listTool!.execute({});
 		expect(res).toEqual({ ok: true, projects: [] });
-		cleanup();
+		for (const cleanup of cleanups) cleanup();
 		expect(unregisteredCount).toBe(WEBMCP_CURATED_TOOLS.length);
 
 		// Stdio MCP loopback URL validation & structuredContent + protocol header forwarding

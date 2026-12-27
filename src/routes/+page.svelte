@@ -5,6 +5,7 @@
 	import type { BriefCut } from '$lib/studio/local-project-brief';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount, untrack } from 'svelte';
+	import { hasWebMcpFleetTool, registerStudioWebMcpTools, type WebMcpPlugin } from '$lib/webmcp/register';
 	import { setSongSession, type SongSession } from '$lib/studio/song-session';
 	import BlankCanvasSidebar, {
 		type ActiveTaskItem,
@@ -144,6 +145,12 @@
 	}
 	let pluginStations = $state<StationMeta[]>([]);
 	let activeAddonsCount = $state(0);
+	let pluginLoadRevision = 0;
+	let fleetAvailable = $state(false);
+	onMount(() => registerStudioWebMcpTools());
+	$effect(() => {
+		if (fleetAvailable) return registerStudioWebMcpTools({ scope: 'fleet' });
+	});
 	let pendingPairing = $state<PendingCubiPairing | null>(null);
 	let pairingBusy = $state(false);
 	let pairingError = $state<string | null>(null);
@@ -1203,15 +1210,22 @@
 	}
 
 	async function loadPlugins() {
+		const revision = ++pluginLoadRevision;
 		try {
 			const res = await fetch('/api/plugins');
-			if (!res.ok) return;
+			if (!res.ok) {
+				if (revision === pluginLoadRevision) fleetAvailable = false;
+				return;
+			}
 			const data = (await res.json()) as {
-				installedPlugins?: Array<{ enabled?: boolean }>;
+				installedPlugins?: WebMcpPlugin[];
 				registries?: {
 					stations?: Array<StationMeta & { order?: number }>;
 				};
 			};
+			// A late response must not restore an add-on that was just disabled.
+			if (revision !== pluginLoadRevision) return;
+			fleetAvailable = hasWebMcpFleetTool(data.installedPlugins);
 			const rawStations = data.registries?.stations ?? [];
 			const nextPluginStations = rawStations.filter((st) => st.source === 'plugin');
 			pluginStations = nextPluginStations;
@@ -1222,7 +1236,7 @@
 				activeStation = 'editor';
 			}
 		} catch {
-			// Ignore transient plugin load failure
+			if (revision === pluginLoadRevision) fleetAvailable = false;
 		}
 	}
 

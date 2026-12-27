@@ -118,12 +118,14 @@ export const POST: RequestHandler = async (event) => {
 	const reviewOnly =
 		body.reviewOnly === true ||
 		scrubbedMessage.startsWith('Suggest edits for this note without making changes.');
+	const useOsAcp = !reviewOnly && body.useOsAcp === true;
 	let editor: EditorContext | undefined;
 	const addTurnMessage = (entry: Parameters<typeof hub.addMessage>[0]) =>
 		hub.addMessage({
 			...entry,
 			...(editor ? { projectId: editor.projectId } : {}),
-			...(reviewOnly ? { reviewOnly: true } : {})
+			...(reviewOnly ? { reviewOnly: true } : {}),
+			...(useOsAcp ? { localOnly: true } : {})
 		});
 	if (body.editorContext !== undefined) {
 		try {
@@ -281,7 +283,7 @@ export const POST: RequestHandler = async (event) => {
 
 	try {
 		// 2. Scoped OS Agent (`agy acp`) if explicitly requested
-		if (!reviewOnly && body.useOsAcp === true) {
+		if (useOsAcp) {
 			hub.updateTurn(turn.turnId, { phase: 'thinking', detail: 'Consulting scoped OS agent (ACP)...' });
 			hub.updatePresence({ status: 'thinking', message: 'Consulting scoped OS agent (ACP)...' });
 			const acpRes = await runScopedAgyAcpTurn(
@@ -307,17 +309,23 @@ export const POST: RequestHandler = async (event) => {
 					snapshot: hub.getSnapshot()
 				});
 			}
-			if (!acpRes.ok) {
+			if (!acpRes.ok || !acpRes.reply?.trim()) {
+				const error = acpRes.error ?? 'acp_empty_reply';
 				const replyMsg = addTurnMessage({
 					role: 'system',
-					text: `OS ACP bridge unavailable (${acpRes.error}).`
+					text: `OS ACP bridge unavailable (${error}).`
 				});
 				hub.finishTurn(turn.turnId);
-				return json({ ok: false, error: acpRes.error, message: replyMsg, snapshot: hub.getSnapshot() });
+				return json({ ok: false, error, message: replyMsg, snapshot: hub.getSnapshot() });
 			}
 			const replyMsg = addTurnMessage({
 				role: 'agent',
-				text: scrubSecrets(acpRes.reply || 'ACP completed.')
+				text: scrubSecrets(acpRes.reply),
+				toolCalls: acpRes.toolCalls?.map(({ name, ok, summary }) => ({
+					name: scrubSecrets(name),
+					ok,
+					summary: scrubSecrets(summary)
+				}))
 			});
 			hub.finishTurn(turn.turnId);
 			return json({ ok: true, routed: 'os_acp', message: replyMsg, snapshot: hub.getSnapshot() });

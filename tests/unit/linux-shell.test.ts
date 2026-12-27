@@ -160,7 +160,10 @@ describe.runIf(process.platform === 'linux')('standalone Linux shell', () => {
 			}
 			const dispatch = ['dispatch', `hl.dsp.focus({ window = "pid:${record.windowPid}" })`];
 			expect(events('focus')).toEqual([dispatch, dispatch, dispatch]);
-			expect(events('messages')).toEqual([{ type: 'studio:approvals' }, { type: 'studio:approvals', ref }]);
+			// The focus command can exit before the server records the second IPC message.
+			await vi.waitFor(() => {
+				expect(events('messages')).toEqual([{ type: 'studio:approvals' }, { type: 'studio:approvals', ref }]);
+			});
 			expect(readFileSync(metadata, 'utf8')).toBe(replacement);
 		} finally {
 			owner.child.kill();

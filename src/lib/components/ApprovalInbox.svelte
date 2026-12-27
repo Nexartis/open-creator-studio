@@ -136,10 +136,11 @@
 	svg { width: 20px; height: 20px; }
 	h2 { font-size: 16px; font-weight: 550; letter-spacing: -0.2px; }
 	.close { margin-left: auto; width: 40px; justify-content: center; }
-	.filters { padding: 0 18px; gap: 18px; border-bottom: 1px solid #303434; }
+	.filters { padding: 0 8px; gap: 2px; border-bottom: 1px solid #303434; }
 	button { gap: 7px; min-height: 42px; font-size: 13px; color: #b3bcba; cursor: pointer; }
+	button:not(.close) { padding-inline: 10px; }
 	button:hover { color: white; }
-	button:focus-visible { outline: 2px solid #89e8c8; outline-offset: -2px; }
+	button:focus-visible { outline: 2px solid #89e8c8; outline-offset: -2px; border-radius: 6px; }
 	.filters button { border-bottom: 2px solid transparent; }
 	.filters button[aria-pressed='true'] { color: #89e8c8; border-color: currentColor; }
 	.filters span { font-variant-numeric: tabular-nums; font-size: 12px; }

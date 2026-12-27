@@ -78,9 +78,13 @@ Every agent session operates under **Human Priority Law**:
 
 ### Registering a domain
 
+The public v0.5.0 installer predates the separate renewal prompt. Check the [installed release](COMPATIBILITY.md#before-upgrading). If your build cannot show the terms and an unchecked choice, use **CubiCube → Account → Domains** to review future renewal. Check for an existing order before trying to register again.
+
 Call `cubicube_preview_domain_purchase` and show the buyer the price due today. When the preview includes `data.preview.renewalTerms`, pass that object unchanged as `renewalTerms` to `cubicube_purchase_domain`. This opens a separate, unchecked renewal choice in the individual Co-Drive prompt. If the preview has no terms, the purchase is one-time. A saved-card purchase also needs `expectedAmountCents` matching the current order.
 
 Only the person at the approval screen can opt in. Leaving the box empty approves one registration. Selecting it authorizes the use of a saved payment method at each expiry, starting up to 24 hours beforehand. The prompt shows the term, price basis and how to withdraw. Change the setting in **CubiCube → Account → Domains** before the next payment starts. A different domain or term requires a new review.
+
+A saved choice alone does not extend the current term. If CubiCube shows automatic renewal as paused, check **Account → Billing Dashboard → Recent invoices & receipts** for an existing invoice. For a one-time extension, review the price under **Account → Domains** before choosing **Renew now**. Check the new expiry date after registrar confirmation.
 
 Check the control plane shown in the prompt and the account signed in to Studio. Approval is valid only for that session. A signed-out prompt cannot run a purchase. After a sign-in change, session refresh, Studio restart or change to the selected control plane, check the account and request fresh approval. If another window already decided, refresh Co-Drive to see the recorded choice. Check any existing order before starting another purchase.
 

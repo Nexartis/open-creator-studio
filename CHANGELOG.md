@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Review [domain registration and future renewal](docs/MCP_AND_AGENTS.md#registering-a-domain) separately. When CubiCube offers renewal terms, the Co-Drive prompt starts with renewal unchecked. Only the person reviewing the purchase can opt in.
+
 - Show overlong entries in the advertising worksheet and hold the review until corrected. Pasting a long supplier version or permission reference no longer records a shortened value.
 
 - Preserve unrelated profile settings when changing the Creator site in the Windows bundle or source installer. Quick-start commands leave pairing unchanged.

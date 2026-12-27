@@ -21,6 +21,18 @@ export interface EvidenceNote {
 	withdrawn: boolean;
 }
 
+export const REVIEW_LIMITS = {
+	client: 60,
+	platform: 80,
+	territory: 60,
+	reference: 80,
+	credit: 120
+} as const;
+
+function validText(field: keyof typeof REVIEW_LIMITS, value: string) {
+	return value.length <= REVIEW_LIMITS[field] && value.trim().length > 0;
+}
+
 function validDate(day: string) {
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith('0000')) return false;
 	const time = Date.parse(day);
@@ -30,9 +42,9 @@ function validDate(day: string) {
 export function scopeComplete(scope: ReviewScope, today = new Date().toISOString().slice(0, 10)) {
 	const { client, platform, territory, from, until } = scope;
 	return Boolean(
-		client.trim() &&
-			platform.trim() &&
-			territory.trim() &&
+		validText('client', client) &&
+			validText('platform', platform) &&
+			validText('territory', territory) &&
 			validDate(from) &&
 			validDate(until) &&
 			from <= until &&
@@ -83,8 +95,8 @@ export function reviewProgress(
 		return (
 			!note ||
 			note.withdrawn ||
-			!note.reference.trim() ||
-			!note.credit.trim() ||
+			!validText('reference', note.reference) ||
+			!validText('credit', note.credit) ||
 			!coversEnd(note, scope.until)
 		);
 	});

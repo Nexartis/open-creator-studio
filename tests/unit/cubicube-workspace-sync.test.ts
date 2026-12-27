@@ -377,6 +377,12 @@ describe('Sprint 2.3 Zero-Dev-Env CubiCube Workspace Sync client & MCP tools', (
 				return new Response(
 					JSON.stringify({
 						ok: true,
+						queued: true,
+						domainId: 'dom-777',
+						domainName: 'demo.example',
+						rollbackReleaseId: 'rel_restore',
+						deploymentId: 'dep_ws_restore',
+						releaseKey: `workspaces/releases/dom-777/${'a'.repeat(64)}.tar.gz`,
 						targetReleaseId: 'rel_1',
 						status: 'rolling_back',
 						targetArtifactSha256: 'a'.repeat(64)

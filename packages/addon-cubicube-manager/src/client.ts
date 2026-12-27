@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { devState, verifiedDevAccessUrl, type DevMutation } from './dev-contract.ts';
+import { deploymentFailureMessage } from './types.ts';
 import {
 	assertAllowedPluginDomain,
 	assertSafeOutboundUrl,
@@ -2535,11 +2536,19 @@ const operatorPage = z.object({
 		.max(100),
 	nextOffset: z.number().int().nonnegative().nullable()
 });
+const deploymentStatus = z.enum([
+	'queued',
+	'in_progress',
+	'completed',
+	'failed',
+	'queue_failed',
+	'partial_success'
+]);
 const deploymentHistory = z.object({
 	items: z.array(
 		z.object({
 			deploymentId: z.string().min(1),
-			status: z.enum(['queued', 'in_progress', 'completed', 'failed', 'queue_failed', 'partial_success']),
+			status: deploymentStatus,
 			workerName: z.string().nullable()
 		})
 	)
@@ -4306,12 +4315,32 @@ export async function getControlPlaneDomainOrderStatus(
 	};
 }
 
+// Match CubiCube's deployment phases. Strip diagnostic fields even on successful jobs.
+const deploymentPhase = z.object({
+	phase_name: z.enum(['clone', 'install', 'ai_customize', 'build', 'deploy', 'verify', 'archive']),
+	status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped'])
+});
+const terminalSslFailures = new Set(['not_configured', 'validation_timed_out', 'failed', 'expired', 'deleted']);
+const deploymentStatusResponse = z.object({
+	deployment_id: z.string().min(1),
+	status: deploymentStatus,
+	deployment_status: deploymentStatus.optional(),
+	domain_ready: z.boolean().optional(),
+	domain_terminal: z.boolean().optional(),
+	domain_status: z.string().nullish(),
+	domain_readiness_kind: z.string().nullish(),
+	domain_ssl_status: z.string().nullish(),
+	ok: z.literal(true).optional(),
+	success: z.literal(true).optional(),
+	error: z.null().optional()
+});
+
 export async function pollCubiCubeDeployment(
 	controlPlaneUrl: string,
 	auth: PluginCubiAuthContext,
 	deploymentId: string,
 	options?: CubiClientRequestOptions
-): Promise<{ ok: boolean; deployment?: CubiCubeDeploymentSummary; error?: string }> {
+): Promise<{ ok: boolean; deployment?: CubiCubeDeploymentSummary & { domainReady?: boolean }; error?: string }> {
 	const origin = normalizeSafeCubiOrigin(controlPlaneUrl || DEFAULT_CONTROL_PLANE_URL);
 	await assertSafeClientOutboundUrl(origin, options);
 	const fetchImpl = options?.fetchImpl ?? fetch;
@@ -4328,28 +4357,57 @@ export async function pollCubiCubeDeployment(
 		7000,
 		options
 	);
-	if (!res.ok || !res.data) {
+	if (!res.ok) {
 		return { ok: false, error: `deployment_status_http_${res.status || 'network'}` };
 	}
+	const parsed = deploymentStatusResponse.safeParse(res.data);
+	if (res.status !== 200 || !res.data || !parsed.success || parsed.data.deployment_id !== id) {
+		return { ok: false, error: 'deployment_status_unconfirmed' };
+	}
+	const {
+		status, deployment_status: build, domain_ready, domain_terminal, domain_status,
+		domain_readiness_kind: kind, domain_ssl_status: ssl
+	} = parsed.data;
+	// CubiCube reports in_progress while a completed build waits for domain setup.
+	const finalizing = status === 'in_progress' && build === 'completed' && domain_ready === false;
+	// An absent domain record can report ready with null status. Only a confirmed
+	// active domain can be called ready, and SSL failures override a positive flag.
+	const conflictingReadiness = domain_ready && (
+		domain_terminal || (kind != null && kind !== 'ready') ||
+		(domain_status != null && domain_status !== 'active') || (ssl != null && terminalSslFailures.has(ssl))
+	);
+	if (
+		(build && build !== status && !finalizing) || conflictingReadiness ||
+		(domain_terminal && status !== 'completed') || (domain_ready === false && kind === 'ready')
+	) {
+		return { ok: false, error: 'deployment_status_unconfirmed' };
+	}
+	const domainReady = status === 'completed' && domain_ready && domain_status === 'active';
+	const failure = deploymentFailureMessage(status, domain_terminal === true || domain_ready === false);
+	const phases = Array.isArray(res.data.phases)
+		? res.data.phases.flatMap((phase) => {
+				const result = deploymentPhase.safeParse(phase);
+				return result.success ? [result.data] : [];
+			})
+		: undefined;
+	const retry = res.data.retry_count;
+	const job = {
+		deploymentId: id,
+		status,
+		phases,
+		retryCount: typeof retry === 'number' && Number.isSafeInteger(retry) && retry >= 0 ? retry : undefined
+	};
+	// Preserve the failed job's identity and safe phase identifiers for recovery.
+	if (failure) return { ok: false, error: failure, deployment: job };
 	return {
 		ok: true,
 		deployment: {
-			deploymentId: String(res.data.deployment_id ?? id),
-			retryCount:
-				typeof res.data.retry_count === 'number' &&
-				Number.isSafeInteger(res.data.retry_count) &&
-				res.data.retry_count >= 0
-					? res.data.retry_count
-					: undefined,
+			...job,
+			...(domainReady ? { domainReady: true } : {}),
 			domainName: typeof res.data.domain === 'string' ? res.data.domain : undefined,
-			status: String(res.data.status ?? 'unknown'),
 			workerUrl: typeof res.data.worker_url === 'string' ? res.data.worker_url : null,
 			githubRunUrl: typeof res.data.github_run_url === 'string' ? res.data.github_run_url : null,
-			errorMessage: typeof res.data.error_message === 'string' ? res.data.error_message : null,
-			aiMode: typeof res.data.ai_mode === 'string' ? res.data.ai_mode : null,
-			phases: Array.isArray(res.data.phases)
-				? (res.data.phases as CubiCubeDeploymentSummary['phases'])
-				: undefined
+			aiMode: typeof res.data.ai_mode === 'string' ? res.data.ai_mode : null
 		}
 	};
 }

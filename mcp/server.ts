@@ -8,19 +8,36 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+	CallToolRequestSchema,
+	ErrorCode,
+	GetPromptRequestSchema,
+	ListPromptsRequestSchema,
+	ListToolsRequestSchema,
+	McpError
+} from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { z } from 'zod';
 import {
 	AgentOsConsentStore,
 	AgentOsSessionHub,
 	STUDIO_AGENT_IDENTITY
 } from '@open-creator-studio/agent-os';
 import {
-	deriveMcpToolAnnotations,
+	assertNoForbiddenMcpTools,
+	computeStudioToolSurfaceFingerprint,
 	executeStudioAction,
-	listAllStudioActions
+	getStudioAction,
+	listMcpToolDefinitions,
+	parseMcpToolArguments,
+	STUDIO_MCP_TOOL_CAPABILITIES
 } from '../src/lib/server/agent-os/studio-actions';
+import {
+	getMcpPrompt,
+	listMcpPrompts,
+	MCP_CATALOG_CAPABILITIES,
+	MCP_RESOURCES
+} from '../src/lib/server/agent-os/mcp-catalog';
 import { collectStudioLiveContext } from '../src/lib/server/agent-os/context-builder';
 import {
 	ensurePluginsBootstrapped,
@@ -364,77 +381,9 @@ async function readStdioResourceText(uri: string): Promise<string> {
 	return JSON.stringify({ ok: false, error: `resource_not_found:${uri}` }, null, 2);
 }
 
-function extractZodObjectShape(schema: z.ZodTypeAny): Record<string, z.ZodTypeAny> {
-	let current: unknown = schema;
-	for (let depth = 0; depth < 6; depth++) {
-		if (current instanceof z.ZodObject) {
-			return { ...(current.shape as Record<string, z.ZodTypeAny>) };
-		}
-		const inner =
-			current && typeof current === 'object' && '_def' in current
-				? ((current as { _def?: { schema?: unknown; innerType?: unknown; in?: unknown } })._def
-						?.schema ??
-					(current as { _def?: { innerType?: unknown } })._def?.innerType ??
-					(current as { _def?: { in?: unknown } })._def?.in)
-				: undefined;
-		if (!inner || inner === current) break;
-		current = inner;
-	}
-	return {};
-}
-
-export function buildStdioToolInputShape(action: {
-	schema: z.ZodTypeAny;
-	mutates: boolean;
-}): Record<string, z.ZodTypeAny> {
-	const shape = extractZodObjectShape(action.schema);
-	if (action.mutates) {
-		shape._approvalPromptId = z
-			.string()
-			.optional()
-			.describe(
-				'Single-use operator approval prompt ID returned after approval in Studio Co-Drive.'
-			);
-		shape._approvalScopeId = z
-			.string()
-			.optional()
-			.describe(
-				'Active operator-approved scope grant ID (`scp_*`) authorizing bounded calls in Studio Co-Drive.'
-			);
-	}
-	return shape;
-}
-
 await ensurePluginsBootstrapped();
 
-const STUDIO_STDIO_RESOURCES = [
-	{
-		name: 'Co-Drive Live State',
-		uri: 'studio://codrive/state',
-		description: 'Live OAEI 2.0 session snapshot: autonomy mode, wheel lock, active project, telemetry, pending approvals, and choices.',
-		mimeType: 'application/json'
-	},
-	{
-		name: 'Co-Drive Receipts',
-		uri: 'studio://codrive/receipts',
-		description: 'Recent L1/L2/L3 SHA-256 execution receipts recorded by Human Creativity Studio.',
-		mimeType: 'application/json'
-	},
-	{
-		name: 'Installed Plugins & Copilot Skills',
-		uri: 'studio://plugins/skills',
-		description: 'Active external/default add-on packages and their registered Copilot skill instructions.',
-		mimeType: 'application/json'
-	},
-	{
-		name: 'CubiCube Fleet Snapshot',
-		uri: 'studio://cubicubes/fleet',
-		description: 'Current status of the CubiCube Full-Stack Manager add-on and hydrated CubiCube fleet (when activated).',
-		mimeType: 'application/json'
-	}
-] as const;
-
-for (const resSpec of STUDIO_STDIO_RESOURCES) {
+for (const resSpec of MCP_RESOURCES) {
 	server.registerResource(
 		resSpec.name,
 		resSpec.uri,
@@ -454,92 +403,106 @@ for (const resSpec of STUDIO_STDIO_RESOURCES) {
 	);
 }
 
-for (const action of [...listAllStudioActions()].sort((a, b) => a.name.localeCompare(b.name))) {
-	const shape = buildStdioToolInputShape(action);
+server.server.registerCapabilities({
+	tools: STUDIO_MCP_TOOL_CAPABILITIES,
+	...MCP_CATALOG_CAPABILITIES
+});
+server.server.setRequestHandler(ListPromptsRequestSchema, listMcpPrompts);
+server.server.setRequestHandler(GetPromptRequestSchema, ({ params }) => {
+	const prompt = getMcpPrompt(params);
+	if (!prompt.ok) throw new McpError(ErrorCode.InvalidParams, prompt.error);
+	return prompt.result;
+});
 
-	server.registerTool(
-		action.name,
-		{
-			description: action.description,
-			// Reject misspelled prompt and lineage fields before the SDK can strip them.
-			inputSchema: action.name === 'cubicube_deploy_stack' ? z.strictObject(shape) : z.object(shape),
-			annotations: deriveMcpToolAnnotations(action)
-		},
-		async (args, extra) => {
-			const rawArgs = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
-			const signal =
-				action.name === 'cubi_code_push_preview' || action.name === 'studio_codrive_wait_signal'
-					? extra.signal
-					: undefined;
+// Serve the registry's wire contract directly. Rebuilding Zod objects from their
+// fields loses strictness, refinements and schemas registered after startup.
+server.server.setRequestHandler(ListToolsRequestSchema, () => {
+	const tools = listMcpToolDefinitions();
+	return { tools, _meta: { fingerprint: computeStudioToolSurfaceFingerprint(tools) } };
+});
 
-			// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
-			const proxied = await forwardStdioCallToDaemon(action.name, rawArgs, {
-				signal,
-				timeoutMs: action.defaultTimeoutMs ?? (action.mutates ? 180_000 : 30_000)
-			});
-			if (proxied.forwarded && proxied.text !== undefined) {
-				return {
-					isError: Boolean(proxied.isError),
-					content: [{ type: 'text' as const, text: proxied.text }],
-					...(proxied.structuredContent ? { structuredContent: proxied.structuredContent } : {})
-				};
-			}
-
-			const approvalPromptId =
-				typeof rawArgs._approvalPromptId === 'string' ? rawArgs._approvalPromptId : undefined;
-			const approvalScopeId =
-				typeof rawArgs._approvalScopeId === 'string' ? rawArgs._approvalScopeId : undefined;
-			const cleanedArgs = { ...rawArgs };
-			delete cleanedArgs._approvalPromptId;
-			delete cleanedArgs._approvalScopeId;
-
-			if (!warnedEmbeddedFallback) {
-				warnedEmbeddedFallback = true;
-				console.warn(
-					'[open-creator-studio/mcp] Studio daemon unreachable; falling back to fail-closed read-only observe mode (safe_local_writes=false). Start Human Creativity Studio on 127.0.0.1:5185 for interactive approvals and writes.'
-				);
-			}
-
-			const res = await executeStudioAction(action.name, cleanedArgs, {
-				signal,
-				hub: stdioHub,
-				consent: stdioConsent,
-				approvalPromptId,
-				approvalScopeId,
-				approvalSource: 'mcp',
-				agentId: STDIO_SESSION_ID
-			});
-
-			const enriched =
-				res.blockedBy === 'approval_required' ||
-				res.blockedBy === 'observe_mode' ||
-				res.blockedBy === 'consent_required'
-					? {
-							...res,
-							fallbackMode: 'observe_fail_closed',
-							hint: 'Human Creativity Studio daemon (http://127.0.0.1:5185) is not reachable, so stdio MCP is running in fail-closed read-only observe mode (safe_local_writes=false). Start Human Creativity Studio to enable interactive Vela approvals and local writes.'
-						}
-					: res;
-
-			return {
-				isError: !res.ok,
-				content: [
-					{
-						type: 'text' as const,
-						text: JSON.stringify(enriched, null, 2)
-					}
-				],
-				structuredContent: enriched as unknown as Record<string, unknown>
-			};
-		}
-	);
+function toolError(text: string) {
+	return { isError: true, content: [{ type: 'text' as const, text }] };
 }
 
+server.server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
+	const action = getStudioAction(params.name);
+	if (!action) return toolError(`Tool ${params.name} not found`);
+	assertNoForbiddenMcpTools([action]);
+
+	const rawArgs = params.arguments ?? {};
+	const input = parseMcpToolArguments(action, rawArgs);
+	if (!input.ok) return input.result;
+	const { approvalPromptId, approvalScopeId, cleanedArgs } = input;
+
+	// Validate before contacting the daemon. Pass original inputs to the executor
+	// so its own schema applies defaults and transforms exactly once.
+	const parsed = action.schema.safeParse(cleanedArgs);
+	if (!parsed.success) {
+		const detail = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
+		return toolError(`Invalid arguments for tool ${action.name}: ${detail}`);
+	}
+	const signal =
+		action.name === 'cubi_code_push_preview' || action.name === 'studio_codrive_wait_signal'
+			? extra.signal
+			: undefined;
+
+	// Prefer forwarding to the running Studio daemon so operator approvals appear live in UI.
+	const proxied = await forwardStdioCallToDaemon(action.name, rawArgs, {
+		signal,
+		timeoutMs: action.defaultTimeoutMs ?? (action.mutates ? 180_000 : 30_000)
+	});
+	if (proxied.forwarded && proxied.text !== undefined) {
+		return {
+			isError: Boolean(proxied.isError),
+			content: [{ type: 'text' as const, text: proxied.text }],
+			...(proxied.structuredContent ? { structuredContent: proxied.structuredContent } : {})
+		};
+	}
+
+	if (!warnedEmbeddedFallback) {
+		warnedEmbeddedFallback = true;
+		console.warn(
+			'[open-creator-studio/mcp] Studio daemon unreachable; falling back to fail-closed read-only observe mode (safe_local_writes=false). Start Human Creativity Studio on 127.0.0.1:5185 for interactive approvals and writes.'
+		);
+	}
+
+	const res = await executeStudioAction(action.name, cleanedArgs, {
+		signal,
+		hub: stdioHub,
+		consent: stdioConsent,
+		approvalPromptId,
+		approvalScopeId,
+		approvalSource: 'mcp',
+		agentId: STDIO_SESSION_ID
+	});
+
+	const enriched =
+		res.blockedBy === 'approval_required' ||
+		res.blockedBy === 'observe_mode' ||
+		res.blockedBy === 'consent_required'
+			? {
+					...res,
+					fallbackMode: 'observe_fail_closed',
+					hint: 'Human Creativity Studio daemon (http://127.0.0.1:5185) is not reachable, so stdio MCP is running in fail-closed read-only observe mode (safe_local_writes=false). Start Human Creativity Studio to enable interactive Vela approvals and local writes.'
+				}
+			: res;
+
+	return {
+		isError: !res.ok,
+		content: [
+			{
+				type: 'text' as const,
+				text: JSON.stringify(enriched, null, 2)
+			}
+		],
+		structuredContent: enriched as unknown as Record<string, unknown>
+	};
+});
+
 export const STUDIO_MCP_SERVER = server;
-export const STUDIO_MCP_TOOL_NAMES: readonly string[] = [...listAllStudioActions()]
-	.map((a) => a.name)
-	.sort((a, b) => a.localeCompare(b));
-export const STUDIO_MCP_RESOURCE_URIS: readonly string[] = STUDIO_STDIO_RESOURCES.map((r) => r.uri);
+export const STUDIO_MCP_TOOL_NAMES: readonly string[] = listMcpToolDefinitions().map((tool) => tool.name);
+export const STUDIO_MCP_RESOURCE_URIS: readonly string[] = MCP_RESOURCES.map((r) => r.uri);
 
 const isDirectEntry =
 	typeof process !== 'undefined' &&

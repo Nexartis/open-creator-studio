@@ -1336,6 +1336,26 @@ export function deriveMcpToolAnnotations(action: StudioActionDefinition): Studio
 	};
 }
 
+// Discovery is refreshed on tools/list. Neither transport sends change notifications.
+export const STUDIO_MCP_TOOL_CAPABILITIES = { listChanged: false } as const;
+
+export function parseMcpToolArguments(
+	action: StudioActionDefinition | undefined,
+	args: Record<string, unknown>
+) {
+	const { _approvalPromptId: approvalPromptId, _approvalScopeId: approvalScopeId, ...cleanedArgs } = args;
+	const validId = (value: unknown): value is string | undefined =>
+		value === undefined || (action?.mutates === true && typeof value === 'string' && value.trim() !== '');
+	if (!validId(approvalPromptId) || !validId(approvalScopeId)) {
+		const text = `Invalid approval metadata for tool ${action?.name ?? 'unknown'}`;
+		return {
+			ok: false as const,
+			result: { isError: true, content: [{ type: 'text' as const, text }] }
+		};
+	}
+	return { ok: true as const, cleanedArgs, approvalPromptId, approvalScopeId };
+}
+
 export function listMcpToolDefinitions(): StudioMcpToolDefinition[] {
 	const actions = [...listAllStudioActions()].sort((a, b) => a.name.localeCompare(b.name));
 	assertNoForbiddenMcpTools(actions);

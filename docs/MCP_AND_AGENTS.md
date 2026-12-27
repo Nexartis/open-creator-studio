@@ -32,7 +32,15 @@ For cloud video, follow the [media provider setup and approval guide](./cloud-me
 | **Streamable HTTP MCP** | `http://127.0.0.1:5185/api/mcp` (MCP `2025-06-18`) | Live co-driving alongside the running desktop UI with real-time timeline/project updates |
 | **Stdio MCP** | `pnpm run mcp` (`tsx mcp/server.ts`) | Headless CLI / IDE agent connections launching the MCP server directly |
 
-Both transports share the exact same Zod-validated action registry, automatic JSON Schema generation, authority tiers, and SQLite `agent_receipts` audit log.
+Both transports use the Studio action registry for tool descriptions, input schemas and validation. The same authority tiers and SQLite `agent_receipts` audit log apply. Browser WebMCP exposes a curated set of read-only actions.
+
+### Check what a connected agent can do
+
+Compare `tools/list` on the running desktop and the configured stdio server. Use the same Studio revision and enabled add-ons for a release comparison. Match tool names, input fields, required fields, bounds, descriptions and annotations. A matching version string or tool count alone can hide differences.
+
+If a gateway advertises an older schema, compare its listing with a fresh provider listing. Refresh the affected catalog entry and reconnect clients that retain a startup snapshot. Keep any pending approval on the connection that requested it.
+
+For [incremental deployment](AGENT_CUBICUBES.md#update-a-managed-site-without-replacing-it), check that `cubicube_deploy_stack` advertises both `incremental` and `clientOperationId`. If either field is missing, stop before requesting approval and update the connection. Never substitute a fresh installation or replacement for maintenance.
 
 ---
 

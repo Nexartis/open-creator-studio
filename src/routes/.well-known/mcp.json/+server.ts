@@ -5,7 +5,8 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	computeStudioToolSurfaceFingerprint,
-	listMcpToolDefinitions
+	listMcpToolDefinitions,
+	STUDIO_MCP_TOOL_CAPABILITIES
 } from '$lib/server/agent-os/studio-actions';
 import { guardLoopbackRequest } from '$lib/server/loopback-guard';
 import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
@@ -50,7 +51,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				loopbackOnly: true
 			},
 			capabilities: {
-				tools: { listChanged: true },
+				tools: STUDIO_MCP_TOOL_CAPABILITIES,
 				resources: true,
 				prompts: true,
 				humanInTheLoop

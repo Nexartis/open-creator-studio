@@ -3,7 +3,7 @@
 // deployment targets, permission arguments and operator data out of it.
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path/posix';
 import { desktopReviewRef, desktopReviews } from './desktop-review';
 
 export type ExecFileLike = (

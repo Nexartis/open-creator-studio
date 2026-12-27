@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import SponsorMasterCheck from './SponsorMasterCheck.svelte';
-	import { coversEnd, evidenceRows, type ReviewSubject, reviewProgress, scopeComplete, type EvidenceNote, type ReviewScope } from '$lib/studio/rights-review';
+	import { REVIEW_LIMITS, coversEnd, evidenceRows, type ReviewSubject, reviewProgress, scopeComplete, type EvidenceNote, type ReviewScope } from '$lib/studio/rights-review';
 
 	let { sheet }: { sheet: ReviewSubject } = $props();
 	let scope = $state<ReviewScope>({ client: '', platform: '', territory: '', from: '', until: '' });
@@ -46,7 +46,30 @@
 		notes[key] = { ...(notes[key] ?? blank()), ...changes };
 		cleared = false;
 	}
+
+	function changeScope(field: 'client' | 'platform' | 'territory', value: string) {
+		scope[field] = value;
+		resetNotes();
+	}
 </script>
+
+{#snippet textField(label: string, field: keyof typeof REVIEW_LIMITS, value: string, change: (value: string) => void, disabled = false)}
+	{const limit = $derived(REVIEW_LIMITS[field])}
+	{const tooLong = $derived(value.length > limit)}
+	<label>
+		{label}
+		<input autocomplete="off" spellcheck="false" {disabled} {value} aria-invalid={tooLong} oninput={(event) => change(event.currentTarget.value)} />
+		{#if tooLong}
+			<span class="issue" role="alert">
+				{#if field === 'reference'}
+					Use a local reference of up to {limit} characters. Keep the full identifier with your evidence.
+				{:else}
+					Use up to {limit} characters.
+				{/if}
+			</span>
+		{/if}
+	</label>
+{/snippet}
 
 <SponsorMasterCheck {sheet} bind:playback rightsComplete={progress.complete} onChange={resetNotes} />
 
@@ -56,9 +79,9 @@
 		<p>Use short local references. Keep names, contact details and documents out of this worksheet. Changing the client, placement, territory or dates clears the entries and playback checks.</p>
 		<fieldset class="scope">
 			<legend>CH01 advertising · {'cues' in sheet ? `Cut ${sheet.inputRevision}` : `Version ${sheet.version}`}</legend>
-			<label>Client code<input autocomplete="off" spellcheck="false" maxlength="60" bind:value={scope.client} oninput={resetNotes} /></label>
-			<label>Placement<input autocomplete="off" spellcheck="false" maxlength="80" bind:value={scope.platform} oninput={resetNotes} /></label>
-			<label>Territory<input autocomplete="off" spellcheck="false" maxlength="60" bind:value={scope.territory} oninput={resetNotes} /></label>
+			{@render textField('Client code', 'client', scope.client, (value) => changeScope('client', value))}
+			{@render textField('Placement', 'platform', scope.platform, (value) => changeScope('platform', value))}
+			{@render textField('Territory', 'territory', scope.territory, (value) => changeScope('territory', value))}
 			<label>Start date<input type="date" bind:value={scope.from} oninput={resetNotes} /></label>
 			<label>End date<input type="date" min={scope.from} bind:value={scope.until} oninput={resetNotes} /></label>
 		</fieldset>
@@ -73,12 +96,8 @@
 			{#each rows as item (item.key)}
 				<fieldset class="entry">
 					<legend>{item.track} · {item.right} · {seconds(item.startMs)}–{seconds(item.endMs)} s</legend>
-					<label>Permission reference
-						<input autocomplete="off" spellcheck="false" maxlength="80" disabled={notes[item.key]?.withdrawn} value={notes[item.key]?.reference ?? ''} oninput={(event) => update(item.key, { reference: event.currentTarget.value })} />
-					</label>
-					<label>Credit
-						<input autocomplete="off" spellcheck="false" maxlength="120" disabled={notes[item.key]?.withdrawn} value={notes[item.key]?.credit ?? ''} oninput={(event) => update(item.key, { credit: event.currentTarget.value })} />
-					</label>
+					{@render textField('Permission reference', 'reference', notes[item.key]?.reference ?? '', (reference) => update(item.key, { reference }), notes[item.key]?.withdrawn)}
+					{@render textField('Credit', 'credit', notes[item.key]?.credit ?? '', (credit) => update(item.key, { credit }), notes[item.key]?.withdrawn)}
 					<label>Permission through
 						<input type="date" disabled={notes[item.key]?.withdrawn || notes[item.key]?.noExpiry} value={notes[item.key]?.through ?? ''} oninput={(event) => update(item.key, { through: event.currentTarget.value })} />
 					</label>

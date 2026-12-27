@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { SPOKEN_EDU_PROFILE } from '@open-creator-studio/media-engine/loudness';
 	import type { BriefCut } from '$lib/studio/local-project-brief';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
@@ -12,6 +12,9 @@
 		type RevealableTool,
 		type WorkflowThread
 	} from '$lib/components/BlankCanvasSidebar.svelte';
+	import ApprovalInbox from '$lib/components/ApprovalInbox.svelte';
+	import ApprovalCards from '$lib/components/ApprovalCards.svelte';
+	import { approvalQueue, type ApprovalConnection, type ApprovalNotice } from '$lib/studio/approvals';
 	import BlankCanvasWorkflow from '$lib/components/BlankCanvasWorkflow.svelte';
 	import BlankCanvasAssetsTray from '$lib/components/BlankCanvasAssetsTray.svelte';
 	import CommandPalette from '$lib/components/CommandPalette.svelte';
@@ -144,7 +147,68 @@
 	let pairingBusy = $state(false);
 	let pairingError = $state<string | null>(null);
 	let agentSnapshot = $state<AgentOsSnapshot | null>(null);
-	let agentStreamConnected = $state(false);
+	let approvalConnection = $state<ApprovalConnection>('connecting');
+	let agentStreamConnected = $derived(approvalConnection === 'live');
+	let streamRevision = $state(0);
+	let inboxOpen = $state(false);
+	// Choices belong to this window and request, even if the inbox closes or the stream reconnects.
+	const approvalBusy = new SvelteSet<string>();
+	const scopeDurations = new SvelteMap<string, number>();
+	const delegatedSelections = new SvelteMap<string, string[]>();
+	let approvalNotice = $state<ApprovalNotice>(null);
+	let approvalClock = $state(Date.now());
+	let queue = $derived(approvalQueue(agentSnapshot, Math.max(Date.now(), approvalClock)));
+
+	$effect(() => {
+		if (!Number.isFinite(queue.nextExpiry)) return;
+		const timeout = setTimeout(() => (approvalClock = Date.now()),
+			Math.max(10, Math.min(60_000, queue.nextExpiry - Date.now())));
+		return () => clearTimeout(timeout);
+	});
+
+	function openApprovals(id: string | null = null) {
+		approvalClock = Date.now();
+		focusedApprovalId = id;
+		if (!approvalBusy.size) approvalNotice = null;
+		inboxOpen = true;
+	}
+
+	// The HTTP acknowledgement can beat its live event. Remove only that exact
+	// request before releasing its click guard. Never replace a newer active scope.
+	function confirmDecision(
+		kind: 'prompt' | 'scope' | 'delegated' | 'revoke',
+		id: string,
+		active?: ApprovalScopeGrant
+	) {
+		if (!agentSnapshot) return;
+		if (focusedApprovalId === id) focusedApprovalId = null;
+		if (kind === 'prompt') {
+			agentSnapshot = {
+				...agentSnapshot,
+				pendingApprovals: agentSnapshot.pendingApprovals.filter((p) => p.id !== id)
+			};
+		} else if (kind === 'delegated') {
+			delegatedSelections.delete(id);
+			agentSnapshot = {
+				...agentSnapshot,
+				delegatedApprovals: agentSnapshot.delegatedApprovals?.filter((p) => p.id !== id)
+			};
+		} else {
+			scopeDurations.delete(id);
+			const previous = kind === 'revoke' ? 'active' : 'pending';
+			agentSnapshot = {
+				...agentSnapshot,
+				approvalScopes: agentSnapshot.approvalScopes?.flatMap((item) =>
+					item.id !== id || item.status !== previous ? [item] : active ? [active] : []
+				)
+			};
+		}
+	}
+
+	function toggleCoDrive() {
+		if (viewMode === 'workflow' || focusMode) openApprovals();
+		else coDriveOpen = !coDriveOpen;
+	}
 	let cubiSiteReachable = $state<'unknown' | 'online' | 'offline'>('unknown');
 	let lastProbedCubiOrigin = '';
 	let cubiProbeAttempt = $state(0);
@@ -304,10 +368,6 @@
 		activeProject ? receipts.filter((r) => r.projectId === activeProject.id) : receipts
 	);
 	let latestVideoPath = $derived(timeline?.lastMasterPath ?? activeScene?.renderedVisualPath ?? null);
-	let pendingApprovalsCount = $derived(
-		(agentSnapshot?.pendingApprovals ?? []).filter((p) => p.status === 'pending').length +
-			(agentSnapshot?.approvalScopes ?? []).filter((s) => s.status === 'pending').length
-	);
 	let persistedPegasusBuild = $state<{
 		domain: string;
 		status: 'submitting' | 'queued' | 'building' | 'deploying' | 'completed' | 'failed';
@@ -451,7 +511,7 @@
 
 	let liveActiveTasks = $derived.by<ActiveTaskItem[]>(() => {
 		const items: ActiveTaskItem[] = [];
-		for (const s of (agentSnapshot?.approvalScopes ?? []).filter((sc) => sc.status === 'pending')) {
+		for (const s of queue.scopes) {
 			items.push({
 				id: `scope:${s.id}`,
 				title: `Scope · ${s.label}`,
@@ -465,7 +525,7 @@
 				updatedAt: s.createdAt
 			});
 		}
-		for (const p of (agentSnapshot?.pendingApprovals ?? []).filter((a) => a.status === 'pending')) {
+		for (const p of queue.prompts) {
 			items.push({
 				id: `approval:${p.id}`,
 				title: humanizeSidebarAction(p.actionName),
@@ -474,6 +534,16 @@
 				kind: 'approval',
 				origin: p.source === 'mcp' ? 'external-mcp' : 'studio-llm',
 				updatedAt: p.createdAt
+			});
+		}
+		for (const request of queue.delegated) {
+			items.push({
+				id: `delegated:${request.id}`,
+				title: humanizeSidebarAction(request.actionName),
+				stage: 'Delegated permission request',
+				status: 'approval',
+				kind: 'approval',
+				updatedAt: request.createdAt
 			});
 		}
 		for (const c of (agentSnapshot?.pendingChoices ?? []).filter((ch) => ch.status === 'pending')) {
@@ -553,9 +623,7 @@
 				paused: true
 			};
 		}
-		const pendingMcp = (agentSnapshot?.pendingApprovals ?? []).find(
-			(a) => a.status === 'pending' && a.source === 'mcp'
-		);
+		const pendingMcp = queue.prompts.find((a) => a.source === 'mcp');
 		const presence = agentSnapshot?.presence;
 		const isExternalPresence = Boolean(
 			presence &&
@@ -576,9 +644,7 @@
 							: presence?.message || 'Orchestrating via MCP'
 			};
 		}
-		const pendingLocal = (agentSnapshot?.pendingApprovals ?? []).find(
-			(a) => a.status === 'pending' && a.source !== 'mcp'
-		);
+		const pendingLocal = queue.prompts.find((a) => a.source !== 'mcp');
 		if (agentSnapshot?.activeTurn || pendingLocal) {
 			return {
 				actor: 'studio-llm',
@@ -600,7 +666,7 @@
 			});
 			if (res.ok) {
 				const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
-				if (data.snapshot) agentSnapshot = data.snapshot;
+				if (data.snapshot) acceptAgentResponse(data.snapshot);
 			}
 		} catch {
 			// non-fatal
@@ -616,7 +682,7 @@
 			});
 			if (res.ok) {
 				const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
-				if (data.snapshot) agentSnapshot = data.snapshot;
+				if (data.snapshot) acceptAgentResponse(data.snapshot);
 			}
 		} catch {
 			// non-fatal
@@ -624,10 +690,14 @@
 	}
 
 	let liveAttentionTasksCount = $derived(
-		liveActiveTasks.filter((t) => t.status === 'approval' || t.status === 'decision' || t.status === 'running').length
+		liveActiveTasks.filter((t) => t.status === 'decision' || t.status === 'running').length
 	);
 
 	function handleOpenActiveTask(_task: ActiveTaskItem) {
+		if (_task.kind === 'approval') {
+			openApprovals(_task.id.slice(_task.id.indexOf(':') + 1));
+			return;
+		}
 		const job = backgroundStudioJobs.find((j) => 'job:' + j.id === _task.id);
 		if (job?.kind === 'cloud_generation' && job.projectId) {
 			if (job.result?.assetId) {
@@ -738,11 +808,31 @@
 	let lastUiCommandSeq = 0;
 	let scopeSnapshotSeq = 0;
 
+	// Only the ordered event stream owns permissions. A late response to an unrelated
+	// chat or settings change must not replace a newer request or undo a decision.
+	function acceptAgentResponse(next: AgentOsSnapshot | null) {
+		if (!next) return;
+		if (!agentSnapshot) {
+			agentSnapshot = next;
+			return;
+		}
+		if (next.sessionId !== agentSnapshot.sessionId) return;
+		const { pendingApprovals, approvalScopes, delegatedApprovals } = agentSnapshot;
+		agentSnapshot = { ...next, pendingApprovals, approvalScopes, delegatedApprovals };
+	}
+
 	function applyAgentOsEvent(evt: AgentOsEvent) {
 		const evtType = String(evt.type ?? '');
 		if ((evtType === 'SNAPSHOT' || evtType === 'STATE_SNAPSHOT') && evt.payload.snapshot) {
 			scopeSnapshotSeq = evt.seq;
-			agentSnapshot = evt.payload.snapshot as AgentOsSnapshot;
+			const next = evt.payload.snapshot as AgentOsSnapshot;
+			if (agentSnapshot && next.sessionId !== agentSnapshot.sessionId) {
+				scopeDurations.clear();
+				delegatedSelections.clear();
+			}
+			approvalClock = Date.now();
+			approvalConnection = 'live';
+			agentSnapshot = next;
 			if (agentSnapshot.approvalScopes?.some(s => s.status === 'pending' && s.deploymentWindow)) {
 				coDriveOpen = true;
 			}
@@ -767,6 +857,11 @@
 			if (evt.seq <= scopeSnapshotSeq) return;
 			const update = evt.payload as Partial<AgentOsSnapshot>;
 			if (evtType === 'DELEGATED_APPROVAL_UPDATED' && Array.isArray(update.delegatedApprovals)) {
+				for (const id of delegatedSelections.keys()) {
+					if (!update.delegatedApprovals.some((req) => req.id === id && req.status === 'pending')) {
+						delegatedSelections.delete(id);
+					}
+				}
 				agentSnapshot = { ...agentSnapshot, delegatedApprovals: update.delegatedApprovals };
 			} else if (evtType === 'PLAYLIST_REVIEW_UPDATED' && Array.isArray(update.stagedPlaylistReviews)) {
 				agentSnapshot = { ...agentSnapshot, stagedPlaylistReviews: update.stagedPlaylistReviews };
@@ -778,7 +873,7 @@
 
 		if (evtType === 'STATE_DELTA') {
 			const delta = (evt.payload.delta ?? evt.payload) as Partial<AgentOsSnapshot>;
-			agentSnapshot = { ...agentSnapshot, ...delta };
+			acceptAgentResponse({ ...agentSnapshot, ...delta });
 			return;
 		}
 		if (evtType === 'MODE_CHANGED') {
@@ -827,6 +922,7 @@
 			return;
 		}
 		if ((evtType === 'APPROVAL_REQUESTED' || evtType === 'APPROVAL_DECIDED') && evt.payload.prompt) {
+			if (evt.seq <= scopeSnapshotSeq) return;
 			const prompt = evt.payload.prompt as ApprovalPrompt;
 			if (evtType === 'APPROVAL_REQUESTED' && prompt.status === 'pending') {
 				coDriveOpen = true;
@@ -853,6 +949,7 @@
 			if (evtType === 'APPROVAL_SCOPE_REQUESTED' && scope.status === 'pending') {
 				coDriveOpen = true;
 			}
+			if (scope.status !== 'pending') scopeDurations.delete(scope.id);
 			if (evtType === 'APPROVAL_SCOPE_UPDATED' && focusedApprovalId === scope.id && scope.status !== 'pending') {
 				focusedApprovalId = null;
 			}
@@ -918,12 +1015,11 @@
 	// never drops external MCP UI commands or live AgentPresenceOverlay updates.
 	$effect(() => {
 		if (typeof EventSource === 'undefined') return;
+		void streamRevision;
+		approvalConnection = 'connecting';
 		const es = new EventSource('/api/local/agent-os/stream');
-		es.onopen = () => {
-			agentStreamConnected = true;
-		};
 		es.onerror = () => {
-			agentStreamConnected = false;
+			approvalConnection = 'offline';
 		};
 
 		const handleSseFrame = (raw: MessageEvent) => {
@@ -963,7 +1059,6 @@
 		}
 
 		return () => {
-			agentStreamConnected = false;
 			es.close();
 		};
 	});
@@ -1707,7 +1802,7 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.target instanceof Element && e.target.closest('dialog[open]')) return;
+		if (inboxOpen || (e.target instanceof Element && e.target.closest('dialog[open]'))) return;
 		const typing = isTypingTarget(e.target);
 
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1756,7 +1851,7 @@
 		}
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && e.key.toLowerCase() === 'j') {
 			e.preventDefault();
-			coDriveOpen = !coDriveOpen;
+			toggleCoDrive();
 			return;
 		}
 		if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
@@ -2029,7 +2124,7 @@
 			});
 			if (res.ok) {
 				const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
-				if (data.snapshot) agentSnapshot = data.snapshot;
+				if (data.snapshot) acceptAgentResponse(data.snapshot);
 			}
 		} catch {
 			// non-fatal
@@ -2120,7 +2215,7 @@
 				snapshot?: AgentOsSnapshot;
 			};
 			if (data.snapshot) {
-				agentSnapshot = data.snapshot;
+				acceptAgentResponse(data.snapshot);
 				const snapMsgs = workflowHistory(data.snapshot);
 				if (snapMsgs.length > 0) {
 					workflows = workflows.map((w) => {
@@ -2164,153 +2259,7 @@
 		});
 		if (res.ok) {
 			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
-			if (data.snapshot) agentSnapshot = data.snapshot;
-		}
-	}
-
-	async function decideWorkflowApproval(
-		promptId: string,
-		actionName: string,
-		args: Record<string, unknown>,
-		decision: 'approved' | 'rejected',
-		executeImmediately = true,
-		grantScope?: { durationMinutes: number; includeRelated?: boolean },
-		domainRenewalAccepted = false
-	) {
-		workflowNotice = null;
-		const res = await fetch('/api/local/agent-os/mode', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				action: 'decide_approval',
-				promptId,
-				decision,
-				domainRenewalAccepted,
-				...(grantScope ? { grantScope } : {})
-			})
-		});
-		let decidedPromptStatus: string | undefined;
-		let grantedScopeLabel: string | undefined;
-		if (res.ok) {
-			const data = (await res.json()) as {
-				prompt?: ApprovalPrompt;
-				grantedScope?: ApprovalScopeGrant;
-				snapshot?: AgentOsSnapshot;
-			};
-			if (data.snapshot) agentSnapshot = data.snapshot;
-			decidedPromptStatus = data.prompt?.status;
-			grantedScopeLabel = data.grantedScope?.label;
-		}
-		if (decision === 'approved' && decidedPromptStatus === 'expired') {
-			workflowNotice = {
-				tone: 'error',
-				text: `Approval ${promptId} expired before confirmation. Ask the agent to re-request or approve a scoped bundle.`
-			};
-			return;
-		}
-		if (!res.ok || decidedPromptStatus !== decision) {
-			workflowNotice = {
-				tone: 'error',
-				text: 'The requested decision was not confirmed. Refresh the approval before trying again.'
-			};
-			return;
-		}
-		if (decision === 'approved' && !executeImmediately) {
-			const cleanAction = actionName
-				.replace(/^(studio_|cubi_code_|cubicube_)/, '')
-				.replace(/_/g, ' ')
-				.replace(/\b\w/g, (c) => c.toUpperCase());
-			workflowNotice = {
-				tone: 'info',
-				text: grantedScopeLabel
-					? `✓ Approved · ${cleanAction} + allowed scope "${grantedScopeLabel}" (${grantScope?.durationMinutes ?? 45}m).`
-					: `✓ Approved · ${cleanAction} — Antigravity now has 30m to run this step.`
-			};
-		}
-		if (decision === 'approved' && executeImmediately) {
-			const exec = await fetch('/api/local/agent-os/chat', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ actionName, args, approvalPromptId: promptId })
-			});
-			const data = (await exec.json().catch(() => ({}))) as {
-				ok?: boolean;
-				error?: string;
-				snapshot?: AgentOsSnapshot;
-			};
-			if (data.snapshot) agentSnapshot = data.snapshot;
-			if (!exec.ok || data.ok === false) {
-				workflowNotice = {
-					tone: 'error',
-					text: data.error || `Action ${actionName} failed after approval.`
-				};
-			}
-		}
-	}
-
-	async function decideWorkflowScope(
-		scopeId: string,
-		decision: 'approved' | 'rejected',
-		durationMinutes = 45
-	) {
-		workflowNotice = null;
-		const res = await fetch('/api/local/agent-os/mode', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				action: 'decide_scope',
-				scopeId,
-				decision,
-				durationMinutes,
-				grantSafeLocalWrites: decision === 'approved' && !agentSnapshot?.approvalScopes?.find(s => s.id === scopeId)?.allowedActions.includes('cubicube_deploy_stack')
-			})
-		});
-		const data = (await res.json().catch(() => ({}))) as {
-			ok?: boolean;
-			error?: string;
-			scope?: ApprovalScopeGrant;
-			snapshot?: AgentOsSnapshot;
-		};
-		if (data.snapshot) agentSnapshot = data.snapshot;
-		if (!res.ok || data.ok === false) {
-			workflowNotice = {
-				tone: 'error',
-				text: data.error || 'Could not update approval scope.'
-			};
-			return;
-		}
-		if (decision === 'approved' && data.scope?.status !== 'active') {
-			workflowNotice = {
-				tone: 'error',
-				text: 'This request is no longer available. Check active scopes.'
-			};
-			return;
-		}
-		if (decision === 'approved' && data.scope) {
-			workflowNotice = {
-				tone: 'info',
-				text: `✓ Allowed scope "${data.scope.label}" (${Math.round(data.scope.ttlMs / 60_000)}m · up to ${data.scope.maxCalls} calls).`
-			};
-		}
-	}
-
-	async function revokeWorkflowScope(scopeId: string) {
-		workflowNotice = null;
-		const res = await fetch('/api/local/agent-os/mode', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'revoke_scope', scopeId })
-		});
-		const data = (await res.json().catch(() => ({}))) as {
-			scope?: ApprovalScopeGrant;
-			snapshot?: AgentOsSnapshot;
-		};
-		if (data.snapshot) agentSnapshot = data.snapshot;
-		if (data.scope) {
-			workflowNotice = {
-				tone: 'info',
-				text: `Revoked scope "${data.scope.label}".`
-			};
+			if (data.snapshot) acceptAgentResponse(data.snapshot);
 		}
 	}
 
@@ -2322,7 +2271,7 @@
 		});
 		if (res.ok) {
 			const data = (await res.json()) as { snapshot?: AgentOsSnapshot };
-			if (data.snapshot) agentSnapshot = data.snapshot;
+			if (data.snapshot) acceptAgentResponse(data.snapshot);
 		}
 	}
 
@@ -2533,12 +2482,12 @@
 		const st = params.get('station') as StationId | null;
 		const coDriveParam = params.get('codrive');
 		const rawApprovalParam = params.get('approval')?.trim() ?? '';
-		const validApprovalId = /^[a-zA-Z0-9_-]{4,64}$/.test(rawApprovalParam) ? rawApprovalParam : null;
-		if (coDriveParam === '1' || validApprovalId) {
+		const validApprovalId = /^(?:[a-zA-Z0-9_-]{4,64}|dar_[a-zA-Z0-9_-]{6,64})$/.test(rawApprovalParam)
+			? rawApprovalParam : null;
+		if (validApprovalId || (coDriveParam === '1' && !st)) {
+			openApprovals(validApprovalId);
+		} else if (coDriveParam === '1') {
 			coDriveOpen = true;
-			if (validApprovalId) {
-				focusedApprovalId = validApprovalId;
-			}
 		}
 		void loadAll().then(async () => {
 			if (autoPairCandidate) {
@@ -2556,6 +2505,50 @@
 		});
 	});
 </script>
+
+{#snippet approvalEntry()}
+	<button type="button" data-testid="open-approvals" aria-haspopup="dialog"
+		aria-expanded={inboxOpen} onclick={() => openApprovals()}
+		class="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-[#38584e] bg-[#132620] px-3 text-[13px] font-medium text-[#89e8c8] hover:bg-[#203b32] focus-visible:outline-2 focus-visible:outline-[#89e8c8]">
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+			stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M12 2 4 5v6c0 5 3.5 8.5 8 11 4.5-2.5 8-6 8-11V5zM8.5 12l2.5 2.5 4.5-5" />
+		</svg>
+		Approvals
+		<span aria-live="polite" aria-atomic="true">
+			{#if agentStreamConnected}
+				<span class={queue.count ? 'rounded-full bg-[#89e8c8] px-1.5 py-0.5 font-semibold text-[#10211c]' : 'text-[#abc6bf]'}>{queue.count}</span>
+				<span class="sr-only"> pending</span>
+			{:else}
+				<span class="sr-only">{approvalConnection}</span><span aria-hidden="true">{approvalConnection === 'offline' ? '!' : '…'}</span>
+			{/if}
+		</span>
+	</button>
+{/snippet}
+
+{#snippet cards(view: 'pending' | 'active' | 'all')}
+	<ApprovalCards {queue} {view} onConfirmed={confirmDecision} connected={agentStreamConnected}
+		busy={approvalBusy} bind:notice={approvalNotice}
+		durations={scopeDurations} narrowedScopeMap={delegatedSelections}
+		focusedApprovalId={inboxOpen ? focusedApprovalId : null} />
+{/snippet}
+
+{#snippet inlineApprovals()}
+	{#if !inboxOpen && (queue.count || queue.active.length || approvalNotice || approvalBusy.size)}
+		<div data-oaei-ignore="true" class="max-h-[60vh] min-h-0 overflow-y-auto p-3">
+			{@render cards('all')}
+		</div>
+	{/if}
+{/snippet}
+
+{#if inboxOpen}
+	<ApprovalInbox {queue} connection={approvalConnection} {focusedApprovalId} {cards}
+		reconnect={() => (streamRevision += 1)}
+		onClose={() => {
+			inboxOpen = false;
+			focusedApprovalId = null;
+		}} />
+{/if}
 
 <svelte:window bind:innerWidth={viewportWidth} onkeydown={handleKeydown} />
 
@@ -2579,7 +2572,8 @@
 		onSelectSkin={applySkin}
 		onToggleLeftRail={() => setLeftRailOpen(!leftRailOpen)}
 		onToggleFocus={() => (focusMode = !focusMode)}
-		onToggleCoDrive={() => (coDriveOpen = !coDriveOpen)}
+		onToggleCoDrive={viewMode === 'tool' && !focusMode ? toggleCoDrive : undefined}
+		onOpenApprovals={() => openApprovals()}
 		onOpenConnectAgent={() => (connectAgentOpen = true)}
 		onOpenPlugins={() => (pluginManagerOpen = true)}
 		onOpenRemixSearch={() => {
@@ -2680,7 +2674,8 @@
 				cubiDomain={pairedDomainLabel}
 				cubiConnected={Boolean(health?.cubiAuth?.configured && pairedDomainLabel && cubiSiteReachable === 'online')}
 				cubiOffline={Boolean(pairedDomainLabel && cubiSiteReachable === 'offline')}
-				{pendingApprovalsCount}
+				pendingApprovalsCount={agentStreamConnected ? queue.count : 0}
+				onOpenApprovals={() => openApprovals()}
 				onNewWorkflow={() => void startNewWorkflow()}
 				onSelectWorkflow={selectWorkflow}
 				onDeleteWorkflow={deleteWorkflow}
@@ -2744,7 +2739,9 @@
 				workflowTitle={activeWorkflow ? activeWorkflow.title : 'New Workflow'}
 				messages={activeWorkflowMessages}
 				snapshot={agentSnapshot}
-				{focusedApprovalId}
+				{approvalEntry}
+				approvalCards={inlineApprovals}
+				pendingCount={queue.count}
 				connected={agentStreamConnected}
 				sending={workflowSending}
 				agentLabel={agentBackendLabel}
@@ -2770,9 +2767,6 @@
 				onConsumeInitialPrompt={() => (workflowInitialPrompt = null)}
 				onSend={sendWorkflowMessage}
 				onAbort={abortWorkflowTurn}
-				onDecideApproval={decideWorkflowApproval}
-				onDecideScope={decideWorkflowScope}
-				onRevokeScope={revokeWorkflowScope}
 				onAnswerChoice={answerWorkflowChoice}
 				onToggleSidebar={() => setLeftRailOpen(!leftRailOpen)}
 				onTakeControl={() => void takeControlFromAgent()}
@@ -2803,8 +2797,8 @@
 		{:else}
 			<!-- Revealed Tool Viewport (One page at a time, preserving all existing functionality) -->
 			<div class="flex min-h-0 min-w-0 flex-1 flex-col bg-[#060606]">
-				<div class="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1e1e] px-5">
-					<div class="flex items-center gap-4">
+				<div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[#1e1e1e] px-3 py-1">
+					<div class="flex min-w-0 max-w-full items-center gap-3">
 						{#if !leftRailOpen}
 							<button
 								type="button"
@@ -2821,14 +2815,14 @@
 						>
 							← Workflow
 						</button>
-						<span class="h-3.5 w-px bg-[#222222]" aria-hidden="true"></span>
-						<span class="bc-caption text-white">{activeStationMeta.label}</span>
+						{@render approvalEntry()}
+						<span class="bc-caption min-w-0 truncate text-white">{activeStationMeta.label}</span>
 					</div>
-					<div class="flex items-center gap-4">
+					<div class="flex max-w-full min-w-0 items-center gap-3 whitespace-nowrap">
 						<button
 							type="button"
 							onclick={() => (projectsDrawerOpen = !projectsDrawerOpen)}
-							class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#737373] transition-colors hover:text-white"
+							class="min-w-0 max-w-48 truncate font-mono text-[11px] uppercase tracking-[0.08em] text-[#a3a3a3] transition-colors hover:text-white"
 						>
 							{activeProject?.title ?? 'Projects'}
 						</button>
@@ -2941,12 +2935,17 @@
 								}}
 								projectName={activeProject.title}
 								snapshot={agentSnapshot}
+								pendingCount={agentStreamConnected ? queue.count : 0}
 								backend={agentBackendLabel}
 								connected={agentStreamConnected}
 								onConnect={() => (connectAgentOpen = true)}
-								onSnapshot={(value) => (agentSnapshot = value)}
+								onSnapshot={acceptAgentResponse}
 								onOpenLab={() => openTool('lab')}
 								onReview={() => {
+									if (queue.count && !agentSnapshot?.pendingChoices?.some((c) => c.status === 'pending')) {
+										openApprovals();
+										return;
+									}
 									focusMode = false;
 									coDriveOpen = true;
 								}}
@@ -3148,8 +3147,8 @@
 					{/if}
 					<AgentCoDriveRail
 						bind:dock={coDriveDock}
-						bind:snapshot={agentSnapshot}
-						{focusedApprovalId}
+						bind:snapshot={() => agentSnapshot, acceptAgentResponse}
+						approvalCards={inlineApprovals}
 						connected={agentStreamConnected}
 						{activeStation}
 						{selfDevBranch}

@@ -20,6 +20,7 @@
 		duration,
 		selected,
 		snapshot,
+		pendingCount,
 		backend,
 		connected,
 		onConnect,
@@ -38,6 +39,7 @@
 		duration: number;
 		selected: TimelineVideoClip | TimelineAudioClip | null;
 		snapshot: AgentOsSnapshot | null;
+		pendingCount: number;
 		backend: string;
 		connected: boolean;
 		onConnect: () => void;
@@ -85,11 +87,7 @@
 			: ['Generators', 'show generators']
 	]);
 	let reviews = $derived(
-		[
-			...(snapshot?.pendingApprovals ?? []),
-			...(snapshot?.pendingChoices ?? []),
-			...(snapshot?.approvalScopes ?? [])
-		].filter((p) => p.status === 'pending').length
+		pendingCount + (snapshot?.pendingChoices ?? []).filter((p) => p.status === 'pending').length
 	);
 	let messages = $derived(
 		snapshot?.messages.filter((m) => m.projectId === timeline.projectId).slice(-20) ?? []
@@ -316,7 +314,7 @@
 				class={{ 'working': active || sending }}
 			>
 				<circle cx="16" cy="16" r="15" fill="#b398ff" fill-opacity=".14" />
-				{#each [5, 11, 19, 9, 15, 7] as n, i}
+				{#each [5, 11, 19, 9, 15, 7] as n, i (n)}
 					<path
 						stroke={i < 3 ? '#cab9ff' : '#7ff1e4'}
 						stroke-width="2"
@@ -413,7 +411,7 @@
 					Read-only review · No actions or tool calls.
 				</p>{:else if !active && !sending}
 				<div class="suggestions">
-					{#each prompts as pair}
+					{#each prompts as pair (pair[0])}
 						<button
 							type="button"
 							disabled={!!draft.trim()}

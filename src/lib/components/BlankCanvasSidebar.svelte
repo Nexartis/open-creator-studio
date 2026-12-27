@@ -51,6 +51,7 @@
 		cubiConnected = false,
 		cubiOffline = false,
 		pendingApprovalsCount = 0,
+		onOpenApprovals,
 		onNewWorkflow,
 		onSelectWorkflow,
 		onDeleteWorkflow,
@@ -79,6 +80,7 @@
 		cubiConnected?: boolean;
 		cubiOffline?: boolean;
 		pendingApprovalsCount?: number;
+		onOpenApprovals: () => void;
 		onNewWorkflow: () => void;
 		onSelectWorkflow: (id: string) => void;
 		onDeleteWorkflow: (id: string) => void;
@@ -429,6 +431,11 @@
 		<!-- Quiet Hairline Footer -->
 		<footer class="shrink-0 border-t border-[#1e1e1e] px-5 py-3.5">
 			<div class="flex flex-col gap-2">
+				<button type="button" onclick={onOpenApprovals}
+					class="flex min-h-9 items-center justify-between text-[13px] font-medium text-[#89e8c8]">
+					Approvals
+					{#if pendingApprovalsCount > 0}<span>{pendingApprovalsCount} pending</span>{/if}
+				</button>
 				<button
 					type="button"
 					data-testid="sidebar-connect-agent-btn"
@@ -436,11 +443,7 @@
 					class="flex items-center justify-between text-left font-mono text-[11px] text-[#9a9a9a] transition-colors hover:text-white"
 				>
 					<span class="truncate">Agent · {agentLabel}</span>
-					{#if pendingApprovalsCount > 0}
-						<span class="text-white">({pendingApprovalsCount})</span>
-					{:else}
-						<span class="text-[#525252]">Config</span>
-					{/if}
+					<span class="text-[#a3a3a3]">Config</span>
 				</button>
 
 				<div class="flex items-center justify-between font-mono text-[10px] text-[#525252]">

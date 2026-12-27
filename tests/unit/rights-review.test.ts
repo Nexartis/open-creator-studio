@@ -53,6 +53,24 @@ it('checks the scope and requires a valid, non-expired term', () => {
 	}
 });
 
+it('holds overlong scope and evidence without treating a prefix as permission', () => {
+	const exact = { ...scope, client: 'a'.repeat(60), platform: 'b'.repeat(80), territory: 'c'.repeat(60) };
+	expect(scopeComplete(exact)).toBe(true);
+	for (const field of ['client', 'platform', 'territory'] as const) {
+		const tooLong = { ...exact, [field]: exact[field] + 'x' };
+		expect(reviewProgress(sheet, notes, tooLong, true).complete).toBe(false);
+	}
+	const row = evidenceRows(sheet)[0];
+	const note = { ...notes[row.key], reference: 'a'.repeat(80), credit: 'b'.repeat(120) };
+	expect(reviewProgress(sheet, { ...notes, [row.key]: note }, exact, true).complete).toBe(true);
+	for (const change of [{ reference: note.reference + 'x' }, { credit: note.credit + 'x' }, { reference: 'r'.repeat(161) }]) {
+		const next = { ...notes, [row.key]: { ...note, ...change } };
+		const result = reviewProgress(sheet, next, exact, true);
+		expect(result.complete).toBe(false);
+		expect(result.pending).toEqual([row]);
+	}
+});
+
 it('requires a separate credit and permission for each picture, recording and composition', () => {
 	expect(reviewProgress(sheet, notes, scope, true).complete).toBe(true);
 	expect(reviewProgress(sheet, notes, scope, true, '2099-01-01').complete).toBe(false);

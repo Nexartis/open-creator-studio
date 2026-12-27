@@ -115,7 +115,7 @@
 		</div>
 		{#if canReview}
 			<label>Supplier version
-				<input type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="9" bind:value={version} placeholder="Version number" />
+				<input type="text" inputmode="numeric" autocomplete="off" spellcheck="false" aria-invalid={Boolean(version) && !versionNumber} bind:value={version} placeholder="Version number" />
 			</label>
 			<p>Confirm the current version with the supplier. Changing the number, video or report clears your notes.</p>
 			{#if versionNumber}
@@ -123,7 +123,7 @@
 					<CueRightsReview sheet={{ cut, version: versionNumber, file: selected.file }} />
 				{/key}
 			{:else if version}
-				<p class="issue">Enter a positive whole number without leading zeros.</p>
+				<p class="issue" role="alert">Enter one to nine digits without a leading zero.</p>
 			{/if}
 		{/if}
 		<p>Private review only. Nothing here grants permission or sends the file.</p>

@@ -2184,9 +2184,11 @@
 		return clean.length > 48 ? `${clean.slice(0, 48).trimEnd()}…` : clean;
 	}
 
-	// Project conversation stays in the editor and operator log, never copied into a workflow.
+	// Keep editor, review and local-only conversations out of workflow copies.
 	function workflowHistory(snapshot: AgentOsSnapshot | null) {
-		return (snapshot?.messages ?? []).filter((message) => !message.projectId && !message.reviewOnly).slice(-40);
+		return (snapshot?.messages ?? [])
+			.filter((message) => !message.projectId && !message.reviewOnly && !message.localOnly)
+			.slice(-40);
 	}
 
 	function mergeThreadMessages(existing: CoDriveMessage[], incoming: CoDriveMessage[]): CoDriveMessage[] {

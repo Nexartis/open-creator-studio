@@ -174,7 +174,7 @@ export function normalizeChatHistory(
 ): NormalizedChatTurn[] {
 	const raw: NormalizedChatTurn[] = [];
 	for (const msg of messages) {
-		if (msg.role !== 'operator' && msg.role !== 'agent') continue;
+		if (msg.localOnly || (msg.role !== 'operator' && msg.role !== 'agent')) continue;
 		const role: 'user' | 'assistant' = msg.role === 'operator' ? 'user' : 'assistant';
 		let text = (msg.text || '').trim();
 		if (role === 'assistant') {

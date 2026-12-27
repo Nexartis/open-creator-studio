@@ -8,10 +8,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
-import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
+import type { AutonomyMode, CoDriveMessage } from '@open-creator-studio/agent-os/types';
 import { listAllStudioActions, } from '$lib/server/agent-os/studio-actions';
 import { studioRegistries } from '$lib/server/plugins/registry';
-import { STUDIO_VERSION } from '$lib/server/version';
 
 type OsHarnessId = 'agy' | 'claude' | 'codex' | 'opencode' | 'pi';
 
@@ -235,12 +234,50 @@ function acpOutcome(options: unknown, allowed: boolean): PermissionOutcome {
 	return choice === undefined ? cancelled : { outcome: 'selected', optionId: choice };
 }
 
+function acpObject(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function acpText(value: unknown): string {
+	const block = acpObject(value);
+	return block?.type === 'text' && typeof block.text === 'string' ? block.text : '';
+}
+
+interface AcpTool {
+	name: string;
+	status: 'pending' | 'in_progress' | 'completed' | 'failed';
+	summary: string;
+}
+
+function updateAcpTool(tools: Map<string, AcpTool>, update: Record<string, unknown>): void {
+	const id = update.toolCallId;
+	if (typeof id !== 'string' || !id.trim()) return;
+	const tool = tools.get(id) ?? { name: 'Tool', status: 'pending', summary: '' };
+	if (typeof update.title === 'string' && update.title.trim()) tool.name = update.title;
+	const status = update.status;
+	if (status === 'pending' || status === 'in_progress' || status === 'completed' || status === 'failed') {
+		tool.status = status;
+	}
+	// ACP tool updates replace the content list. Do not expose raw input or private thoughts.
+	if (Array.isArray(update.content)) {
+		tool.summary = update.content
+			.map(acpObject)
+			.map((part) => (part?.type === 'content' ? acpText(part.content) : ''))
+			.filter(Boolean)
+			.join('\n');
+	}
+	tools.set(id, tool);
+}
+
 export interface AcpPromptResult {
 	ok: boolean;
 	aborted?: boolean;
 	reply?: string;
 	error?: string;
 	blockedTools?: string[];
+	toolCalls?: CoDriveMessage['toolCalls'];
 }
 
 /**
@@ -271,11 +308,12 @@ export async function runScopedAgyAcpTurn(
 
 	const timeoutMs = Math.max(2000, Math.min(45_000, options.timeoutMs ?? 20_000));
 	const blockedTools: string[] = [];
+	const cwd = resolve(options.cwd ?? process.cwd());
 
 	return new Promise((resolvePromise) => {
 		const child = spawn(agy.path!, ['acp'], {
-			cwd: options.cwd ?? process.cwd(),
-			stdio: ['pipe', 'pipe', 'pipe'],
+			cwd,
+			stdio: ['pipe', 'pipe', 'ignore'],
 			env: {
 				...process.env,
 				OPEN_CREATOR_ACP_SCOPED: '1'
@@ -284,6 +322,10 @@ export async function runScopedAgyAcpTurn(
 
 		let stdoutBuf = '';
 		let replyText = '';
+		const tools = new Map<string, AcpTool>();
+		// One process owns one turn. Advance only on the outstanding RPC's response.
+		let pending: 1 | 2 | 'turn' = 1;
+		let sessionId: string | undefined;
 		let settled = false;
 		const finish = (res: AcpPromptResult, forceKill = false) => {
 			if (settled) return;
@@ -317,104 +359,116 @@ export async function runScopedAgyAcpTurn(
 			abortSignal.addEventListener('abort', onAbort, { once: true });
 		}
 
-		const timer = setTimeout(() => {
-			finish(
-				replyText
-					? { ok: true, reply: replyText.trim(), blockedTools }
-					: { ok: false, error: 'acp_timeout', blockedTools },
-				true
-			);
-		}, timeoutMs);
-
+		const fail = (error: string) => finish({ ok: false, error, blockedTools }, true);
+		const timer = setTimeout(() => fail('acp_timeout'), timeoutMs);
 		const sendJsonRpc = (payload: Record<string, unknown>) => {
 			try {
 				child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n`);
 			} catch {
-				// ignore broken pipe
+				fail('acp_input_closed');
 			}
 		};
 
-		// A harness may close stdin while cancellation is in flight.
-		child.stdin.on('error', () => finish({ ok: false, error: 'acp_input_closed', blockedTools }, true));
-		child.stdout.on('data', (chunk) => {
-			stdoutBuf += String(chunk);
+		const handleResponse = (msg: Record<string, unknown>) => {
+			if (msg.id !== pending) return;
+			if ('error' in msg) {
+				// Preserve the RPC code for callers without forwarding arbitrary peer diagnostics.
+				const code = acpObject(msg.error)?.code;
+				return fail(Number.isSafeInteger(code) ? JSON.stringify({ code }) : 'acp_rpc_error');
+			}
+			const result = acpObject(msg.result);
+			if (!result) return fail('acp_invalid_response');
+			if (pending === 1) {
+				if (result.protocolVersion !== 1) return fail('acp_incompatible_protocol');
+				pending = 2;
+				sendJsonRpc({ id: pending, method: 'session/new', params: { cwd, mcpServers: [] } });
+				return;
+			}
+			if (pending === 2) {
+				const id = result.sessionId;
+				if (typeof id !== 'string' || !id.trim() || id !== id.trim()) return fail('acp_invalid_session');
+				sessionId = id;
+				pending = 'turn';
+				sendJsonRpc({
+					id: pending,
+					method: 'session/prompt',
+					params: { sessionId, prompt: [{ type: 'text', text: options.prompt }] }
+				});
+				return;
+			}
+			if (result.stopReason === 'cancelled') return onAbort();
+			if (result.stopReason !== 'end_turn') return fail('acp_incomplete_turn');
+			const toolCalls = [];
+			for (const { name, status, summary } of tools.values()) {
+				if (status !== 'completed' && status !== 'failed') return fail('acp_incomplete_tool');
+				toolCalls.push({ name, ok: status === 'completed', summary });
+			}
+			const reply = replyText.trim() ? replyText : toolCalls.map((tool) => tool.summary).join('\n');
+			if (!reply.trim()) return fail('acp_empty_reply');
+			finish({ ok: true, reply, toolCalls, blockedTools });
+		};
+
+		const handleMessage = (msg: Record<string, unknown>) => {
+			if (msg.jsonrpc !== '2.0') return;
+			if (!('method' in msg)) return handleResponse(msg);
+			if ('result' in msg || 'error' in msg) return fail('acp_invalid_response');
+			const params = acpObject(msg.params);
+			const active = pending === 'turn' && params?.sessionId === sessionId;
+			if (msg.method === 'session/request_permission') {
+				if (typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id)) return;
+				if (!active || !params) {
+					sendJsonRpc({ id: msg.id, result: { outcome: { outcome: 'cancelled' } } });
+					return;
+				}
+				const call = acpObject(params.toolCall);
+				const toolName = typeof call?.name === 'string' ? call.name : '';
+				const raw = call?.rawInput !== undefined ? call.rawInput : call?.arguments;
+				const wellFormed = Boolean(call && toolName && toolName === toolName.trim()) &&
+					(raw === undefined || !!acpObject(raw)) &&
+					!(call?.rawInput !== undefined && call?.arguments !== undefined) &&
+					(params.toolName === undefined || params.toolName === toolName);
+				const allowed = wellFormed && evaluateAcpPermission(toolName, acpObject(raw), { workspaceRoot: cwd }).allowed;
+				const outcome = acpOutcome(params.options, allowed);
+				if (!allowed || outcome.outcome !== 'selected') blockedTools.push(toolName || 'unknown');
+				sendJsonRpc({ id: msg.id, result: { outcome } });
+				return;
+			}
+			if (!active || 'id' in msg) return;
+			if (msg.method === 'session/cancel') return onAbort();
+			if (msg.method !== 'session/update') return;
+			const update = acpObject(params?.update);
+			if (update?.sessionUpdate === 'agent_message_chunk') {
+				replyText += acpText(update.content);
+			} else if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+				updateAcpTool(tools, update);
+			}
+		};
+
+		child.stdin.on('error', () => fail('acp_input_closed'));
+		child.stdout.on('error', () => fail('acp_output_closed'));
+		child.stdout.setEncoding('utf8');
+		child.stdout.on('data', (chunk: string) => {
+			stdoutBuf += chunk;
 			const lines = stdoutBuf.split('\n');
 			stdoutBuf = lines.pop() ?? '';
 			for (const line of lines) {
 				if (settled || abortSignal?.aborted) return;
-				const trimmed = line.trim();
-				if (!trimmed) continue;
+				if (!line.trim()) continue;
 				try {
-					const msg = JSON.parse(trimmed) as Record<string, unknown>;
-					// Intercept ACP permission requests and enforce strict studio_* allowlist
-					if (msg.method === 'session/request_permission' && msg.id !== undefined) {
-						const params = (msg.params ?? {}) as Record<string, unknown>;
-						const call = params.toolCall !== null && typeof params.toolCall === 'object' && !Array.isArray(params.toolCall)
-							? params.toolCall as Record<string, unknown> : undefined;
-						const toolName = typeof call?.name === 'string' ? call.name : '';
-						const raw = call?.rawInput !== undefined ? call.rawInput : call?.arguments;
-						const wellFormed = Boolean(call && toolName && toolName === toolName.trim()) &&
-							(raw === undefined || (raw !== null && typeof raw === 'object' && !Array.isArray(raw))) &&
-							!(call?.rawInput !== undefined && call?.arguments !== undefined) &&
-							(params.toolName === undefined || params.toolName === toolName);
-						const allowed = wellFormed && evaluateAcpPermission(toolName, raw as Record<string, unknown> | undefined, {
-							workspaceRoot: options.cwd ?? process.cwd()
-						}).allowed;
-						const outcome = acpOutcome(params.options, allowed);
-						if (!allowed || outcome.outcome !== 'selected') blockedTools.push(toolName || 'unknown');
-						sendJsonRpc({ id: msg.id, result: { outcome } });
-					} else if (msg.method === 'session/cancel') {
-						onAbort();
-					} else if (msg.method === 'session/update') {
-						const params = (msg.params ?? {}) as Record<string, unknown>;
-						const text = String(params.text ?? params.delta ?? '');
-						if (text) replyText += text;
-					} else if (msg.id === 2 && msg.result) {
-						const res = msg.result as Record<string, unknown>;
-						if (res.stopReason === 'cancelled') {
-							onAbort();
-							return;
-						}
-						const text = String(res.text ?? replyText ?? '').trim();
-						finish({ ok: true, reply: text || 'ACP turn completed.', blockedTools });
-					} else if (msg.id === 2 && msg.error) {
-						finish({ ok: false, error: JSON.stringify(msg.error), blockedTools });
-					}
+					const msg = acpObject(JSON.parse(line));
+					if (msg) handleMessage(msg);
 				} catch {
-					// ignore non-JSON log lines
+					return fail('acp_invalid_frame');
 				}
 			}
 		});
-
-		child.on('error', (err) => finish({ ok: false, error: err.message, blockedTools }));
-		child.on('close', () => {
-			if (!settled) {
-				finish(
-					replyText
-						? { ok: true, reply: replyText.trim(), blockedTools }
-						: { ok: false, error: 'acp_closed_before_reply', blockedTools }
-				);
-			}
-		});
+		child.on('error', () => fail('acp_process_error'));
+		child.on('close', () => fail('acp_closed_before_reply'));
 
 		sendJsonRpc({
-			id: 1,
+			id: pending,
 			method: 'initialize',
-			params: {
-				protocolVersion: 1,
-				clientInfo: {
-				name: STUDIO_AGENT_IDENTITY.appId,
-				agentId: STUDIO_AGENT_IDENTITY.id,
-				version: STUDIO_VERSION
-			}
-			}
-		});
-		sendJsonRpc({
-			id: 2,
-			method: 'session/prompt',
-			params: {
-				prompt: [{ type: 'text', text: options.prompt }]
-			}
+			params: { protocolVersion: 1, clientCapabilities: {} }
 		});
 	});
 }

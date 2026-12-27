@@ -1,67 +1,78 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import type { ApprovalConnection, ApprovalQueue } from '$lib/studio/approvals';
 
 	let {
-		queue, connection, focusedApprovalId, cards, onClose, reconnect
+		queue, connection, focusedApprovalId, inboxRevision, cards, onClose, showAll, reconnect
 	}: {
 		queue: ApprovalQueue;
 		connection: ApprovalConnection;
 		focusedApprovalId: string | null;
+		inboxRevision: number;
 		cards: Snippet<['pending' | 'active']>;
 		onClose: () => void;
+		showAll: () => void;
 		reconnect: () => void;
 	} = $props();
 
 	let dialog: HTMLDialogElement;
-	let view = $state<'pending' | 'active'>('pending');
-	let focused = $state(false);
+	let pendingTab: HTMLButtonElement;
+	// A new click returns to Pending without remounting the cards or losing draft choices.
+	let activeForRevision = $state<number | null>(null);
+	const view = $derived(activeForRevision === inboxRevision ? 'active' : 'pending');
 	const hasTarget = $derived(focusedApprovalId && [
 		...queue.scopes, ...queue.prompts, ...queue.delegated
 	].some((item) => item.id === focusedApprovalId));
+
+	// Native close events run in a later task. Clear the parent's open state
+	// before a new desktop activation can arrive.
+	function dismiss() {
+		dialog.close();
+		onClose();
+	}
 
 	onMount(() => {
 		dialog.showModal();
 	});
 
 	$effect(() => {
-		if (connection !== 'live') {
-			focused = false;
+		// The same request can be opened again while its card is already visible.
+		void inboxRevision;
+		if (view !== 'pending') return;
+		if (!focusedApprovalId) {
+			pendingTab.focus();
 			return;
 		}
-		if (focused || !hasTarget || view !== 'pending') return;
-		void tick().then(() => {
-			const card = dialog?.querySelector<HTMLElement>('[data-focused-approval="true"]');
-			if (card && dialog.open) {
-				// Approval links identify a request. Never preselect a decision.
-				card.focus({ preventScroll: true });
-				card.scrollIntoView({ block: 'nearest' });
-				focused = true;
-			}
-		});
+		if (connection !== 'live') return;
+		// A stale link must also move focus away from any previous decision button.
+		const target = dialog.querySelector<HTMLElement>(
+			hasTarget ? '[data-focused-approval="true"]' : '.missing'
+		);
+		target?.focus({ preventScroll: true });
+		target?.scrollIntoView({ block: 'start' });
 	});
 </script>
 
 <dialog bind:this={dialog} data-testid="approval-inbox" aria-label="Approvals"
-	data-oaei-ignore="true" onclose={onClose}>
+	data-oaei-ignore="true" oncancel={(event) => { event.preventDefault(); dismiss(); }}>
 	<header>
 		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
 			stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 			<path d="M12 2 4 5v6c0 5 3.5 8.5 8 11 4.5-2.5 8-6 8-11V5zM8.5 12l2.5 2.5 4.5-5" />
 		</svg>
 		<h2>Co-Drive approvals</h2>
-		<button type="button" class="close" aria-label="Close approvals" onclick={() => dialog.close()}>
+		<button type="button" class="close" aria-label="Close approvals" onclick={dismiss}>
 			<svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
 				<path d="M4 4 16 16M16 4 4 16" />
 			</svg>
 		</button>
 	</header>
 	<div class="filters" role="group" aria-label="Approval status">
-		<button type="button" aria-pressed={view === 'pending'} onclick={() => (view = 'pending')}>
+		<button type="button" bind:this={pendingTab} aria-pressed={view === 'pending'} onclick={() => (activeForRevision = null)}>
 			Pending <span>{connection === 'live' ? queue.count : '–'}</span>
 		</button>
-		<button type="button" aria-pressed={view === 'active'} onclick={() => (view = 'active')}>
+		<button type="button" aria-pressed={view === 'active'} onclick={() => (activeForRevision = inboxRevision)}>
 			Active scopes <span>{connection === 'live' ? queue.active.length : '–'}</span>
 		</button>
 	</div>
@@ -78,7 +89,12 @@
 			</div>
 		{:else}
 			{#if view === 'pending' && focusedApprovalId && !hasTarget}
-				<p class="missing" role="status">The linked request is no longer pending in this Studio session.</p>
+				<p class="missing" role="status" tabindex="-1">The linked request is no longer pending in this Studio session.</p>
+			{/if}
+			{#if view === 'pending' && focusedApprovalId && queue.count > (hasTarget ? 1 : 0)}
+				<button type="button" class="show-all" onclick={showAll}>
+					← Show all pending requests ({queue.count})
+				</button>
 			{/if}
 			{@render cards(view)}
 			{#if view === 'pending' && queue.count === 0}
@@ -86,7 +102,7 @@
 					<h3>No pending approvals</h3>
 					<p>Deployment requests and other actions that need your permission appear here automatically.</p>
 					{#if queue.active.length}
-						<button type="button" onclick={() => (view = 'active')}>View active scopes</button>
+						<button type="button" onclick={() => (activeForRevision = inboxRevision)}>View active scopes</button>
 					{/if}
 				</div>
 			{:else if view === 'active' && !queue.active.length}
@@ -132,6 +148,7 @@
 	.empty h3 { font-size: 16px; font-weight: 550; }
 	.empty p { max-width: 38ch; margin: 7px auto 0; color: #b3bcba; font-size: 13px; line-height: 1.55; }
 	.empty button { margin: 12px auto 0; color: #89e8c8; }
+	.show-all { color: #89e8c8; margin: 0 4px 6px; min-height: 36px; }
 	.missing { margin: 0 4px 10px; color: #e8b464; font-size: 13px; }
 	@media (max-width: 480px) { .list { padding: 8px; } }
 </style>

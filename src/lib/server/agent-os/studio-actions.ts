@@ -833,7 +833,8 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 			if (approvalSource === 'mcp') {
 				notifyMcpApprovalRequested({
 					kind: 'scope',
-					label: args.label,
+					target: { sessionId: hub.sessionId, id: scope.id, createdAt: scope.createdAt },
+					deployment: Boolean(scope.deploymentWindow),
 					actionCount: normalizedActions.length
 				});
 			}
@@ -890,7 +891,7 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 			coar_assurance_rung: z.number().int().min(0).max(4).optional(),
 			delegation_chain: z.array(z.record(z.string(), z.unknown())).max(10).optional()
 		}),
-		run: (args, { hub }) => {
+		run: (args, { hub, approvalSource }) => {
 			const router = getAgentOsDoorRouter();
 			const payload: DelegatedApprovalRequestV1 = {
 				schema: DELEGATED_APPROVAL_REQUEST_SCHEMA_V1,
@@ -920,6 +921,12 @@ const CORE_STUDIO_ACTIONS: StudioActionDefinition[] = [
 				peerApp: res.record.peerApp,
 				peerAgent: res.record.peerAgent
 			});
+			if (approvalSource === 'mcp' && res.record.status === 'pending') {
+				notifyMcpApprovalRequested({
+					kind: 'delegated',
+					target: { sessionId: hub.sessionId, id: res.record.id, createdAt: res.record.createdAt }
+				});
+			}
 			return {
 				ok: true,
 				record: res.record,
@@ -1763,6 +1770,7 @@ export async function executeStudioAction(
 				if (options?.approvalSource === 'mcp') {
 					notifyMcpApprovalRequested({
 						kind: 'approval',
+						target: { sessionId: hub.sessionId, id: prompt.id, createdAt: prompt.createdAt },
 						actionName
 					});
 				}

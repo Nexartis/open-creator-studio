@@ -261,6 +261,8 @@ export interface CoDriveMessage {
 	/** Editor messages belong to the cut that was open when the turn began. */
 	projectId?: string;
 	reviewOnly?: boolean;
+	/** Visible in the local conversation only. Omit from provider prompts and workflow copies. */
+	localOnly?: true;
 	id: string;
 	role: 'operator' | 'agent' | 'system';
 	text: string;

@@ -45,6 +45,7 @@
 		activeScene,
 		onAssetCreated,
 		snapshot,
+		pendingCount,
 		backend,
 		connected,
 		onConnect,
@@ -66,6 +67,7 @@
 		activeScene: StudioScene;
 		onAssetCreated: (asset: LocalAssetRecord) => void;
 		snapshot: AgentOsSnapshot | null;
+		pendingCount: number;
 		backend: string;
 		connected: boolean;
 		onConnect: () => void;
@@ -764,7 +766,7 @@
 			bind:expanded
 			bind:book
 			bind:selection
-			{projectName} {timeline} {snapshot} {backend} {connected} {onConnect} {onReview} {onSnapshot}
+			{projectName} {timeline} {snapshot} {pendingCount} {backend} {connected} {onConnect} {onReview} {onSnapshot}
 			playhead={playheadSec}
 			duration={totalDuration}
 			selected={selectedAudio ?? selectedVideo}

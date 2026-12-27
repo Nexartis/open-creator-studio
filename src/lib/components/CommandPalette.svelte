@@ -38,6 +38,7 @@
 		onToggleLeftRail,
 		onToggleFocus,
 		onToggleCoDrive,
+		onOpenApprovals,
 		onOpenConnectAgent,
 		onOpenPlugins,
 		onOpenRemixSearch,
@@ -59,6 +60,7 @@
 		onSelectSkin: (id: HotSkinId) => void;
 		onToggleLeftRail?: () => void;
 		onToggleFocus: () => void;
+		onOpenApprovals: () => void;
 		onToggleCoDrive?: () => void;
 		onOpenConnectAgent?: () => void;
 		onOpenPlugins?: () => void;
@@ -140,6 +142,13 @@
 			label: focusMode ? 'Exit Focus Stage' : 'Enter Focus Stage (Hide Chrome)',
 			shortcut: 'F',
 			run: onToggleFocus
+		},
+		{
+			id: 'act:approvals',
+			group: 'Actions',
+			label: 'Open Co-Drive approvals',
+			hint: 'Review pending requests, deployment windows and active permissions',
+			run: onOpenApprovals
 		},
 		...(onToggleCoDrive
 			? [

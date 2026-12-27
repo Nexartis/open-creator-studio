@@ -59,11 +59,14 @@ export const POST: RequestHandler = async (event) => {
 		typeof body.promptId === 'string' &&
 		(body.decision === 'approved' || body.decision === 'rejected')
 	) {
-		// A second window must not treat the first operator's renewal choice as
-		// confirmation of its own stale checkbox, even if both approved purchase.
+		// Only the first decision may run follow-up effects, including a related
+		// grant. An already decided prompt can still be retrieved by ID.
 		const existing = hub.getApproval(body.promptId);
-		if (existing?.actionName === 'cubicube_purchase_domain' && existing.status !== 'pending') {
-			return json({ ok: false, error: 'domain_approval_already_decided' }, { status: 409 });
+		if (existing && existing.status !== 'pending') {
+			const error = existing.actionName === 'cubicube_purchase_domain'
+				? 'domain_approval_already_decided'
+				: 'approval_already_decided';
+			return json({ ok: false, error }, { status: 409 });
 		}
 		const executionTtlMs =
 			typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
@@ -124,6 +127,10 @@ export const POST: RequestHandler = async (event) => {
 		typeof body.scopeId === 'string' &&
 		(body.decision === 'approved' || body.decision === 'rejected')
 	) {
+		const existing = hub.getApprovalScope(body.scopeId);
+		if (existing && existing.status !== 'pending') {
+			return json({ ok: false, error: 'approval_scope_already_decided' }, { status: 409 });
+		}
 		const ttlMs =
 			typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
 				? parseDurationMs(body.durationMinutes, 45, MAX_DEPLOYMENT_MINUTES)

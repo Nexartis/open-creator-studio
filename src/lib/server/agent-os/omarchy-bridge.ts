@@ -5,7 +5,7 @@
 // - Provides a fast deterministic offline command router for station navigation, skins, transport, mode, and status.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 import type { AutonomyMode } from '@open-creator-studio/agent-os/types';
@@ -120,17 +120,28 @@ export interface AcpPermissionDecision {
 
 function validateAcpPathArgs(
 	args: Record<string, unknown> | undefined,
-	workspaceRoot: string
+	workspaceRoot: string,
+	name: string
 ): AcpPermissionDecision | null {
-	if (!args) return null;
-	const wsAbs = resolve(workspaceRoot);
-	const wsReal = existsSync(wsAbs) ? realpathSync(wsAbs) : wsAbs;
+	const lookup = READONLY_ACP_TOOLS.has(name);
+	const invalid = { allowed: false, reason: 'denied_unverified_path' };
+	if (args === undefined) return lookup ? invalid : null;
+	if (args === null || typeof args !== 'object' || Array.isArray(args)) return invalid;
+	const keys = ACP_PATH_ARG_KEYS.filter((key) => Object.hasOwn(args, key));
+	if (lookup) {
+		const validKeys = name === 'read_file'
+			? ['path', 'Path', 'filePath', 'file_path', 'target_file', 'AbsolutePath']
+			: ['path', 'Path', 'directory', 'SearchPath', 'AbsolutePath', 'folderPath'];
+		if (keys.length !== 1 || !validKeys.includes(keys[0])) return invalid;
+	}
+	if (!keys.length) return null;
+	const wsReal = realpathSync(workspaceRoot);
 
-	for (const key of ACP_PATH_ARG_KEYS) {
+	for (const key of keys) {
 		const rawVal = args[key];
-		if (typeof rawVal !== 'string') continue;
+		if (typeof rawVal !== 'string') return invalid;
 		const trimmed = rawVal.trim();
-		if (!trimmed) continue;
+		if (!trimmed || trimmed !== rawVal) return invalid;
 
 		if (trimmed.includes('\0')) {
 			return { allowed: false, reason: 'denied_sensitive_path:nul_byte' };
@@ -149,7 +160,12 @@ function validateAcpPathArgs(
 		}
 
 		const candidateAbs = isAbsolute(trimmed) ? resolve(trimmed) : resolve(wsReal, trimmed);
-		const candidateCheck = existsSync(candidateAbs) ? realpathSync(candidateAbs) : candidateAbs;
+		const candidateCheck = lookup || existsSync(candidateAbs) ? realpathSync(candidateAbs) : candidateAbs;
+		if (lookup) {
+			if (candidateCheck !== candidateAbs) return invalid;
+			const stat = statSync(candidateCheck);
+			if (name === 'read_file' ? !stat.isFile() : !stat.isDirectory()) return invalid;
+		}
 		if (candidateCheck !== wsReal && !candidateCheck.startsWith(wsReal + sep)) {
 			return { allowed: false, reason: 'denied_non_workspace_path' };
 		}
@@ -177,8 +193,12 @@ export function evaluateAcpPermission(
 	}
 
 	const workspaceRoot = options?.workspaceRoot ?? process.cwd();
-	const pathRejection = validateAcpPathArgs(args, workspaceRoot);
-	if (pathRejection) return pathRejection;
+	try {
+		const pathRejection = validateAcpPathArgs(args, workspaceRoot, name);
+		if (pathRejection) return pathRejection;
+	} catch {
+		return { allowed: false, reason: 'denied_unverified_path' };
+	}
 
 	if (READONLY_ACP_TOOLS.has(name)) {
 		return { allowed: true, reason: 'readonly_allowlisted' };
@@ -193,6 +213,26 @@ export function evaluateAcpPermission(
 	}
 
 	return { allowed: false, reason: `not_in_studio_acp_allowlist:${name}` };
+}
+
+type PermissionOutcome = { outcome: 'cancelled' } | { outcome: 'selected'; optionId: string };
+
+// A permission kind and its opaque optionId are different fields. Never
+// synthesize an ID or change a one-time policy decision into permanent access.
+function acpOutcome(options: unknown, allowed: boolean): PermissionOutcome {
+	const cancelled = { outcome: 'cancelled' } as const;
+	if (!Array.isArray(options)) return cancelled;
+	const ids = new Set<string>();
+	let choice: string | undefined;
+	for (const option of options) {
+		const id = option?.optionId;
+		if (typeof id !== 'string' || !id.trim() || ids.has(id)) return cancelled;
+		ids.add(id);
+		if (option.kind !== (allowed ? 'allow_once' : 'reject_once')) continue;
+		if (choice !== undefined) return cancelled;
+		choice = id;
+	}
+	return choice === undefined ? cancelled : { outcome: 'selected', optionId: choice };
 }
 
 export interface AcpPromptResult {
@@ -294,11 +334,14 @@ export async function runScopedAgyAcpTurn(
 			}
 		};
 
+		// A harness may close stdin while cancellation is in flight.
+		child.stdin.on('error', () => finish({ ok: false, error: 'acp_input_closed', blockedTools }, true));
 		child.stdout.on('data', (chunk) => {
 			stdoutBuf += String(chunk);
 			const lines = stdoutBuf.split('\n');
 			stdoutBuf = lines.pop() ?? '';
 			for (const line of lines) {
+				if (settled || abortSignal?.aborted) return;
 				const trimmed = line.trim();
 				if (!trimmed) continue;
 				try {
@@ -306,32 +349,32 @@ export async function runScopedAgyAcpTurn(
 					// Intercept ACP permission requests and enforce strict studio_* allowlist
 					if (msg.method === 'session/request_permission' && msg.id !== undefined) {
 						const params = (msg.params ?? {}) as Record<string, unknown>;
-						const toolName = String(
-							(params.toolCall as Record<string, unknown> | undefined)?.name ??
-								params.toolName ??
-								''
-						);
-						const toolArgs = (params.toolCall as Record<string, unknown> | undefined)?.arguments as
-							| Record<string, unknown>
-							| undefined;
-						const decision = evaluateAcpPermission(toolName, toolArgs, {
+						const call = params.toolCall !== null && typeof params.toolCall === 'object' && !Array.isArray(params.toolCall)
+							? params.toolCall as Record<string, unknown> : undefined;
+						const toolName = typeof call?.name === 'string' ? call.name : '';
+						const raw = call?.rawInput !== undefined ? call.rawInput : call?.arguments;
+						const wellFormed = Boolean(call && toolName && toolName === toolName.trim()) &&
+							(raw === undefined || (raw !== null && typeof raw === 'object' && !Array.isArray(raw))) &&
+							!(call?.rawInput !== undefined && call?.arguments !== undefined) &&
+							(params.toolName === undefined || params.toolName === toolName);
+						const allowed = wellFormed && evaluateAcpPermission(toolName, raw as Record<string, unknown> | undefined, {
 							workspaceRoot: options.cwd ?? process.cwd()
-						});
-						if (!decision.allowed) blockedTools.push(toolName || 'unknown');
-						sendJsonRpc({
-							id: msg.id,
-							result: {
-								outcome: decision.allowed
-									? { outcome: 'selected', optionId: 'allow_once' }
-									: { outcome: 'cancelled', reason: decision.reason }
-							}
-						});
+						}).allowed;
+						const outcome = acpOutcome(params.options, allowed);
+						if (!allowed || outcome.outcome !== 'selected') blockedTools.push(toolName || 'unknown');
+						sendJsonRpc({ id: msg.id, result: { outcome } });
+					} else if (msg.method === 'session/cancel') {
+						onAbort();
 					} else if (msg.method === 'session/update') {
 						const params = (msg.params ?? {}) as Record<string, unknown>;
 						const text = String(params.text ?? params.delta ?? '');
 						if (text) replyText += text;
 					} else if (msg.id === 2 && msg.result) {
 						const res = msg.result as Record<string, unknown>;
+						if (res.stopReason === 'cancelled') {
+							onAbort();
+							return;
+						}
 						const text = String(res.text ?? replyText ?? '').trim();
 						finish({ ok: true, reply: text || 'ACP turn completed.', blockedTools });
 					} else if (msg.id === 2 && msg.error) {

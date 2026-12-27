@@ -76,6 +76,12 @@ Open **Approvals** beside **Menu** from any workspace, or press **Ctrl+K** and s
 
 With the updated Linux desktop build, run `open-creator-studio --approvals` to bring the inbox forward. On Omarchy, click the notification or **Review request** to see just that request. Use **Show all pending requests** to review the others. Reopening the app uses the existing window. Opening a card never approves it. Check the requesting agent, sites, environment, time limit and action count before making a decision.
 
+On Omarchy, choose **Open all approvals in Voyager** to find requests from other admitted apps. This option requires the installed Linux desktop, Voyager Approvals, the standard work context and a clear Privacy Shield. Start Studio with `OPEN_CREATOR_REVIEW_CONTEXT=work` to opt in for that session. Leave it unset for Studio-only review.
+
+The desktop launcher checks the local account and installed Voyager executable with Linux peer credentials. It needs the system Python 3 interpreter for that check. The private launcher socket returns only the number of pending requests and opaque links for this session. If the context, shield, presenter or peer cannot be verified, the shared view is unavailable. A pending request created outside eligible Work mode or restored from disk keeps the shared view unavailable until it leaves the queue. Delegated requests from the MCP action or local API must explicitly set `privacy_tier` to `standard` for desktop sharing. Requests without a tier remain available for review in Studio only. No grant, message, command or approval action crosses this link.
+
+Studio keeps each connected window available while the Co-Drive rail is closed. Closing a window unregisters that window. An interrupted connection loses presence, and a missing heartbeat expires after 45 seconds.
+
 An expired request or an earlier session's notification may have no matching card. Check the current inbox and ask the requesting agent to submit a fresh request if necessary. A disconnected inbox will ask you to reconnect. Older installers without the Approvals button show requests in the Co-Drive rail inside **CubiCubes**.
 
 Every agent session operates under **Human Priority Law**:

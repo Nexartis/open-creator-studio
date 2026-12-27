@@ -138,7 +138,7 @@ test('refreshes review cards on a connected desk without a reload', async ({ pag
 		window.EventSource = class extends Original {
 			constructor(url: string | URL, init?: EventSourceInit) {
 				super(url, init);
-				if (String(url).endsWith('/agent-os/stream')) {
+				if (new URL(url, location.href).pathname.endsWith('/agent-os/stream')) {
 					this.addEventListener('SNAPSHOT', () => {
 						Object.assign(window, { reviewStream: this });
 					});

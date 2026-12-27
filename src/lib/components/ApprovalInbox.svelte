@@ -4,10 +4,11 @@
 	import type { ApprovalConnection, ApprovalQueue } from '$lib/studio/approvals';
 
 	let {
-		queue, connection, focusedApprovalId, inboxRevision, cards, onClose, showAll, reconnect
+		queue, connection, voyagerAvailable, focusedApprovalId, inboxRevision, cards, onClose, showAll, reconnect
 	}: {
 		queue: ApprovalQueue;
 		connection: ApprovalConnection;
+		voyagerAvailable: boolean;
 		focusedApprovalId: string | null;
 		inboxRevision: number;
 		cards: Snippet<['pending' | 'active']>;
@@ -15,6 +16,25 @@
 		showAll: () => void;
 		reconnect: () => void;
 	} = $props();
+
+	let launching = $state(false);
+	let launchFailed = $state(false);
+	async function openVoyager() {
+		launching = true;
+		launchFailed = false;
+		try {
+			const response = await fetch('/api/local/agent-os/door', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'open_voyager' })
+			});
+			launchFailed = !response.ok;
+		} catch {
+			launchFailed = true;
+		} finally {
+			launching = false;
+		}
+	}
 
 	let dialog: HTMLDialogElement;
 	let pendingTab: HTMLButtonElement;
@@ -113,6 +133,16 @@
 			{/if}
 		{/if}
 	</div>
+	{#if voyagerAvailable && connection === 'live'}
+		<footer>
+			<button type="button" disabled={launching} onclick={openVoyager}>
+				{launching ? 'Opening Voyager…' : 'Open all approvals in Voyager ↗'}
+			</button>
+			{#if launchFailed}
+				<p role="status">Voyager is unavailable. You can still review Studio requests here.</p>
+			{/if}
+		</footer>
+	{/if}
 </dialog>
 
 <style>
@@ -144,6 +174,9 @@
 	.filters button { border-bottom: 2px solid transparent; }
 	.filters button[aria-pressed='true'] { color: #89e8c8; border-color: currentColor; }
 	.filters span { font-variant-numeric: tabular-nums; font-size: 12px; }
+	footer { padding: 2px 8px; border-top: 1px solid #303434; }
+	footer button { color: #89e8c8; }
+	footer p { padding: 0 10px 8px; color: #e8b464; font-size: 13px; }
 	.list { overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
 	.empty { text-align: center; padding: 26px 12px 36px; }
 	.empty h3 { font-size: 16px; font-weight: 550; }

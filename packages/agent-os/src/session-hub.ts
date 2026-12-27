@@ -643,6 +643,10 @@ export class AgentOsSessionHub {
 		{ dispose: () => void; timer: ReturnType<typeof setTimeout> }
 	>();
 	private readonly approvalScopes = new Map<string, ApprovalScopeGrant>();
+	// Cross-app eligibility belongs to the originating live session. Never infer
+	// it from a restored request or a later privacy change.
+	private readonly shareableReviews = new WeakSet<ApprovalPrompt | ApprovalScopeGrant>();
+	private readonly allowDesktopProjection: (() => boolean) | undefined;
 	private readonly consumedPromptIds = new Map<string, number>();
 	private readonly choices = new Map<string, InteractiveChoicePrompt>();
 	private delegatedApprovalsProvider: (() => DelegatedApprovalSummary[]) | null = null;
@@ -663,11 +667,13 @@ export class AgentOsSessionHub {
 		initialMode?: AutonomyMode;
 		agentName?: string;
 		persistence?: AgentOsPersistenceAdapter | null;
+		allowDesktopProjection?: () => boolean;
 	}) {
 		const now = new Date().toISOString();
 		this.sessionId = options?.sessionId ?? `oaei_${randomUUID().slice(0, 10)}`;
 		if (options?.initialMode) this.mode = options.initialMode;
 		this.persistence = options?.persistence ?? null;
+		this.allowDesktopProjection = options?.allowDesktopProjection;
 
 		this.presence = {
 			agentId: STUDIO_AGENT_IDENTITY.id,
@@ -1353,6 +1359,11 @@ export class AgentOsSessionHub {
 		return this.telemetry;
 	}
 
+	canProjectReview(item: { id: string; createdAt: string }): boolean {
+		const current = this.approvals.get(item.id) ?? this.approvalScopes.get(item.id);
+		return Boolean(current && current.createdAt === item.createdAt && this.shareableReviews.has(current));
+	}
+
 	requestApproval(input: {
 		actionName: string;
 		summary: string;
@@ -1384,6 +1395,7 @@ export class AgentOsSessionHub {
 			executionExpiresAt: null,
 			decidedAt: null
 		};
+		if (this.allowDesktopProjection?.() === true) this.shareableReviews.add(prompt);
 		this.approvals.set(prompt.id, prompt);
 		this.persistState();
 		this.emit('APPROVAL_REQUESTED', { prompt });
@@ -1584,6 +1596,7 @@ export class AgentOsSessionHub {
 			expiresAt: null,
 			revokedAt: null
 		};
+		if (this.allowDesktopProjection?.() === true) this.shareableReviews.add(scope);
 		this.approvalScopes.set(scope.id, scope);
 		this.persistState();
 		this.emit('APPROVAL_SCOPE_REQUESTED', { scope: { ...scope } });

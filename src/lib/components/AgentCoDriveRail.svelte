@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-	import { onMount, type Snippet } from 'svelte';
+	import type { Snippet } from 'svelte';
 	import PlaylistReview from './PlaylistReview.svelte';
 	import { STUDIO_AGENT_IDENTITY } from '@open-creator-studio/agent-os/agent-identity';
 	import type {
@@ -44,40 +44,6 @@
 	let confirmClearArmed = $state(false);
 	let busyChoiceId = $state<string | null>(null);
 	let approvalNotice = $state<{ tone: 'info' | 'error'; text: string } | null>(null);
-
-	async function sendDoorHeartbeat(focused: boolean) {
-		try {
-			await fetch('/api/local/agent-os/door', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'heartbeat',
-					appId: STUDIO_AGENT_IDENTITY.appId,
-					agentId: STUDIO_AGENT_IDENTITY.id,
-					focused,
-					windowTitle: typeof document !== 'undefined' ? document.title : STUDIO_AGENT_IDENTITY.fullName
-				})
-			});
-		} catch {
-			// Best-effort loopback heartbeat
-		}
-	}
-
-	onMount(() => {
-		if (typeof window === 'undefined') return;
-		const ping = () => void sendDoorHeartbeat(document.hasFocus() && !document.hidden);
-		ping();
-		const timer = setInterval(ping, 20_000);
-		window.addEventListener('focus', ping);
-		window.addEventListener('blur', ping);
-		document.addEventListener('visibilitychange', ping);
-		return () => {
-			clearInterval(timer);
-			window.removeEventListener('focus', ping);
-			window.removeEventListener('blur', ping);
-			document.removeEventListener('visibilitychange', ping);
-		};
-	});
 
 	async function setMode(mode: AutonomyMode) {
 		const res = await fetch('/api/local/agent-os/mode', {

@@ -49,6 +49,52 @@ test.describe('External Add-On Package Manager & CubiCube Full-Stack Manager Sta
 		expect(consoleErrors).toEqual([]);
 		expect(pageErrors).toEqual([]);
 	});
+
+	test('keeps the last confirmed build on lookup errors and reports failed jobs and domain setup', async ({ page }) => {
+		const deploymentId = 'deploy-journal';
+		await page.route('**/api/plugins/cubicube-manager/state', (route) => route.fulfill({
+			json: { ok: true, auth: { configured: true } }
+		}));
+		await page.route('**/api/plugins/cubicube-manager/templates*', (route) => route.fulfill({
+			json: { ok: true, templates: [] }
+		}));
+		await page.route('**/api/plugins/cubicube-manager/deploy', (route) => route.fulfill({
+			json: { ok: true, deploymentId, domainName: 'journal.cubicube.com', status: 'queued' }
+		}));
+		const replies = [
+			{ ok: false, deployment: { deploymentId: 'another-job', status: 'failed' }, error: 'Pegasus deployment failed.' },
+			{ ok: false, deployment: { deploymentId, status: 'failed' }, error: 'Pegasus deployment failed.' },
+			{ ok: false, error: 'private diagnostic' },
+			{ ok: true, deployment: { deploymentId, status: 'in_progress' } },
+			{ ok: false, deployment: { deploymentId, status: 'completed' }, error: 'CubiCube reports a domain setup failure.' }
+		];
+		await page.route('**/api/plugins/cubicube-manager/deployment?*', (route) => {
+			const json = replies.shift();
+			return route.fulfill({ status: json?.ok ? 200 : 400, json });
+		});
+		await page.goto('/?station=cubicubes');
+		await page.getByTestId('cubicubes-build-toggle').click();
+		const panel = page.getByTestId('cubicubes-build-panel');
+		await panel.getByPlaceholder('shop').fill('journal');
+		await panel.getByRole('button', { name: 'Provision & Deploy Full-Stack CubiCube' }).click();
+		const poll = panel.getByRole('button', { name: 'Check Build Status' });
+		const warning = page.getByText('Could not confirm the latest deployment status.', { exact: false });
+		await expect(panel).toContainText('Status: queued');
+		await poll.click();
+		await expect(warning).toBeVisible();
+		await expect(panel).toContainText('Status: queued');
+		await poll.click();
+		await expect(panel).toContainText('Status: failed · Pegasus deployment failed.');
+		await poll.click();
+		await expect(warning).toBeVisible();
+		await expect(panel).toContainText('Status: failed');
+		await expect(page.getByTestId('station-cubicubes-root')).not.toContainText('private diagnostic');
+		await poll.click();
+		await expect(panel).toContainText('Status: in_progress');
+		await expect(panel).not.toContainText('Pegasus deployment failed.');
+		await poll.click();
+		await expect(panel).toContainText('Status: completed · CubiCube reports a domain setup failure.');
+	});
 });
 
 const devEndpoint = '**/api/plugins/cubicube-manager/dev*';

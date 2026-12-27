@@ -7,6 +7,7 @@
 	import {
 		CREATOR_ARCHETYPE_IDS,
 		CREATOR_MODULE_FLAG_KEYS,
+		deploymentFailureMessage,
 		type CreatorArchetypeId,
 		type CreatorModuleFlagKey,
 		type CubiCubeDeploymentSummary,
@@ -485,6 +486,7 @@
 	async function pollDeployment(deploymentId: string) {
 		if (!deploymentId || pollingDeploymentId) return;
 		pollingDeploymentId = deploymentId;
+		const unconfirmed = 'Could not confirm the latest deployment status. Showing the last known status.';
 		try {
 			const res = await fetch(
 				`/api/plugins/cubicube-manager/deployment?id=${encodeURIComponent(deploymentId)}&controlPlaneUrl=${encodeURIComponent(controlPlaneInput.trim() || 'https://cubicube.com')}`
@@ -494,12 +496,25 @@
 				deployment?: CubiCubeDeploymentSummary;
 				error?: string;
 			};
-			if (res.ok && data.ok && data.deployment) {
-				latestQueuedDeployment = data.deployment;
-				onToast(`Deployment ${deploymentId.slice(0, 12)}: ${data.deployment.status}`);
-			} else if (data.error) {
-				feedback = { tone: 'error', text: data.error };
+			const job = data.deployment;
+			// The add-on uses HTTP 400 for both lookup errors and confirmed failed jobs.
+			// Only the latter carry a matching job and a known failure summary.
+			const failure = job && deploymentFailureMessage(job.status, data.ok === false);
+			const confirmed = failure
+				? res.status === 400 && data.ok === false && data.error === failure
+				: res.ok && data.ok === true && !data.error && job && ['queued', 'in_progress', 'completed'].includes(job.status);
+			if (!confirmed || job?.deploymentId !== deploymentId) {
+				feedback = { tone: 'warn', text: unconfirmed };
+				return;
 			}
+			const update = (previous: CubiCubeDeploymentSummary) =>
+				previous.deploymentId === deploymentId ? { ...previous, ...job, errorMessage: failure } : previous;
+			if (latestQueuedDeployment) latestQueuedDeployment = update(latestQueuedDeployment);
+			fleet.activeDeployments = fleet.activeDeployments.map(update);
+			feedback = failure ? { tone: 'error', text: failure } : null;
+			onToast(failure || `Deployment ${deploymentId.slice(0, 12)}: ${job.status}`);
+		} catch {
+			feedback = { tone: 'warn', text: unconfirmed };
 		} finally {
 			pollingDeploymentId = null;
 		}
@@ -1248,6 +1263,7 @@
 												</div>
 												<div class="font-mono text-[10px] text-[var(--ink-label)]">
 													{dep.status} · {dep.deploymentId}
+													{#if dep.errorMessage}· {dep.errorMessage}{/if}
 												</div>
 											</div>
 											<button

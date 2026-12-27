@@ -1328,19 +1328,21 @@ export async function cubiCodeStatus(options: {
 	};
 }
 
-export interface WorkspaceRollbackResult {
-	ok: boolean;
-	rollbackReleaseId?: string;
-	targetReleaseId?: string;
-	targetArtifactSha256?: string;
-	releaseKey?: string;
-	deploymentId?: string | null;
-	queued?: boolean;
-	domainId?: string;
-	domainName?: string;
-	status?: string;
-	[key: string]: unknown;
-}
+const rollbackAcknowledgment = z.object({
+	ok: z.literal(true),
+	success: z.literal(true).optional(),
+	queued: z.literal(true),
+	status: z.literal('rolling_back'),
+	domainId: z.string().min(1),
+	domainName: z.string().min(1),
+	rollbackReleaseId: z.string().regex(/^rel_[a-zA-Z0-9_-]+$/),
+	targetReleaseId: z.string().min(1).max(120).regex(SAFE_WORKSPACE_SEGMENT_ID_RE),
+	targetArtifactSha256: z.string().regex(/^[a-f0-9]{64}$/),
+	releaseKey: z.string().min(1),
+	deploymentId: z.string().regex(/^dep_ws_[a-zA-Z0-9_-]+$/),
+	error: z.null().optional()
+});
+export type WorkspaceRollbackResult = z.infer<typeof rollbackAcknowledgment>;
 
 /**
  * 7. Roll back production to a verified prior durable R2 release bundle (`targetArtifactSha256`)
@@ -1383,15 +1385,22 @@ export async function cubiCodeRollback(options: {
 		},
 		resolveDns
 	);
-	const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-	if (!res.ok || !data.ok) {
-		throw new Error(String(data.error || `Workspace release rollback failed (${res.status})`));
+	// A 202 only confirms dispatch. Verify the exact approved target before
+	// reporting a queued rollback. An uncertain response must not trigger a retry.
+	const receipt = rollbackAcknowledgment.safeParse(await res.json().catch(() => null));
+	if (
+		res.status !== 202 ||
+		!receipt.success ||
+		receipt.data.domainId !== domainId ||
+		receipt.data.targetArtifactSha256 !== digest ||
+		(receipt.data.releaseKey !== `workspaces/releases/${domainId}/${digest}.tar.gz` &&
+			receipt.data.releaseKey !== `workspaces/bundles/${domainId}/${digest}.tar.gz`) ||
+		receipt.data.rollbackReleaseId === receipt.data.targetReleaseId ||
+		(payload.targetReleaseId && receipt.data.targetReleaseId !== payload.targetReleaseId)
+	) {
+		throw new Error('Rollback was not confirmed. Check cubi_code_status before retrying.');
 	}
-
-	return {
-		...data,
-		ok: true
-	};
+	return receipt.data;
 }
 
 export interface WorkspacePreviewTicketResult {

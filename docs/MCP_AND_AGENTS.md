@@ -70,6 +70,14 @@ This setting applies only to the CubiSync contacts, room, invite, and WebRTC ICE
 
 ## 3. Co-Drive Modes & Human Priority Law
 
+### Review a pending request
+
+Open **Approvals** beside **Menu** from any workspace, or press **Ctrl+K** and search for **Approvals**. **Pending** lists requests that still need a decision. **Active scopes** shows existing access and lets you revoke it.
+
+With the updated Linux desktop build, run `open-creator-studio --approvals` to bring the inbox forward. On Omarchy, click the notification or **Review request** to see just that request. Use **Show all pending requests** to review the others. Reopening the app uses the existing window. Opening a card never approves it. Check the requesting agent, sites, environment, time limit and action count before making a decision.
+
+An expired request or an earlier session's notification may have no matching card. Check the current inbox and ask the requesting agent to submit a fresh request if necessary. A disconnected inbox will ask you to reconnect. Older installers without the Approvals button show requests in the Co-Drive rail inside **CubiCubes**.
+
 Every agent session operates under **Human Priority Law**:
 
 - **Observe:** Read-only project, timeline, asset, QC, and catalog inspection.

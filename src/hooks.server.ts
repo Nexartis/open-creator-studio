@@ -5,6 +5,7 @@
 // 3) Hardened security response headers & Server-Timing
 // 4) Structured JSONL access logging + global `handleError` boundary
 
+import { listenForDesktopReviews } from '$lib/server/agent-os/desktop-review';
 import { startCloudWorker } from '$lib/server/cloud-clip-service';
 import { randomUUID } from 'node:crypto';
 import { sequence, type Handle, type HandleServerError } from '@sveltejs/kit/hooks';
@@ -12,6 +13,8 @@ import { attachOperatorNonceCookie, guardLoopbackRequest } from '$lib/server/loo
 import { createLogger, redactLogText, studioLog } from '$lib/server/logger';
 import { ensurePluginsBootstrapped } from '$lib/server/plugins/manager';
 import { getStudioStore } from '$lib/server/studio-store';
+
+listenForDesktopReviews();
 
 const requestContextHandle: Handle = async ({ event, resolve }) => {
 	await ensurePluginsBootstrapped();

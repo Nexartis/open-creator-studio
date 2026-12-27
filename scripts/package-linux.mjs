@@ -207,7 +207,7 @@ tmp_desktop="\${DESKTOP_FILE}.$$.tmp"
 cat > "\${tmp_desktop}" <<DESKTOP
 [Desktop Entry]
 Name=Human Creativity Studio
-Keywords=Open Creator Studio;Video;Audio;OCME;
+Keywords=Open Creator Studio;Video;Audio;OCME;Co-Drive;Approvals;
 GenericName=Open-Source Media Studio
 Comment=Open-model media creation, multitrack BT.709 timeline, 10,000-bps splits, and native OCME / CubiCube publishing
 Exec=\${LAUNCHER_BIN} %u
@@ -216,6 +216,11 @@ Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Video;Music;
 StartupWMClass=Open-Creator-Studio
+Actions=Approvals;
+
+[Desktop Action Approvals]
+Name=Review Co-Drive approvals
+Exec=\${LAUNCHER_BIN} --approvals
 DESKTOP
 mv "\${tmp_desktop}" "\${DESKTOP_FILE}"
 

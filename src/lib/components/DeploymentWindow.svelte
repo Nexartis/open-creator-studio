@@ -25,7 +25,7 @@
 
 <section class="grid min-w-0 gap-1.5 text-[11px] leading-relaxed text-[var(--ink-main)]" aria-label="Pegasus deployment window">
 	<strong class="text-[var(--ink-bright)]">{spec.controlPlaneUrl === 'https://cubicube.com' ? 'Production' : 'Development'} · Pegasus</strong>
-	<span>{spec.domainIds.length} {spec.domainIds.length === 1 ? 'site' : 'sites'} · Up to {maxCalls} deployments total</span>
+	<span>{spec.domainIds.length} {spec.domainIds.length === 1 ? 'site' : 'sites'} · Up to {maxCalls} {maxCalls === 1 ? 'deployment' : 'deployments'} total</span>
 	<ul class="max-h-28 overflow-auto rounded border border-[var(--border-panel)] bg-[var(--bg-inspector)] px-2 py-1">
 		{#each spec.domainIds as id (id)}
 			<li class="break-all py-0.5">

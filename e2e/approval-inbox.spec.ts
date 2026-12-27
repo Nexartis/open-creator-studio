@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
 test.use({ viewport: { width: 717, height: 926 }, reducedMotion: 'reduce' });
 
@@ -110,7 +110,7 @@ test('a deployment request survives reload, opens by ID and can be rejected from
 	await expect(entry).not.toContainText(/[1-9]/);
 });
 
-test('delegated reviews keep narrowed permissions across views and reconnects', async ({ page }) => {
+async function pauseReviewStream(page: Page, path: string) {
 	await page.addInitScript(() => {
 		const Original = window.EventSource;
 		window.EventSource = class extends Original {
@@ -129,8 +129,132 @@ test('delegated reviews keep narrowed permissions across views and reconnects', 
 			}
 		};
 	});
-	await page.goto('/?codrive=1&approval=delegate_test');
+	await page.goto(path);
 	await page.waitForFunction(() => 'reviewStream' in window);
+}
+
+function desktopCommand(
+	page: Page,
+	offset: number,
+	command: 'studio.reviewApproval' | 'studio.openApprovals',
+	args: Record<string, unknown>,
+	sessionId?: string
+) {
+	return page.evaluate(
+		({ offset, command, args, sessionId }) => {
+			const stream: EventSource = Reflect.get(window, 'reviewStream');
+			const frame = Reflect.get(window, 'frame');
+			const click = {
+				type: 'UI_COMMAND',
+				sessionId: sessionId ?? frame.sessionId,
+				seq: frame.seq + offset,
+				payload: { command, args }
+			};
+			stream.dispatchEvent(new MessageEvent(click.type, { data: JSON.stringify(click) }));
+		},
+		{ offset, command, args, sessionId }
+	);
+}
+
+test('desktop clicks focus only the requested pending card, even in an open inbox', async ({ page }) => {
+	await page.setViewportSize({ width: 560, height: 560 });
+	await pauseReviewStream(page, '/?codrive=1');
+	const inbox = page.getByTestId('approval-inbox');
+	await expect(inbox).toContainText('No pending approvals');
+	const location = page.url();
+	const writes: string[] = [];
+	await page.route(/\/api\/local\/agent-os\/(mode|door|chat)$/, (route) => {
+		if (route.request().method() !== 'POST') return route.continue();
+		writes.push(route.request().url());
+		return route.abort();
+	});
+	await page.evaluate(() => {
+		const stream: EventSource = Reflect.get(window, 'reviewStream');
+		const frame = Reflect.get(window, 'frame');
+		frame.seq += 10;
+		frame.payload.snapshot.pendingApprovals = Array.from({ length: 5 }, (_, i) => ({
+			id: `prompt_${i}`,
+			source: 'mcp',
+			summary: `Render preview ${i}`,
+			argsPreview: {},
+			actionName: 'studio_render',
+			status: 'pending',
+			riskLevel: 'medium',
+			expiresAt: new Date(Date.now() + 60_000).toISOString()
+		}));
+		stream.dispatchEvent(new MessageEvent('SNAPSHOT', { data: JSON.stringify(frame) }));
+	});
+	const review = (offset: number, approvalId: unknown, sessionId?: string) =>
+		desktopCommand(page, offset, 'studio.reviewApproval', { approvalId }, sessionId);
+	const first = inbox.locator('[data-approval-id="prompt_0"]');
+	const last = inbox.locator('[data-approval-id="prompt_4"]');
+	const pending = inbox.getByRole('button', { name: /Pending/ });
+	const active = inbox.getByRole('button', { name: /Active scopes/ });
+	await expect(first).toBeVisible();
+	await expect(last).not.toBeInViewport();
+	await page.keyboard.press('Escape');
+	await expect(inbox).toBeHidden();
+	// Snapshot replay, foreign sessions and malformed identifiers must not open the dialog.
+	await review(-1, 'prompt_4');
+	await review(1, 'prompt_4', 'previous_session');
+	await review(2, ['prompt_4']);
+	await review(3, '../prompt_4');
+	await expect(inbox).toBeHidden();
+
+	await review(4, 'prompt_4');
+	await expect(last).toBeFocused();
+	await expect(last).toBeInViewport({ ratio: 1 });
+	await last.getByRole('button', { name: 'Approve for Agent', exact: true }).focus();
+	await review(5, 'prompt_4');
+	await expect(last).toBeFocused();
+	await page.keyboard.press('Enter');
+	await active.click();
+	await review(5, 'prompt_4');
+	await expect(active).toHaveAttribute('aria-pressed', 'true');
+	await review(6, 'prompt_0');
+	await expect(pending).toHaveAttribute('aria-pressed', 'true');
+	await expect(first).toBeFocused();
+	await expect(first).toBeInViewport({ ratio: 1 });
+	await expect(last).toHaveCount(0);
+	await inbox.getByRole('button', { name: /Show all pending requests/ }).click();
+	await expect(inbox.getByTestId('approval-card')).toHaveCount(5);
+	await last.getByRole('button', { name: 'Reject', exact: true }).focus();
+	await review(7, 'already_decided');
+	const missing = inbox.getByText(/no longer pending/);
+	await expect(missing).toBeFocused();
+	await expect(inbox.getByTestId('approval-card')).toHaveCount(0);
+	await expect(missing).toBeInViewport({ ratio: 1 });
+	await page.keyboard.press('Enter');
+	await active.click();
+	await desktopCommand(page, 8, 'studio.openApprovals', {});
+	await expect(pending).toBeFocused();
+	await expect(missing).toHaveCount(0);
+	await expect(inbox.getByTestId('approval-card')).toHaveCount(5);
+	await review(9, 'prompt_4');
+	await expect(last).toBeFocused();
+	await page.evaluate(() => {
+		const stream: EventSource = Reflect.get(window, 'reviewStream');
+		const frame = Reflect.get(window, 'frame');
+		const type = 'APPROVAL_DECIDED';
+		const event = {
+			type,
+			sessionId: frame.sessionId,
+			seq: frame.seq + 10,
+			payload: { prompt: { ...frame.payload.snapshot.pendingApprovals[4], status: 'expired' } }
+		};
+		stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(event) }));
+	});
+	await expect(missing).toBeFocused();
+	await expect(inbox.getByTestId('approval-card')).toHaveCount(0);
+	await inbox.getByRole('button', { name: /Show all pending requests/ }).click();
+	await expect(inbox.getByTestId('approval-card')).toHaveCount(4);
+	expect(page.url()).toBe(location);
+	expect(page.context().pages()).toHaveLength(1);
+	expect(writes).toEqual([]);
+});
+
+test('delegated reviews keep narrowed permissions across views and reconnects', async ({ page }) => {
+	await pauseReviewStream(page, '/?codrive=1&approval=delegate_test');
 	const inbox = page.getByTestId('approval-inbox');
 	await expect(inbox).toContainText('no longer pending');
 	const restore = () =>
@@ -191,7 +315,8 @@ test('delegated reviews keep narrowed permissions across views and reconnects', 
 	await permission.uncheck();
 	await inbox.getByRole('button', { name: /Active scopes/ }).click();
 	await expect(inbox).toContainText('No active scopes');
-	await inbox.getByRole('button', { name: /Pending/ }).click();
+	await desktopCommand(page, 1, 'studio.reviewApproval', { approvalId: 'delegate_test' });
+	await expect(card).toBeFocused();
 	await expect(permission).not.toBeChecked();
 	await page.evaluate(() => {
 		const stream: EventSource = Reflect.get(window, 'reviewStream');

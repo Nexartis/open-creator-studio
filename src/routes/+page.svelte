@@ -151,6 +151,7 @@
 	let agentStreamConnected = $derived(approvalConnection === 'live');
 	let streamRevision = $state(0);
 	let inboxOpen = $state(false);
+	let inboxRevision = $state(0);
 	// Choices belong to this window and request, even if the inbox closes or the stream reconnects.
 	const approvalBusy = new SvelteSet<string>();
 	const scopeDurations = new SvelteMap<string, number>();
@@ -158,6 +159,14 @@
 	let approvalNotice = $state<ApprovalNotice>(null);
 	let approvalClock = $state(Date.now());
 	let queue = $derived(approvalQueue(agentSnapshot, Math.max(Date.now(), approvalClock)));
+	// An opened link must not expose the decision buttons for a different request.
+	const displayedQueue = $derived.by(() => {
+		if (!inboxOpen || !focusedApprovalId) return queue;
+		const scopes = queue.scopes.filter(item => item.id === focusedApprovalId);
+		const prompts = queue.prompts.filter(item => item.id === focusedApprovalId);
+		const delegated = queue.delegated.filter(item => item.id === focusedApprovalId);
+		return { ...queue, scopes, prompts, delegated, count: scopes.length + prompts.length + delegated.length };
+	});
 
 	$effect(() => {
 		if (!Number.isFinite(queue.nextExpiry)) return;
@@ -166,9 +175,15 @@
 		return () => clearTimeout(timeout);
 	});
 
+	function readApprovalId(value: unknown): string | null {
+		const id = typeof value === 'string' ? value.trim() : '';
+		return /^(?:[a-zA-Z0-9_-]{4,64}|dar_[a-zA-Z0-9_-]{6,64})$/.test(id) ? id : null;
+	}
+
 	function openApprovals(id: string | null = null) {
 		approvalClock = Date.now();
 		focusedApprovalId = id;
+		inboxRevision += 1;
 		if (!approvalBusy.size) approvalNotice = null;
 		inboxOpen = true;
 	}
@@ -181,6 +196,8 @@
 		active?: ApprovalScopeGrant
 	) {
 		if (!agentSnapshot) return;
+		// A live expiry or a decision elsewhere must leave a stale link isolated.
+		// Only our own acknowledged action may return to the full list automatically.
 		if (focusedApprovalId === id) focusedApprovalId = null;
 		if (kind === 'prompt') {
 			agentSnapshot = {
@@ -738,6 +755,15 @@
 	}
 
 	function handleAgentUiCommand(command: string, args: Record<string, unknown>) {
+		if (command === 'studio.openApprovals') {
+			openApprovals();
+			return;
+		}
+		if (command === 'studio.reviewApproval') {
+			const id = readApprovalId(args.approvalId);
+			if (id) openApprovals(id);
+			return;
+		}
 		if (command === 'studio.mediaCreated') {
 			if (args.projectId === selectedProjectId) void discoverEditorMedia(selectedProjectId);
 			return;
@@ -827,6 +853,7 @@
 			scopeSnapshotSeq = evt.seq;
 			const next = evt.payload.snapshot as AgentOsSnapshot;
 			if (agentSnapshot && next.sessionId !== agentSnapshot.sessionId) {
+				lastUiCommandSeq = 0;
 				scopeDurations.clear();
 				delegatedSelections.clear();
 			}
@@ -839,13 +866,17 @@
 			return;
 		}
 		if (evtType === 'UI_COMMAND') {
+			const { command, args } = evt.payload;
+			if (typeof command !== 'string') return;
 			const seq = typeof evt.seq === 'number' ? evt.seq : 0;
+			// Reconnect replays missed events after the snapshot. Only a live click
+			// in this session may open the inbox or move keyboard focus.
+			if ((command === 'studio.reviewApproval' || command === 'studio.openApprovals') &&
+				(!agentStreamConnected || evt.sessionId !== agentSnapshot?.sessionId ||
+					!Number.isSafeInteger(seq) || seq <= scopeSnapshotSeq)) return;
 			if (seq > 0 && seq <= lastUiCommandSeq) return;
 			if (seq > 0) lastUiCommandSeq = seq;
-			handleAgentUiCommand(
-				String(evt.payload.command ?? ''),
-				(evt.payload.args as Record<string, unknown>) ?? {}
-			);
+			handleAgentUiCommand(command, (args as Record<string, unknown>) ?? {});
 			return;
 		}
 		if (!agentSnapshot) return;
@@ -927,9 +958,6 @@
 			if (evtType === 'APPROVAL_REQUESTED' && prompt.status === 'pending') {
 				coDriveOpen = true;
 			}
-			if (evtType === 'APPROVAL_DECIDED' && focusedApprovalId === prompt.id && prompt.status !== 'pending') {
-				focusedApprovalId = null;
-			}
 			const others = agentSnapshot.pendingApprovals.filter((p) => p.id !== prompt.id);
 			const nextApprovals =
 				prompt.status === 'pending' || prompt.status === 'approved' ? [...others, prompt] : others;
@@ -950,9 +978,6 @@
 				coDriveOpen = true;
 			}
 			if (scope.status !== 'pending') scopeDurations.delete(scope.id);
-			if (evtType === 'APPROVAL_SCOPE_UPDATED' && focusedApprovalId === scope.id && scope.status !== 'pending') {
-				focusedApprovalId = null;
-			}
 			const others = (agentSnapshot.approvalScopes ?? []).filter((s) => s.id !== scope.id);
 			const nextScopes =
 				scope.status === 'pending' || scope.status === 'active' ? [...others, scope] : others;
@@ -2481,9 +2506,7 @@
 		const params = new URLSearchParams(window.location.search);
 		const st = params.get('station') as StationId | null;
 		const coDriveParam = params.get('codrive');
-		const rawApprovalParam = params.get('approval')?.trim() ?? '';
-		const validApprovalId = /^(?:[a-zA-Z0-9_-]{4,64}|dar_[a-zA-Z0-9_-]{6,64})$/.test(rawApprovalParam)
-			? rawApprovalParam : null;
+		const validApprovalId = readApprovalId(params.get('approval'));
 		if (validApprovalId || (coDriveParam === '1' && !st)) {
 			openApprovals(validApprovalId);
 		} else if (coDriveParam === '1') {
@@ -2527,7 +2550,7 @@
 {/snippet}
 
 {#snippet cards(view: 'pending' | 'active' | 'all')}
-	<ApprovalCards {queue} {view} onConfirmed={confirmDecision} connected={agentStreamConnected}
+	<ApprovalCards queue={displayedQueue} {view} onConfirmed={confirmDecision} connected={agentStreamConnected}
 		busy={approvalBusy} bind:notice={approvalNotice}
 		durations={scopeDurations} narrowedScopeMap={delegatedSelections}
 		focusedApprovalId={inboxOpen ? focusedApprovalId : null} />
@@ -2542,7 +2565,7 @@
 {/snippet}
 
 {#if inboxOpen}
-	<ApprovalInbox {queue} connection={approvalConnection} {focusedApprovalId} {cards}
+	<ApprovalInbox {queue} showAll={() => openApprovals()} connection={approvalConnection} {focusedApprovalId} {inboxRevision} {cards}
 		reconnect={() => (streamRevision += 1)}
 		onClose={() => {
 			inboxOpen = false;

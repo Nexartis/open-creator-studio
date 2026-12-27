@@ -7,6 +7,7 @@
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { desktopReviews, openVoyagerApprovals, voyagerAvailable } from '$lib/server/agent-os/desktop-review';
 import { getAgentOsDoorRouter, getAgentOsHub } from '$lib/server/agent-os/hub';
 import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 import {
@@ -45,25 +46,45 @@ export const POST: RequestHandler = async (event) => {
 	const router = getAgentOsDoorRouter();
 	const hub = getAgentOsHub();
 
-	if (action === 'heartbeat') {
-		const opBlocked = guardOperatorControlRequest(event, {
-			pathname: '/api/local/agent-os/door'
-		});
-		if (opBlocked) return opBlocked;
-		const status = router.recordFocusHeartbeat({
-			doorId: typeof body.doorId === 'string' ? body.doorId : undefined,
-			appId: typeof body.appId === 'string' ? body.appId : undefined,
-			agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
-			focused: Boolean(body.focused),
-			windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : undefined,
-			ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined
-		});
+	if (action === 'open_voyager') {
+		const refused = guardOperatorControlRequest(event);
+		if (refused) return refused;
+		if (
+			event.request.headers.get('sec-fetch-site') !== 'same-origin' ||
+			!event.request.headers.has('origin') ||
+			Object.keys(body).length !== 1
+		) {
+			return new Response(null, { status: 403 });
+		}
+		const opened = await openVoyagerApprovals();
+		return json({ opened }, { status: opened ? 200 : 503, headers: { 'cache-control': 'no-store' } });
+	}
+
+	if (action === 'heartbeat' || action === 'unregister') {
+		const refused = guardOperatorControlRequest(event);
+		if (refused) return refused;
+		if (
+			typeof body.doorId !== 'string' ||
+			typeof body.sequence !== 'number' ||
+			typeof body.focused !== 'boolean'
+		) {
+			return json({ ok: false, error: 'invalid_window' }, { status: 400 });
+		}
+		const status = desktopReviews.presence(
+			body.doorId,
+			body.sequence,
+			action === 'unregister' ? null : body.focused
+		);
+		if (!status) return json({ ok: false, error: 'stale_window' }, { status: 409 });
 		hub.emitDoorEvent('DOOR_PRESENCE_UPDATE', {
 			activeDoorId: status.activeDoor?.doorId ?? null,
 			focused: Boolean(status.activeDoor?.focused),
 			privacyBlocked: status.privacyBlocked
 		});
-		return json({ ok: true, status }, { headers: { 'cache-control': 'no-store' } });
+		return json(
+			{ ok: true, voyagerAvailable: voyagerAvailable() },
+			{ headers: { 'cache-control': 'no-store' } }
+		);
 	}
 
 	if (action === 'request_approval') {
@@ -107,8 +128,7 @@ export const POST: RequestHandler = async (event) => {
 		const approvedScopes = Array.isArray(body.approvedScopes)
 			? body.approvedScopes.filter((s): s is string => typeof s === 'string')
 			: undefined;
-		const ttlMs =
-			typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined;
+		const ttlMs = typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined;
 
 		const res = router.decideDelegatedApproval(requestId, decision, {
 			approvedScopes,

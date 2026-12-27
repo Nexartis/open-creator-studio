@@ -58,6 +58,7 @@ export interface DelegatedApprovalRequestV1 {
 
 export interface DelegatedApprovalRecord {
 	id: string;
+	privacyTier: DoorPrivacyTier;
 	peerApp: string;
 	peerAgent: string;
 	delegatePrincipal: string;
@@ -110,6 +111,7 @@ export interface DoorRouterOptions {
 	signer?: Ed25519GrantSigner;
 	keyResolver?: DelegationKeyResolver;
 	privacyTierProvider?: () => DoorPrivacyTier;
+	allowDesktopProjection?: () => boolean;
 	nowMs?: () => number;
 }
 
@@ -151,6 +153,7 @@ export class DoorRouter {
 	readonly #pinnedKeys = new Map<string, PinnedSignerKey>();
 	readonly #externalKeyResolver: DelegationKeyResolver | null;
 	readonly #privacyTierProvider: () => DoorPrivacyTier;
+	readonly #allowDesktopProjection: (() => boolean) | undefined;
 	readonly #nowMs: () => number;
 	readonly #doors = new Map<string, DoorPresenceRecord>();
 	readonly #requests = new Map<string, DelegatedApprovalRecord>();
@@ -164,6 +167,7 @@ export class DoorRouter {
 			`did:omarchy:door:${STUDIO_AGENT_IDENTITY.appId}:${STUDIO_AGENT_IDENTITY.id}`;
 		this.#signer = options?.signer ?? generateEphemeralEd25519GrantSigner();
 		this.#externalKeyResolver = options?.keyResolver ?? null;
+		this.#allowDesktopProjection = options?.allowDesktopProjection;
 		this.#privacyTierProvider = options?.privacyTierProvider ?? (() => this.#hostPrivacyTier);
 		this.#nowMs = options?.nowMs ?? (() => Date.now());
 
@@ -230,10 +234,15 @@ export class DoorRouter {
 		return this.getStatus(now);
 	}
 
+	unregisterDoor(doorId: string): DoorStatusSnapshot {
+		this.#doors.delete(doorId);
+		return this.getStatus();
+	}
+
 	#pruneStaleDoors(now: number): void {
 		for (const [id, door] of this.#doors.entries()) {
 			const ts = Date.parse(door.lastHeartbeatAt);
-			if (!Number.isFinite(ts) || now - ts > door.ttlMs) {
+			if (!Number.isFinite(ts) || ts > now || now - ts >= door.ttlMs) {
 				this.#doors.delete(id);
 			}
 		}
@@ -261,13 +270,18 @@ export class DoorRouter {
 
 	getActiveDoor(now = this.#nowMs()): DoorPresenceRecord | null {
 		this.#pruneStaleDoors(now);
-		const all = Array.from(this.#doors.values());
-		const focused = all
-			.filter((d) => d.focused)
-			.sort((a, b) => Date.parse(b.lastHeartbeatAt) - Date.parse(a.lastHeartbeatAt));
-		if (focused.length > 0) return focused[0];
-		const recent = all.sort((a, b) => Date.parse(b.lastHeartbeatAt) - Date.parse(a.lastHeartbeatAt));
-		return recent[0] ?? null;
+		// Studio only hosts its own windows. Cross-app selection belongs to the
+		// native authority. A fresh heartbeat alone cannot claim another app.
+		const candidates = [...this.#doors.values()].filter(
+			(d) => d.appId === STUDIO_AGENT_IDENTITY.appId && d.agentId === STUDIO_AGENT_IDENTITY.id
+		);
+		candidates.sort(
+			(a, b) =>
+				Number(b.focused) - Number(a.focused) ||
+				Date.parse(b.lastHeartbeatAt) - Date.parse(a.lastHeartbeatAt) ||
+				(a.doorId < b.doorId ? -1 : a.doorId > b.doorId ? 1 : 0)
+		);
+		return candidates[0] ?? null;
 	}
 
 	getStatus(now = this.#nowMs()): DoorStatusSnapshot {
@@ -321,11 +335,15 @@ export class DoorRouter {
 		this.#expirePendingRequests(now);
 
 		const hostPrivacy = this.#privacyTierProvider();
-		if (isBlockingPrivacyTier(hostPrivacy) || isBlockingPrivacyTier(request?.privacy_tier)) {
+		const requestedPrivacy = request && Object.hasOwn(request, 'privacy_tier') ? request.privacy_tier : undefined;
+		if (
+			(hostPrivacy !== 'standard' && hostPrivacy !== 'confidential') ||
+			(requestedPrivacy !== undefined && requestedPrivacy !== 'standard' && requestedPrivacy !== 'confidential')
+		) {
 			return {
 				ok: false,
 				errorCode: 'approval_routing_privacy_blocked',
-				reason: 'Privacy Shield blocks cross-app delegated approval routing in local_only/existence_hidden mode'
+				reason: 'Privacy Shield requires a known, shareable tier for cross-app requests'
 			};
 		}
 
@@ -480,6 +498,12 @@ export class DoorRouter {
 
 		const record: DelegatedApprovalRecord = {
 			id,
+			// Both the MCP action and the local API permit omission for Studio review.
+			// Only explicit standard classification at creation permits desktop projection.
+			privacyTier:
+				hostPrivacy === 'standard' && requestedPrivacy === 'standard' && this.#allowDesktopProjection?.() === true
+					? 'standard'
+					: 'confidential',
 			peerApp: peerApp.slice(0, 64),
 			peerAgent: peerAgent.slice(0, 64),
 			delegatePrincipal: delegatePrincipal.slice(0, 160),

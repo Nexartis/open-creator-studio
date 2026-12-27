@@ -9,14 +9,23 @@ import {
 	redactSnapshotForClient
 } from '@open-creator-studio/agent-os/session-hub';
 import { desktopReviews } from '$lib/server/agent-os/desktop-review';
-import { getAgentOsHub } from '$lib/server/agent-os/hub';
-import { guardLoopbackRequest } from '$lib/server/loopback-guard';
+import { getAgentOsHub, getAgentOsDoorRouter } from '$lib/server/agent-os/hub';
+import { guardLoopbackRequest, guardOperatorControlRequest } from '$lib/server/loopback-guard';
 
 const MAX_SSE_SUBSCRIBERS = 32;
 
-export const GET: RequestHandler = async ({ request }) => {
+export const GET: RequestHandler = async (event) => {
+	const { request } = event;
 	const blocked = guardLoopbackRequest(request, { pathname: '/api/local/agent-os/stream' });
 	if (blocked) return blocked;
+	const doorId = event.url.searchParams.get('window');
+	if (doorId !== null) {
+		const refused = guardOperatorControlRequest(event);
+		if (refused) return refused;
+		if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(doorId)) {
+			return new Response(null, { status: 400 });
+		}
+	}
 	const hub = getAgentOsHub();
 
 	if (hub.getSubscriberCount() >= MAX_SSE_SUBSCRIBERS) {
@@ -73,11 +82,25 @@ export const GET: RequestHandler = async ({ request }) => {
 			// Replay any missed events when client reconnects with Last-Event-ID
 			if (lastSeq > 0) {
 				for (const missed of hub.getEventsSince(lastSeq)) {
+					if (
+						missed.type === 'UI_COMMAND' &&
+						(missed.payload.command === 'studio.reviewApproval' ||
+							missed.payload.command === 'studio.openApprovals')
+					)
+						continue;
 					sendRaw(formatSseEvent(redactEventForClient(missed)));
 				}
 			}
 
 			unsubscribe = hub.subscribe((event) => {
+				if (
+					event.type === 'UI_COMMAND' &&
+					(event.payload.command === 'studio.reviewApproval' ||
+						event.payload.command === 'studio.openApprovals')
+				) {
+					const args = event.payload.args as Record<string, unknown> | undefined;
+					if (!doorId || args?.windowId !== doorId) return;
+				}
 				const frame = redactEventForClient(event);
 				// Keep summaries out of the shared event history. Reconnect already sends
 				// a current snapshot, so replayed notifications need no additional data.
@@ -98,7 +121,7 @@ export const GET: RequestHandler = async ({ request }) => {
 				sendRaw(formatSseEvent(frame));
 			});
 
-			detachReview = desktopReviews.connect(hub);
+			if (doorId) detachReview = desktopReviews.connect(hub, getAgentOsDoorRouter(), doorId);
 			heartbeat = setInterval(() => {
 				sendRaw(`: heartbeat ${Date.now()}\n\n`);
 			}, 15_000);

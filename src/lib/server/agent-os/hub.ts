@@ -4,7 +4,7 @@
 
 import Database from 'better-sqlite3';
 import { openPlaylistReviewDatabase } from '$lib/server/db/playlist-review';
-import { mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { getStudioStore, resolveStudioDataDir } from '$lib/server/studio-store';
 import {
@@ -162,9 +162,26 @@ export function createSqliteHubPersistence(): AgentOsPersistenceAdapter {
 	};
 }
 
+// Snapshot the device's eligibility at creation. The launcher checks the same
+// shield again before reading and before returning a summary.
+function workReviewEnabled(): boolean {
+	if (process.platform !== 'linux' || process.env.OPEN_CREATOR_DESKTOP_SHELL !== '1' ||
+		process.env.OPEN_CREATOR_REVIEW_CONTEXT !== 'work' || !process.getuid) return false;
+	try {
+		const uid = process.getuid();
+		const shield = '/run/user/' + uid + '/omarchy/privacy-shield.d';
+		const info = lstatSync(shield);
+		return info.isDirectory() && info.uid === uid && (info.mode & 0o777) === 0o700 &&
+			realpathSync(shield) === shield && readdirSync(shield).length === 0;
+	} catch {
+		return false;
+	}
+}
+
 export function getAgentOsDoorRouter(): DoorRouter {
 	if (!singletonDoorRouter) {
 		singletonDoorRouter = new DoorRouter({
+			allowDesktopProjection: workReviewEnabled,
 			doorPrincipal: `did:omarchy:door:${STUDIO_AGENT_IDENTITY.appId}:${STUDIO_AGENT_IDENTITY.id}`
 		});
 	}
@@ -176,6 +193,7 @@ export function getAgentOsHub(): AgentOsSessionHub {
 		singletonHub = new AgentOsSessionHub({
 			agentName: STUDIO_AGENT_IDENTITY.fullName,
 			initialMode: 'codrive',
+			allowDesktopProjection: () => workReviewEnabled() && getAgentOsDoorRouter().getStatus().privacyTier === 'standard',
 			persistence: createSqliteHubPersistence()
 		});
 		attachLiveProviders(singletonHub);

@@ -8,6 +8,7 @@
 		type RenderReceipt,
 		type StudioScene
 	} from '$lib/studio/types';
+	import { resolveCanonicalMasteringProfile } from '@open-creator-studio/media-engine/loudness';
 	import { postJson } from '$lib/studio/api';
 	import { mediaUrl } from '$lib/studio/format';
 	import StationHeader from '$lib/components/ui/StationHeader.svelte';
@@ -15,6 +16,7 @@
 
 	let {
 		activeProject,
+		timelineTarget,
 		activeScene,
 		assets,
 		receipts,
@@ -22,6 +24,7 @@
 		onAssetsChanged
 	}: {
 		activeProject: CreatorProject;
+		timelineTarget?: number;
 		activeScene: StudioScene;
 		assets: LocalAssetRecord[];
 		receipts: RenderReceipt[];
@@ -48,19 +51,8 @@
 	}
 
 	let isDjMode = $derived(activeScene.category === 'dj-set');
-	let defaultProfileId = $derived<MasteringProfileId>(
-		activeProject.targetLufs <= -20
-			? 'broadcast-tv'
-			: activeProject.targetLufs >= -10
-				? 'club-dj'
-				: activeProject.targetLufs >= -12.5
-					? 'social-punch'
-					: 'web-release'
-	);
-
 	let profileOverride = $state<MasteringProfileId | null>(null);
 	let usbOpenOverride = $state<boolean | null>(null);
-	let profileId = $derived<MasteringProfileId>(profileOverride ?? defaultProfileId);
 	let usbOpen = $derived<boolean>(usbOpenOverride ?? isDjMode);
 
 	let bitDepth = $state<16 | 24>(24);
@@ -83,7 +75,7 @@
 	let feedbackError = $state(false);
 
 	let activeProfile = $derived(
-		MASTERING_PROFILES.find((p) => p.id === profileId) ?? MASTERING_PROFILES[2]
+		resolveCanonicalMasteringProfile(profileOverride, timelineTarget ?? activeProject.targetLufs)
 	);
 	let audioAssets = $derived(assets.filter((a) => a.kind === 'audio'));
 	let proxyPath = $derived(activeScene.audioProxyPath || receipts[0]?.audioProxyPath || null);
@@ -94,12 +86,13 @@
 
 	async function runAudition() {
 		auditionBusy = true;
+		auditionResult = null;
 		feedback = null;
 		feedbackError = false;
 		try {
 			const data = await postJson<AuditionResult>('/api/mastering/audition', {
 				projectId: activeProject.id,
-				profileId,
+				profileId: profileOverride,
 				startSec: auditionStartSec,
 				durationSec: 12,
 				busControl: getBusControl()
@@ -119,6 +112,7 @@
 
 	async function renderFullMaster() {
 		renderBusy = true;
+		lastMasterUrl = null;
 		feedback = null;
 		feedbackError = false;
 		const targetBitDepth = bitDepth;
@@ -127,7 +121,7 @@
 				'/api/mastering/render',
 				{
 					projectId: activeProject.id,
-					profileId,
+					profileId: profileOverride,
 					bitDepth: targetBitDepth,
 					busControl: getBusControl()
 				}
@@ -176,7 +170,7 @@
 	<!-- Mastering Target Profile Selector (container-query responsive) -->
 	<div class="grid gap-2 @sm:grid-cols-2 @2xl:grid-cols-4">
 		{#each MASTERING_PROFILES as p (p.id)}
-			{const selected = $derived(profileId === p.id)}
+			{const selected = $derived(activeProfile.targetLufs === p.targetLufs)}
 			<button
 				type="button"
 				aria-pressed={selected}

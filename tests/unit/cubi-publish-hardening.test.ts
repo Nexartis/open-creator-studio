@@ -22,6 +22,12 @@ import {
 } from '../../src/lib/studio/showrunner-sync';
 import { POST as cubiPublishPost } from '../../src/routes/api/publish/cubi/+server';
 
+// Protocol fixtures use opaque byte buffers. Real probe and decode cases live in verified-upload.test.ts.
+vi.mock('$lib/server/upload-measurement', async (original) => ({
+	...await original<typeof import('$lib/server/upload-measurement')>(),
+	probeMediaMetadata: () => ({ durationSeconds: 12, width: 320, height: 240 })
+}));
+
 const tempDirs: string[] = [];
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -529,6 +535,9 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 		};
 		expect(data.ok).toBe(true);
 		expect(proposedSiteDids).toEqual([sr1, sr2]);
+		expect(data.tasks.find((task) => task.step === 'renditions_attach')).toMatchObject({
+			state: 'failed', detail: expect.stringContaining('stream.mp4')
+		});
 		expect(data.showrunnerProposal?.proposalId).toBe('prop_1');
 		expect(data.showrunnerProposals).toHaveLength(2);
 		expect(data.showrunnerProposals[0]).toMatchObject({

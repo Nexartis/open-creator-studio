@@ -114,6 +114,18 @@ describe('timeline-helpers NLE math', () => {
 		expect(longMarkers.length).toBe(61);
 	});
 
+	it('places the incoming picture on its rendered dissolve and applies trim and speed from there', () => {
+		const clips = [
+			makeVideoClip({ id: 'v1' }),
+			makeVideoClip({ id: 'v2', transitionIn: 'dissolve', trimStartSeconds: 1, speed: 2 }),
+			makeVideoClip({ id: 'v3', transitionIn: 'xfade' })
+		];
+		expect(reflowVideoClips(clips).map((clip) => clip.startSeconds)).toEqual([0, 3.55, 7.1]);
+		expect(findActiveVideoClipAt(clips, 3.8)).toMatchObject({ index: 1, sourceTimeSec: 1.5 });
+		expect(findActiveVideoClipAt(clips, 4.8)).toMatchObject({ index: 1, sourceTimeSec: 3.5 });
+		expect(findActiveVideoClipAt(clips, 8)).toMatchObject({ index: 2, sourceTimeSec: 0.9 });
+	});
+
 	it('findActiveVideoClipAt computes sourceTimeSec with trimStartSeconds and speed', () => {
 		const clips = [
 			makeVideoClip({ id: 'v1', durationSeconds: 4, trimStartSeconds: 1, speed: 1.5 }),

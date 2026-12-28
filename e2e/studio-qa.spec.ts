@@ -165,6 +165,9 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 			.fill('HUMAN CREATIVITY STUDIO');
 		await page.getByTestId('video-clip-inspector').getByLabel('Caption Style').selectOption('impact');
 		await page.getByTestId('video-clip-inspector').getByLabel('Visual FX').selectOption('neon-grade');
+		const defaultMeasurement = page.waitForResponse(
+			(r) => new URL(r.url()).pathname === '/api/timeline' && r.request().method() === 'POST'
+		);
 		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
 		await expect(page.getByText(/Mastered .* BT\.709 timeline/i)).toBeVisible({ timeout: 30_000 });
 		// Drain delayed saves before later edits can race browser teardown.
@@ -183,9 +186,18 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		const mediaUrl = new URL(src!, 'http://127.0.0.1:5185');
 		const outputFilePath = mediaUrl.searchParams.get('path') ?? '';
 		expect(outputFilePath.endsWith('.mp4')).toBe(true);
-		// The editor did not ask for a final-file loudness measurement.
+		// The default editor export measures the final encode. The sidecar must match that result.
+		const initial = await defaultMeasurement;
+		expect(initial.request().postDataJSON().runMasterQc).toBe(true);
+		const master = await initial.json();
+		expect(master.receipt).toMatchObject({ outputPath: outputFilePath, qcPassed: true });
+		expect(master.qc.ok).toBe(true);
+		expect(master.qc.loudness.targetLufs).toBe(-14);
 		const sidecar = JSON.parse(readFileSync(outputFilePath.replace(/\.mp4$/, '.omarchy-media.json'), 'utf8'));
-		expect(sidecar.technical).toMatchObject({ integrated_lufs: null, true_peak_dbtp: null });
+		expect(sidecar.technical).toMatchObject({
+			integrated_lufs: master.qc.loudness.measured.inputI,
+			true_peak_dbtp: master.qc.loudness.measured.inputTp
+		});
 		const probe = spawnSync(
 			'ffprobe',
 			[
@@ -312,6 +324,7 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		expect(response.request().postDataJSON().runMasterQc).toBe(true);
 		const exported = await response.json();
 		expect(exported.ok).toBe(true);
+		expect(exported.qc.loudness).toMatchObject({ targetLufs: -16, targetTruePeak: -1.5 });
 		const file = exported.cueSheet.measurement;
 		expect(file?.master).toMatchObject({ durationMs: 6000, sha256: exported.receipt.sha256 });
 		expect(file.integratedLufs).toEqual(exported.qc.loudness.measured.inputI);

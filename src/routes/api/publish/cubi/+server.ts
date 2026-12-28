@@ -361,6 +361,16 @@ export const POST: RequestHandler = async (event) => {
 		if (!siteUrl) return json({ ok: false, error: 'site_url_required' }, { status: 400 });
 		try {
 			const result = await fetchCubiCloudSnapshot(siteUrl, gatewayUrl);
+			if (result.ok) {
+				store.runTransaction(() => {
+					for (const release of result.releases) {
+						const did = String(release.contentDid ?? release.content_did ?? release.did ?? '').trim();
+						for (const hash of [release.fileHash, release.file_hash, release.sha256]) {
+							if (typeof hash === 'string') store.rememberReleaseHash(result.origin, did, hash.trim());
+						}
+					}
+				});
+			}
 			return json({
 				...result,
 				publishedReleases: store.listPublishedReleases(projectId),
@@ -705,6 +715,7 @@ export const POST: RequestHandler = async (event) => {
 				remixLicense,
 				syncManifest: typeof body.syncManifest === 'boolean' ? body.syncManifest : undefined,
 				projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+				expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256 : undefined,
 				renderReceiptId: typeof body.renderReceiptId === 'string' ? body.renderReceiptId : undefined,
 				attachRenditions: body.attachRenditions !== false,
 				store
@@ -734,6 +745,8 @@ export const POST: RequestHandler = async (event) => {
 				localFilePath,
 				hint,
 				contentDid,
+				renderReceiptId: typeof body.renderReceiptId === 'string' ? body.renderReceiptId : undefined,
+				store,
 				fileHash
 			});
 			return json(result, { status: result.ok ? 200 : result.status });

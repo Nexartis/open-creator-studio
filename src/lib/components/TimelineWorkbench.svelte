@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { SPOKEN_EDU_PROFILE } from '@open-creator-studio/media-engine/loudness';
+	import { CANONICAL_MASTERING_PROFILES, SPOKEN_EDU_PROFILE } from '@open-creator-studio/media-engine/loudness';
 	import type {AgentOsSnapshot} from '@open-creator-studio/agent-os/types';
 	import type {EditorNotebook,TimeAnchor} from '$lib/studio/editor-notes';
+	import { timelineAudioClips } from '$lib/studio/timeline-windows';
 	import LiveAudioClip from './LiveAudioClip.svelte';
 	import SongComposer from './SongComposer.svelte';
 	import ShotStrip from './ShotStrip.svelte';
@@ -87,7 +88,7 @@
 	let otioFileInput = $state<HTMLInputElement | undefined>(undefined);
 
 	let hasPicture = $derived(!!timeline?.videoClips.length);
-	let hasSound = $derived(!!timeline?.audioClips.length);
+	let hasSound = $derived(!!timeline?.audioClips.length || Boolean(timeline?.keepClipAudio && hasPicture));
 	let monitorVideoPath = $derived(timeline?.lastMasterPath ?? (hasPicture || hasSound ? null : fallbackVideoPath));
 	let monitorMode = $state<'live' | 'master'>('master');
 	let effectiveMonitorMode = $derived(monitorVideoPath ? monitorMode : 'live');
@@ -191,6 +192,8 @@
 
 	let totalDuration = $derived.by(() => {
 		if (!timeline) return 10;
+		const finalPicture = effectiveVideoClips.at(-1);
+		if (finalPicture) return finalPicture.startSeconds + finalPicture.durationSeconds;
 		return computeTotalDuration({
 			...timeline,
 			videoClips: effectiveVideoClips,
@@ -207,8 +210,13 @@
 	let selectedAudio = $derived(effectiveAudioClips.find((c) => c.id === selectedAudioId) ?? null);
 	let hasPreviewableMedia = $derived(Boolean(monitorVideoPath || hasPicture || hasSound));
 	// Only stream clips that are playing or about to enter the mix.
+	let previewAudio = $derived(timelineAudioClips({
+		keepClipAudio: timeline?.keepClipAudio,
+		videoClips: effectiveVideoClips,
+		audioClips: effectiveAudioClips
+	}));
 	let audition = $derived(isPlaying && effectiveMonitorMode === 'live'
-		? effectiveAudioClips.filter((clip) => !clip.muted && clip.startSeconds <= playheadSec + 1 &&
+		? previewAudio.filter((clip) => !clip.muted && clip.startSeconds <= playheadSec + 1 &&
 			playheadSec < clip.startSeconds + clip.durationSeconds)
 		: []);
 
@@ -915,6 +923,11 @@
 					<option value="boiler-cyber-v3">Boiler Cyber v3</option>
 					<option value="monochrome-spot">Monochrome Spot</option>
 				</select>
+				<label class="flex items-center gap-1 text-[12px]">
+					<input type="checkbox" checked={timeline.keepClipAudio ?? false}
+						onchange={(e) => onSaveTimeline({ ...timeline, keepClipAudio: e.currentTarget.checked })} />
+					Keep clip audio
+				</label>
 				<select
 					aria-label="Output frame rate"
 					value={String(timeline.fps)}
@@ -934,7 +947,11 @@
 					<option value="-14">-14 LUFS (Web / CubiCube)</option>
 					<option value={String(SPOKEN_EDU_PROFILE.targetLufs)}>{SPOKEN_EDU_PROFILE.targetLufs} LUFS (CH01 sponsor · measure export)</option>
 					<option value="-23">-23 LUFS (Broadcast TV)</option>
-					<option value="-11">-11 LUFS (Club / DJ)</option>
+					<option value="-12">-12 LUFS (Social Punch)</option>
+					<option value="-9">-9 LUFS (Club / DJ)</option>
+					{#if !CANONICAL_MASTERING_PROFILES.some((p) => p.targetLufs === timeline.targetLufs)}
+						<option value={String(timeline.targetLufs)}>{timeline.targetLufs} LUFS (Custom)</option>
+					{/if}
 				</select>
 				{#if onUndo}
 					<button

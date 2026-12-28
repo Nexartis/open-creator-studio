@@ -133,12 +133,13 @@ export function resolveCanonicalMasteringProfile(
 		if (match) return match;
 	}
 	if (typeof fallbackLufs === 'number' && Number.isFinite(fallbackLufs)) {
-		if (fallbackLufs <= -20) return BROADCAST_TV_PROFILE;
-		if (fallbackLufs <= -15.5) return SPOKEN_EDU_PROFILE;
-		if (fallbackLufs >= -10) return CLUB_DJ_PROFILE;
-		if (fallbackLufs >= -12.5) return SOCIAL_PUNCH_PROFILE;
+		const exact = CANONICAL_MASTERING_PROFILES.find((profile) => profile.targetLufs === fallbackLufs);
+		if (exact) return exact;
+		// Older cuts may carry a numeric target without an associated preset.
 		return {
 			...WEB_RELEASE_PROFILE,
+			label: `Custom (${fallbackLufs} LUFS)`,
+			shortLabel: `Custom ${fallbackLufs} LUFS`,
 			targetLufs: fallbackLufs
 		};
 	}

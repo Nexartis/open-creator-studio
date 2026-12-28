@@ -441,6 +441,8 @@ export async function renderSceneProof(options: {
 		})();
 	});
 
+	const sha256 = await streamSha256File(outMp4);
+	store.rememberDerivative(sha256);
 	// Export companion Creator Cubi v2 audio proxy (.m4a) and waveform peaks.json
 	const audioProxy = spawnSync(
 		ffmpegPath,
@@ -464,6 +466,7 @@ export async function renderSceneProof(options: {
 		{ encoding: 'utf8', timeout: 60_000 }
 	);
 	const audioProxyPath = audioProxy.status === 0 && existsSync(outM4a) ? outM4a : null;
+	if (existsSync(outM4a)) store.rememberDerivative(await streamSha256File(outM4a));
 
 	const peaksPayload = audioProxyPath
 		? extractAudioWaveformPeaks({
@@ -502,7 +505,7 @@ export async function renderSceneProof(options: {
 		}
 	}
 
-	const sha256 = await streamSha256File(outMp4);
+	store.rememberDerivative(await streamSha256File(outPeaks));
 	const receipt: RenderReceipt = {
 		id: randomUUID(),
 		projectId: project.id,

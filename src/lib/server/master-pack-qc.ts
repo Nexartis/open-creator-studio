@@ -104,13 +104,12 @@ export async function verifyMasterPack(options: {
 		validatedTarget = assertOutputPathWithinMediaRoots(rawTarget, roots);
 	}
 
-	const [qc, sha256] = await Promise.all([
-		verifyMasterFile(checked.realPath, {
-			targetLufs: options.targetLufs,
-			requireBt709: options.requireBt709 ?? true
-		}),
-		streamSha256File(checked.realPath)
-	]);
+	const sha256 = await streamSha256File(checked.realPath);
+	const qc = await verifyMasterFile(checked.realPath, {
+		targetLufs: options.targetLufs,
+		requireBt709: options.requireBt709 ?? true
+	});
+	if (await streamSha256File(checked.realPath) !== sha256) throw new Error('master_changed_during_qc');
 
 	let contactSheetPath: string | null = null;
 	if (validatedTarget && qc.videoStream.present) {

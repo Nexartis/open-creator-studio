@@ -25,6 +25,12 @@ import {
 import { DEFAULT_CUBI_SITE_URL } from '../../src/lib/studio/config';
 import { POST as cubiPublishPost } from '../../src/routes/api/publish/cubi/+server';
 
+// Protocol fixtures use opaque byte buffers. Real probe and decode cases live in verified-upload.test.ts.
+vi.mock('$lib/server/upload-measurement', async (original) => ({
+	...await original<typeof import('$lib/server/upload-measurement')>(),
+	probeMediaMetadata: () => ({ durationSeconds: 12, width: 320, height: 240 })
+}));
+
 const tempDirs: string[] = [];
 const savedMediaRoot = process.env.OPEN_CREATOR_MEDIA_ROOT;
 

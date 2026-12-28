@@ -8,6 +8,7 @@ import { mixAndMasterTimelineAudio } from '$lib/server/audio-mastering-service';
 import { bulkPortLocalFilesToOcme, resolveProjectAttributionLineage, uploadAndPublishToOcme, uploadRenditionToCreatorCubi } from '$lib/server/creator-cubi-client';
 import { observeMasterInputs } from '$lib/server/master-sources';
 import * as guard from '$lib/server/process-guard';
+import { generateOpenAudioLoop } from '$lib/server/open-toolbox';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
 import { renderSceneProof } from '$lib/server/visual-engines';
 import { verifyMasterFile } from '$lib/server/master-qc';
@@ -109,6 +110,28 @@ function waveRequest(projectId: string, preview = false, busControl?: { voiceSol
 }
 
 describe('timeline audio intent', () => {
+	it('keeps the local 118 BPM loop continuous at envelope resets on both channels', async () => {
+		const { projectId } = cut();
+		const sceneId = getStudioStore().getProject(projectId)!.scenes[0].id;
+		const loop = await generateOpenAudioLoop({
+			projectId, sceneId, prompt: 'Clock test', bpm: 118, durationSeconds: 5, preferOpenModel: false
+		});
+		expect(loop.engine).toBe('synth-loop');
+		const pcm = ffmpeg('-i', loop.outputPath, '-f', 's16le', '-');
+		expect(pcm.length).toBe(5 * 48000 * 4);
+		for (const channel of [0, 2]) {
+			let peak = 0;
+			let step = 0;
+			for (let i = channel + 4; i < pcm.length; i += 4) {
+				const sample = pcm.readInt16LE(i);
+				peak = Math.max(peak, Math.abs(sample));
+				step = Math.max(step, Math.abs(sample - pcm.readInt16LE(i - 4)));
+			}
+			expect(peak / 32768).toBeGreaterThan(0.3);
+			expect(step / 32768).toBeLessThan(0.02);
+		}
+	}, 15_000);
+
 	it('holds the MP4 and copies after a downstream companion encoder failure', async () => {
 		const store = getStudioStore();
 		const timeline = store.saveTimeline(cut());

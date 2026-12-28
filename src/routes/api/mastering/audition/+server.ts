@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Instant 12-second A/B Dry vs. Wet Mastering Audition API (`POST /api/mastering/audition`).
 
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { rememberOutput, reserveOutput } from '$lib/server/wav-receipt';
+import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
@@ -50,15 +52,6 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const timeline = store.getTimeline(projectId);
-	const fallbackAudio =
-		project.scenes.find((s) => s.audioPath && existsSync(s.audioPath))?.audioPath ??
-		project.scenes.find((s) => s.audioProxyPath && existsSync(s.audioProxyPath))?.audioProxyPath ??
-		store
-			.listLocalAssets(projectId)
-			.find((a) => (a.kind === 'audio' || a.kind === 'video') && existsSync(a.outputPath))
-			?.outputPath ??
-		store.listRenderReceipts(projectId).find((r) => existsSync(r.outputPath))?.outputPath ??
-		null;
 
 	const startSec = Number.isFinite(Number(body?.startSec)) ? Math.max(0, Number(body?.startSec)) : 0;
 	const durationSec = Number.isFinite(Number(body?.durationSec))
@@ -67,14 +60,15 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const auditionsDir = join(resolveMediaRoot(), 'projects', project.slug, 'auditions');
 	mkdirSync(auditionsDir, { recursive: true });
-	const stamp = Date.now();
+	const stamp = randomUUID();
 	const wetWavPath = join(auditionsDir, `audition-wet-${stamp}.wav`);
 	const dryWavPath = join(auditionsDir, `audition-dry-${stamp}.wav`);
 
+	reserveOutput(store, wetWavPath);
+	reserveOutput(store, dryWavPath);
 	try {
 		const res = await mixAndMasterTimelineAudio({
 			timeline,
-			fallbackAudioPath: fallbackAudio,
 			profileId: (typeof body?.profileId === 'string' ? body.profileId : undefined) as
 				| MasteringProfileId
 				| undefined,
@@ -101,5 +95,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			{ ok: false, error: err instanceof Error ? err.message : String(err) },
 			{ status: 500 }
 		);
+	} finally {
+		await Promise.all([rememberOutput(store, wetWavPath), rememberOutput(store, dryWavPath)]);
 	}
 };

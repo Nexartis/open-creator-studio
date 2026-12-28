@@ -12,6 +12,9 @@ test.describe('External Add-On Package Manager & CubiCube Full-Stack Manager Sta
 		});
 		page.on('pageerror', (err) => pageErrors.push(err.message));
 
+		await page.route('**/api/plugins/cubicube-manager/templates*', (route) => route.fulfill({
+			json: { ok: true, templates: [] }
+		}));
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto('/?station=cubicubes');
 

@@ -4,7 +4,7 @@
 // normalized relational sync (scenes & project_splits), pagination, and zero-LIMIT lineage joins.
 
 import type Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -23,6 +23,7 @@ import type {
 import type { AttributionGrantRecord, PublishedReleaseRecord } from '$lib/studio/dto';
 import { openStudioDatabase, type StudioDrizzleDb } from './db/connection';
 import * as schema from './db/schema';
+import { currentPassedRender } from './render-eligibility';
 import { buildStarterProject } from './db/seed';
 
 export type { AttributionGrantRecord };
@@ -813,7 +814,19 @@ class OpenCreatorStore {
 		});
 	}
 
+	// Persist derivative identities separately from paths and replaceable render rows.
+	rememberDerivative(sha256: string) {
+		this.setMeta(`studio_derivative_v1:${sha256}`, '1');
+	}
+
+	isDerivative(sha256: string) {
+		return this.getMeta(`studio_derivative_v1:${sha256}`) === '1';
+	}
+
 	saveRenderReceipt(receipt: RenderReceipt): void {
+		if (receipt.kind !== 'timeline-master' || receipt.status !== 'completed') {
+			this.rememberDerivative(receipt.sha256);
+		}
 		this.drizzleDb
 			.insert(schema.renderReceipts)
 			.values({
@@ -849,6 +862,18 @@ class OpenCreatorStore {
 			.run();
 	}
 
+	// Use all receipts, including old, renamed or copied proofs outside the UI's first page.
+	matchUploadReceipts(path: string, sha256: string, receiptId?: string) {
+		const receipts = schema.renderReceipts;
+		return this.drizzleDb.select().from(receipts).where(or(
+			eq(receipts.outputPath, path),
+			eq(receipts.audioProxyPath, path),
+			eq(receipts.peaksPath, path),
+			eq(receipts.sha256, sha256),
+			receiptId ? eq(receipts.id, receiptId) : undefined
+		)).all();
+	}
+
 	listRenderReceipts(projectId?: string, options?: ListPaginationOptions): RenderReceipt[] {
 		const limit = Math.max(1, Math.min(500, options?.limit ?? 30));
 		const offset = Math.max(0, options?.offset ?? 0);
@@ -873,6 +898,7 @@ class OpenCreatorStore {
 			projectId: r.projectId,
 			sceneId: r.sceneId ?? null,
 			kind: r.kind as RenderReceipt['kind'],
+			qcPassed: currentPassedRender(this, r) !== null,
 			status: r.status as RenderReceipt['status'],
 			outputPath: r.outputPath,
 			audioProxyPath: r.audioProxyPath ?? null,
@@ -1028,6 +1054,30 @@ class OpenCreatorStore {
 			createdAt: r.createdAt,
 			updatedAt: r.updatedAt
 		};
+	}
+
+	// A manifest hash does not identify the master. Track actual release evidence by site and DID.
+	private releaseEvidenceKey(origin: string, did: string) {
+		return `release_master_v1:${createHash('sha256').update(JSON.stringify([origin, did])).digest('hex')}`;
+	}
+
+	rememberReleaseHash(origin: string, did: string, sha256: string) {
+		if (!did || !/^[a-f0-9]{64}$/i.test(sha256)) return;
+		const key = this.releaseEvidenceKey(origin, did);
+		const known = this.getMeta(key);
+		const value = sha256.toLowerCase();
+		if (known !== value) this.setMeta(key, known ? 'conflict' : value);
+	}
+
+	releaseHashConflicts(origin: string, did: string, sha256: string) {
+		const known = this.getMeta(this.releaseEvidenceKey(origin, did));
+		if (known && known !== sha256) return true;
+		const releases = schema.publishedReleases;
+		const receipts = schema.renderReceipts;
+		const linked = this.drizzleDb.select({ sha256: receipts.sha256 }).from(releases)
+			.innerJoin(receipts, eq(receipts.id, releases.renderReceiptId))
+			.where(and(eq(releases.contentDid, did), eq(releases.cubiSiteUrl, origin))).all();
+		return linked.some((r) => r.sha256 !== sha256);
 	}
 
 	savePublishedRelease(

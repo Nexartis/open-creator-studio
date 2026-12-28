@@ -6,6 +6,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { resolveCanonicalMasteringProfile } from '@open-creator-studio/media-engine/loudness';
 import {
 	appendBoundedTail,
 	buildMemoryCappedSpawn,
@@ -150,10 +151,11 @@ export async function verifyMasterFile(
 	options?: MasterQcOptions
 ): Promise<MasterQcReport> {
 	const targetLufs = options?.targetLufs ?? -14;
-	const targetTruePeak = options?.targetTruePeak ?? -1.0;
-	const targetLra = options?.targetLra ?? 11;
-	const lufsTolerance = options?.lufsTolerance ?? 1.8;
-	const truePeakTolerance = options?.truePeakTolerance ?? 0.35;
+	const profile = resolveCanonicalMasteringProfile(null, targetLufs);
+	const targetTruePeak = options?.targetTruePeak ?? profile.maxTruePeakDbtp;
+	const targetLra = options?.targetLra ?? profile.targetLraLu;
+	const lufsTolerance = options?.lufsTolerance ?? profile.toleranceLu;
+	const truePeakTolerance = options?.truePeakTolerance ?? 0;
 	const requireBt709 = options?.requireBt709 ?? true;
 	const timeoutMs = options?.timeoutMs ?? 120_000;
 
@@ -239,14 +241,21 @@ export async function verifyMasterFile(
 			};
 			durationSeconds = Number(parsed.format?.duration ?? 0) || 0;
 			const streams = parsed.streams ?? [];
-			vStreamRaw = streams.find((s) => s.codec_type === 'video');
-			aStreamRaw = streams.find((s) => s.codec_type === 'audio');
+			const video = streams.filter((s) => s.codec_type === 'video');
+			const audio = streams.filter((s) => s.codec_type === 'audio');
+			if (video.length > 1) issues.push('multiple_video_streams');
+			if (audio.length > 1) issues.push('multiple_audio_streams');
+			vStreamRaw = video[0];
+			aStreamRaw = audio[0];
 		} catch {
 			issues.push('ffprobe_json_parse_error');
 		}
 	} else {
 		issues.push(`ffprobe_failed:exit_${probe.status}`);
 	}
+
+	if (!vStreamRaw) issues.push('missing_video_stream');
+	if (!aStreamRaw) issues.push('missing_audio_stream');
 
 	const videoStream = {
 		present: Boolean(vStreamRaw),
@@ -268,9 +277,7 @@ export async function verifyMasterFile(
 		startPts: aStreamRaw?.start_pts !== undefined ? Number(aStreamRaw.start_pts) : null
 	};
 
-	const bt709Compliant = !videoStream.present
-		? true
-		: videoStream.colorPrimaries === 'bt709' &&
+	const bt709Compliant = videoStream.present && videoStream.colorPrimaries === 'bt709' &&
 			videoStream.colorTransfer === 'bt709' &&
 			videoStream.colorSpace === 'bt709';
 	if (requireBt709 && videoStream.present && !bt709Compliant) {
@@ -300,7 +307,7 @@ export async function verifyMasterFile(
 
 	// 3. EBU R128 loudness compliance pass
 	let measured: LoudnormMeasurements | null = null;
-	let loudnessCompliant = !audioStream.present;
+	let loudnessCompliant = false;
 	if (audioStream.present) {
 		const lnRes = await runGuardedFfmpegCapture(
 			[

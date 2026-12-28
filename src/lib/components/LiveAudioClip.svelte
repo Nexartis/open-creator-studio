@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { TimelineAudioClip } from '$lib/studio/types';
+	import type { PlannedAudioClip } from '$lib/studio/timeline-windows';
 	import { mediaUrl } from '$lib/studio/format';
 	import { previewGain } from '$lib/studio/timeline-helpers';
 
@@ -11,7 +11,7 @@
 		context,
 		onFault
 	}: {
-		clip: TimelineAudioClip;
+		clip: PlannedAudioClip;
 		position: number;
 		context: AudioContext | undefined;
 		onFault: () => void;
@@ -45,7 +45,9 @@
 			started = false;
 			return;
 		}
-		const target = (clip.trimStartSeconds ?? 0) + offset;
+		const rate = clip.playbackRate ?? 1;
+		if (player.playbackRate !== rate) player.playbackRate = rate;
+		const target = (clip.trimStartSeconds ?? 0) + offset * rate;
 		if (target >= player.duration) {
 			player.pause();
 			started = false;

@@ -13,6 +13,12 @@ import {
 } from '$lib/server/creator-cubi-client';
 import { DEFAULT_CUBI_SITE_URL } from '$lib/studio/config';
 
+// Protocol fixtures use opaque byte buffers. Real probe and decode cases live in verified-upload.test.ts.
+vi.mock('$lib/server/upload-measurement', async (original) => ({
+	...await original<typeof import('$lib/server/upload-measurement')>(),
+	probeMediaMetadata: () => ({ durationSeconds: 12, width: 320, height: 240 })
+}));
+
 describe('normalizeOcmeDerivationsAndSegmentsForPublish', () => {
 	it('preserves multiple canonical sourceContentDid derivations instead of collapsing them', () => {
 		const didA = 'did:webvh:prod.ocmeregistry.com:content:upload-QmAlpha0001';

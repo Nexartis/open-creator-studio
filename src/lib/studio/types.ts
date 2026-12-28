@@ -246,6 +246,8 @@ export interface StudioTimeline {
 	shaderPreset?: string | null;
 	videoClips: TimelineVideoClip[];
 	audioClips: TimelineAudioClip[];
+	/** Include the first audio stream of each video, in addition to explicit tracks. */
+	keepClipAudio?: boolean;
 	chapters?: TimelineChapter[];
 	captionCues?: TimelineCaptionCue[];
 	lastMasterPath: string | null;
@@ -272,6 +274,7 @@ export interface RenderCueSheet {
 	inputRevision: number;
 	sha256: string;
 	plannedMs: number;
+	silent?: boolean;
 	videoMs: number | null;
 	audioMs: number | null;
 	// Available only in the local render response. No file paths or permission data.
@@ -280,6 +283,7 @@ export interface RenderCueSheet {
 }
 
 export interface RenderReceipt {
+	qcPassed?: boolean;
 	id: string;
 	projectId: string;
 	sceneId: string | null;

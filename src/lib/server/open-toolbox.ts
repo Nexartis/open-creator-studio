@@ -996,8 +996,17 @@ export async function generateOpenAudioLoop(options: {
 	} else {
 		const ffmpegPath = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 		const bps = (Math.max(60, Math.min(200, options.bpm)) / 60).toFixed(4);
-		const exprL = `0.36*sin(2*PI*55*t)*exp(-4.6*mod(t*${bps},1))+0.11*sin(2*PI*110*t)*exp(-2.4*mod(t*${bps},2))+0.05*sin(2*PI*220*t)`;
-		const exprR = `0.36*sin(2*PI*55*t)*exp(-4.6*mod(t*${bps},1))+0.11*sin(2*PI*110.5*t)*exp(-2.4*mod(t*${bps},2))+0.05*sin(2*PI*330*t)`;
+		// The carriers run continuously. Fade each pulse to zero on both sides
+		// of its reset so a beat between zero crossings cannot introduce a click.
+		const pulse = (beats: number, decay: number) => {
+			const phase = `mod(t*${bps},${beats})`;
+			const edge = `min(${phase},${beats}-${phase})`;
+			return `exp(-${decay}*${phase})*(0.5-0.5*cos(PI*min(1,${edge}/(0.004*${bps}))))`;
+		};
+		const beat = pulse(1, 4.6);
+		const pair = pulse(2, 2.4);
+		const exprL = `0.36*sin(2*PI*55*t)*${beat}+0.11*sin(2*PI*110*t)*${pair}+0.05*sin(2*PI*220*t)`;
+		const exprR = `0.36*sin(2*PI*55*t)*${beat}+0.11*sin(2*PI*110.5*t)*${pair}+0.05*sin(2*PI*330*t)`;
 		const res = await runCommand(
 			ffmpegPath,
 			[

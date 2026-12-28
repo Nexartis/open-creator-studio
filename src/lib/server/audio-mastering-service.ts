@@ -7,32 +7,30 @@
 // two-pass FFmpeg EBU R128 loudnorm + true-peak ceiling on macOS/Linux/Windows.
 
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import {
-	assertPathWithinMediaRoots,
-	resolveMediaRoots
-} from '@open-creator-studio/desktop-shell';
+import { computeClipTimelineWindows, timelineAudioClips } from '$lib/studio/timeline-windows';
+import { timelineMix } from '$lib/server/timeline-audio';
 import { resolveCanonicalMasteringProfile } from '@open-creator-studio/media-engine/loudness';
 import {
 	type MasteringProfileId,
 	type MasteringProfilePreset,
-	type StudioTimeline,
-	type TimelineAudioClip
+	type StudioTimeline
 } from '$lib/studio/types';
 import {
 	probeAudioMasteringMetrics,
 	type AudioProbeMetrics
 } from '$lib/server/audio-mastering-probe';
+import { sameUploadSource, uploadSourceStamp } from './verified-upload';
 import { parseLoudnormJson } from '$lib/server/master-qc';
 import {
 	appendBoundedTail,
 	buildMemoryCappedSpawn,
-	defaultFfmpegMemoryCap
+	defaultFfmpegMemoryCap,
+	streamSha256File
 } from '$lib/server/process-guard';
-import { resolveMediaRoot } from '$lib/server/studio-store';
 
 export interface BusControlState {
 	musicMuted?: boolean;
@@ -45,7 +43,6 @@ export interface BusControlState {
 
 export interface MixAndMasterInput {
 	timeline: StudioTimeline;
-	fallbackAudioPath?: string | null;
 	profileId?: MasteringProfileId;
 	outputWavPath: string;
 	dryWavPath?: string;
@@ -56,6 +53,7 @@ export interface MixAndMasterInput {
 }
 
 export interface MasterAudioResult {
+	sha256: string;
 	outputWavPath: string;
 	dryWavPath?: string;
 	profile: MasteringProfilePreset;
@@ -145,68 +143,32 @@ function isBusActive(bus: 'music' | 'voice' | 'sfx', control?: BusControlState):
 	return !control.sfxMuted;
 }
 
-function resolveAuditionableClips(
-	timeline: StudioTimeline,
-	fallbackAudioPath: string | null | undefined,
-	busControl?: BusControlState
-): TimelineAudioClip[] {
-	const roots = resolveMediaRoots(process.env, resolveMediaRoot());
-	const safeClips: TimelineAudioClip[] = [];
-	for (const clip of timeline.audioClips ?? []) {
-		if (clip.muted || !isBusActive(clip.bus, busControl)) continue;
-		if (!clip.sourcePath || !existsSync(clip.sourcePath)) continue;
-		try {
-			assertPathWithinMediaRoots(clip.sourcePath, roots);
-			safeClips.push(clip);
-		} catch {
-			// Skip clips outside media roots
-		}
-	}
-
-	if (safeClips.length === 0 && fallbackAudioPath && existsSync(fallbackAudioPath)) {
-		try {
-			assertPathWithinMediaRoots(fallbackAudioPath, roots);
-			if (isBusActive('music', busControl)) {
-				safeClips.push({
-					id: 'fallback-program-audio',
-					bus: 'music',
-					label: 'Program Audio',
-					sourcePath: fallbackAudioPath,
-					startSeconds: 0,
-					durationSeconds: 180,
-					gainDb: 0,
-					muted: false
-				});
-			}
-		} catch {
-			// Ignore out-of-root fallback
-		}
-	}
-
-	return safeClips;
+export function activeMasteringBuses(control?: BusControlState) {
+	return (['music', 'voice', 'sfx'] as const).filter((bus) => isBusActive(bus, control));
 }
 
 export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promise<MasterAudioResult> {
 	const t0 = performance.now();
-	const profile = resolveMasteringProfile(input.profileId);
+	const profile = resolveCanonicalMasteringProfile(input.profileId, input.timeline.targetLufs);
 	const bitDepth: 16 | 24 = input.bitDepth === 16 ? 16 : 24;
 	const pcmCodec = bitDepth === 16 ? 'pcm_s16le' : 'pcm_s24le';
 	const ffmpegBin = process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg';
 
-	const clips = resolveAuditionableClips(input.timeline, input.fallbackAudioPath, input.busControl);
+	const buses = activeMasteringBuses(input.busControl);
+	const clips = timelineAudioClips(input.timeline).filter((clip) => !clip.muted && buses.includes(clip.bus));
 	if (clips.length === 0) {
 		throw new Error('no_active_audio_clips_to_master');
 	}
 
-	const maxClipEnd = clips.reduce(
-		(acc, c) => Math.max(acc, (c.startSeconds || 0) + (c.durationSeconds || 12)),
-		12
-	);
+	const { windows } = computeClipTimelineWindows(input.timeline.videoClips);
+	const targetDur = windows.at(-1)?.endSec ??
+		Math.max(...clips.map((clip) => clip.startSeconds + clip.durationSeconds));
+	const { inputArgs, graph, checkOutput } = timelineMix(clips, targetDur);
 	const windowStart = Math.max(0, Number(input.windowStartSec ?? 0));
-	const isWindowed = typeof input.windowDurationSec === 'number' && input.windowDurationSec > 0;
-	const targetDur = isWindowed
-		? Math.max(4, Math.min(30, input.windowDurationSec!))
-		: Math.max(6, maxClipEnd);
+	const windowDuration = Math.max(4, Math.min(30, input.windowDurationSec ?? 12)).toFixed(3);
+	const slice = input.windowDurationSec
+		? `;[aout]atrim=start=${windowStart.toFixed(3)}:duration=${windowDuration},asetpts=PTS-STARTPTS,apad=whole_dur=${windowDuration}[dry_out]`
+		: '';
 
 	mkdirSync(dirname(input.outputWavPath), { recursive: true });
 	if (input.dryWavPath) mkdirSync(dirname(input.dryWavPath), { recursive: true });
@@ -216,102 +178,11 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 
 	try {
 		// Stage 1: Build clean dry 48kHz stereo multitrack sum
-		const ffArgs: string[] = ['-nostdin', '-hide_banner', '-loglevel', 'warning', '-y'];
-		const filterParts: string[] = [];
-		const musicInputs: string[] = [];
-		const voiceInputs: string[] = [];
-		const sfxInputs: string[] = [];
-
-		clips.forEach((clip, idx) => {
-			ffArgs.push('-i', clip.sourcePath);
-			const trimStart = Math.max(0, Number(clip.trimStartSeconds ?? 0));
-			const dur = Math.max(0.5, Number(clip.durationSeconds ?? targetDur));
-			const delayMs = Math.max(0, Math.round((clip.startSeconds || 0) * 1000));
-			const gainDb = Number.isFinite(clip.gainDb) ? Math.max(-48, Math.min(12, clip.gainDb)) : 0;
-			const chain = [
-				`atrim=start=${trimStart.toFixed(3)}:duration=${dur.toFixed(3)}`,
-				'asetpts=PTS-STARTPTS',
-				'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo',
-				`volume=${gainDb.toFixed(2)}dB`
-			];
-			if ((clip.fadeInSeconds ?? 0) > 0.01) {
-				chain.push(`afade=t=in:st=0:d=${Number(clip.fadeInSeconds).toFixed(3)}`);
-			}
-			if ((clip.fadeOutSeconds ?? 0) > 0.01 && dur > Number(clip.fadeOutSeconds) + 0.05) {
-				const outStart = Math.max(0, dur - Number(clip.fadeOutSeconds));
-				chain.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Number(clip.fadeOutSeconds).toFixed(3)}`);
-			}
-			if (delayMs > 0) {
-				chain.push(`adelay=${delayMs}|${delayMs}`);
-			}
-			const tag = `[c${idx}]`;
-			filterParts.push(`[${idx}:a]${chain.join(',')}${tag}`);
-			if (clip.bus === 'voice') voiceInputs.push(tag);
-			else if (clip.bus === 'sfx') sfxInputs.push(tag);
-			else musicInputs.push(tag);
-		});
-
-		const busTags: string[] = [];
-		if (musicInputs.length > 0) {
-			filterParts.push(
-				musicInputs.length === 1
-					? `${musicInputs[0]}anull[bus_music_raw]`
-					: `${musicInputs.join('')}amix=inputs=${musicInputs.length}:duration=longest:normalize=0[bus_music_raw]`
-			);
-		}
-		if (voiceInputs.length > 0) {
-			filterParts.push(
-				voiceInputs.length === 1
-					? `${voiceInputs[0]}highpass=f=85,anull[bus_voice]`
-					: `${voiceInputs.join('')}amix=inputs=${voiceInputs.length}:duration=longest:normalize=0,highpass=f=85[bus_voice]`
-			);
-		}
-		if (sfxInputs.length > 0) {
-			filterParts.push(
-				sfxInputs.length === 1
-					? `${sfxInputs[0]}anull[bus_sfx]`
-					: `${sfxInputs.join('')}amix=inputs=${sfxInputs.length}:duration=longest:normalize=0[bus_sfx]`
-			);
-		}
-
-		// Duck music cleanly under voice if both buses are active
-		if (musicInputs.length > 0 && voiceInputs.length > 0) {
-			filterParts.push('[bus_voice]asplit=2[v_main][v_sc]');
-			filterParts.push(
-				'[bus_music_raw][v_sc]sidechaincompress=threshold=0.035:ratio=3.5:attack=18:release=260:makeup=1[bus_music]'
-			);
-			busTags.push('[bus_music]', '[v_main]');
-		} else {
-			if (musicInputs.length > 0) busTags.push('[bus_music_raw]');
-			if (voiceInputs.length > 0) busTags.push('[bus_voice]');
-		}
-		if (sfxInputs.length > 0) busTags.push('[bus_sfx]');
-
-		const sumChain =
-			busTags.length === 1
-				? `${busTags[0]}anull[sum_raw]`
-				: `${busTags.join('')}amix=inputs=${busTags.length}:duration=longest:normalize=0[sum_raw]`;
-		filterParts.push(sumChain);
-
-		const sliceChain = isWindowed
-			? `[sum_raw]atrim=start=${windowStart.toFixed(3)}:duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS,apad=whole_dur=${targetDur.toFixed(3)}[dry_out]`
-			: `[sum_raw]atrim=start=0:duration=${targetDur.toFixed(3)},asetpts=PTS-STARTPTS[dry_out]`;
-		filterParts.push(sliceChain);
-
-		ffArgs.push(
-			'-filter_complex',
-			filterParts.join(';'),
-			'-map',
-			'[dry_out]',
-			'-ar',
-			'48000',
-			'-ac',
-			'2',
-			'-c:a',
-			pcmCodec,
-			drySumPath
-		);
-
+		const ffArgs = [
+			'-nostdin', '-hide_banner', '-loglevel', 'warning', '-y', '-xerror', ...inputArgs,
+			'-filter_complex', graph + slice, '-map', slice ? '[dry_out]' : '[aout]',
+			'-ar', '48000', '-ac', '2', '-c:a', pcmCodec, drySumPath, ...checkOutput
+		];
 		const dryRes = await runGuarded(ffmpegBin, ffArgs, 180_000);
 		if (dryRes.status !== 0 || !existsSync(drySumPath)) {
 			throw new Error(`dry_mix_failed:${dryRes.stderr.slice(-300)}`);
@@ -328,7 +199,10 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 			'web-release': 'social-x',
 			'broadcast-tv': 'broadcast-tv'
 		};
-		const squircleProfile = squircleProfileMap[profile.id];
+		// Native presets have fixed targets. Custom numeric cuts share the web ID only.
+		const squircleProfile = resolveCanonicalMasteringProfile(profile.id).targetLufs === profile.targetLufs
+			? squircleProfileMap[profile.id]
+			: undefined;
 
 		let mastered = false;
 		if (squircleBin && squircleProfile) {
@@ -368,10 +242,9 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 				],
 				120_000
 			);
-			const measured = parseLoudnormJson(pass1.stderr);
-			const loudnormFilter = measured
-				? `loudnorm=I=${profile.targetLufs}:TP=${profile.maxTruePeakDbtp}:LRA=${profile.targetLraLu}:measured_I=${measured.inputI.toFixed(2)}:measured_TP=${measured.inputTp.toFixed(2)}:measured_LRA=${measured.inputLra.toFixed(2)}:measured_thresh=${measured.inputThresh.toFixed(2)}:offset=${measured.targetOffset.toFixed(2)}:linear=true`
-				: `loudnorm=I=${profile.targetLufs}:TP=${profile.maxTruePeakDbtp}:LRA=${profile.targetLraLu}`;
+			const measured = pass1.status === 0 ? parseLoudnormJson(pass1.stderr) : null;
+			if (!measured) throw new Error('mastering_measurement_unavailable');
+			const loudnormFilter = `loudnorm=I=${profile.targetLufs}:TP=${profile.maxTruePeakDbtp}:LRA=${profile.targetLraLu}:measured_I=${measured.inputI.toFixed(2)}:measured_TP=${measured.inputTp.toFixed(2)}:measured_LRA=${measured.inputLra.toFixed(2)}:measured_thresh=${measured.inputThresh.toFixed(2)}:offset=${measured.targetOffset.toFixed(2)}:linear=true`;
 
 			const pass2 = await runGuarded(
 				ffmpegBin,
@@ -396,11 +269,20 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 				180_000
 			);
 			if (pass2.status !== 0 || !existsSync(input.outputWavPath)) {
-				copyFileSync(drySumPath, input.outputWavPath);
+				throw new Error('mastering_pass_two_failed');
 			}
 		}
 
-		const afterProbeRes = await probeAudioMasteringMetrics(input.outputWavPath);
+		const stamp = uploadSourceStamp(statSync(input.outputWavPath, { bigint: true }));
+		const sha256 = await streamSha256File(input.outputWavPath);
+		const afterProbeRes = await probeAudioMasteringMetrics(input.outputWavPath, { requireFullDecode: true });
+		const { durationSec, sampleRate, channels } = afterProbeRes.probe;
+		const expectedDuration = input.windowDurationSec ? Number(windowDuration) : targetDur;
+		if (!Number.isFinite(durationSec) || durationSec <= 0 || Math.abs(durationSec - expectedDuration) > 0.001 ||
+			sampleRate !== 48_000 || channels !== 2) throw new Error('mastering_output_incomplete');
+		if (await streamSha256File(input.outputWavPath) !== sha256 || !sameUploadSource(input.outputWavPath, stamp)) {
+			throw new Error('mastering_output_changed');
+		}
 		const integratedDeltaLu = Number(
 			(afterProbeRes.probe.integratedLufs - profile.targetLufs).toFixed(2)
 		);
@@ -408,9 +290,11 @@ export async function mixAndMasterTimelineAudio(input: MixAndMasterInput): Promi
 			(profile.maxTruePeakDbtp - afterProbeRes.probe.truePeakDbtp).toFixed(2)
 		);
 		const compliancePass =
-			Math.abs(integratedDeltaLu) <= 1.2 && afterProbeRes.probe.truePeakDbtp <= profile.maxTruePeakDbtp + 0.15;
+			Math.abs(afterProbeRes.probe.integratedLufs - profile.targetLufs) <= profile.toleranceLu &&
+			afterProbeRes.probe.truePeakDbtp <= profile.maxTruePeakDbtp;
 
 		return {
+			sha256,
 			outputWavPath: input.outputWavPath,
 			dryWavPath: input.dryWavPath,
 			profile,

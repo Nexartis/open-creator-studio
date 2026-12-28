@@ -18,7 +18,7 @@ export interface MemoryCapOptions {
 
 let cachedSystemdRunAvailable: boolean | null = null;
 
-export function isSystemdUserScopeAvailable(): boolean {
+function isSystemdUserScopeAvailable(): boolean {
 	if (process.platform !== 'linux') return false;
 	if (process.env.OPEN_CREATOR_DISABLE_CGROUP_CAP === '1') return false;
 	if (cachedSystemdRunAvailable !== null) return cachedSystemdRunAvailable;

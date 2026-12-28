@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { SPOKEN_EDU_PROFILE } from '@open-creator-studio/media-engine/loudness';
 	import type { BriefCut } from '$lib/studio/local-project-brief';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { onMount, untrack } from 'svelte';
@@ -1687,7 +1686,7 @@
 				body: JSON.stringify({
 					projectId: cut.projectId,
 					expectedRevision: cut.revision,
-					runMasterQc: cut.targetLufs === SPOKEN_EDU_PROFILE.targetLufs
+					runMasterQc: true
 				})
 			}).then((r) => r.json());
 			if (!res.ok) {
@@ -1697,7 +1696,9 @@
 				showToast(
 					res.timeline.lastMasterPath !== res.receipt.outputPath
 						? 'Earlier cut rendered. Your latest edits are still in Live Cut.'
-						: `Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · target ${cut.targetLufs} LUFS)`
+						: !res.qc?.ok || !res.receipt.qcPassed
+							? 'Private render only. Check the soundtrack and final file before delivery.'
+							: `Mastered ${res.receipt.durationSeconds}s BT.709 timeline (${res.receipt.elapsedSeconds}s · target ${cut.targetLufs} LUFS)`
 				);
 				await loadAll();
 			}
@@ -2825,6 +2826,7 @@
 				onNewWorkflow={() => void startNewWorkflow()}
 				onRefreshAssets={refreshCloudAssets}
 				activeProjectId={activeProject?.id ?? null}
+				timelineTarget={timeline && timeline.projectId === activeProject?.id ? timeline.targetLufs : activeProject?.targetLufs}
 				activeProjectTitle={activeProject?.title ?? null}
 				projectsLoading={initialLoading}
 				activeSceneId={activeScene?.id ?? null}
@@ -3057,6 +3059,7 @@
 
 				{:else if activeStation === 'audio' && activeProject && activeScene}
 					<StationAudioMastering
+						timelineTarget={timeline?.projectId === activeProject.id ? timeline.targetLufs : undefined}
 						{activeProject}
 						{activeScene}
 						assets={projectAssets}

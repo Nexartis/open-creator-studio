@@ -46,6 +46,21 @@ const fork = {
 };
 const publish = 'cubicube_publish_owned_evolvable';
 const connect = 'cubicube_get_creator_connect_registration';
+const review = 'cubicube_review_domain_renewal';
+const reviewArgs = { controlPlaneUrl: origin, domainId };
+const mismatch = {
+	domainId,
+	domainName: 'renew.example.test',
+	status: 'expired',
+	paidThrough: '2026-12-20T05:00:00.000Z',
+	reactivationDeadline: '2027-01-27T05:00:00.000Z',
+	registrarExpiresAt: '2027-12-20T05:00:00.000Z',
+	registrarAutoRenew: true,
+	billing: 'open',
+	decision: 'billing_review',
+	reason: 'term_mismatch',
+	checkedAt: '2026-12-28T05:00:00.000Z'
+};
 const connectArgs = { controlPlaneUrl: origin, domainId };
 const registration = {
 	ok: true,
@@ -93,6 +108,7 @@ const published = {
 	policy: publication.policy
 };
 const read = [
+	review,
 	connect,
 	'cubicube_check_evolvable_fork_retry',
 	'cubicube_preview_evolvable_fork',
@@ -268,7 +284,7 @@ describe('CubiCube Operator MCP', () => {
 				expect(tool.inputSchema.properties).toHaveProperty('_approvalPromptId');
 			} else if (name === 'cubicube_check_evolvable_fork_retry') {
 				expect(tool.inputSchema.required).toEqual(expect.arrayContaining(Object.keys(retryArgs)));
-			} else if (name === connect) {
+			} else if (name === connect || name === review) {
 				expect(tool.inputSchema.required).toEqual(['controlPlaneUrl', 'domainId']);
 				expect(tool.inputSchema.additionalProperties).toBe(false);
 			} else expect(tool.inputSchema.required ?? []).not.toContain('controlPlaneUrl');
@@ -341,6 +357,188 @@ describe('CubiCube Operator MCP', () => {
 			expect(receipt.inputDigest).not.toEqual(receipt.outputDigest);
 		}
 	);
+
+	it('offers only the renewal review and account inventory for a domain renewal outside the manager', () => {
+		for (const prompt of [
+			'Renew my domain',
+			'Review a domain renewal',
+			'Reactivate my domain',
+			'When does my domain expire?',
+			'Review domain renewals',
+			'My domain renews next week',
+			'example.test expires next week',
+			'Show expiring domains'
+		]) {
+			const available = selectScopedToolsForTurn(prompt, listAllStudioActions(), {
+				mode: 'codrive',
+				station: 'editor'
+			}).filter((action) => action.category === 'cubicubes');
+			expect(available.map((action) => action.name).sort()).toEqual(['cubicube_account_inventory', review]);
+			expect(available.every((action) => !action.mutates)).toBe(true);
+		}
+		const media = selectScopedToolsForTurn(
+			'Does my license for footage.mov expire?',
+			listAllStudioActions(),
+			{
+				mode: 'codrive',
+				station: 'editor'
+			}
+		);
+		expect(media.some((action) => action.category === 'cubicubes')).toBe(false);
+	});
+
+	it.each([origin, 'https://dev.cubicube.com'])(
+		'shows the renewal mismatch through MCP with trusted %s links',
+		async (controlPlaneUrl) => {
+			getAgentOsHub().setMode('observe');
+			net.mockResolvedValueOnce(
+				Response.json({
+					...mismatch,
+					supportUrl: 'https://untrusted.example',
+					hostedInvoiceUrl: 'private-placeholder',
+					ownerEmail: email
+				})
+			);
+			const result = await (
+				await rpc('tools/call', { name: review, arguments: { controlPlaneUrl, domainId } })
+			).json();
+			expect(result.result.isError).toBe(false);
+			expect(result.result.structuredContent.data).toEqual({
+				ok: true,
+				...mismatch,
+				accountUrl: `${controlPlaneUrl}/account/domains/${domainId}`,
+				supportUrl:
+					`${controlPlaneUrl}/support?category=billing&domain=renew.example.test&subject=Domain+renewal+review+for+renew.example.test&open=1`
+			});
+			expect(JSON.stringify(result)).not.toMatch(/untrusted|private-placeholder|operator@example/);
+			expect(net).toHaveBeenCalledTimes(1);
+			expect(net).toHaveBeenCalledWith(
+				`${controlPlaneUrl}/api/domains/${domainId}/renewal-review`,
+				expect.objectContaining({
+					method: 'GET',
+					credentials: 'omit',
+					cache: 'no-store',
+					redirect: 'error',
+					headers: { accept: 'application/json', authorization: 'Bearer fixture-operator' }
+				})
+			);
+			expect(getAgentOsHub().listPendingApprovals()).toEqual([]);
+		}
+	);
+
+	it('keeps owner decisions in CubiCube, including an existing manual payment and an inconclusive lookup', async () => {
+		const matched = {
+			...mismatch,
+			registrarExpiresAt: '2026-12-20T05:00:00.999Z',
+			registrarAutoRenew: false,
+			decision: 'owner_review'
+		};
+		for (const row of [
+			{ ...matched, reason: 'matched', billing: 'clear' },
+			{ ...matched, reason: 'manual_payment', billing: 'open' },
+			{
+				...mismatch,
+				registrarExpiresAt: null,
+				registrarAutoRenew: null,
+				decision: 'retry',
+				reason: 'registrar_unavailable'
+			}
+		]) {
+			net.mockResolvedValueOnce(Response.json(row));
+			expect((await run(review, reviewArgs)).data).toEqual({
+				ok: true,
+				...row,
+				accountUrl: `${origin}/account/domains/${domainId}`
+			});
+		}
+	});
+
+	it('routes a closed window, registrar auto-renew or unsettled billing to native support', async () => {
+		const sameTerm = { ...mismatch, registrarExpiresAt: mismatch.paidThrough };
+		for (const row of [
+			{ ...mismatch, reason: 'window_closed', reactivationDeadline: mismatch.checkedAt },
+			{ ...sameTerm, reason: 'registrar_renewal' },
+			{ ...sameTerm, reason: 'billing_pending', registrarAutoRenew: false, billing: 'paid' }
+		]) {
+			net.mockResolvedValueOnce(Response.json(row));
+			expect((await run(review, reviewArgs)).data).toMatchObject({
+				...row,
+				supportUrl: expect.stringMatching(/^https:\/\/cubicube\.com\/support\?category=billing&/)
+			});
+		}
+	});
+
+	it('rejects untrusted renewal targets, mutation inputs and missing authentication before sending a request', async () => {
+		for (const args of [
+			{ domainId },
+			{ controlPlaneUrl: origin },
+			{ ...reviewArgs, domainId: '../other' },
+			{ ...reviewArgs, controlPlaneUrl: origin + '/path' },
+			{ ...reviewArgs, controlPlaneUrl: 'https://tenant.cubicube.com' },
+			{ ...reviewArgs, agentToken: 'untrusted' },
+			{ ...reviewArgs, charge: true }
+		])
+			expect((await run(review, args)).blockedBy).toBe('validation_error');
+		vi.mocked(auth.resolveCubiBearerToken).mockReturnValue({
+			token: null,
+			status: { configured: false, source: 'none' }
+		});
+		expect((await run(review, reviewArgs)).error).toBe('cubicube_sign_in_required');
+		expect(net).not.toHaveBeenCalled();
+	});
+
+	it('fails closed on a changed identity, malformed response or contradictory renewal permission', async () => {
+		const valid = {
+			...mismatch,
+			registrarExpiresAt: mismatch.paidThrough,
+			registrarAutoRenew: false,
+			decision: 'owner_review',
+			reason: 'matched',
+			billing: 'clear'
+		};
+		for (const wrong of [
+			{ domainId: 'another-id' },
+			{ domainName: 'owner.example.test/injected' },
+			{ status: 'deleted' },
+			{ ok: false },
+			{ billing: 'unknown' },
+			{ decision: 'billing_review', reason: 'term_mismatch' },
+			{ decision: 'retry', reason: 'registrar_unavailable' },
+			{ reason: 'term_mismatch' },
+			{ registrarExpiresAt: null },
+			{ registrarAutoRenew: true },
+			{ checkedAt: 'not-a-date' },
+			{ paidThrough: '2026-12-20T05:00:00.000+00:00' },
+			{ reactivationDeadline: null },
+			{ reactivationDeadline: mismatch.checkedAt },
+			{ status: 'active' },
+			{ status: 'parked', reactivationDeadline: '2026-12-01T00:00:00.000Z' },
+			{ registrarExpiresAt: mismatch.registrarExpiresAt },
+			{ billing: 'pending' },
+			{ reason: 'manual_payment' }
+		]) {
+			net.mockResolvedValueOnce(Response.json({ ...valid, ...wrong }));
+			expect((await run(review, reviewArgs)).error).toBe('cubicube_invalid_renewal_review');
+		}
+		net.mockImplementationOnce(async () => {
+			vi.mocked(auth.resolveCubiBearerToken).mockReturnValue({
+				token: 'different-session',
+				status: { configured: true, source: 'keyring' }
+			});
+			return Response.json(mismatch);
+		});
+		expect((await run(review, reviewArgs)).error).toBe('cubicube_account_changed');
+	});
+
+	it('does not refresh, fall back to cookies, or relay upstream renewal errors', async () => {
+		vi.mocked(auth.resolveCubiRefreshToken).mockReturnValue('fixture-refresh');
+		net.mockResolvedValue(Response.json({ error: 'private-placeholder' }, { status: 401 }));
+		const result = await run(review, reviewArgs);
+		expect(result.ok).toBe(false);
+		expect(result.error).toBe('cubicube_401_renewal_review_unavailable');
+		expect(JSON.stringify(result)).not.toContain('private-placeholder');
+		expect(net).toHaveBeenCalledTimes(1);
+	});
 
 	it('reads the owned Connect registration once and exposes only the selected fields', async () => {
 		getAgentOsHub().setMode('observe');

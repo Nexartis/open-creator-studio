@@ -406,6 +406,11 @@ export function selectScopedToolsForTurn<T extends ScopedToolDescriptor>(
 		);
 	const wantsConnectors = /\b(mcp|connect|connector|claude|codex|cursor|windsurf|vscode|gemini)\b/i.test(lower);
 	const wantsRender = /\b(render|master|export|lufs|loudnorm|qc|ffmpeg|shader|timeline|clip|mix)\b/i.test(lower);
+	const wantsDomainReview =
+		/\b(?:renew(?:s|als?|ing)?|reactivat(?:e|ion)|expir(?:e[ds]?|ing|y|ation))\b/.test(lower) &&
+		(/\b(?:domains?|registrar)\b/.test(lower) ||
+			(/\b[a-z0-9-]+\.[a-z]{2,}\b/.test(lower) &&
+				!/\b(?:licenses?|licences?|rights|footage|media|clips?)\b/.test(lower)));
 	const wantsCubiCubes =
 		/\b(cubicube|cubicubes|cubi|stack|full[- ]?stack|fleet|hydrate|deploy|archetype|showrunner|broadcaster|template|evolve?ables?|storefront|buyer fork|failed fork|retry (?:my |the )?fork|fork starter|platform subdomain|fork destination)\b/i.test(
 			lower
@@ -430,6 +435,11 @@ export function selectScopedToolsForTurn<T extends ScopedToolDescriptor>(
 		if (
 			tool.category === 'cubicubes' &&
 			!wantsCubiCubes &&
+			!(
+				wantsDomainReview &&
+				!tool.mutates &&
+				(tool.name === 'cubicube_review_domain_renewal' || tool.name === 'cubicube_account_inventory')
+			) &&
 			options?.station !== 'cubicubes' &&
 			options?.station !== 'publish'
 		) {

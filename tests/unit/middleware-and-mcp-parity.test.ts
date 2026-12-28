@@ -63,6 +63,14 @@ describe('Phase 3: Middleware, Zod API Envelopes, Structured Logger & Unified MC
 		const schema = (name: string) => stdio.tools.find((tool) => tool.name === name)?.inputSchema;
 		expect(schema('studio_dev_apply_patch')?.properties?.operations).toHaveProperty('items');
 		expect(schema('studio_inspect_playlist_handoff')?.additionalProperties).toBe(false);
+		expect(schema('cubicube_review_domain_renewal')).toMatchObject({
+			additionalProperties: false,
+			required: ['controlPlaneUrl', 'domainId'],
+			properties: {
+				controlPlaneUrl: { enum: ['https://cubicube.com', 'https://dev.cubicube.com'] },
+				domainId: { type: 'string' }
+			}
+		});
 		expect(schema('cubicube_deploy_stack')).toMatchObject({
 			additionalProperties: false,
 			properties: {

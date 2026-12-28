@@ -46,6 +46,7 @@
 			"cubicube_retry_evolvable_fork",
 			"cubicube_check_evolvable_fork_retry",
 			"cubicube_get_creator_connect_registration",
+			"cubicube_review_domain_renewal",
 			"cubicube_request_handoff",
 			"cubicube_receive_handoff",
 			"cubicube_report_handoff",

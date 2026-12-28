@@ -19,6 +19,7 @@ export const STORE_TOOLS = [
 	'cubicube_retry_evolvable_fork',
 	'cubicube_check_evolvable_fork_retry',
 	'cubicube_get_creator_connect_registration',
+	'cubicube_review_domain_renewal',
 	...handoffNames
 ];
 const platformPath = '/api/subdomains/prepare-platform';
@@ -99,6 +100,52 @@ const connectRegistration = z
 			? row.domainMatches !== null && row.callbackMatches !== null
 			: row.domainMatches === null && row.callbackMatches === null && row.authenticatedAt === null
 	);
+
+// CubiCube owns the decision. A review never returns a payment link or provider payload.
+const utc = z.iso.datetime({ precision: 3 });
+const renewalReview = z
+	.object({
+		domainId: id,
+		domainName: hostname,
+		status: z.enum(['active', 'parked', 'expired']),
+		paidThrough: utc,
+		reactivationDeadline: utc.nullable(),
+		registrarExpiresAt: utc.nullable(),
+		registrarAutoRenew: z.boolean().nullable(),
+		billing: z.enum(['clear', 'pending', 'open', 'paid', 'review']),
+		decision: z.enum(['owner_review', 'billing_review', 'retry']),
+		reason: z.enum([
+			'matched',
+			'term_mismatch',
+			'registrar_renewal',
+			'registrar_unavailable',
+			'billing_pending',
+			'manual_payment',
+			'window_closed'
+		]),
+		checkedAt: utc
+	})
+	.refine((row) => {
+		if (row.status === 'expired' && !row.reactivationDeadline) return false;
+		if (row.status === 'active' && row.reactivationDeadline) return false;
+		if (row.reactivationDeadline && row.checkedAt >= row.reactivationDeadline)
+			return row.decision === 'billing_review' && row.reason === 'window_closed';
+		const unavailable = row.decision === 'retry' && row.reason === 'registrar_unavailable';
+		if (!row.registrarExpiresAt) return unavailable;
+		if (Math.floor(Date.parse(row.registrarExpiresAt) / 1000) * 1000 !== Date.parse(row.paidThrough))
+			return row.decision === 'billing_review' && row.reason === 'term_mismatch';
+		if (row.registrarAutoRenew === null) return unavailable;
+		if (row.registrarAutoRenew)
+			return row.decision === 'billing_review' && row.reason === 'registrar_renewal';
+		if (row.decision === 'billing_review')
+			return row.reason === 'billing_pending' && row.billing !== 'clear';
+		if (row.decision !== 'owner_review') return false;
+		return (
+			(row.reason === 'matched' && row.billing === 'clear') ||
+			(row.reason === 'manual_payment' && row.billing === 'open')
+		);
+	});
+
 const retryFork = z
 	.strictObject({
 		controlPlaneUrl: plane.unwrap(),
@@ -382,6 +429,41 @@ export function registerStorefront(host: PluginHostContext, options: CubiClientR
 					coreCubiId: row.domainId ? indexed.get(row.domainId) : undefined
 				}))
 			};
+		}
+	});
+	host.registerAction({
+		...read,
+		name: STORE_TOOLS[14],
+		description:
+			'Review an owned domain’s renewal, reactivation window, registrar term and billing status. Present the account link for owner review or the support link for Billing. This does not authorize payment or change the domain.',
+		schema: z.strictObject({ controlPlaneUrl: plane.unwrap(), domainId: id }),
+		run: async ({ controlPlaneUrl, domainId }, caller) => {
+			const auth = host.getCubiAuth(controlPlaneUrl);
+			if (!auth.token?.trim()) throw new Error('cubicube_sign_in_required');
+			const path = `/domains/${encodeURIComponent(domainId)}`;
+			const response = await fetchControlPlaneJson(
+				`${controlPlaneUrl}/api${path}/renewal-review`,
+				{ method: 'GET', credentials: 'omit', cache: 'no-store' },
+				{ ...auth, refreshToken: null, hasRefreshToken: false },
+				options.fetchImpl ?? fetch,
+				12000,
+				{ ...options, signal: caller?.signal, allowCookieFallback: false }
+			);
+			if (host.getCubiAuth(controlPlaneUrl).token !== auth.token) throw new Error('cubicube_account_changed');
+			if (!response.ok || response.status !== 200)
+				throw new Error(`cubicube_${response.status}_renewal_review_unavailable`);
+			const parsed = renewalReview.safeParse(response.data);
+			if (!parsed.success || parsed.data.domainId !== domainId || response.data?.ok === false)
+				throw new Error('cubicube_invalid_renewal_review');
+			const result = { ok: true, ...parsed.data, accountUrl: `${controlPlaneUrl}/account${path}` };
+			if (parsed.data.decision !== 'billing_review') return result;
+			const query = new URLSearchParams({
+				category: 'billing',
+				domain: parsed.data.domainName,
+				subject: `Domain renewal review for ${parsed.data.domainName}`,
+				open: '1'
+			});
+			return { ...result, supportUrl: `${controlPlaneUrl}/support?${query}` };
 		}
 	});
 	const route = (domainId: string) => `/api/v1/workspace/${domainId}`;

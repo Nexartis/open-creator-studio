@@ -57,6 +57,16 @@ For a promoted Creator v2 site, match the active release to the approved commit 
 
 When `cubicube_hydrate_fleet` reports `untrustedCustomDomains`, or after deploying a custom domain/subdomain (`core-cubi-edge-omnicommerce-v1`, `showrunner-v2`, `broadcaster-v2`, or a universal app), use `studio_pair_owned_site({controlPlaneUrl, domainId, siteUrl, permission})` to add that exact HTTPS origin to Studio's trusted paired origins. Studio verifies live control-plane ownership and requires a non-bundleable individual approval card in Co-Drive before persisting trust.
 
+### Review an existing domain renewal
+
+Find the exact hostname in `cubicube_account_inventory` and use its domain ID. If the domain has no app, open it under **Account → Domains** and use the ID in the account URL. Call `cubicube_review_domain_renewal({controlPlaneUrl, domainId})` with `https://cubicube.com` or `https://dev.cubicube.com` for that same account. This read works in Observe mode. A review cannot change a renewal preference, charge a card, extend a term or reactivate a site.
+
+Compare `paidThrough` with `registrarExpiresAt` and check `billing`, `reactivationDeadline` and `checkedAt`. Follow the returned decision.
+
+- `billing_review` — Show the discrepancy and the `supportUrl` for the owner to contact Billing. If the registrar already extended the term, preserve the outstanding invoice. Do not start another purchase.
+- `owner_review` — Open `accountUrl` for the owner to verify the current term and price. The owner confirms any payment in CubiCube, including an existing manual payment.
+- `retry` — Registrar evidence is incomplete. Wait before requesting another review. Do not infer a paid term or authorize a payment.
+
 ### Purchase a domain and deploy onto an inline subdomain
 
 1. Check availability and retail pricing with `cubicube_search_domains`.

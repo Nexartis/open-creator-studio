@@ -57,17 +57,27 @@ export function completeAudioProxy(path: string, source: NonNullable<ReturnType<
 
 // WebM often has a duration for the container only. Decode each requested
 // stream separately so a longer soundtrack cannot hide a truncated picture.
-function decodedDuration(path: string, kind: 'v' | 'a') {
+function decodedDuration(path: string, kind: 'v' | 'a', target: number) {
+	// Older FFmpeg releases report the last frame's start in out_time_us.
+	// Decode from the beginning, retaining only the tail's packet timings.
+	// trim/atrim preserve timestamps and keep the output small for long clips.
+	const start = Math.max(0, target - 10);
+	const filters = kind === 'v'
+		? ['-vf', `trim=start=${start}`, '-fps_mode', 'passthrough', '-c:v', 'wrapped_avframe']
+		: ['-af', `atrim=start=${start}`];
 	const decoded = spawnSync(
 		process.env.OPEN_CREATOR_FFMPEG_PATH?.trim() || 'ffmpeg',
 		['-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output_stream',
-			'-nostats', '-stats_period', '120', '-progress', 'pipe:1', '-i', path,
-			'-map', `0:${kind}:0`, ...(kind === 'v' ? ['-fps_mode', 'passthrough'] : []), '-f', 'null', '-'],
+			'-nostats', '-stats_period', '120', '-progress', 'pipe:2', '-i', path,
+			'-map', `0:${kind}:0`, ...filters, '-f', 'framecrc', 'pipe:1'],
 		{ encoding: 'utf8', timeout: 120_000 }
 	);
-	if (decoded.status !== 0 || !/^progress=end$/m.test(decoded.stdout)) return null;
-	const micros = decoded.stdout.match(/^out_time_us=[0-9]+$/gm)?.at(-1)?.split('=')[1];
-	return micros ? duration(Number(micros) / 1_000_000) : null;
+	if (decoded.status !== 0 || !/^progress=end$/m.test(decoded.stderr)) return null;
+	const timeBase = decoded.stdout.match(/^#tb 0: (\d+)\/(\d+)$/m);
+	// framecrc fields are stream, DTS, PTS, duration, size and checksum.
+	const last = [...decoded.stdout.matchAll(/^0,\s*-?\d+,\s*(-?\d+),\s*(\d+),/gm)].at(-1);
+	if (!timeBase || !last || !Number(last[2])) return null;
+	return duration((Number(last[1]) + Number(last[2])) * Number(timeBase[1]) / Number(timeBase[2]));
 }
 
 /** A transcode hitting the output byte cap can exit successfully with a shorter movie. */
@@ -78,7 +88,7 @@ export function completeVideoProxy(path: string, source: NonNullable<ReturnType<
 	const matches = (kind: 'v' | 'a', actual: number | null, expected: number | null) => {
 		const target = expected ?? source.durationSeconds;
 		if (actual !== null && Math.abs(actual - target) > 0.05) return false;
-		const decoded = decodedDuration(path, kind);
+		const decoded = decodedDuration(path, kind, target);
 		return decoded !== null && Math.abs(decoded - target) <= 0.05;
 	};
 	return matches('v', proxy.videoSeconds, source.videoSeconds) &&

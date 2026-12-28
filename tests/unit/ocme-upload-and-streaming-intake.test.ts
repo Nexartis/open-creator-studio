@@ -3,7 +3,7 @@
 // disk-guarded streamed downloads, streamed rendition upload, and >16 GiB layer review.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -224,7 +224,7 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 	});
 
 	it('streams uploadRenditionToCreatorCubi as a ReadableStream with Content-Length instead of readFileSync', async () => {
-		const dir = makeTempDir('ocs-rendition-stream-');
+		const dir = realpathSync(makeTempDir('ocs-rendition-stream-'));
 		const proxyPath = join(dir, 'proxy.mp4');
 		const payload = Buffer.from('proxy-stream-bytes-0123456789');
 		writeFileSync(proxyPath, payload);

@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { LocalAssetRecord, MasteringProfileId } from '$lib/studio/types';
@@ -13,6 +14,7 @@ import {
 	type BusControlState
 } from '$lib/server/audio-mastering-service';
 import { getStudioStore, resolveMediaRoot } from '$lib/server/studio-store';
+import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import { contributingImports, observeSources, reviewSources, sourceBinding } from '$lib/server/master-sources';
 import { renderTimingKey } from '$lib/server/timeline-cues';
 import { sameUploadSource } from '$lib/server/verified-upload';
@@ -43,7 +45,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	const bitDepth: 16 | 24 = body?.bitDepth === 16 ? 16 : 24;
 	const rendersDir = join(resolveMediaRoot(), 'projects', project.slug, 'renders');
 	mkdirSync(rendersDir, { recursive: true });
-	const outputWavPath = join(rendersDir, `master-audio-${randomUUID()}.wav`);
+	// The receipt, returned path and upload check must use the same physical directory.
+	const outputDir = assertPathWithinMediaRoots(rendersDir, resolveAllAuthorizedMediaRoots()).realPath;
+	const outputWavPath = join(outputDir, `master-audio-${randomUUID()}.wav`);
 	reserveOutput(store, outputWavPath);
 
 	try {

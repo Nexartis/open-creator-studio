@@ -77,6 +77,20 @@ it('remembers a projectless duplicate and refuses a conflicting bulk collection 
 	expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+	['complete', 12, 12, true],
+	['short picture', 11.8, 12, false],
+	['short sound', 12, 11.8, false]
+] as const)('checks the end of each decoded WebM track at 5 fps (%s)', (name, video, audio, valid) => {
+	const file = join(root, `${name}.webm`);
+	execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', `color=red:s=64x64:r=5:d=${video}`,
+		'-f', 'lavfi', '-i', `sine=f=500:r=48000:d=${audio}`, '-c:v', 'libvpx-vp9',
+		'-deadline', 'realtime', '-threads', '1', '-c:a', 'libopus', file]);
+	const measured = probeMediaMetadata(file)!;
+	expect(measured.durationSeconds).toBeCloseTo(12, 1);
+	expect(completeVideoProxy(file, measured)).toBe(valid);
+});
+
 it('decodes small direct videos and reports rejected companions without skipping the poster', async () => {
 	const damaged = join(root, 'damaged.mp4');
 	const bytes = readFileSync(source);

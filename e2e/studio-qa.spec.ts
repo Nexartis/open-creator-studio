@@ -169,6 +169,13 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 			(r) => new URL(r.url()).pathname === '/api/timeline' && r.request().method() === 'POST'
 		);
 		await page.getByRole('button', { name: 'Assemble & Master Timeline' }).click();
+		const initial = await defaultMeasurement;
+		expect(initial.request().postDataJSON().runMasterQc).toBe(true);
+		const master = await initial.json();
+		// Fail on the actual render or measurement before waiting for its success notification.
+		expect(master.ok, String(master.error ?? initial.status())).toBe(true);
+		expect(master.qc?.ok, JSON.stringify(master.qc?.issues)).toBe(true);
+		expect(master.receipt?.qcPassed).toBe(true);
 		await expect(page.getByText(/Mastered .* BT\.709 timeline/i)).toBeVisible({ timeout: 30_000 });
 		// Drain delayed saves before later edits can race browser teardown.
 		await page.unrouteAll({ behavior: 'wait' });
@@ -187,11 +194,7 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		const outputFilePath = mediaUrl.searchParams.get('path') ?? '';
 		expect(outputFilePath.endsWith('.mp4')).toBe(true);
 		// The default editor export measures the final encode. The sidecar must match that result.
-		const initial = await defaultMeasurement;
-		expect(initial.request().postDataJSON().runMasterQc).toBe(true);
-		const master = await initial.json();
-		expect(master.receipt).toMatchObject({ outputPath: outputFilePath, qcPassed: true });
-		expect(master.qc.ok).toBe(true);
+		expect(master.receipt.outputPath).toBe(outputFilePath);
 		expect(master.qc.loudness.targetLufs).toBe(-14);
 		const sidecar = JSON.parse(readFileSync(outputFilePath.replace(/\.mp4$/, '.omarchy-media.json'), 'utf8'));
 		expect(sidecar.technical).toMatchObject({

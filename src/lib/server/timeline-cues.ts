@@ -27,11 +27,18 @@ export function renderTimingKey(projectId: string, canonicalPath: string) {
 	);
 }
 
+function audioDelayMs(clip: TimelineAudioClip) {
+	return Number.isFinite(clip.startSeconds) ? Math.round(Math.max(0, clip.startSeconds) * 1000) : 0;
+}
+
+export function startsBeforePictureEnd(clip: TimelineAudioClip, pictureMs: number | null) {
+	return pictureMs === null || audioDelayMs(clip) < pictureMs;
+}
+
 export function audioTiming(clip: TimelineAudioClip, index: number) {
-	const start = Number.isFinite(clip.startSeconds) ? Math.max(0, clip.startSeconds) : 0;
 	const trim = clip.trimStartSeconds ?? 0;
 	return {
-		delayMs: Math.round(start * 1000),
+		delayMs: audioDelayMs(clip),
 		trimStart: Number.isFinite(trim) ? Math.max(0, trim) : 0,
 		dur: validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `audio_${index}`)
 	};
@@ -63,7 +70,7 @@ export function planContributions(timeline: TimelineClips, waveBuses?: readonly 
 	});
 
 	for (const [index, clip] of timelineAudioClips(timeline).entries()) {
-		if (clip.muted || (waveBuses && !waveBuses.includes(clip.bus))) continue;
+		if (clip.muted || (waveBuses && !waveBuses.includes(clip.bus)) || !startsBeforePictureEnd(clip, pictureMs)) continue;
 		const { delayMs, trimStart, dur } = audioTiming(clip, index);
 		const requestedEnd = delayMs + Math.round(dur * 1000);
 		// Audio-only projects have no picture boundary.

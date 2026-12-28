@@ -302,17 +302,19 @@ describe('timeline audio intent', () => {
 			{ sourceStartMs: 1000, startMs: 0, endMs: 2000 },
 			{ startMs: 1550, endMs: 3550 }
 		]);
+		const dryWavPath = join(root, 'dry-mix.wav');
 		const wave = await mixAndMasterTimelineAudio({
-			timeline, outputWavPath: join(root, 'mix.wav'), profileId: 'spoken-edu'
+			timeline, outputWavPath: join(root, 'mix.wav'), profileId: 'spoken-edu', dryWavPath
 		});
-		for (const file of [result.receipt.outputPath, wave.outputWavPath]) {
+		for (const [stage, file] of [['dry', dryWavPath], ['WAV', wave.outputWavPath], ['MP4', result.receipt.outputPath]]) {
 			const pcm = decoded(file);
+			expect(level(pcm, 0.4, 1100), `${stage} bed before dissolve`).toBeGreaterThan(200);
 			expect(level(pcm, 0.4, 660)).toBeGreaterThan(200);
 			expect(level(pcm, 0.4, 330)).toBeLessThan(20);
 			expect(level(pcm, 1.7, 660)).toBeGreaterThan(100);
 			expect(level(pcm, 1.7, 880)).toBeGreaterThan(100);
 			expect(level(pcm, 2.4, 880)).toBeGreaterThan(200);
-			expect(level(pcm, 2.4, 1100)).toBeGreaterThan(200);
+			expect(level(pcm, 2.4, 1100), `${stage} bed after dissolve`).toBeGreaterThan(200);
 			expect(level(pcm, 3.4, 1100)).toBeLessThan(level(pcm, 2.4, 1100) * 0.4);
 		}
 	}, 20_000);
@@ -410,6 +412,61 @@ describe('timeline audio intent', () => {
 		expect((await uploadRenditionToCreatorCubi(audio)).ok).toBe(false);
 		expect(await publish()).toMatchObject({ ok: false, error: 'render_receipt_mismatch' });
 	}, 20_000);
+
+	it('selects delayed embedded audio in media time through the last source sample', async () => {
+		const delayed = join(root, 'delayed.mkv');
+		ffmpeg('-f', 'lavfi', '-i', 'color=c=blue:s=320x240:r=30:d=3',
+			'-itsoffset', '0.5', '-f', 'lavfi', '-i',
+			"aevalsrc='0.15*sin(2*PI*if(lt(t,0.5),330,if(lt(t,1),660,880))*t)':s=48000:d=2.5",
+			'-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-c:a', 'pcm_s16le', delayed);
+		const start = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0',
+			'-show_entries', 'stream=start_time', '-of', 'csv=p=0', delayed]);
+		expect(Number(start.toString().trim())).toBe(0.5);
+		const timeline = cut();
+		timeline.videoClips = [{ ...timeline.videoClips[0], sourcePath: delayed }];
+		getStudioStore().saveTimeline(timeline);
+		const video = await renderProjectTimeline(timeline.projectId);
+		const wave = await mixAndMasterTimelineAudio({ timeline, outputWavPath: join(root, 'delayed.wav') });
+		for (const path of [video.receipt.outputPath, wave.outputWavPath]) {
+			const pcm = decoded(path);
+			expect(level(pcm, 0.2, 660)).toBeGreaterThan(200);
+			expect(level(pcm, 0.2, 880)).toBeLessThan(20);
+			expect(level(pcm, 1.8, 880)).toBeGreaterThan(200);
+		}
+	}, 15_000);
+
+	it('uses only audio before a shortened picture end, even when the preview clock pads to two seconds', async () => {
+		const timeline = cut();
+		timeline.videoClips = [{ ...timeline.videoClips[0], durationSeconds: 1.5 }];
+		timeline.keepClipAudio = false;
+		const tail = { ...bed, sourcePath: join(root, 'discarded.wav'), startSeconds: 1.5, durationSeconds: 0 };
+		timeline.audioClips = [tail, { ...bed, id: 'in-cut', trimStartSeconds: 4.5 },
+			{ ...tail, id: 'later', startSeconds: 1.75 }];
+		const store = getStudioStore();
+		store.saveTimeline(timeline);
+		const video = await renderProjectTimeline(timeline.projectId, { includeCueSheet: true });
+		expect(video.cueSheet?.cues.map((cue) => cue.lane)).toEqual(['video', 'music']);
+		const wave = await mixAndMasterTimelineAudio({ timeline, outputWavPath: join(root, 'short-cut.wav') });
+		for (const path of [video.receipt.outputPath, wave.outputWavPath]) {
+			const pcm = decoded(path);
+			expect(level(pcm, 0.5, 1100)).toBeGreaterThan(200);
+			expect(level(pcm, 0.5, 660)).toBeLessThan(20);
+		}
+	}, 15_000);
+
+	it('keeps an out-of-cut soundtrack private and refuses to master it alone', async () => {
+		const timeline = cut();
+		timeline.keepClipAudio = false;
+		timeline.audioClips = [{ ...bed, startSeconds: 3.55 }];
+		getStudioStore().saveTimeline(timeline);
+		const video = await renderProjectTimeline(timeline.projectId, { includeCueSheet: true });
+		expect(video.cueSheet?.silent).toBe(true);
+		expect(video.receipt.qcPassed).toBe(false);
+		expect(decoded(video.receipt.outputPath).some((sample) => sample !== 0)).toBe(false);
+		await expect(mixAndMasterTimelineAudio({
+			timeline, outputWavPath: join(root, 'out-of-cut.wav')
+		})).rejects.toThrow('no_active_audio_clips_to_master');
+	}, 15_000);
 
 	it('keeps a muted cut silent and private even when another audio asset exists', async () => {
 		const timeline = cut();

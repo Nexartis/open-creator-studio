@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
-import { audioTiming } from '$lib/server/timeline-cues';
+import { audioTiming, startsBeforePictureEnd } from '$lib/server/timeline-cues';
 import type { PlannedAudioClip } from '$lib/studio/timeline-windows';
 
 /** Use the same source, edit envelope, and bus processing for the WAV, audition and MP4. */
-export function timelineMix(activeAudio: PlannedAudioClip[], targetAudioDuration: number) {
+export function timelineMix(clips: PlannedAudioClip[], targetAudioDuration: number, pictureDuration = targetAudioDuration) {
+	// Exclude retained edits before opening files or assigning FFmpeg input and check indices.
+	const pictureMs = Math.round(pictureDuration * 1000);
+	const activeAudio = clips.filter((clip) => startsBeforePictureEnd(clip, pictureMs));
 	if (!activeAudio.length) throw new Error('no_active_audio_clips_to_master');
+	const outputSamples = Math.round(targetAudioDuration * 1000) * 48;
 	const roots = resolveAllAuthorizedMediaRoots();
 	const inputArgs: string[] = [];
 	const filters: string[] = [];
@@ -26,15 +30,17 @@ export function timelineMix(activeAudio: PlannedAudioClip[], targetAudioDuration
 		const fadeOut = Number.isFinite(clip.fadeOutSeconds ?? 0.1)
 			? Math.max(0, Math.min(3, clip.fadeOutSeconds ?? 0.1))
 			: 0.1;
-		const audibleDuration = Math.min(dur, targetAudioDuration - delayMs / 1000);
-		if (audibleDuration <= 0) throw new Error('audio_clip_outside_picture');
-		const fadeOutStart = Math.max(0, audibleDuration - fadeOut);
-		// FFmpeg interprets d=0 as its default ramp, even on a hard cut.
-		const inFilter = Number(fadeIn.toFixed(3)) > 0 ? `,afade=t=in:st=0:d=${fadeIn.toFixed(3)}` : '';
-		const outFilter = Number(fadeOut.toFixed(3)) > 0
-			? `,afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${fadeOut.toFixed(3)}`
-			: '';
+		// Put WAV and container audio on the same sample clock before trimming or fading.
 		const rate = clip.playbackRate ?? 1;
+		const audibleSamples = Math.min(Math.round(dur * 48000), (pictureMs - delayMs) * 48);
+		const sourceSamples = Math.round(audibleSamples * rate);
+		const attack = Math.round(fadeIn * 48000);
+		const release = Math.round(fadeOut * 48000);
+		// Omit zero-length fades so hard cuts never pick up a default ramp.
+		const inFilter = attack > 0 ? `,afade=t=in:ss=0:ns=${attack}` : '';
+		const outFilter = release > 0
+			? `,afade=t=out:ss=${Math.max(0, audibleSamples - release)}:ns=${release}`
+			: '';
 		// Keep each tempo stage in the 0.5–2 range to avoid skipping input samples.
 		const tempo = rate === 1 ? '' : rate >= 0.5 && rate <= 2
 			? `,atempo=${rate}`
@@ -46,12 +52,16 @@ export function timelineMix(activeAudio: PlannedAudioClip[], targetAudioDuration
 
 		// Require a decoded sample at the end of each requested source window, before
 		// tempo, mixing or padding can conceal a short input. Allow 1 ms for rounding.
-		const lastSample = Math.max(0, Math.round((audibleDuration * rate - 0.001) * 48000));
+		const lastSample = Math.max(0, sourceSamples - 48);
 		windowMaps.push('-map', `[check${idx}]`);
 		filters.push(
-			`[${idx}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur * rate},asetpts=PTS-STARTPTS,asplit=2[raw${idx}][span${idx}]`,
+			`[${idx}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asettb=1/48000,` +
+				// Select in media time first. A delayed track's first decoded sample need not be at zero.
+				`atrim=start=${trimStart},asetpts=N/SR/TB,atrim=end_sample=${sourceSamples},asplit=2[raw${idx}][span${idx}]`,
 			`[span${idx}]atrim=start_sample=${lastSample}:end_sample=${lastSample + 1},asetpts=PTS-STARTPTS[check${idx}]`,
-			`[raw${idx}]anull${tempo},atrim=duration=${dur}${voiceChain}${inFilter}${outFilter},volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${targetAudioDuration.toFixed(3)},atrim=0:${targetAudioDuration.toFixed(3)}[a${idx}]`
+			`[raw${idx}]anull${tempo},atrim=end_sample=${audibleSamples},asetpts=N/SR/TB${voiceChain}${inFilter}${outFilter},` +
+				`volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_len=${outputSamples},` +
+				`atrim=end_sample=${outputSamples},asetnsamples=n=1024:p=0,asetpts=N/SR/TB[a${idx}]`
 		);
 		if (clip.bus === 'voice') voiceLabels.push(`[a${idx}]`);
 		else if (clip.bus === 'sfx') sfxLabels.push(`[a${idx}]`);

@@ -67,6 +67,7 @@ import {
 	planContributions,
 	computeClipTimelineWindows,
 	renderTimingKey,
+	startsBeforePictureEnd,
 	transitionOverlap,
 	validateTimelineClipDurationSeconds,
 	videoTiming
@@ -848,8 +849,9 @@ export async function renderProjectTimeline(
 		mkdirSync(scratchParent, { recursive: true });
 		const scratch = await mkdtemp(join(scratchParent, '.tmp-render-'));
 		scratchPath = scratch;
-		const outDir = join(mediaRoot, 'projects', project.slug, 'renders');
-		mkdirSync(outDir, { recursive: true });
+		const renderDir = join(mediaRoot, 'projects', project.slug, 'renders');
+		mkdirSync(renderDir, { recursive: true });
+		const outDir = assertPathWithinMediaRoots(renderDir, resolveAllAuthorizedMediaRoots()).realPath;
 		const runId = `master-${Date.now()}-${randomUUID()}`;
 		const outMp4 = join(outDir, `${runId}.mp4`);
 		const outM4a = join(outDir, `${runId}.m4a`);
@@ -859,7 +861,10 @@ export async function renderProjectTimeline(
 		// STAGE 1 (AUDIO-FIRST): Mix A1/A2/A3 buses & apply 2-Pass EBU R128 loudnorm
 		// =========================================================================
 		const initial = { imports, observations: await observeSources(timeline) };
-		const activeAudio = timelineAudioClips(timeline).filter((clip) => !clip.muted);
+		// Short previews pad the audio clock to two seconds, but only the picture can admit a track.
+		const pictureDuration = computeClipTimelineWindows(timeline.videoClips).windows.at(-1)!.endSec;
+		const pictureMs = Math.round(pictureDuration * 1000);
+		const activeAudio = timelineAudioClips(timeline).filter((clip) => !clip.muted && startsBeforePictureEnd(clip, pictureMs));
 		const preMasterWav = join(scratch, 'pre-master-audio.wav');
 		const masterWav = join(scratch, 'master-audio.wav');
 
@@ -871,7 +876,7 @@ export async function renderProjectTimeline(
 				renderTimeoutMs
 			);
 		} else {
-			const { inputArgs, graph, checkOutput } = timelineMix(activeAudio, targetAudioDuration);
+			const { inputArgs, graph, checkOutput } = timelineMix(activeAudio, targetAudioDuration, pictureDuration);
 			await runFfmpeg(
 				['-xerror', ...inputArgs, '-filter_complex', graph, '-map', '[aout]',
 					'-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', preMasterWav, ...checkOutput],
@@ -1316,9 +1321,7 @@ export async function renderProjectTimeline(
 		// =========================================================================
 		// Hold both output paths before encoding, then bind the completed MP4
 		// before any companion, QC or receipt step can fail.
-		const renderRoot = realpathSync(outDir);
-		for (const name of [`${runId}.mp4`, `${runId}.m4a`]) {
-			const path = join(renderRoot, name);
+		for (const path of [outMp4, outM4a]) {
 			reserveOutput(store, path);
 			pendingOutputs.push(path);
 		}

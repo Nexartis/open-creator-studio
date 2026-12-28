@@ -123,9 +123,10 @@ function buildCompliance(
 }
 
 export async function probeAudioMasteringMetrics(
-	filePath: string
+	filePath: string,
+	options?: { requireFullDecode?: boolean }
 ): Promise<AudioMasteringProbeResult> {
-	const squircleBin = resolveNativeSquircleBinary();
+	const squircleBin = options?.requireFullDecode ? null : resolveNativeSquircleBinary();
 	if (squircleBin) {
 		try {
 			const res = await runGuarded(squircleBin, ['probe', '--json', filePath], 60_000);
@@ -137,7 +138,12 @@ export async function probeAudioMasteringMetrics(
 				const integratedLufs = Number(p.integratedLufs);
 				const truePeakDbtp = Number(p.truePeakDbtp ?? p.truePeakDbfs);
 				const lraLu = Number(p.lraLu ?? 0);
-				if (Number.isFinite(integratedLufs) && Number.isFinite(truePeakDbtp)) {
+				const sampleRate = Number(p.sampleRate);
+				const channels = Number(p.channels);
+				const durationSec = Number(p.durationSec);
+				if (Number.isFinite(integratedLufs) && Number.isFinite(truePeakDbtp) && Number.isFinite(lraLu) &&
+					Number.isFinite(durationSec) && durationSec > 0 && Number.isInteger(sampleRate) && sampleRate > 0 &&
+					Number.isInteger(channels) && channels > 0) {
 					const spectral =
 						p.spectral && typeof p.spectral === 'object'
 							? (p.spectral as { sub: number; lowMid: number; presence: number; air: number })
@@ -153,9 +159,9 @@ export async function probeAudioMasteringMetrics(
 						engine: 'squircle-native',
 						elapsedMs: res.elapsedMs,
 						probe: {
-							sampleRate: Number(p.sampleRate ?? 48_000),
-							channels: Number(p.channels ?? 2),
-							durationSec: Number(p.durationSec ?? 0),
+							sampleRate,
+							channels,
+							durationSec,
 							integratedLufs,
 							shortTermMaxLufs: Number.isFinite(Number(p.shortTermMaxLufs))
 								? Number(p.shortTermMaxLufs)
@@ -195,7 +201,7 @@ export async function probeAudioMasteringMetrics(
 				'-select_streams',
 				'a:0',
 				'-show_entries',
-				'stream=sample_rate,channels:format=duration',
+				'stream=sample_rate,channels,duration:format=duration,format_name',
 				'-of',
 				'json',
 				filePath
@@ -207,6 +213,8 @@ export async function probeAudioMasteringMetrics(
 			[
 				'-nostdin',
 				'-hide_banner',
+				'-xerror',
+				'-abort_on', 'empty_output_stream',
 				'-i',
 				filePath,
 				'-vn',
@@ -220,8 +228,18 @@ export async function probeAudioMasteringMetrics(
 		)
 	]);
 
-	const parsedMeta = streamInfo.status === 0 ? JSON.parse(streamInfo.stdout || '{}') : {};
-	const audioStream = parsedMeta.streams?.[0] ?? {};
+	if (streamInfo.status !== 0) throw new Error('audio_probe_metadata_failed');
+	if (loudInfo.status !== 0) throw new Error('audio_probe_decode_failed');
+	const parsedMeta = JSON.parse(streamInfo.stdout || '{}');
+	const audioStream = parsedMeta.streams?.[0];
+	if (options?.requireFullDecode && parsedMeta.format?.format_name !== 'wav') {
+		throw new Error('mastering_output_not_wave');
+	}
+	const sampleRate = Number(audioStream?.sample_rate);
+	const channels = Number(audioStream?.channels);
+	const durationSec = Number(audioStream?.duration ?? parsedMeta.format?.duration);
+	if (!Number.isInteger(sampleRate) || sampleRate <= 0 || !Number.isInteger(channels) || channels <= 0 ||
+		!Number.isFinite(durationSec) || durationSec <= 0) throw new Error('audio_probe_invalid_measurement');
 	const loud = parseLoudnormJson(loudInfo.stderr);
 	if (!loud) {
 		throw new Error('audio_probe_loudnorm_parse_failed');
@@ -231,9 +249,9 @@ export async function probeAudioMasteringMetrics(
 		engine: 'ffmpeg-ebur128',
 		elapsedMs: streamInfo.elapsedMs + loudInfo.elapsedMs,
 		probe: {
-			sampleRate: Number(audioStream.sample_rate ?? 48_000),
-			channels: Number(audioStream.channels ?? 2),
-			durationSec: Number(parsedMeta.format?.duration ?? 0),
+			sampleRate,
+			channels,
+			durationSec,
 			integratedLufs: loud.inputI,
 			shortTermMaxLufs: null,
 			momentaryMaxLufs: null,

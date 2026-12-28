@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { computeClipTimelineWindows, videoTiming } from './timeline-windows';
 import type { StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 
 export interface BarBeatPosition {
@@ -32,22 +33,17 @@ export function clampBpm(bpm: number | undefined | null): number {
 }
 
 export function reflowVideoClips(clips: TimelineVideoClip[]): TimelineVideoClip[] {
-	let cursor = 0;
-	return clips.map((clip) => {
-		const duration = Math.max(0.5, Number.isFinite(clip.durationSeconds) ? clip.durationSeconds : 3);
-		const next: TimelineVideoClip = {
-			...clip,
-			durationSeconds: Number(duration.toFixed(2)),
-			startSeconds: Number(cursor.toFixed(2))
-		};
-		cursor += next.durationSeconds;
-		return next;
-	});
+	const normalized = clips.map((clip) => ({
+		...clip,
+		durationSeconds: Math.max(0.5, Number.isFinite(clip.durationSeconds) ? clip.durationSeconds : 3)
+	}));
+	const { windows } = computeClipTimelineWindows(normalized);
+	return normalized.map((clip, index) => ({ ...clip, startSeconds: windows[index].startSec }));
 }
 
 export function computeTotalDuration(timeline: StudioTimeline | null): number {
 	if (!timeline) return 10;
-	const vEnd = timeline.videoClips.reduce((acc, c) => acc + Math.max(0, c.durationSeconds), 0);
+	const vEnd = computeClipTimelineWindows(timeline.videoClips).windows.at(-1)?.endSec ?? 0;
 	const aEnd = timeline.audioClips.reduce(
 		(acc, c) => Math.max(acc, Math.max(0, c.startSeconds) + Math.max(0, c.durationSeconds)),
 		0
@@ -136,14 +132,14 @@ export function findActiveVideoClipAt(
 	const safeSec = Math.max(0, Number.isFinite(playheadSec) ? playheadSec : 0);
 	const ordered = reflowVideoClips(clips);
 
-	for (let i = 0; i < ordered.length; i++) {
+	// A single-frame monitor follows the incoming clip during an overlap.
+	for (let i = ordered.length - 1; i >= 0; i--) {
 		const clip = ordered[i];
 		const clipEnd = clip.startSeconds + clip.durationSeconds;
 		const isLast = i === ordered.length - 1;
 		if (safeSec >= clip.startSeconds && (safeSec < clipEnd || (isLast && safeSec <= clipEnd + 0.02))) {
 			const localOffsetSec = Number(Math.max(0, Math.min(clip.durationSeconds, safeSec - clip.startSeconds)).toFixed(3));
-			const speed = clip.speed && clip.speed > 0 ? clip.speed : 1;
-			const trimStart = Math.max(0, clip.trimStartSeconds ?? 0);
+			const { speed, trimStart } = videoTiming(clip, i);
 			const sourceTimeSec = Number((trimStart + localOffsetSec * speed).toFixed(3));
 			return {
 				clip,

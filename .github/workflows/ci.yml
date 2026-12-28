@@ -45,7 +45,15 @@ jobs:
 
       - name: Install FFmpeg (macOS)
         if: runner.os == 'macOS'
-        run: brew install ffmpeg
+        run: |
+          brew install ffmpeg-full
+          printf '%s\n' "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify caption rendering support (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ffmpeg -hide_banner -filters > "$RUNNER_TEMP/hcs-filters.txt"
+          grep -Eq '^[[:space:]]*[^[:space:]]+[[:space:]]+subtitles[[:space:]]' "$RUNNER_TEMP/hcs-filters.txt"
 
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'

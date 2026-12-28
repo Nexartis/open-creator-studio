@@ -5,6 +5,7 @@ import { stat, open } from 'node:fs/promises';
 import { assertPathWithinMediaRoots } from '@open-creator-studio/desktop-shell';
 import { resolveAllAuthorizedMediaRoots } from '$lib/server/linked-folders';
 import type { StudioStore } from '$lib/server/studio-store';
+import { waveBuses } from './wav-receipt';
 import { planContributions, renderTimingKey } from '$lib/server/timeline-cues';
 import type { SourceCheck, StudioTimeline } from '$lib/studio/types';
 
@@ -31,11 +32,11 @@ function stillCurrent(path: string, observation: Observation, roots: Roots) {
 
 // Match catalog paths to the timeline's spelling, including aliases of a linked root.
 // Keep every matching grant so that ambiguous records remain visible and stop attribution.
-export function contributingImports(timeline: StudioTimeline, imports: Imports): Imports {
+export function contributingImports(timeline: StudioTimeline, imports: Imports, buses?: readonly string[]): Imports {
 	if (!imports.length) return [];
 	const roots = resolveAllAuthorizedMediaRoots();
 	const aliases = new Map<string, Set<string>>();
-	const paths = new Set(planContributions(timeline).rows.map(({ clip }) => clip.sourcePath));
+	const paths = new Set(planContributions(timeline, buses).rows.map(({ clip }) => clip.sourcePath));
 	for (const path of paths) {
 		try {
 			const { realPath } = assertPathWithinMediaRoots(path, roots);
@@ -78,11 +79,11 @@ async function observe(path: string): Promise<Observation | null> {
 }
 
 /** Stream each distinct file once per pass, without loading full clips or copying media. */
-export async function observeSources(timeline: StudioTimeline): Promise<SourceObservations> {
+export async function observeSources(timeline: StudioTimeline, buses?: readonly string[]): Promise<SourceObservations> {
 	const roots = resolveAllAuthorizedMediaRoots();
 	const byPath = new Map<string, Observation | null>();
 	const observed = new Map<string, Observation | null>();
-	for (const { clip } of planContributions(timeline).rows) {
+	for (const { clip } of planContributions(timeline, buses).rows) {
 		const path = clip.sourcePath;
 		if (observed.has(path)) continue;
 		try {
@@ -111,14 +112,15 @@ export function reviewSources(
 	timeline: StudioTimeline,
 	current: Imports,
 	observed: SourceObservations,
-	initial?: { imports: Imports; observations: SourceObservations }
+	initial?: { imports: Imports; observations: SourceObservations },
+	buses?: readonly string[]
 ) {
 	const roots = resolveAllAuthorizedMediaRoots();
 	const freshness = new Map<string, boolean>();
 	const records = recordsByPath(current);
 	const original = initial && recordsByPath(initial.imports);
 	const checks: SourceCheck[] = [];
-	const inputs = planContributions(timeline).rows.map(({ clip, ...interval }) => {
+	const inputs = planContributions(timeline, buses).rows.map(({ clip, ...interval }) => {
 		const path = clip.sourcePath;
 		const now = observed.get(path);
 		const before = initial?.observations.get(path);
@@ -173,5 +175,5 @@ export async function observeMasterInputs(
 	if (!binding.startsWith(`sources-v1:${timeline.revision}:`) || binding.endsWith(':hold')) {
 		throw new Error(changedSourceMessage);
 	}
-	return observeSources(timeline);
+	return observeSources(timeline, waveBuses(store, canonicalPath));
 }

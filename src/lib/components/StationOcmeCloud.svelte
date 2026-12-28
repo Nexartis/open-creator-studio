@@ -222,6 +222,7 @@
 	let savingCollection = $state(false);
 
 	// Manual rendition attach fallback
+	let renditionSite = $state('');
 	let manualContentDid = $state('');
 	let manualMasterFileHash = $state('');
 	let renditionValidationError = $state<string | null>(null);
@@ -258,7 +259,7 @@
 			lastProjectId = nextPid;
 			lastSyncedProjectSiteUrl = nextProjectSiteUrl;
 			cubiSiteUrl = nextProjectSiteUrl;
-			selectedReceiptId = receipts[0]?.id ?? '';
+			selectedReceiptId = '';
 			uploadTitle = activeProject?.title ?? '';
 			uploadDescription = '';
 			ocmeUploadResult = null;
@@ -278,11 +279,6 @@
 			if (!creatorEmail) creatorEmail = authStatus.email;
 			if (!sentinelEmail) sentinelEmail = authStatus.email;
 		}
-		if (!selectedReceiptId && receipts.length > 0) {
-			selectedReceiptId = receipts[0].id;
-		} else if (!selectedReceiptId && publishableAssets.length > 0) {
-			selectedReceiptId = `asset:${publishableAssets[0].id}`;
-		}
 		if (authStatus?.configured && authDrawerOpen && !sentinelLoginSessionId) {
 			authDrawerOpen = false;
 		}
@@ -293,6 +289,14 @@
 			}
 		}
 		const cleanSite = cubiSiteUrl.trim();
+		if (renditionSite !== cleanSite) {
+			renditionSite = cleanSite;
+			manualContentDid = '';
+			manualMasterFileHash = '';
+			ocmeUploadResult = null;
+			cloudSnapshot = null;
+			renditionValidationError = null;
+		}
 		const syncKey = `${nextPid ?? 'global'}::${cleanSite}`;
 		if (authStatus?.configured && cleanSite && autoSyncedCloudKey !== syncKey && !syncing) {
 			autoSyncedCloudKey = syncKey;
@@ -313,14 +317,18 @@
 		}
 	});
 
+	let publishableReceipts = $derived(
+		receipts.filter((r) => r.projectId === activeProject?.id && r.kind === 'timeline-master' && r.status === 'completed' && r.qcPassed)
+	);
 	let publishableAssets = $derived(
-		assets.filter((a) => a.kind === 'audio' || a.kind === 'video')
+		assets.filter((a) => (a.kind === 'audio' || a.kind === 'video') &&
+			!receipts.some((r) => r.sha256 === a.sha256 || r.outputPath === a.outputPath || r.audioProxyPath === a.outputPath))
 	);
 
 	let selectedReceipt = $derived(
 		selectedReceiptId.startsWith('asset:')
 			? null
-			: (receipts.find((r) => r.id === selectedReceiptId) ?? (selectedReceiptId ? null : receipts[0] ?? null))
+			: (publishableReceipts.find((r) => r.id === selectedReceiptId) ?? null)
 	);
 
 	let selectedLocalAsset = $derived(
@@ -356,8 +364,11 @@
 
 	async function connectAndSyncCloud() {
 		syncing = true;
+		const site = cubiSiteUrl.trim();
+		const project = activeProject?.id;
 		try {
-			await onSaveSiteUrl(cubiSiteUrl.trim());
+			await onSaveSiteUrl(site);
+			if (site !== cubiSiteUrl.trim() || project !== activeProject?.id) return;
 			const res = await fetch('/api/publish/cubi', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -367,6 +378,7 @@
 					projectId: activeProject?.id
 				})
 			}).then((r) => r.json());
+			if (site !== cubiSiteUrl.trim() || project !== activeProject?.id) return;
 			cloudSnapshot = res;
 			if (Array.isArray(res.publishedReleases)) publishedReleases = res.publishedReleases;
 			if (Array.isArray(res.attributionGrants)) attributionGrants = res.attributionGrants;
@@ -494,6 +506,8 @@
 		}
 		const allocations = resolvedSplits.allocations;
 		uploadingOcme = true;
+		const site = cubiSiteUrl.trim();
+		const project = activeProject?.id;
 		ocmeUploadResult = null;
 		try {
 			const res = await fetch('/api/publish/cubi', {
@@ -504,6 +518,7 @@
 					siteUrl: cubiSiteUrl.trim(),
 					projectId: activeProject?.id,
 					renderReceiptId: selectedReceipt?.id,
+					expectedSha256: selectedReceipt?.sha256 ?? selectedLocalAsset?.sha256,
 					localFilePath: sourcePath,
 					audioProxyPath: selectedReceipt?.audioProxyPath ?? null,
 					peaksPath: selectedReceipt?.peaksPath ?? null,
@@ -527,12 +542,11 @@
 					allocations
 				})
 			}).then((r) => r.json());
+			if (site !== cubiSiteUrl.trim() || project !== activeProject?.id) return;
 			ocmeUploadResult = res;
 			if (res.ok) {
 				manualContentDid = res.contentDid ?? '';
-				if (typeof res.fileHash === 'string' && /^[a-f0-9]{64}$/i.test(res.fileHash.trim())) {
-					manualMasterFileHash = res.fileHash.trim().toLowerCase();
-				}
+				manualMasterFileHash = '';
 				renditionValidationError = null;
 				showrunnerContentDid = res.contentDid ?? showrunnerContentDid;
 				const inviteMsg =
@@ -540,6 +554,7 @@
 						? ` · ${res.invitationsSent} new creator invite email(s) sent`
 						: '';
 				const extra = [
+					res.renditionsFailed?.length ? `Attachments failed (${res.renditionsFailed.join(', ')})` : '',
 					res.collectionBound ? `bound to /${targetCollectionSlug}` : '',
 					res.remixLicenseApplied ? 'ocme-license-v1 enabled' : '',
 					res.derivationsCount ? `${res.derivationsCount} derivation(s) linked` : ''
@@ -789,34 +804,32 @@
 		}
 	}
 
-	function resolveMasterFileHashForDid(contentDid: string, receiptHash?: string): string | null {
+	function resolveMasterFileHashForDid(contentDid: string): string | null {
 		const hex64 = (raw?: unknown): string | null => {
 			if (typeof raw !== 'string') return null;
 			const clean = raw.trim().toLowerCase();
 			return /^[a-f0-9]{64}$/.test(clean) ? clean : null;
 		};
+		if (renditionSite !== cubiSiteUrl.trim()) return null;
+		const candidates = new Set<string>();
 		const explicit = hex64(manualMasterFileHash);
-		if (explicit) return explicit;
-		if (ocmeUploadResult?.contentDid === contentDid) {
+		if (manualMasterFileHash.trim() && !explicit) return null;
+		if (explicit) candidates.add(explicit);
+		if (ocmeUploadResult?.ok && ocmeUploadResult.contentDid === contentDid) {
 			const fromUpload = hex64(ocmeUploadResult.fileHash);
-			if (fromUpload) return fromUpload;
+			if (fromUpload) candidates.add(fromUpload);
 		}
-		const matchingCloud = (cloudSnapshot?.releases ?? []).find(
-			(rel) => String(rel.contentDid ?? rel.did ?? '').trim() === contentDid
-		);
-		if (matchingCloud) {
-			const fromCloud = hex64(matchingCloud.fileHash ?? matchingCloud.file_hash ?? matchingCloud.sha256);
-			if (fromCloud) return fromCloud;
+		for (const rel of cloudSnapshot?.releases ?? []) {
+			if (String(rel.contentDid ?? rel.content_did ?? rel.did ?? '').trim() !== contentDid) continue;
+			for (const field of [rel.fileHash, rel.file_hash, rel.sha256]) {
+				const hash = hex64(field);
+				if (hash) candidates.add(hash);
+			}
 		}
-		const matchingLocal = publishedReleases.find((pr) => pr.contentDid === contentDid);
-		if (matchingLocal) {
-			const fromLocal = hex64(matchingLocal.provenanceManifestSha256);
-			if (fromLocal) return fromLocal;
-		}
-		return hex64(receiptHash);
+		return candidates.size === 1 ? [...candidates][0] : null;
 	}
 
-	async function pushRendition(path: string, hint: 'video_proxy' | 'audio_proxy' | 'peaks_json', hash?: string) {
+	async function pushRendition(path: string, hint: 'video_proxy' | 'audio_proxy' | 'peaks_json', receipt: RenderReceipt) {
 		renditionValidationError = null;
 		const contentDid = manualContentDid.trim();
 		if (!contentDid) {
@@ -824,10 +837,10 @@
 			onToast(renditionValidationError);
 			return;
 		}
-		const masterFileHash = resolveMasterFileHashForDid(contentDid, hash);
-		if (!masterFileHash) {
+		const masterFileHash = resolveMasterFileHashForDid(contentDid);
+		if (!masterFileHash || masterFileHash !== receipt.sha256 || !receipt.qcPassed) {
 			renditionValidationError =
-				'Master fileHash (64-char SHA-256) is required before attaching a rendition so CubiCube binds it to the master release instead of hashing rendition bytes. Sync cloud releases or paste the master SHA-256 hash.';
+				'Choose a QC-passed render that matches the release. Sync cloud releases or enter the master SHA-256 hash.';
 			onToast(renditionValidationError);
 			return;
 		}
@@ -838,6 +851,7 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					action: 'upload_rendition',
+					renderReceiptId: receipt.id,
 					siteUrl: cubiSiteUrl.trim(),
 					localFilePath: path,
 					hint,
@@ -1312,12 +1326,13 @@
 				<label class="block">
 					<span class="text-[10px] font-semibold text-[var(--ink-label)] uppercase">Source Render / Local Audio or Video</span>
 					<select bind:value={selectedReceiptId} class="studio-input mt-1 font-mono">
-						{#if receipts.length === 0 && publishableAssets.length === 0}
+						{#if publishableReceipts.length === 0 && publishableAssets.length === 0}
 							<option value="">No renders or local audio/video yet — import in Assets or render in Timeline</option>
 						{:else}
-							{#if receipts.length > 0}
+							<option value="">Choose a master or local asset</option>
+							{#if publishableReceipts.length > 0}
 								<optgroup label="Rendered Masters (Timeline)">
-									{#each receipts as r (r.id)}
+									{#each publishableReceipts as r (r.id)}
 										<option value={r.id}>
 											{r.kind} · {r.durationSeconds}s · {r.outputPath.split('/').pop()}
 										</option>
@@ -1697,17 +1712,18 @@
 		</div>
 	</div>
 
-	<!-- Verified Local Render Receipts & Direct Rendition Push -->
+	<!-- Local Render Receipts & Direct Rendition Push -->
 	<div class="studio-panel p-3.5 space-y-3">
 		<div class="flex flex-wrap items-end justify-between gap-3">
 			<div>
-				<div class="studio-panel-title">Verified Local Render Receipts ({receipts.length}) · Local Assets ({assets.length})</div>
-				<div class="studio-panel-sub">Attach any local render directly to an existing OCME Content DID on your CubiCube.</div>
+				<div class="studio-panel-title">Local Render Receipts ({receipts.length}) · Local Assets ({assets.length})</div>
+				<div class="studio-panel-sub">Attach a QC-passed master or its companion files to an existing OCME Content DID on your CubiCube.</div>
 			</div>
 			<div class="flex flex-wrap items-center gap-2">
 				<input
 					type="text"
 					bind:value={manualContentDid}
+					oninput={() => { manualMasterFileHash = ''; renditionValidationError = null; }}
 					placeholder="did:webvh:...:content:..."
 					class="studio-input w-72 font-mono"
 				/>
@@ -1730,13 +1746,13 @@
 			</div>
 		{/if}
 
-		{#if receipts.length === 0}
+		{#if publishableReceipts.length === 0}
 			<div class="rounded-[6px] border border-dashed border-[var(--border-panel)] bg-[var(--bg-inspector)] p-4 text-center text-[11px] text-[var(--ink-label)]">
-				No local renders yet. Render a 5s BT.709 proof or assemble your timeline in <strong>Station 2 (Timeline)</strong>.
+				Render the current timeline and pass QC before attaching renditions.
 			</div>
 		{:else}
 			<div class="grid gap-2.5 md:grid-cols-2">
-				{#each receipts as r (r.id)}
+				{#each publishableReceipts as r (r.id)}
 					<div class="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inspector)] p-3 text-[11px]">
 						<div class="flex items-center justify-between gap-2">
 							<span class="font-mono font-semibold text-[var(--accent-ready-ink)]">{r.kind} · {r.encoder}</span>
@@ -1747,16 +1763,16 @@
 							{r.colorMeta} · SHA-256 {r.sha256.slice(0, 14)}…
 						</div>
 						<div class="mt-2.5 flex flex-wrap gap-1.5">
-							<button type="button" disabled={uploadingRendition} onclick={() => pushRendition(r.outputPath, 'video_proxy', r.sha256)} class="studio-btn studio-btn-sm studio-btn-accent">
+							<button type="button" disabled={uploadingRendition} onclick={() => pushRendition(r.outputPath, 'video_proxy', r)} class="studio-btn studio-btn-sm studio-btn-accent">
 								Push MP4
 							</button>
 							{#if r.audioProxyPath}
-								<button type="button" disabled={uploadingRendition} onclick={() => pushRendition(r.audioProxyPath!, 'audio_proxy', r.sha256)} class="studio-btn studio-btn-sm">
+								<button type="button" disabled={uploadingRendition} onclick={() => pushRendition(r.audioProxyPath!, 'audio_proxy', r)} class="studio-btn studio-btn-sm">
 									Push M4A
 								</button>
 							{/if}
 							{#if r.peaksPath}
-								<button type="button" disabled={uploadingRendition} onclick={() => pushRendition(r.peaksPath!, 'peaks_json', r.sha256)} class="studio-btn studio-btn-sm">
+								<button type="button" disabled={uploadingRendition} onclick={() => pushRendition(r.peaksPath!, 'peaks_json', r)} class="studio-btn studio-btn-sm">
 									Push peaks.json
 								</button>
 							{/if}

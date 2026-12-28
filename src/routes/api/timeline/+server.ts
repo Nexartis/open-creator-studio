@@ -76,6 +76,7 @@ const TimelineSchema = z.object({
 	shaderPreset: z.string().max(120).nullable().optional(),
 	videoClips: z.array(VideoClipSchema).max(500),
 	audioClips: z.array(AudioClipSchema).max(500),
+	keepClipAudio: z.boolean().optional(),
 	chapters: z.array(TimelineChapterSchema).max(1000).optional(),
 	captionCues: z.array(TimelineCaptionCueSchema).max(2000).optional(),
 	lastMasterPath: z.string().max(1024).nullable().optional().default(null),

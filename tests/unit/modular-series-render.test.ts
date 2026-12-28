@@ -993,7 +993,7 @@ describe('Modular Learning Series Render, Loudness, Captions & VBV Proxy', () =>
 			targetDurationSec: 600,
 			cubiCollectionId: 'dedupe-series'
 		});
-		const assembled = assembleEpisodeFromArchive(store, {
+		const episodeInput: Parameters<typeof assembleEpisodeFromArchive>[1] = {
 			seriesId: series.id,
 			title: 'Dedupe Ep 1',
 			targetDurationSec: 600,
@@ -1007,8 +1007,14 @@ describe('Modular Learning Series Render, Loudness, Captions & VBV Proxy', () =>
 					clips: [{ archiveSourceId: 'arch_dedupe_1', sourceStartMs: 0, sourceEndMs: 2000 }]
 				}
 			]
-		});
-
+		};
+		const assembled = assembleEpisodeFromArchive(store, episodeInput);
+		for (const keepClipAudio of [false, true]) {
+			store.saveTimeline({ ...store.getTimeline(assembled.project.id), keepClipAudio });
+			const reassembled = assembleEpisodeFromArchive(store, { ...episodeInput, episodeId: assembled.episode.id });
+			expect(reassembled.timeline.keepClipAudio).toBe(keepClipAudio);
+			expect(store.getTimeline(assembled.project.id).keepClipAudio).toBe(keepClipAudio);
+		}
 		// Render directly with duplicate options.ingredients matching timeline.videoClips
 		const rendered = await renderProjectTimeline(assembled.project.id, {
 			masteringPreset: 'spoken-edu',

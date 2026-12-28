@@ -24,6 +24,9 @@
 	<summary>Review sources <span>· {sheet.cues.length} cues · Private</span></summary>
 	<div class="review">
 		<p>Cut {sheet.inputRevision} · Master <code>{sheet.sha256.slice(0, 12)}</code> · Picture {duration(sheet.videoMs)} · Audio {duration(sheet.audioMs)}</p>
+		{#if sheet.silent}
+			<strong>Silent preview. Add audio before delivery.</strong>
+		{/if}
 		{#if mismatch}
 			<strong>Check the encoded file. Both streams must match the planned {duration(sheet.plannedMs)}.</strong>
 		{/if}

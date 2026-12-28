@@ -9,32 +9,13 @@ import type {
 	TimelineVideoClip
 } from '$lib/studio/types';
 
-export const MAX_MODULAR_CLIP_DURATION_SEC = 7200;
-
-export function validateTimelineClipDurationSeconds(rawDurationSeconds: number, label = 'clip'): number {
-	if (
-		typeof rawDurationSeconds !== 'number' ||
-		!Number.isFinite(rawDurationSeconds) ||
-		rawDurationSeconds <= 0 ||
-		rawDurationSeconds > MAX_MODULAR_CLIP_DURATION_SEC
-	) {
-		throw new Error(`timeline_clip_duration_out_of_bounds:${label}:${String(rawDurationSeconds)}`);
-	}
-	return Math.max(0.5, rawDurationSeconds);
-}
-
-export interface ClipTimelineWindow {
-	index: number;
-	startSec: number;
-	endSec: number;
-	durSec: number;
-	xfadeOverlapInSec: number;
-}
-
-// A clip has a 500 ms editing minimum. Already-cut chapter slices can be shorter.
-export function transitionOverlap(previousSec: number, nextSec: number, requestedSec: number) {
-	return Math.max(0.15, Math.min(requestedSec, previousSec * 0.4, nextSec * 0.4));
-}
+import {
+	computeClipTimelineWindows, timelineAudioClips, validateTimelineClipDurationSeconds, videoTiming
+} from '$lib/studio/timeline-windows';
+export {
+	MAX_MODULAR_CLIP_DURATION_SEC, computeClipTimelineWindows,
+	transitionOverlap, validateTimelineClipDurationSeconds, videoTiming
+} from '$lib/studio/timeline-windows';
 
 // Index the receipt without keeping a second copy of the file name, grants or cues.
 export function renderTimingKey(projectId: string, canonicalPath: string) {
@@ -46,78 +27,34 @@ export function renderTimingKey(projectId: string, canonicalPath: string) {
 	);
 }
 
-/**
- * Computes exact rendered timeline placement for sequential clips accounting for
- * `xfade`/`dissolve` transition overlaps. Round boundaries only when emitting
- * them so long edits do not accumulate a rounding error per cut.
- */
-export function computeClipTimelineWindows(
-	videoClips: readonly (Pick<TimelineVideoClip, 'durationSeconds' | 'transitionIn'> & { id?: string })[],
-	xfadeDuration = 0.45
-): { windows: ClipTimelineWindow[]; effectiveDurationSec: number; xfadeBoundarySecs: number[] } {
-	const windows: ClipTimelineWindow[] = [];
-	const xfadeBoundarySecs: number[] = [];
-	let cumulative = 0;
+function audioDelayMs(clip: TimelineAudioClip) {
+	return Number.isFinite(clip.startSeconds) ? Math.round(Math.max(0, clip.startSeconds) * 1000) : 0;
+}
 
-	for (let i = 0; i < videoClips.length; i++) {
-		const clip = videoClips[i];
-		const durSec = validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `clip_${i}`);
-		const transition = clip.transitionIn;
-		const isXfade = i > 0 && (transition === 'xfade' || transition === 'dissolve');
-		const overlap = isXfade ? transitionOverlap(cumulative, durSec, xfadeDuration) : 0;
-		const startSec = Math.max(0, cumulative - overlap);
-		const endSec = startSec + durSec;
-		if (isXfade) {
-			xfadeBoundarySecs.push(Number(startSec.toFixed(3)));
-		}
-		windows.push({
-			index: i,
-			startSec: Number(startSec.toFixed(3)),
-			endSec: Number(endSec.toFixed(3)),
-			durSec,
-			xfadeOverlapInSec: overlap
-		});
-		cumulative = endSec;
-	}
-
-	return {
-		windows,
-		effectiveDurationSec: Number(Math.max(2, cumulative).toFixed(3)),
-		xfadeBoundarySecs
-	};
+export function startsBeforePictureEnd(clip: TimelineAudioClip, pictureMs: number | null) {
+	return pictureMs === null || audioDelayMs(clip) < pictureMs;
 }
 
 export function audioTiming(clip: TimelineAudioClip, index: number) {
-	const start = Number.isFinite(clip.startSeconds) ? Math.max(0, clip.startSeconds) : 0;
 	const trim = clip.trimStartSeconds ?? 0;
 	return {
-		delayMs: Math.round(start * 1000),
+		delayMs: audioDelayMs(clip),
 		trimStart: Number.isFinite(trim) ? Math.max(0, trim) : 0,
 		dur: validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `audio_${index}`)
 	};
 }
 
-export function videoTiming(
-	clip: Pick<TimelineVideoClip, 'id' | 'durationSeconds' | 'trimStartSeconds' | 'speed'>,
-	index: number
-) {
-	return {
-		trimStart: Math.max(0, clip.trimStartSeconds ?? 0),
-		speed: Math.max(0.25, Math.min(4, clip.speed ?? 1)),
-		dur: validateTimelineClipDurationSeconds(clip.durationSeconds, clip.id || `clip_${index}`)
-	};
-}
-
-type TimelineClips = Pick<StudioTimeline, 'videoClips' | 'audioClips'>;
+type TimelineClips = Pick<StudioTimeline, 'videoClips' | 'audioClips' | 'keepClipAudio'>;
 type Contribution = Omit<RenderCue, 'record' | 'rangeConflict' | 'sourceCheck'> & {
 	clip: (TimelineVideoClip | TimelineAudioClip) & { sourceStartMs?: number; sourceEndMs?: number };
 };
 
 /** Half-open edit intervals. The mux uses -shortest, even when the audio mix is padded to two seconds. */
-export function planContributions(timeline: TimelineClips) {
+export function planContributions(timeline: TimelineClips, waveBuses?: readonly string[]) {
 	const { windows } = computeClipTimelineWindows(timeline.videoClips);
 	const pictureMs = windows.length ? Math.round(windows[windows.length - 1].endSec * 1000) : null;
-	const rows: Contribution[] = windows.map(({ index, startSec, endSec }) => {
+	// A WAV retains the picture end as a trim boundary, never as a visual contribution.
+	const rows: Contribution[] = waveBuses ? [] : windows.map(({ index, startSec, endSec }) => {
 		const clip = timeline.videoClips[index];
 		const { dur, trimStart, speed } = videoTiming(clip, index);
 		const still = clip.kind === 'image';
@@ -132,8 +69,8 @@ export function planContributions(timeline: TimelineClips) {
 		};
 	});
 
-	for (const [index, clip] of timeline.audioClips.entries()) {
-		if (clip.muted) continue;
+	for (const [index, clip] of timelineAudioClips(timeline).entries()) {
+		if (clip.muted || (waveBuses && !waveBuses.includes(clip.bus)) || !startsBeforePictureEnd(clip, pictureMs)) continue;
 		const { delayMs, trimStart, dur } = audioTiming(clip, index);
 		const requestedEnd = delayMs + Math.round(dur * 1000);
 		// Audio-only projects have no picture boundary.
@@ -147,7 +84,7 @@ export function planContributions(timeline: TimelineClips) {
 			startMs: delayMs,
 			endMs,
 			sourceStartMs,
-			sourceEndMs: sourceStartMs + (endMs - delayMs)
+			sourceEndMs: sourceStartMs + Math.round((endMs - delayMs) * (clip.playbackRate ?? 1))
 		});
 	}
 	return { rows, pictureMs };
@@ -210,20 +147,6 @@ export function buildRenderCueSheet(
 			rangeConflict: conflictsWithSource(row, Math.round((match?.assetDurationSeconds ?? 0) * 1000))
 		};
 	});
-	// The renderer synthesizes a fallback only when there are no active inputs.
-	if (timeline.audioClips.every((clip) => clip.muted)) {
-		cues.push({
-			lane: 'generated',
-			index: 0,
-			startMs: 0,
-			endMs: pictureMs,
-			sourceStartMs: null,
-			sourceEndMs: null,
-			record: 'generated',
-			sourceCheck: 'generated',
-			rangeConflict: false
-		});
-	}
 	return {
 		projectId: timeline.projectId,
 		inputRevision: timeline.revision ?? 1,
@@ -231,6 +154,7 @@ export function buildRenderCueSheet(
 		videoMs: master.videoMs,
 		audioMs: master.audioMs,
 		plannedMs: pictureMs,
+		...(rows.length === timeline.videoClips.length ? { silent: true } : {}),
 		cues
 	};
 }

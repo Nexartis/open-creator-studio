@@ -919,8 +919,9 @@ export function assembleEpisodeFromArchive(
 			.where(eq(schema.timelines.projectId, project.id))
 			.get();
 		const nextTlRev = existingTl ? existingTl.revision + 1 : 1;
+		const previous = existingTl ? JSON.parse(existingTl.payloadJson) as StudioTimeline : undefined;
 		const timeline: StudioTimeline = {
-			id: existingTl ? (JSON.parse(existingTl.payloadJson) as StudioTimeline).id : `tl-${project.id}`,
+			id: previous?.id ?? `tl-${project.id}`,
 			projectId: project.id,
 			revision: nextTlRev,
 			bpm: 120,
@@ -929,12 +930,11 @@ export function assembleEpisodeFromArchive(
 			height: 720,
 			targetLufs: -16,
 			videoClips: timelineVideoClips,
-			audioClips: existingTl ? (JSON.parse(existingTl.payloadJson) as StudioTimeline).audioClips : [],
+			audioClips: previous?.audioClips ?? [],
+			keepClipAudio: previous?.keepClipAudio,
 			chapters,
 			...(captionCues.length > 0 ? { captionCues } : {}),
-			lastMasterPath: existingTl
-				? (JSON.parse(existingTl.payloadJson) as StudioTimeline).lastMasterPath
-				: null,
+			lastMasterPath: null,
 			updatedAt: now
 		};
 
@@ -1357,7 +1357,7 @@ export async function prepareSeriesBatchRenderPublish(
 					captionCues: cues,
 					captionLanguage: ep.language,
 					...(extraIngredients.length > 0 ? { ingredients: extraIngredients } : {}),
-					runMasterQc: input.runMasterQc
+					runMasterQc: input.executePublish ? true : input.runMasterQc
 				});
 
 				let exactClaimSha256 = rendered.receipt.c2paClaimSha256 ?? null;
@@ -1382,6 +1382,7 @@ export async function prepareSeriesBatchRenderPublish(
 				item.status = 'rendered';
 
 				if (input.executePublish) {
+					if (!rendered.qc?.ok) throw new Error('episode_master_qc_required');
 					if (!input.allocations || input.allocations.length === 0) {
 						throw new Error('batch_publish_requires_allocations');
 					}

@@ -3,7 +3,7 @@
 // disk-guarded streamed downloads, streamed rendition upload, and >16 GiB layer review.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,16 @@ import {
 	InsufficientStorageError,
 	streamResponseToPartFile
 } from '$lib/server/stream-media-fs';
+import { reviewSources, sourceBinding } from '$lib/server/master-sources';
+import { savePassedRender } from '$lib/server/render-eligibility';
+import { renderTimingKey } from '$lib/server/timeline-cues';
 import { createIsolatedStudioStore } from '$lib/server/studio-store';
+
+// Protocol fixtures use opaque byte buffers. Real probe and decode cases live in verified-upload.test.ts.
+vi.mock('$lib/server/upload-measurement', async (original) => ({
+	...await original<typeof import('$lib/server/upload-measurement')>(),
+	probeMediaMetadata: () => ({ durationSeconds: 12, width: 320, height: 240 })
+}));
 
 const tempDirs: string[] = [];
 
@@ -215,14 +224,27 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 	});
 
 	it('streams uploadRenditionToCreatorCubi as a ReadableStream with Content-Length instead of readFileSync', async () => {
-		const dir = makeTempDir('ocs-rendition-stream-');
+		const dir = realpathSync(makeTempDir('ocs-rendition-stream-'));
 		const proxyPath = join(dir, 'proxy.mp4');
 		const payload = Buffer.from('proxy-stream-bytes-0123456789');
 		writeFileSync(proxyPath, payload);
 
 		const prevRoots = process.env.OPEN_CREATOR_MEDIA_ROOTS;
 		process.env.OPEN_CREATOR_MEDIA_ROOTS = dir;
+		const store = createIsolatedStudioStore(join(dir, 'studio.db'));
 		try {
+			const project = store.createProject({ title: 'Stream fixture', bpm: 110, genre: 'Test', category: 'music-video' });
+			const timeline = store.saveTimeline({ ...store.getTimeline(project.id), lastMasterPath: proxyPath });
+			const sha256 = createHash('sha256').update(payload).digest('hex');
+			const revision = timeline.revision!;
+			store.saveRenderReceipt({
+				id: 'stream-1', projectId: project.id, sceneId: null, status: 'completed', kind: 'timeline-master',
+				outputPath: proxyPath, sha256, audioProxyPath: null, peaksPath: null, durationSeconds: 12,
+				encoder: 'fixture', colorMeta: 'fixture', elapsedSeconds: 1, createdAt: new Date().toISOString()
+			});
+			const { fingerprint } = reviewSources(timeline, [], new Map());
+			store.setMeta(renderTimingKey(project.id, proxyPath), sourceBinding(revision, sha256, fingerprint));
+			savePassedRender(store, 'stream-1', { projectId: project.id, revision, sha256, audioSha256: '', peaksSha256: '' });
 			let observedBodyIsStream = false;
 			let observedContentLength = '';
 			let observedBytes = Buffer.alloc(0);
@@ -249,6 +271,7 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 				contentDid: 'did:webvh:prod.ocmeregistry.com:content:rendition-1',
 				hint: 'video_proxy',
 				localFilePath: proxyPath,
+				store, renderReceiptId: 'stream-1', fileHash: sha256,
 				token: 'test-token',
 				fetchImpl: fakeFetch
 			});
@@ -258,6 +281,7 @@ describe('OCME multipart upload planner, timeouts, windowed presigned URLs, and 
 			expect(observedContentLength).toBe(String(payload.byteLength));
 			expect(observedBytes.equals(payload)).toBe(true);
 		} finally {
+			store.close();
 			if (prevRoots === undefined) delete process.env.OPEN_CREATOR_MEDIA_ROOTS;
 			else process.env.OPEN_CREATOR_MEDIA_ROOTS = prevRoots;
 		}

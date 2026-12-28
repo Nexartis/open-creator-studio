@@ -23,7 +23,6 @@ import {
 } from '@open-creator-studio/media-engine';
 import {
 	CANONICAL_MASTERING_PROFILES,
-	SPOKEN_EDU_PROFILE,
 	resolveCanonicalMasteringProfile
 } from '@open-creator-studio/media-engine/loudness';
 import {
@@ -56,15 +55,19 @@ import { escapeFfmpegFilterValue } from '$lib/server/visual-engines';
 import { parseLoudnormJson, verifyMasterFile, type LoudnormMeasurements, type MasterQcReport } from '$lib/server/master-qc';
 import { parseGlslShaderMetadata } from '$lib/skins/registry';
 import type { CustomShaderDescriptor } from '$lib/skins/types';
+import { timelineAudioClips } from '$lib/studio/timeline-windows';
+import { reserveOutput, rememberOutput } from './wav-receipt';
+import { savePassedRender } from './render-eligibility';
+import { timelineMix } from '$lib/server/timeline-audio';
 import { measurementReport } from '$lib/studio/sponsor-measurement';
 import type { RenderCueSheet, RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 import {
-	audioTiming,
 	buildRenderCueSheet,
 	checkedIngredient,
 	planContributions,
 	computeClipTimelineWindows,
 	renderTimingKey,
+	startsBeforePictureEnd,
 	transitionOverlap,
 	validateTimelineClipDurationSeconds,
 	videoTiming
@@ -839,15 +842,17 @@ export async function renderProjectTimeline(
 	}
 
 	let scratchPath: string | undefined;
+	const pendingOutputs: string[] = [];
 	try {
 		const mediaRoot = resolveMediaRoot();
 		const scratchParent = resolveRenderScratchRoot(project.slug, mediaRoot);
 		mkdirSync(scratchParent, { recursive: true });
 		const scratch = await mkdtemp(join(scratchParent, '.tmp-render-'));
 		scratchPath = scratch;
-		const outDir = join(mediaRoot, 'projects', project.slug, 'renders');
-		mkdirSync(outDir, { recursive: true });
-		const runId = `master-${Date.now()}`;
+		const renderDir = join(mediaRoot, 'projects', project.slug, 'renders');
+		mkdirSync(renderDir, { recursive: true });
+		const outDir = assertPathWithinMediaRoots(renderDir, resolveAllAuthorizedMediaRoots()).realPath;
+		const runId = `master-${Date.now()}-${randomUUID()}`;
 		const outMp4 = join(outDir, `${runId}.mp4`);
 		const outM4a = join(outDir, `${runId}.m4a`);
 		const outPeaks = join(outDir, `${runId}.peaks.json`);
@@ -856,155 +861,63 @@ export async function renderProjectTimeline(
 		// STAGE 1 (AUDIO-FIRST): Mix A1/A2/A3 buses & apply 2-Pass EBU R128 loudnorm
 		// =========================================================================
 		const initial = { imports, observations: await observeSources(timeline) };
-		const activeAudio = timeline.audioClips.filter((c) => !c.muted);
+		// Short previews pad the audio clock to two seconds, but only the picture can admit a track.
+		const pictureDuration = computeClipTimelineWindows(timeline.videoClips).windows.at(-1)!.endSec;
+		const pictureMs = Math.round(pictureDuration * 1000);
+		const activeAudio = timelineAudioClips(timeline).filter((clip) => !clip.muted && startsBeforePictureEnd(clip, pictureMs));
 		const preMasterWav = join(scratch, 'pre-master-audio.wav');
 		const masterWav = join(scratch, 'master-audio.wav');
 
-		if (activeAudio.length > 0) {
-			const inputArgs: string[] = [];
-			const filters: string[] = [];
-			const musicLabels: string[] = [];
-			const voiceLabels: string[] = [];
-			const sfxLabels: string[] = [];
-
-			activeAudio.forEach((clip, idx) => {
-				const src = assertSafeMediaPath(clip.sourcePath);
-				inputArgs.push('-i', src);
-				const { delayMs, trimStart, dur } = audioTiming(clip, idx);
-				const gain = Number.isFinite(clip.gainDb) ? clip.gainDb : 0;
-				const fadeIn = Number.isFinite(clip.fadeInSeconds ?? 0.03)
-					? Math.max(0, Math.min(3, clip.fadeInSeconds ?? 0.03))
-					: 0.03;
-				const fadeOut = Number.isFinite(clip.fadeOutSeconds ?? 0.1)
-					? Math.max(0, Math.min(3, clip.fadeOutSeconds ?? 0.1))
-					: 0.1;
-				const fadeOutStart = Math.max(0, dur - fadeOut);
-				const voiceChain =
-					clip.bus === 'voice'
-						? ',highpass=f=85,equalizer=f=3200:t=q:w=1.4:g=2.5,acompressor=threshold=-18dB:ratio=3:attack=8:release=110'
-						: '';
-
-				filters.push(
-					`[${idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${trimStart}:duration=${dur},asetpts=PTS-STARTPTS${voiceChain},afade=t=in:st=0:d=${fadeIn.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)},volume=${gain}dB,adelay=${delayMs}|${delayMs},apad=whole_dur=${targetAudioDuration.toFixed(3)},atrim=0:${targetAudioDuration.toFixed(3)}[a${idx}]`
-				);
-				if (clip.bus === 'voice') voiceLabels.push(`[a${idx}]`);
-				else if (clip.bus === 'sfx') sfxLabels.push(`[a${idx}]`);
-				else musicLabels.push(`[a${idx}]`);
-			});
-
-			const busOutputs: string[] = [];
-			let musicBusLabel: string | null = null;
-			if (musicLabels.length === 1) {
-				musicBusLabel = musicLabels[0];
-			} else if (musicLabels.length > 1) {
-				filters.push(`${musicLabels.join('')}amix=inputs=${musicLabels.length}:normalize=0[mbus]`);
-				musicBusLabel = '[mbus]';
-			}
-
-			let voiceBusLabel: string | null = null;
-			if (voiceLabels.length === 1) {
-				voiceBusLabel = voiceLabels[0];
-			} else if (voiceLabels.length > 1) {
-				filters.push(`${voiceLabels.join('')}amix=inputs=${voiceLabels.length}:normalize=0[vbus]`);
-				voiceBusLabel = '[vbus]';
-			}
-
-			if (sfxLabels.length === 1) {
-				busOutputs.push(sfxLabels[0]);
-			} else if (sfxLabels.length > 1) {
-				filters.push(`${sfxLabels.join('')}amix=inputs=${sfxLabels.length}:normalize=0[sbus]`);
-				busOutputs.push('[sbus]');
-			}
-
-			// Automatic broadcast sidechain ducking when both music and voice are active
-			if (musicBusLabel && voiceBusLabel) {
-				filters.push(`${voiceBusLabel}asplit=2[vsc][vout]`);
-				filters.push(
-					`${musicBusLabel}[vsc]sidechaincompress=threshold=0.025:ratio=4.5:attack=15:release=220[mduck]`
-				);
-				busOutputs.push('[mduck]', '[vout]');
-			} else {
-				if (musicBusLabel) busOutputs.push(musicBusLabel);
-				if (voiceBusLabel) busOutputs.push(voiceBusLabel);
-			}
-
-			const amix =
-				busOutputs.length === 1
-					? `${busOutputs[0]}atrim=0:${targetAudioDuration.toFixed(3)}[aout]`
-					: `${busOutputs.join('')}amix=inputs=${busOutputs.length}:normalize=0,atrim=0:${targetAudioDuration.toFixed(3)}[aout]`;
-
+		if (activeAudio.length === 0) {
+			// Keep a clocked silent stream for private preview, never synthesize a soundtrack.
 			await runFfmpeg(
-				[
-					...inputArgs,
-					'-filter_complex',
-					`${filters.join(';')};${amix}`,
-					'-map',
-					'[aout]',
-					'-c:a',
-					'pcm_s24le',
-					'-ar',
-					'48000',
-					'-ac',
-					'2',
-					preMasterWav
-				],
+				['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', targetAudioDuration.toFixed(3),
+					'-c:a', 'pcm_s24le', masterWav],
 				renderTimeoutMs
 			);
 		} else {
-			const bps = (Math.max(60, bpm) / 60).toFixed(4);
-			const expr = `0.32*sin(2*PI*55*t)*exp(-4.5*mod(t*${bps},1))+0.08*sin(2*PI*110*t)*exp(-2.2*mod(t*${bps},2))`;
+			const { inputArgs, graph, checkOutput } = timelineMix(activeAudio, targetAudioDuration, pictureDuration);
+			await runFfmpeg(
+				['-xerror', ...inputArgs, '-filter_complex', graph, '-map', '[aout]',
+					'-c:a', 'pcm_s24le', '-ar', '48000', '-ac', '2', preMasterWav, ...checkOutput],
+				renderTimeoutMs
+			);
+
+			// EBU R128 Pass 1: Measure loudness stats
+			const pass1 = await runFfmpeg(
+				[
+					'-i',
+					preMasterWav,
+					'-af',
+					`loudnorm=I=${preset.targetI}:TP=${preset.targetTp}:LRA=${preset.targetLra}:print_format=json`,
+					'-f',
+					'null',
+					'-'
+				],
+				renderTimeoutMs,
+				'info'
+			);
+			const measured = parseLoudnormJson(pass1.stderr);
+			if (!measured) throw new Error('timeline_audio_measurement_unavailable');
+
+			// Verify encoded peaks separately. A PCM limiter cannot guarantee AAC true peaks.
 			await runFfmpeg(
 				[
-					'-f',
-					'lavfi',
 					'-i',
-					`aevalsrc='${expr}|${expr}':s=48000:d=${targetAudioDuration.toFixed(3)}`,
+					preMasterWav,
+					'-af',
+					`${buildTwoPassLoudnormFilter(preset, measured)},alimiter=limit=0.84:level=false:attack=2:release=40`,
 					'-c:a',
 					'pcm_s24le',
 					'-ar',
 					'48000',
 					'-ac',
 					'2',
-					preMasterWav
+					masterWav
 				],
 				renderTimeoutMs
 			);
 		}
-
-		// EBU R128 Pass 1: Measure loudness stats
-		const pass1 = await runFfmpeg(
-			[
-				'-i',
-				preMasterWav,
-				'-af',
-				`loudnorm=I=${preset.targetI}:TP=${preset.targetTp}:LRA=${preset.targetLra}:print_format=json`,
-				'-f',
-				'null',
-				'-'
-			],
-			renderTimeoutMs,
-			'info'
-		);
-		const measured = parseLoudnormJson(pass1.stderr);
-
-		// EBU R128 Pass 2: Apply exact linear mastering filter + transparent -1.5 dBFS pre-AAC brickwall ceiling
-		// so lossy AAC inter-sample peaks never breach -1.0 dBTP Master QC limits.
-		await runFfmpeg(
-			[
-				'-i',
-				preMasterWav,
-				'-af',
-				`${buildTwoPassLoudnormFilter(preset, measured)},alimiter=limit=0.84:level=false:attack=2:release=40`,
-				'-c:a',
-				'pcm_s24le',
-				'-ar',
-				'48000',
-				'-ac',
-				'2',
-				masterWav
-			],
-			renderTimeoutMs
-		);
 
 		// =========================================================================
 		// STAGE 2: Render each V1 clip with trim, speed, beat-synced FX & captions
@@ -1406,6 +1319,12 @@ export async function renderProjectTimeline(
 		// =========================================================================
 		// STAGE 5: Mux final BT.709 MP4 + AAC 256k proxy + peaks.json + captions + C2PA 2.4
 		// =========================================================================
+		// Hold both output paths before encoding, then bind the completed MP4
+		// before any companion, QC or receipt step can fail.
+		for (const path of [outMp4, outM4a]) {
+			reserveOutput(store, path);
+			pendingOutputs.push(path);
+		}
 		await runFfmpeg(
 			[
 				'-i',
@@ -1442,11 +1361,15 @@ export async function renderProjectTimeline(
 			renderTimeoutMs
 		);
 
+		const encoded = await rememberOutput(store, outMp4);
+		if (!encoded) throw new Error('master_output_missing');
 		await runFfmpeg(
 			['-i', masterWav, '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', outM4a],
 			renderTimeoutMs
 		);
 
+		const audioSha256 = await streamSha256File(outM4a);
+		store.rememberDerivative(audioSha256);
 		const peaks = extractAudioWaveformPeaks({
 			audioPath: masterWav,
 			bpm,
@@ -1454,6 +1377,8 @@ export async function renderProjectTimeline(
 			bins: 160
 		});
 		writeFileAtomic(outPeaks, JSON.stringify(peaks), { encoding: 'utf8' });
+		const peaksSha256 = await streamSha256File(outPeaks);
+		store.rememberDerivative(peaksSha256);
 
 		let outChapters: string | null = null;
 		if (resolvedChapters.length > 0) {
@@ -1483,15 +1408,12 @@ export async function renderProjectTimeline(
 		}
 
 		let qc: MasterQcReport | undefined;
-		const beforeQc = options?.runMasterQc ? await streamSha256File(outMp4) : null;
-		if (options?.runMasterQc) {
+		const beforeQc = options?.runMasterQc !== false ? encoded.sha256 : null;
+		if (beforeQc !== null) {
 			qc = await verifyMasterFile(outMp4, {
 				targetLufs: preset.targetI,
 				targetTruePeak: preset.targetTp,
 				targetLra: preset.targetLra,
-				...(preset.id === SPOKEN_EDU_PROFILE.id
-					? { lufsTolerance: SPOKEN_EDU_PROFILE.toleranceLu, truePeakTolerance: 0 }
-					: {}),
 				timeoutMs: renderTimeoutMs
 			});
 		}
@@ -1527,7 +1449,7 @@ export async function renderProjectTimeline(
 		}
 
 		const sha256 = await streamSha256File(outMp4);
-		if (beforeQc !== null && sha256 !== beforeQc) throw new Error('master_changed_during_qc');
+		if (sha256 !== encoded.sha256) throw new Error('master_changed_during_qc');
 		// Only expose measurements for this exact final encode. Exclude paths, source records and QC logs.
 		let measurement: RenderCueSheet['measurement'];
 		if (
@@ -1685,8 +1607,16 @@ export async function renderProjectTimeline(
 			const current = saved.lastMasterPath === outMp4 && saved.revision === nextRevision;
 			store.setMeta(
 				renderTimingKey(project.id, realpathSync(outMp4)),
-				current ? sourceBinding(nextRevision, sha256, fingerprint) : 'superseded'
+				current
+					? sourceBinding(nextRevision, sha256, activeAudio.length && qc?.ok ? fingerprint : null)
+					: 'superseded'
 			);
+			receipt.qcPassed = Boolean(current && fingerprint && activeAudio.length && qc?.ok);
+			if (receipt.qcPassed) {
+				savePassedRender(store, receipt.id, {
+					projectId: project.id, revision: nextRevision, sha256, audioSha256, peaksSha256
+				});
+			}
 			return {
 				savedTimeline: saved,
 				cueSheet: options?.includeCueSheet
@@ -1694,13 +1624,18 @@ export async function renderProjectTimeline(
 					: undefined
 			};
 		});
+		pendingOutputs.length = 0;
 		if (cueSheet && measurement && cueSheet.plannedMs === measurement.master.durationMs) {
 			cueSheet.measurement = measurement;
 		}
 		return { receipt, timeline: savedTimeline, qc, ...(cueSheet ? { cueSheet } : {}) };
 	} finally {
 		try {
-			if (scratchPath) rmSync(scratchPath, { recursive: true, force: true });
+			try {
+				await Promise.all(pendingOutputs.map((path) => rememberOutput(store, path)));
+			} finally {
+				if (scratchPath) rmSync(scratchPath, { recursive: true, force: true });
+			}
 		} finally {
 			releaseRuntimeLock(lockName, lock.ownerId, store);
 		}

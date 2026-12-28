@@ -165,7 +165,7 @@ describe('local master contribution windows', () => {
 		expect(buildRenderCueSheet(tl, [], measured).cues).toHaveLength(4);
 	});
 
-	it('distinguishes generated audio and stills from timed media, including short cuts', () => {
+	it('identifies silent stills without inventing a generated track, including short cuts', () => {
 		const tl = cut();
 		tl.videoClips = [{ ...picture('opener', 0, 0.1), kind: 'image' }];
 		tl.audioClips[0].muted = true;
@@ -173,7 +173,8 @@ describe('local master contribution windows', () => {
 		expect(sheet.plannedMs).toBe(500);
 		expect(sheet.audioMs).toBeNull();
 		expect(sheet.cues[0]).toMatchObject({ lane: 'image', sourceStartMs: null, sourceEndMs: null });
-		expect(sheet.cues[1]).toMatchObject({ record: 'generated', startMs: 0, endMs: 500 });
+		expect(sheet.silent).toBe(true);
+		expect(sheet.cues).toHaveLength(1);
 		expect(lineage(tl).attributionSegments[0]).not.toHaveProperty('sourceEndMs');
 	});
 

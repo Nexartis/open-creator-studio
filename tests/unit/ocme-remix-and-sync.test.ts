@@ -30,6 +30,12 @@ import {
 } from '../../src/lib/server/ocme-remix-catalog';
 import { STUDIO_MCP_TOOL_NAMES } from '../../mcp/server';
 
+// Protocol fixtures use opaque byte buffers. Real probe and decode cases live in verified-upload.test.ts.
+vi.mock('$lib/server/upload-measurement', async (original) => ({
+	...await original<typeof import('$lib/server/upload-measurement')>(),
+	probeMediaMetadata: () => ({ durationSeconds: 12, width: 320, height: 240 })
+}));
+
 const tempDirs: string[] = [];
 const savedEnv: Record<string, string | undefined> = {};
 

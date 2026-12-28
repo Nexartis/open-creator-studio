@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { computeClipTimelineWindows } from '$lib/studio/timeline-windows';
 	import { STUDIO_DISPLAY_NAME } from '$lib/studio/brand';
 	import { buildDesktopAgentHandoffPrompt } from '$lib/studio/agent-skill';
 	import StudioLaunch from './StudioLaunch.svelte';
@@ -13,7 +14,7 @@
 		CoDriveMessage,
 		InteractiveChoicePrompt
 	} from '@open-creator-studio/agent-os/types';
-	import type { LocalAssetRecord, RenderCueSheet, RenderReceipt, StudioTimeline } from '$lib/studio/types';
+	import type { LocalAssetRecord, RenderCueSheet, RenderReceipt, StudioTimeline, TimelineVideoClip } from '$lib/studio/types';
 	import {
 		type BatchShowrunnersDispatchOutcome,
 		dispatchBatchPublishShowrunners,
@@ -163,6 +164,7 @@
 		onNewWorkflow,
 		onRefreshAssets,
 		activeProjectId = null,
+		timelineTarget,
 		activeProjectTitle = null,
 		projectsLoading = false,
 		activeSceneId = null,
@@ -212,6 +214,7 @@
 		onNewWorkflow?: () => void;
 		onRefreshAssets: () => Promise<void>;
 		activeProjectId?: string | null;
+		timelineTarget?: number;
 		activeProjectTitle?: string | null;
 		projectsLoading?: boolean;
 		activeSceneId?: string | null;
@@ -358,11 +361,13 @@
 
 	let selectedAutoCutVisualIds = $state<string[]>([]);
 	let selectedAutoCutAudioId = $state<string | null>(null);
+	let keepClipAudio = $state(true);
 	let autoCutTransition = $state<'fade' | 'dissolve' | 'cut'>('fade');
 	let autoCutClipSec = $state(5);
 	let autoCutRunning = $state(false);
 	let autoCutError = $state<string | null>(null);
 	let autoCutResult = $state<{
+		publishableId: string | null;
 		outputPath: string;
 		audioProxyPath?: string | null;
 		peaksPath?: string | null;
@@ -894,18 +899,22 @@
 			? autoCutAudioAssets.find((a) => a.id === selectedAutoCutAudioId) ?? null
 			: null;
 
+		if (selectedAutoCutAudioId && !audioAsset) {
+			autoCutError = 'The selected soundtrack is missing. Select it again or clear it.';
+			return;
+		}
 		autoCutRunning = true;
 		autoCutError = null;
 		autoCutResult = null;
 		const projectId = activeProjectId || 'proj-creator-launch';
 
 		let cursor = 0;
-		const videoClips = visuals.map((asset, idx) => {
+		const videoClips = visuals.map((asset, idx): TimelineVideoClip => {
 			const dur =
 				asset.kind === 'video' && asset.durationSeconds && asset.durationSeconds >= 0.5
 					? Math.min(asset.durationSeconds, 60)
 					: autoCutClipSec;
-			const clip = {
+			const clip: TimelineVideoClip = {
 				id: `ac-v-${idx + 1}`,
 				label: assetDisplayName(asset).slice(0, 120),
 				sourcePath: asset.outputPath,
@@ -919,7 +928,8 @@
 			return clip;
 		});
 
-		const totalDuration = Math.max(2, cursor);
+		const { windows } = computeClipTimelineWindows(videoClips);
+		const totalDuration = windows[windows.length - 1].endSec;
 		const audioClips = audioAsset
 			? [
 					{
@@ -951,9 +961,10 @@
 						fps: 30,
 						width: 1280,
 						height: 720,
-						targetLufs: -14,
+						targetLufs: timelineTarget,
 						videoClips,
 						audioClips,
+						keepClipAudio,
 						lastMasterPath: null,
 						updatedAt: new Date().toISOString()
 					}
@@ -975,15 +986,19 @@
 				if (timelineObj?.projectId === projectId && receiptObj?.projectId === projectId) {
 					onMasterRendered?.(res);
 				}
+				const publishableId = res.qc?.ok && receiptObj?.qcPassed && timelineObj?.lastMasterPath === outPath
+					? `autocut-${Date.now()}` : null;
 				autoCutResult = {
+					publishableId,
 					outputPath: outPath,
 					audioProxyPath: typeof receiptObj?.audioProxyPath === 'string' ? receiptObj.audioProxyPath : typeof res.audioProxyPath === 'string' ? res.audioProxyPath : null,
 					peaksPath: typeof receiptObj?.peaksPath === 'string' ? receiptObj.peaksPath : typeof res.peaksPath === 'string' ? res.peaksPath : null,
 					durationSeconds: durSec,
 					clipCount: visuals.length
 				};
+				if (!publishableId) return;
 				onAssetGenerated?.({
-					id: `autocut-${Date.now()}`,
+					id: publishableId,
 					projectId,
 					sceneId: activeSceneId || 'sc-01-music-video',
 					kind: 'video',
@@ -1094,6 +1109,7 @@
 						siteUrl,
 						...(explicitGatewayUrl ? { gatewayUrl: explicitGatewayUrl } : {}),
 						localFilePath: asset.outputPath,
+						expectedSha256: asset.sha256,
 						title: items[i].title,
 						description: asset.prompt || items[i].title,
 						genre: asset.kind === 'audio' || asset.kind === 'voice' ? 'audio_release' : 'music_video',
@@ -1305,8 +1321,8 @@
 			const videos = localAssets.filter((a) => a.kind === 'video');
 			const visuals = videos.length > 0 ? videos : localAssets.filter((a) => a.kind === 'image');
 			selectedAutoCutVisualIds = visuals.slice(0, 3).map((a) => a.id);
-			const firstAudio = localAssets.find((a) => a.kind === 'audio' || a.kind === 'voice') ?? null;
-			selectedAutoCutAudioId = firstAudio ? firstAudio.id : null;
+			selectedAutoCutAudioId = null;
+			keepClipAudio = true;
 		} else if (preset.id === 'customize-cubicube' || preset.id === 'generate-new-media') {
 			if (preset.id === 'generate-new-media') {
 				directGenKind = 'image';
@@ -1949,6 +1965,10 @@
 													</button>
 												{/if}
 											</div>
+											<label class="flex items-center gap-2 text-[12px]">
+												<input type="checkbox" bind:checked={keepClipAudio} />
+												Keep clip audio together with any selected soundtrack
+											</label>
 											<div class="max-h-48 space-y-1 overflow-y-auto pr-0.5">
 												<button
 													type="button"
@@ -1957,7 +1977,7 @@
 														? 'border-white/30 bg-white/[0.08] text-white'
 														: 'border-[#1e1e1e] bg-[#060606] text-[#a3a3a3] hover:border-white/20 hover:text-white'}"
 												>
-													<span class="font-medium">No Extra Audio (keep clip audio)</span>
+													<span class="font-medium">{keepClipAudio ? 'No extra soundtrack' : 'No extra soundtrack · silent preview'}</span>
 													{#if selectedAutoCutAudioId === null}
 														<span class="font-mono text-[10px] uppercase text-white">Selected</span>
 													{/if}
@@ -2033,7 +2053,7 @@
 											<div class="space-y-3 border border-[#222222] bg-[#060606] p-3.5" data-testid="direct-autocut-preview">
 												<div class="flex flex-wrap items-center justify-between gap-2">
 													<span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#4ade80]">
-														✓ Mastered BT.709 Cut ({autoCutResult.clipCount} clips{autoCutResult.durationSeconds ? ` · ${autoCutResult.durationSeconds.toFixed(1)}s` : ''})
+														{autoCutResult.publishableId ? '✓ Mastered BT.709 Cut' : 'Private preview · Check audio and export'} ({autoCutResult.clipCount} clips{autoCutResult.durationSeconds ? ` · ${autoCutResult.durationSeconds.toFixed(1)}s` : ''})
 													</span>
 													<button
 														type="button"
@@ -2053,9 +2073,14 @@
 												<div class="flex flex-wrap items-center justify-end gap-2">
 													<button
 														type="button"
+														disabled={!autoCutResult.publishableId}
 														onclick={() => {
+															const id = autoCutResult?.publishableId;
 															const uploadPreset = WORKFLOW_PRESETS.find((p) => p.id === 'upload-videos-showrunner');
-															if (uploadPreset) selectPreset(uploadPreset);
+															if (id && uploadPreset) {
+																selectPreset(uploadPreset);
+																selectedSyncAssetIds = [id];
+															}
 														}}
 														class="bc-pill-cta py-1.5 text-[11px]"
 													>

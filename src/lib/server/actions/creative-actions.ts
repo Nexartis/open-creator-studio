@@ -845,7 +845,7 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 						projectId: args.projectId,
 						masteringPreset: args.masteringPreset ?? null,
 						visualizerOverlay: Boolean(args.visualizerOverlay),
-						runMasterQc: Boolean(args.runMasterQc)
+						runMasterQc: args.runMasterQc !== false
 					},
 					run: () =>
 						renderProjectTimeline(args.projectId, {
@@ -1393,12 +1393,12 @@ export const CREATIVE_STUDIO_ACTIONS: readonly StudioActionDefinition[] = [
 				},
 				{
 					step: 'renditions_attach',
-					state: publishRes.ok
-						? (publishRes.renditionsAttached?.length ?? 0) > 0
-							? 'verified'
-							: 'skipped'
-						: 'skipped',
-					detail: publishRes.renditionsAttached?.join(', ') || undefined
+					state: publishRes.renditionsFailed?.length
+						? 'failed'
+						: publishRes.ok && publishRes.renditionsAttached?.length ? 'verified' : 'skipped',
+					detail: publishRes.renditionsFailed?.length
+						? `Failed to attach ${publishRes.renditionsFailed.join(', ')}`
+						: publishRes.renditionsAttached?.join(', ') || undefined
 				},
 				{
 					step: 'remix_license',

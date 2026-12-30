@@ -137,6 +137,19 @@ function findBundledRuntime(): { runtimeRoot: string; nodePath: string; entryPat
 	return null;
 }
 
+// The bundled Node process clears its environment. Only pass approved media tool overrides.
+export function desktopMediaTools(
+	read: (key: string) => string | undefined,
+	profile: Record<string, string>
+): Record<string, string> {
+	const tools: Record<string, string> = {};
+	for (const key of ['OPEN_CREATOR_FFMPEG_PATH', 'OPEN_CREATOR_FFPROBE_PATH']) {
+		const value = (read(key) ?? profile[key])?.trim();
+		if (value) tools[key] = value;
+	}
+	return tools;
+}
+
 async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 	const devOrigin = `http://127.0.0.1:${DEV_RUNTIME_PORT}`;
 	if (await probeHttpOrigin(devOrigin, 400)) {
@@ -197,7 +210,6 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 		'OPEN_CREATOR_LOW_VRAM',
 		'OPEN_CREATOR_MEDIA_ROOTS',
 		'NEXARTIS_MEDIA_ROOTS',
-		'OPEN_CREATOR_FFMPEG_PATH',
 		'OPEN_CREATOR_VAAPI_DEVICE',
 		'OPEN_CREATOR_LOG_LEVEL',
 		'OLLAMA_HOST',
@@ -222,6 +234,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 	const childEnv: Record<string, string> = {
 		HOME: home,
 		PATH: mediaPath(Deno.build.os, Deno.env.get('PATH')),
+		...desktopMediaTools((name) => Deno.env.get(name), fileEnv),
 		PORT: String(BUNDLED_RUNTIME_PORT),
 		HOST: '127.0.0.1',
 		HOST_HEADER: 'x-forwarded-host',

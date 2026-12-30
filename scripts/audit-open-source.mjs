@@ -48,6 +48,8 @@ function walk(dir) {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		const full = join(dir, entry.name);
 		const rel = relative(ROOT, full).replace(/\\/gu, '/');
+		// The gitignored workspace index can contain snippets from unrelated repositories.
+		if (entry.isDirectory() && rel === '.codesearch.db') continue;
 		if (IGNORE_DIRS.has(entry.name) || IGNORE_DIRS.has(rel)) continue;
 		if (entry.isDirectory()) {
 			walk(full);

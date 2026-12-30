@@ -16,11 +16,14 @@ const asJson = args.includes('--json');
 const bundleIdx = args.indexOf('--bundle');
 const bundlePath = bundleIdx >= 0 ? args[bundleIdx + 1] : null;
 
-function cmdOutput(cmd, cmdArgs, timeout = 3000) {
+function cmdOutput(cmd, cmdArgs, timeout = 3000, input = undefined) {
 	try {
 		const res = spawnSync(cmd, cmdArgs, {
 			encoding: 'utf8',
-			...(cmd === 'ffmpeg' ? { env: { ...process.env, PATH: mediaPath(platform(), process.env.PATH) } } : {}),
+			input,
+			...(cmd === 'ffmpeg' || cmd === 'ffprobe'
+				? { env: { ...process.env, PATH: mediaPath(platform(), process.env.PATH) } }
+				: {}),
 			timeout,
 			shell: process.platform === 'win32' && cmd === 'pnpm'
 		});
@@ -111,6 +114,26 @@ if (ffmpegVer.ok) {
 				: 'sudo apt install ffmpeg / sudo pacman -S ffmpeg'
 	);
 }
+
+// Exercise metadata inspection independently from encoding, without opening user media.
+const ffprobeBin = process.env.OPEN_CREATOR_FFPROBE_PATH?.trim() || 'ffprobe';
+const probe = cmdOutput(
+	ffprobeBin,
+	['-v', 'error', '-f', 's16le', '-ar', '8000', '-show_entries', 'stream=codec_type', '-of', 'default=nw=1:nk=1', 'pipe:0'],
+	10_000,
+	Buffer.alloc(1600)
+);
+const probeReady = probe.ok && probe.stdout === 'audio';
+addCheck(
+	'ffprobe',
+	probeReady ? 'pass' : 'fail',
+	probeReady ? 'FFprobe measured the local audio sample' : 'FFprobe could not inspect the local audio sample',
+	probeReady
+		? null
+		: platform() === 'darwin'
+			? 'Run brew install ffmpeg-full or set OPEN_CREATOR_FFPROBE_PATH to a working ffprobe executable.'
+			: 'Install FFprobe with FFmpeg or set OPEN_CREATOR_FFPROBE_PATH to a working ffprobe executable.'
+);
 
 // 4. OS Keyring backend
 if (platform() === 'darwin') {

@@ -181,13 +181,18 @@ jobs:
           deno-version: v2.x
 
       - name: Install FFmpeg and librsvg
-        run: brew install ffmpeg librsvg
+        run: |
+          brew install ffmpeg-full librsvg
+          printf '%s\n' "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Open-source license & hygiene audit
         run: pnpm run audit:oss
+
+      - name: Verify render filters and media inspection before packaging
+        run: pnpm run doctor
 
       - name: Build macOS Apple Silicon DMG
         env:

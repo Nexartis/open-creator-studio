@@ -2061,20 +2061,19 @@ function parsePublishedSitesField(raw: unknown): string[] | undefined {
 		}
 	}
 	if (!Array.isArray(candidate)) return undefined;
-	return Array.from(
-		new Set(
-			candidate
-				.filter((s): s is string => typeof s === 'string')
-				.map((s) => s.trim())
-				.filter(Boolean)
-		)
-	);
+	const sites = new Set<string>();
+	for (const value of candidate) {
+		const site = validateOcmeDid(value, 'Showrunner siteDid');
+		if (!site.ok) return undefined;
+		sites.add(site.did);
+	}
+	return [...sites];
 }
 
 function extractAuthoritativePublishedSites(
 	body: Record<string, unknown>,
 	data: Record<string, unknown>
-): string[] | undefined {
+): string[] | undefined | null {
 	const contentObj =
 		data.content && typeof data.content === 'object' && !Array.isArray(data.content)
 			? (data.content as Record<string, unknown>)
@@ -2087,11 +2086,18 @@ function extractAuthoritativePublishedSites(
 		contentObj?.publishedSites,
 		contentObj?.published_sites
 	];
+	// Undefined means an older response omitted the list. A malformed or conflicting
+	// list must never be treated as an empty authoritative placement snapshot.
+	let sites: string[] | undefined;
 	for (const candidate of candidates) {
+		if (candidate === undefined) continue;
 		const parsed = parsePublishedSitesField(candidate);
-		if (parsed !== undefined) return parsed;
+		if (!parsed || (sites && (sites.length !== parsed.length || sites.some((site) => !parsed.includes(site))))) {
+			return null;
+		}
+		sites = parsed;
 	}
-	return undefined;
+	return sites;
 }
 
 /**
@@ -2205,7 +2211,8 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 			body: JSON.stringify(payload),
 			signal: AbortSignal.timeout(15_000)
 		});
-		const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+		const raw: unknown = await res.json().catch(() => null);
+		const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 		return { res, body };
 	};
 
@@ -2233,21 +2240,37 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		};
 	}
 
-	if (!res.ok || body.success === false) {
+	const data = unwrapGatewayData(body);
+	const serverSites = extractAuthoritativePublishedSites(body, data);
+	const pending = res.status === 202;
+	const expectedStatus = pending ? 'pending_review' : options.action === 'publish' ? 'published' : 'unpublished';
+	// Creator v2 confirms the authoritative site list. Legacy gateways may instead
+	// explicitly confirm the exact action. HTTP success alone confirms neither.
+	const confirmed = body.ok === true || body.success === true;
+	const contradictory = [body, data].some((part) =>
+		(part.ok !== undefined && part.ok !== true) ||
+		(part.success !== undefined && part.success !== true) ||
+		(part.status !== undefined && part.status !== res.status && part.status !== expectedStatus) ||
+		Boolean(part.error)
+	);
+	if (
+		!res.ok || !confirmed || contradictory || serverSites === null ||
+		(serverSites === undefined && data.status !== expectedStatus) ||
+		(!pending && serverSites !== undefined && serverSites.includes(siteDid) !== (options.action === 'publish'))
+	) {
 		return {
 			ok: false,
 			status: !res.ok ? res.status : 502,
 			publishedSites: currentSites,
-			error: (typeof body.error === 'string' && body.error.trim()) || `publish_target_http_${res.status}`
+			error: (typeof body.error === 'string' && body.error.trim()) ||
+				(res.ok ? 'publish_target_unconfirmed' : `publish_target_http_${res.status}`)
 		};
 	}
 
-	const data = unwrapGatewayData(body);
-	const serverSites = extractAuthoritativePublishedSites(body, data);
-	if (res.status === 202) {
+	if (pending) {
 		const pendingSites = serverSites ?? currentSites;
-		if (options.store && pendingSites.length > 0) {
-			options.store.updatePublishedReleaseShowrunners(contentDid, pendingSites);
+		if (serverSites !== undefined) {
+			options.store?.updatePublishedReleaseShowrunners(contentDid, serverSites);
 		}
 		return {
 			ok: true,

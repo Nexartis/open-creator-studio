@@ -223,6 +223,7 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 		expect(probed.streams?.[0]?.width).toBe(1280);
 		expect(probed.streams?.[0]?.height).toBe(720);
 		expect(probed.streams?.[0]?.codec_name).toBe('h264');
+		expect(probed.streams?.[0]?.color_space).toBe('bt709');
 
 		// When Chromium ships proprietary H.264 decode, also assert browser decoded videoWidth === 1280
 		const playback = await video.evaluate(async (el: HTMLVideoElement) => {
@@ -235,7 +236,7 @@ test.describe('Human Creativity Studio — Blank Canvas Shell, Open Models & Tim
 			}
 			return { supportsH264, videoWidth: el.videoWidth };
 		});
-		if (playback.supportsH264 && playback.videoWidth > 0) {
+		if (playback.supportsH264) {
 			expect(playback.videoWidth).toBe(1280);
 		}
 

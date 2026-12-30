@@ -49,6 +49,7 @@
 	let scanError = $state<string | null>(null);
 	let scannedFiles = $state<ScannedBulkFile[]>([]);
 	let skippedCount = $state(0);
+	let scanComplete = $state(false);
 
 	let splitMode = $state<'project' | 'solo'>('project');
 	let soloEmail = $state('');
@@ -138,6 +139,9 @@
 			return;
 		}
 		scanning = true;
+		scanComplete = false;
+		scannedFiles = [];
+		skippedCount = 0;
 		scanError = null;
 		batchResult = null;
 		try {
@@ -159,6 +163,8 @@
 					...f,
 					selected: true
 				}));
+				scanComplete = true;
+				if (scannedFiles.length === 0) return;
 				if (!collectionSlug && res.folderPath) {
 					const folderName = String(res.folderPath).split('/').filter(Boolean).pop() ?? '';
 					if (folderName) {
@@ -172,6 +178,8 @@
 				}
 				onToast(`Scanned ${scannedFiles.length} media file(s) ready for OCME registration.`);
 			}
+		} catch {
+			scanError = 'Folder scan failed. Check that the local studio is running and try again.';
 		} finally {
 			scanning = false;
 		}
@@ -285,6 +293,13 @@
 					<input
 						type="text"
 						bind:value={folderPath}
+						disabled={scanning}
+						oninput={() => {
+							scanComplete = false;
+							scanError = null;
+							scannedFiles = [];
+							batchResult = null;
+						}}
 						data-testid="bulk-port-folder-input"
 						placeholder="/path/to/album-or-takeout-folder"
 						class="studio-input mt-1 font-mono"
@@ -307,6 +322,16 @@
 				</div>
 			{/if}
 
+			{#if scanComplete && !scanning && scannedFiles.length === 0}
+				<p role="status" data-testid="bulk-port-no-results" class="text-[11px] text-[var(--ink-label)]">
+					{#if skippedCount > 0}
+						No usable media found. Skipped {skippedCount} {skippedCount === 1 ? 'entry' : 'entries'}. Check file formats, permissions and FFprobe availability.
+					{:else}
+						No media found. Choose a folder containing audio or video files and scan again.
+					{/if}
+				</p>
+			{/if}
+
 			<!-- Step 2: Preview Table -->
 			{#if scannedFiles.length > 0}
 				<div class="space-y-2">
@@ -316,7 +341,7 @@
 								{selectedFiles.length} of {scannedFiles.length} selected ({formatBytes(totalSelectedBytes)})
 							</span>
 							{#if skippedCount > 0}
-								<span class="text-[var(--ink-label)]">{skippedCount} non-media skipped</span>
+								<span class="text-[var(--ink-label)]">Skipped {skippedCount} {skippedCount === 1 ? 'entry' : 'entries'}</span>
 							{/if}
 						</div>
 						<div class="flex items-center gap-1.5">

@@ -160,6 +160,64 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 		});
 	});
 
+	it('refuses malformed, negative and contradictory placement replies without changing the local mirror', async () => {
+		setupIsolatedEnv();
+		const store = getStudioStore();
+		const update = vi.spyOn(store, 'updatePublishedReleaseShowrunners');
+		const prior = 'did:webvh:ocmeregistry.com:showrunner:prior:site:main';
+		const target = 'did:webvh:ocmeregistry.com:showrunner:target:site:main';
+		for (const [status, body] of [
+			[200, 'not JSON'],
+			[200, 'null'],
+			[200, '{}'],
+			[200, '{"ok":false}'],
+			[200, '{"success":true,"data":{"ok":false,"status":"published"}}'],
+			[200, '{"success":true,"data":{"status":"unpublished"}}'],
+			[200, '{"ok":true,"status":200,"publishedSites":[]}'],
+			[200, JSON.stringify({ ok: true, publishedSites: [target, null] })],
+			[202, '{"ok":false}'],
+			[202, 'not JSON']
+		] as const) {
+			const result = await publishContentToOcmeShowrunnerTarget({
+				siteUrl: 'https://creatorcubi.link',
+				contentDid: 'did:webvh:ocmeregistry.com:content:track-1',
+				siteDid: target,
+				action: 'publish',
+				publishedSites: [prior],
+				store,
+				token: 'test-jwt',
+				fetchImpl: async () => new Response(body, { status })
+			});
+			expect(result, body).toMatchObject({ ok: false, status: 502, publishedSites: [prior] });
+		}
+		expect(update).not.toHaveBeenCalled();
+	});
+
+	it('keeps v2 placement review pending and reconciles authoritative sites including an empty list', async () => {
+		setupIsolatedEnv();
+		const store = getStudioStore();
+		const update = vi.spyOn(store, 'updatePublishedReleaseShowrunners').mockReturnValue(null);
+		const contentDid = 'did:webvh:ocmeregistry.com:content:track-1';
+		const siteDid = 'did:webvh:ocmeregistry.com:showrunner:target:site:main';
+		const review = { requestId: 'review-1', authority: 'showrunner' };
+		const target = { siteUrl: 'https://creatorcubi.link', contentDid, siteDid, store, token: 'test-jwt' };
+		const queued = await publishContentToOcmeShowrunnerTarget({
+			...target,
+			action: 'unpublish',
+			fetchImpl: async () => Response.json({ ok: true, status: 202, publishedSites: [siteDid], review }, { status: 202 })
+		});
+		expect(queued).toMatchObject({ ok: true, status: 202, reviewPending: true, publishedSites: [siteDid], data: { review } });
+		expect(update).toHaveBeenLastCalledWith(contentDid, [siteDid]);
+		const empty = await publishContentToOcmeShowrunnerTarget({
+			...target,
+			action: 'publish',
+			publishedSites: [siteDid],
+			fetchImpl: async () => Response.json({ ok: true, status: 202, publishedSites: [] }, { status: 202 })
+		});
+		expect(empty).toMatchObject({ ok: true, reviewPending: true, publishedSites: [] });
+		expect(update).toHaveBeenLastCalledWith(contentDid, []);
+	});
+
 	it('fails closed when Creator Cubi origin is missing or fails isTrustedCubiTokenOrigin', async () => {
 		setupIsolatedEnv();
 		setEnv('CUBI_BEARER_TOKEN', 'sentinel-jwt-secret-1234567890');

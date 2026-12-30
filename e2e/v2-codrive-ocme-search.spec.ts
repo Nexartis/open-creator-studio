@@ -363,7 +363,7 @@ test.describe('Human Creativity Studio — Co-Drive, MCP Connectors, Federated O
 
 		const bulkScanDir = join(mediaRootPath!, `e2e-bulk-port-${Date.now()}`);
 		mkdirSync(bulkScanDir, { recursive: true });
-		writeFileSync(join(bulkScanDir, '01_demo_stem.wav'), buildSilentWavBuffer());
+		writeFileSync(join(bulkScanDir, 'notes.txt'), 'Non-media fixture');
 
 		try {
 			await page.getByTestId('toggle-bulk-port-btn').click();
@@ -375,8 +375,14 @@ test.describe('Human Creativity Studio — Co-Drive, MCP Connectors, Federated O
 			await drawer.getByTestId('bulk-port-folder-input').fill(bulkScanDir);
 			await drawer.getByTestId('bulk-port-scan-btn').click();
 
+			await expect(drawer.getByTestId('bulk-port-no-results')).toContainText('Skipped 1');
+			writeFileSync(join(bulkScanDir, '01_demo_stem.wav'), buildSilentWavBuffer());
+			await drawer.getByTestId('bulk-port-scan-btn').click();
+
 			// Verify scanned preview table & 10,000-bps Split Preset controls render cleanly
 			await expect(drawer.getByText(/1 of 1 selected/i)).toBeVisible({ timeout: 10_000 });
+			await expect(drawer.getByTestId('bulk-port-no-results')).toHaveCount(0);
+			await expect(drawer.getByText('Skipped 1 entry')).toBeVisible();
 			await expect(drawer.getByText('10,000-bps Split Preset')).toBeVisible();
 			await expect(drawer.getByRole('button', { name: /Project Splits/i })).toBeVisible();
 			await expect(drawer.getByRole('button', { name: '100% Solo', exact: true })).toBeVisible();

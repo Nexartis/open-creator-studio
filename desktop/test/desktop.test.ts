@@ -4,6 +4,7 @@ import { readDesktopProfile } from '../src/profile-reader.ts';
 import {
 	BUNDLED_RUNTIME_PORT,
 	createGatewayHandler,
+	desktopMediaTools,
 	DESKTOP_GATEWAY_FALLBACK_PORT,
 	DESKTOP_GATEWAY_PORT,
 	DEV_RUNTIME_PORT,
@@ -236,6 +237,21 @@ Deno.test('desktop profile reads a bounded regular file and refuses non-private 
 	} finally {
 		Deno.removeSync(dir, { recursive: true });
 	}
+});
+
+Deno.test('bundled runtime preserves media tool overrides without copying unrelated values', () => {
+	const profile = {
+		OPEN_CREATOR_FFPROBE_PATH: '/media tools/ffprobe',
+		OPEN_CREATOR_FFMPEG_PATH: '/media tools/ffmpeg',
+		UNRELATED: 'private'
+	};
+	const env = desktopMediaTools((key) => key === 'OPEN_CREATOR_FFPROBE_PATH' ? '/custom/probe' : undefined, profile);
+	assert(env.OPEN_CREATOR_FFPROBE_PATH === '/custom/probe', 'process override wins');
+	assert(env.OPEN_CREATOR_FFMPEG_PATH === profile.OPEN_CREATOR_FFMPEG_PATH, 'independent encoder path');
+	assert(!('UNRELATED' in env), 'no unrelated profile data');
+	const finder = desktopMediaTools(() => undefined, profile);
+	assert(finder.OPEN_CREATOR_FFPROBE_PATH === profile.OPEN_CREATOR_FFPROBE_PATH, 'Finder profile');
+	assert(Object.keys(desktopMediaTools(() => undefined, {})).length === 0, 'keep PATH lookup by default');
 });
 
 Deno.test('Finder finds full Homebrew FFmpeg before the standard build', () => {

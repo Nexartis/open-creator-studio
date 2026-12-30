@@ -119,3 +119,14 @@ The [shared generation foundation](./docs/cloud-media/implementation.md) and [Ph
 - **Propose ideas & vote on priorities:** [GitHub Discussions](https://github.com/Nexartis/open-creator-studio/discussions)
 - **Report bugs or request scoped features:** [GitHub Issues](https://github.com/Nexartis/open-creator-studio/issues/new/choose)
 - **Pick up an improvement:** See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`AGENTS.md`](./AGENTS.md)
+
+## Studio integration priorities · 30 December 2026
+
+| Order | Operator outcome | Release evidence |
+|---|---|---|
+| 1. Local media | Know why an import is empty and recover without restarting. | On a fresh Mac, scan unreadable and mixed folders, repair FFprobe, rescan, then decode an H.264 master and verify BT.709 metadata. Exercise missing text filters separately. |
+| 2. Placement truth | See the same queued, rejected, removed or confirmed placement in the editor and Agent OS. | Replay invalid JSON, negative success bodies, contradictory site lists, a pending response and explicit removal. Never add a destination from the request alone. Verify reconciliation after a restart. |
+| 3. Creator v2 handoff | Review one exact master, credits and destination before approving distribution. | Pin the master digest, content and media DIDs, split revision, rights and recipient. Repeat through UI and MCP with the same actor scope. Changed bytes or recipients invalidate the approval. |
+| 4. Showrunner v2 receipt | Trace the approved cut through intake and delivery. | Use a controlled tenant to prove retries are idempotent, revoked consent stops retries and queued delivery stays distinct from verified airing. |
+
+For each journey record the starting revision, final receipt, manual handoffs and recovery steps. Preserve a private draft when a connected step fails. Measure time to the first playable export and how often the operator must re-enter metadata.

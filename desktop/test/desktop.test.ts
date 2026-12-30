@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { mediaPath, missingRenderFilters } from '../src/media-path.mjs';
 import { readDesktopProfile } from '../src/profile-reader.ts';
 import {
 	BUNDLED_RUNTIME_PORT,
@@ -235,4 +236,20 @@ Deno.test('desktop profile reads a bounded regular file and refuses non-private 
 	} finally {
 		Deno.removeSync(dir, { recursive: true });
 	}
+});
+
+Deno.test('Finder finds full Homebrew FFmpeg before the standard build', () => {
+	const paths = mediaPath('darwin', '/opt/homebrew/bin:/usr/bin').split(':');
+	for (const prefix of ['/opt/homebrew', '/usr/local']) {
+		const full = paths.indexOf(prefix + '/opt/ffmpeg-full/bin');
+		assert(full >= 0 && full < paths.indexOf(prefix + '/bin'), 'full build must win');
+	}
+	assert(mediaPath('linux', '/custom') === '/custom', 'preserve non-Mac paths');
+});
+
+Deno.test('render checks require filter names, not mentions in descriptions', () => {
+	const partial = ' .. ass V->V Render subtitles\n T. drawtext V->V Draw text';
+	assert(missingRenderFilters(partial).join() === 'subtitles', 'missing subtitle renderer');
+	assert(missingRenderFilters(partial + '\n .. subtitles V->V Render').length === 0, 'complete build');
+	assert(missingRenderFilters('').length === 2, 'empty filter list');
 });

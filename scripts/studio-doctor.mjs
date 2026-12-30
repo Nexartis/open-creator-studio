@@ -3,6 +3,7 @@
 // Open Creator Studio Diagnostic CLI (`pnpm run doctor` / `pnpm run doctor -- --json` / `--bundle <path>`).
 // Verifies runtime prerequisites, GPU encoders, OS keyring, SQLite WAL health, media root, and staged runtime.
 
+import { mediaPath, missingRenderFilters } from '../desktop/src/media-path.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, statfsSync, writeFileSync } from 'node:fs';
 import { homedir, platform, arch, release, totalmem } from 'node:os';
@@ -19,6 +20,7 @@ function cmdOutput(cmd, cmdArgs, timeout = 3000) {
 	try {
 		const res = spawnSync(cmd, cmdArgs, {
 			encoding: 'utf8',
+			...(cmd === 'ffmpeg' ? { env: { ...process.env, PATH: mediaPath(platform(), process.env.PATH) } } : {}),
 			timeout,
 			shell: process.platform === 'win32' && cmd === 'pnpm'
 		});
@@ -85,11 +87,17 @@ if (ffmpegVer.ok) {
 	if (/h264_qsv/u.test(encoders.stdout)) hwFound.push('QuickSync');
 	if (/h264_mf/u.test(encoders.stdout)) hwFound.push('MediaFoundation');
 	const filters = cmdOutput(ffmpegBin, ['-hide_banner', '-filters']);
+	const missing = missingRenderFilters(filters.stdout);
 	const hasPlacebo = /\blibplacebo\b/u.test(filters.stdout);
 	addCheck(
 		'ffmpeg',
-		'pass',
-		`${firstLine} | HW: ${hwFound.length ? hwFound.join(', ') : 'CPU libx264'} | libplacebo: ${hasPlacebo ? 'yes' : 'no'}`
+		filters.ok && !missing.length ? 'pass' : 'fail',
+		`${firstLine} | HW: ${hwFound.length ? hwFound.join(', ') : 'CPU libx264'} | libplacebo: ${hasPlacebo ? 'yes' : 'no'}`,
+		!filters.ok
+			? 'Could not list FFmpeg filters. Check the configured executable.'
+			: missing.length
+				? `Missing filters: ${missing.join(', ')}. ${platform() === 'darwin' ? 'Run brew install ffmpeg-full or set OPEN_CREATOR_FFMPEG_PATH.' : 'Install FFmpeg with FreeType, HarfBuzz and libass.'}`
+				: null
 	);
 } else {
 	addCheck(
@@ -97,7 +105,7 @@ if (ffmpegVer.ok) {
 		'fail',
 		'FFmpeg not found',
 		platform() === 'darwin'
-			? 'brew install ffmpeg'
+			? 'brew install ffmpeg-full'
 			: platform() === 'win32'
 				? 'winget install Gyan.FFmpeg'
 				: 'sudo apt install ffmpeg / sudo pacman -S ffmpeg'

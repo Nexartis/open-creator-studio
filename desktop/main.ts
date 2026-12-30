@@ -2,6 +2,7 @@
 // Human Creativity Studio — Native Cross-Platform Desktop Shell (macOS Apple Silicon + Linux Omarchy ARM64/x86_64)
 // Uses Deno.serve loopback gateway + Deno.BrowserWindow.navigate so `deno desktop --backend webview`
 // always attaches cleanly with zero "Server not ready" / Connection refused states.
+import { mediaPath } from './src/media-path.mjs';
 import { readDesktopProfile } from './src/profile-reader.ts';
 import { desktopGatewayProfile } from './src/gateway-profile.ts';
 import { dirname, join } from 'node:path';
@@ -220,10 +221,7 @@ async function startRuntime(): Promise<{ origin: string; stop: () => void }> {
 
 	const childEnv: Record<string, string> = {
 		HOME: home,
-		// Finder's default PATH omits Homebrew, where Apple Silicon installs FFmpeg.
-		PATH: Deno.build.os === 'darwin'
-			? (Deno.env.get('PATH') || '/usr/bin:/bin') + ':/opt/homebrew/bin:/usr/local/bin'
-			: Deno.env.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin',
+		PATH: mediaPath(Deno.build.os, Deno.env.get('PATH')),
 		PORT: String(BUNDLED_RUNTIME_PORT),
 		HOST: '127.0.0.1',
 		HOST_HEADER: 'x-forwarded-host',

@@ -711,7 +711,13 @@ describe('Phase 3.3 & 4.2 — SQLite schema, Creator Cubi v2 sync, Federated OCM
 				return new Response(JSON.stringify({ ok: true }), { status: 200 });
 			}
 			if (url.includes('/publish-target')) {
-				return new Response(JSON.stringify({ success: true, data: { status: 'published' } }), { status: 200 });
+				return Response.json({
+					success: true,
+					data: {
+						status: 'published',
+						published_sites: ['did:webvh:ocmeregistry.com:showrunner:aimvc:site:main']
+					}
+				});
 			}
 			return new Response(JSON.stringify({ error: 'unexpected' }), { status: 500 });
 		});

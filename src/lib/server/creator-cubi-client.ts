@@ -2070,31 +2070,33 @@ function parsePublishedSitesField(raw: unknown): string[] | undefined {
 	return [...sites];
 }
 
+function sameShowrunnerSites(a: string[], b: string[]): boolean {
+	return a.length === b.length && a.every((site) => b.includes(site));
+}
+
 function extractAuthoritativePublishedSites(
 	body: Record<string, unknown>,
-	data: Record<string, unknown>
+	data: Record<string, unknown>,
+	contentDid: string,
+	contradictory: (part: Record<string, unknown>) => boolean
 ): string[] | undefined | null {
-	const contentObj =
-		data.content && typeof data.content === 'object' && !Array.isArray(data.content)
-			? (data.content as Record<string, unknown>)
-			: undefined;
-	const candidates = [
-		data.publishedSites,
-		data.published_sites,
-		body.publishedSites,
-		body.published_sites,
-		contentObj?.publishedSites,
-		contentObj?.published_sites
-	];
+	const candidates: unknown[] = [];
+	for (const part of body === data ? [body] : [body, data]) {
+		if (contradictory(part)) return null;
+		candidates.push(part.publishedSites, part.published_sites);
+		if (part.content === undefined) continue;
+		if (!part.content || typeof part.content !== 'object' || Array.isArray(part.content)) return null;
+		const content = part.content as Record<string, unknown>;
+		if (contradictory(content) || (content.did !== undefined && content.did !== contentDid)) return null;
+		candidates.push(content.publishedSites, content.published_sites);
+	}
 	// Undefined means an older response omitted the list. A malformed or conflicting
 	// list must never be treated as an empty authoritative placement snapshot.
 	let sites: string[] | undefined;
 	for (const candidate of candidates) {
 		if (candidate === undefined) continue;
 		const parsed = parsePublishedSitesField(candidate);
-		if (!parsed || (sites && (sites.length !== parsed.length || sites.some((site) => !parsed.includes(site))))) {
-			return null;
-		}
+		if (!parsed || (sites && !sameShowrunnerSites(sites, parsed))) return null;
 		sites = parsed;
 	}
 	return sites;
@@ -2139,8 +2141,22 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		};
 	}
 	const contentDid = contentDidCheck.did;
-	const storeSites = options.store ? options.store.getPublishedShowrunnerSites(contentDid) : [];
-	const currentSites = Array.from(new Set([...storeSites, ...argSites]));
+	const store = options.store;
+	const revisionKey = `showrunner_placement_revision_v1:${contentDid}`;
+	const snapshot = store?.runTransaction(() => ({
+		sites: store.getPublishedShowrunnerSites(contentDid),
+		revision: store.getMeta(revisionKey) ?? '0'
+	}));
+	const currentSites = Array.from(new Set([...(snapshot?.sites ?? []), ...argSites]));
+	if (snapshot && !/^(0|[1-9][0-9]*)$/.test(snapshot.revision)) {
+		return { ok: false, status: 409, publishedSites: snapshot.sites, error: 'publish_target_unconfirmed' };
+	}
+	const changedSites = () => {
+		if (!store || !snapshot) return undefined;
+		const latest = store.getPublishedShowrunnerSites(contentDid);
+		const revision = store.getMeta(revisionKey) ?? '0';
+		return revision !== snapshot.revision || !sameShowrunnerSites(latest, snapshot.sites) ? latest : undefined;
+	};
 
 	const siteDidCheck = validateOcmeDid(options.siteDid, 'Showrunner siteDid');
 	if (!siteDidCheck.ok) {
@@ -2178,13 +2194,6 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		derived.showrunnerSlug ||
 		siteDid.split(':').filter(Boolean).pop() ||
 		siteDid;
-
-	const nextSites =
-		options.action === 'publish'
-			? currentSites.includes(siteDid)
-				? [...currentSites]
-				: [...currentSites, siteDid]
-			: currentSites.filter((s) => s !== siteDid);
 
 	const payload: Record<string, unknown> = {
 		siteDid,
@@ -2235,61 +2244,68 @@ export async function publishContentToOcmeShowrunnerTarget(options: {
 		return {
 			ok: false,
 			status: 502,
-			publishedSites: currentSites,
+			publishedSites: changedSites() ?? currentSites,
 			error: err instanceof Error ? err.message : String(err)
 		};
 	}
 
 	const data = unwrapGatewayData(body);
-	const serverSites = extractAuthoritativePublishedSites(body, data);
 	const pending = res.status === 202;
 	const expectedStatus = pending ? 'pending_review' : options.action === 'publish' ? 'published' : 'unpublished';
-	// Creator v2 confirms the authoritative site list. Legacy gateways may instead
-	// explicitly confirm the exact action. HTTP success alone confirms neither.
+	// A status can acknowledge a queued review. Only a complete, consistent site
+	// snapshot can confirm the final placement or removal.
 	const confirmed = body.ok === true || body.success === true;
-	const contradictory = [body, data].some((part) =>
+	const serverSites = extractAuthoritativePublishedSites(body, data, contentDid, (part) =>
 		(part.ok !== undefined && part.ok !== true) ||
 		(part.success !== undefined && part.success !== true) ||
 		(part.status !== undefined && part.status !== res.status && part.status !== expectedStatus) ||
+		(part.action !== undefined && part.action !== options.action) ||
+		[part.reviewPending, part.review_pending].some((flag) => flag !== undefined && flag !== pending) ||
+		[part.contentDid, part.content_did].some((id) => id !== undefined && id !== contentDid) ||
+		[part.siteDid, part.site_did].some((id) => id !== undefined && id !== siteDid) ||
 		Boolean(part.error)
 	);
 	if (
-		!res.ok || !confirmed || contradictory || serverSites === null ||
-		(serverSites === undefined && data.status !== expectedStatus) ||
-		(!pending && serverSites !== undefined && serverSites.includes(siteDid) !== (options.action === 'publish'))
+		(res.status !== 200 && !pending) || !confirmed || serverSites === null ||
+		(body.data !== undefined && data === body) ||
+		(pending && serverSites === undefined && data.status !== expectedStatus) ||
+		(!pending && serverSites?.includes(siteDid) !== (options.action === 'publish'))
 	) {
 		return {
 			ok: false,
 			status: !res.ok ? res.status : 502,
-			publishedSites: currentSites,
+			publishedSites: changedSites() ?? currentSites,
 			error: (typeof body.error === 'string' && body.error.trim()) ||
 				(res.ok ? 'publish_target_unconfirmed' : `publish_target_http_${res.status}`)
 		};
 	}
 
-	if (pending) {
-		const pendingSites = serverSites ?? currentSites;
-		if (serverSites !== undefined) {
-			options.store?.updatePublishedReleaseShowrunners(contentDid, serverSites);
+	// Compare inside the immediate SQLite transaction. The network request ran
+	// outside the transaction and another dispatch may already have reconciled.
+	const newerSites = store?.runTransaction(() => {
+		const latest = changedSites();
+		if (!latest && snapshot && serverSites !== undefined) {
+			store.updatePublishedReleaseShowrunners(contentDid, serverSites);
+			// Even an unchanged site list can be a newer receipt for the opposite action.
+			store.setMeta(revisionKey, String(BigInt(snapshot.revision) + BigInt(1)));
 		}
+		return latest;
+	});
+	if (newerSites) {
 		return {
-			ok: true,
-			status: 202,
-			publishedSites: pendingSites,
-			reviewPending: true,
-			data
+			ok: false,
+			status: 409,
+			error: 'publish_target_unconfirmed',
+			publishedSites: newerSites,
+			...(pending ? { reviewPending: true, data } : {})
 		};
-	}
-
-	const finalSites = serverSites !== undefined ? serverSites : nextSites;
-	if (options.store) {
-		options.store.updatePublishedReleaseShowrunners(contentDid, finalSites);
 	}
 
 	return {
 		ok: true,
 		status: res.status,
-		publishedSites: finalSites,
+		publishedSites: serverSites ?? currentSites,
+		...(pending ? { reviewPending: true } : {}),
 		data
 	};
 }

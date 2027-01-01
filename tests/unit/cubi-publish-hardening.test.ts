@@ -15,7 +15,7 @@ import {
 	validateOcmeDid
 } from '../../src/lib/server/creator-cubi-client';
 import { getOperatorNonce, OPERATOR_NONCE_HEADER } from '../../src/lib/server/loopback-guard';
-import { getStudioStore, resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
+import { createIsolatedStudioStore, getStudioStore, resetStudioStoreSingleton } from '../../src/lib/server/studio-store';
 import {
 	dispatchBatchPublishShowrunners,
 	summarizeDirectMediaSyncOutcome
@@ -173,8 +173,25 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 			[200, '{"ok":false}'],
 			[200, '{"success":true,"data":{"ok":false,"status":"published"}}'],
 			[200, '{"success":true,"data":{"status":"unpublished"}}'],
+			[200, '{"success":true,"data":{"status":"published"}}'],
 			[200, '{"ok":true,"status":200,"publishedSites":[]}'],
 			[200, JSON.stringify({ ok: true, publishedSites: [target, null] })],
+			[200, JSON.stringify({ ok: true, publishedSites: [target], data: { published_sites: [] } })],
+			[200, JSON.stringify({ ok: true, content: { published_sites: [] }, data: { publishedSites: [target] } })],
+			[200, JSON.stringify({
+				ok: true,
+				data: { status: 200 },
+				content: { siteDid: prior, action: 'unpublish', publishedSites: [target] }
+			})],
+			[200, JSON.stringify({ ok: true, data: { content: { site_did: prior, published_sites: [target] } } })],
+			[200, JSON.stringify({ ok: true, data: { content: { ok: false, publishedSites: [target] } } })],
+			[200, JSON.stringify({ ok: true, data: null, publishedSites: [target] })],
+			[200, JSON.stringify({ ok: true, content: { did: 'did:ocme:other', publishedSites: [target] } })],
+			[200, JSON.stringify({ ok: true, siteDid: prior, publishedSites: [target] })],
+			[200, JSON.stringify({ ok: true, data: { contentDid: 'did:ocme:other', publishedSites: [target] } })],
+			[200, JSON.stringify({ ok: true, data: { action: 'unpublish', publishedSites: [target] } })],
+			[200, JSON.stringify({ ok: true, reviewPending: true, publishedSites: [target] })],
+			[206, JSON.stringify({ ok: true, publishedSites: [target] })],
 			[202, '{"ok":false}'],
 			[202, 'not JSON']
 		] as const) {
@@ -191,6 +208,121 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 			expect(result, body).toMatchObject({ ok: false, status: 502, publishedSites: [prior] });
 		}
 		expect(update).not.toHaveBeenCalled();
+	});
+
+	it('requires an explicit removal snapshot and preserves the last placement while review is pending', async () => {
+		setupIsolatedEnv();
+		const store = getStudioStore();
+		const contentDid = 'did:webvh:ocmeregistry.com:content:track-1';
+		const siteDid = 'did:webvh:ocmeregistry.com:showrunner:target:site:main';
+		const update = vi.spyOn(store, 'updatePublishedReleaseShowrunners').mockReturnValue(null);
+		vi.spyOn(store, 'getPublishedShowrunnerSites').mockReturnValue([siteDid]);
+		const remove = (data: Record<string, unknown>, status = 200) =>
+			publishContentToOcmeShowrunnerTarget({
+				siteUrl: 'https://creatorcubi.link',
+				contentDid,
+				siteDid,
+				action: 'unpublish',
+				store,
+				token: 'test-jwt',
+				fetchImpl: async () => Response.json({ success: true, data }, { status })
+			});
+		for (const data of [
+			{ status: 'unpublished' },
+			{ status: 'unpublished', publishedSites: null },
+			{ status: 'unpublished', publishedSites: [siteDid] }
+		]) {
+			expect(await remove(data)).toMatchObject({
+				ok: false,
+				status: 502,
+				error: 'publish_target_unconfirmed',
+				publishedSites: [siteDid]
+			});
+		}
+		expect(await remove({ status: 'pending_review' }, 202)).toMatchObject({
+			ok: true,
+			reviewPending: true,
+			publishedSites: [siteDid]
+		});
+		expect(update).not.toHaveBeenCalled();
+		expect(await remove({ status: 'unpublished', content: { published_sites: '[]' } })).toMatchObject({
+			ok: true,
+			publishedSites: []
+		});
+		expect(update).toHaveBeenCalledExactlyOnceWith(contentDid, []);
+	});
+
+	it.each([
+		{ first: 'publish', removalStatus: 202, sameSite: false },
+		{ first: 'unpublish', removalStatus: 202, sameSite: false },
+		{ first: 'publish', removalStatus: 200, sameSite: false },
+		{ first: 'unpublish', removalStatus: 200, sameSite: false },
+		{ first: 'publish', removalStatus: 200, sameSite: true },
+		{ first: 'unpublish', removalStatus: 200, sameSite: true }
+	])('keeps the first receipt across connections ($first, $removalStatus, same site $sameSite)', async ({
+		first, removalStatus, sameSite
+	}) => {
+		setupIsolatedEnv();
+		const store = getStudioStore();
+		const contentDid = 'did:webvh:ocmeregistry.com:content:concurrent';
+		const prior = 'did:webvh:ocmeregistry.com:showrunner:prior:site:main';
+		const target = 'did:webvh:ocmeregistry.com:showrunner:target:site:main';
+		const siteUrl = 'https://creatorcubi.link';
+		// A final removal can confirm the same empty list the delayed publish observed.
+		// Conversely a final publish may confirm a site that was already listed.
+		const initial = sameSite ? (first === 'publish' ? [target] : []) : [prior];
+		const publishedSites = sameSite ? [target] : [prior, target];
+		const removedSites = removalStatus === 202 ? initial : [];
+		store.savePublishedRelease({
+			id: 'rel-concurrent',
+			projectId: 'proj-concurrent',
+			renderReceiptId: null,
+			contentDid,
+			splitSheetDid: null,
+			cubiSiteUrl: siteUrl,
+			collectionSlug: null,
+			title: 'Concurrent placements',
+			mediaType: 'video',
+			remixEnabled: false,
+			publishedShowrunnerSites: initial,
+			provenanceManifestSha256: 'a'.repeat(64)
+		});
+
+		const other = createIsolatedStudioStore(store.dbPath);
+		const dispatch = (action: 'publish' | 'unpublish', siteDid: string) => {
+			let respond!: (response: Response) => void;
+			const reply = new Promise<Response>((resolve) => {
+				respond = resolve;
+			});
+			const send = vi.fn(async () => reply);
+			const result = publishContentToOcmeShowrunnerTarget({
+				siteUrl, contentDid, siteDid, action, store: action === 'publish' ? store : other,
+				token: 'test-jwt', fetchImpl: send
+			});
+			return { respond, result, send };
+		};
+		const publish = () => dispatch('publish', target);
+		const remove = () => dispatch('unpublish', sameSite ? target : prior);
+		const delayed = first === 'publish' ? remove() : publish();
+		const lead = first === 'publish' ? publish() : remove();
+		expect(store.sqlite.inTransaction).toBe(false);
+		expect(other.sqlite.inTransaction).toBe(false);
+		const published = Response.json({ ok: true, status: 200, publishedSites });
+		const removed = Response.json(
+			{ ok: true, status: removalStatus, publishedSites: removedSites },
+			{ status: removalStatus }
+		);
+		const expected = first === 'publish' ? publishedSites : removedSites;
+		lead.respond(first === 'publish' ? published : removed);
+		expect(await lead.result).toMatchObject({ ok: true, publishedSites: expected });
+		delayed.respond(first === 'publish' ? removed : published);
+		expect(await delayed.result).toMatchObject({
+			ok: false, status: 409, error: 'publish_target_unconfirmed', publishedSites: expected
+		});
+		expect(lead.send).toHaveBeenCalledTimes(1);
+		expect(delayed.send).toHaveBeenCalledTimes(1);
+		resetStudioStoreSingleton();
+		expect(getStudioStore().getPublishedShowrunnerSites(contentDid)).toEqual(expected);
 	});
 
 	it('keeps v2 placement review pending and reconciles authoritative sites including an empty list', async () => {
@@ -340,8 +472,7 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 			if (url.includes('/publish-target')) {
 				const body = JSON.parse(String(init?.body ?? '{}')) as { siteDid?: string };
 				expect(body).not.toHaveProperty('publishedSites');
-				// Simulate remote returning authoritative published_sites without clobbering srAlpha,
-				// OR returning minimal response without publishedSites when srBeta is added.
+				// The first reply omits the snapshot. The later reply confirms all three sites.
 				if (body.siteDid === srBeta) {
 					return new Response(JSON.stringify({ success: true, data: { status: 'published' } }), {
 						status: 200
@@ -375,18 +506,27 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 		});
 		vi.stubGlobal('fetch', fetchMock);
 
-		// A. POST /api/publish/cubi publish_target WITHOUT body.publishedSites MUST preserve srAlpha!
+		// The caller cannot supply missing confirmation, even when it includes the requested site.
 		const apiRes = await postCubiRequest({
 			action: 'publish_target',
 			siteUrl: 'https://creatorcubi.link',
 			contentDid,
 			siteDid: srBeta,
-			targetAction: 'publish'
+			targetAction: 'publish',
+			publishedSites: [srBeta]
 		});
-		expect(apiRes.status).toBe(200);
-		expect(store.getPublishedShowrunnerSites(contentDid)).toEqual([srAlpha, srBeta]);
+		expect(apiRes.status).toBe(502);
+		expect(await apiRes.json()).toMatchObject({
+			ok: false,
+			error: 'publish_target_unconfirmed',
+			publishedSites: [srAlpha]
+		});
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		resetStudioStoreSingleton();
+		const reopened = getStudioStore();
+		expect(reopened.getPublishedShowrunnerSites(contentDid)).toEqual([srAlpha]);
 
-		// B. studio_publish_showrunner action MUST preserve [srAlpha, srBeta] and sync srGamma from published_sites!
+		// A separate approved action can reconcile the complete snapshot after restart.
 		const hub = new AgentOsSessionHub({ initialMode: 'autopilot' });
 		const consent = new AgentOsConsentStore(null);
 		const prep = await executeStudioAction(
@@ -401,7 +541,7 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 			{ hub, consent, approvalPromptId: prep.approvalPrompt!.id }
 		);
 		expect(actionRes.ok).toBe(true);
-		expect(store.getPublishedShowrunnerSites(contentDid)).toEqual([srAlpha, srBeta, srGamma]);
+		expect(reopened.getPublishedShowrunnerSites(contentDid)).toEqual([srAlpha, srBeta, srGamma]);
 
 		// C. Duplicate re-upload via uploadAndPublishToOcme MUST NOT clobber existing Showrunners to []!
 		const masterDir = makeTempDir('ocs-master-');
@@ -417,12 +557,12 @@ describe('Cubi Showrunner publish-target routing, origin trust, 401 refresh & mu
 			title: 'Preserve Showrunners Track',
 			allocations: [{ creatorEmail: 'artist@example.com', percentage: 100, basisPoints: 10000, role: 'primary' }],
 			attachRenditions: false,
-			store,
+			store: reopened,
 			fetchImpl: fetchMock as unknown as typeof fetch,
 			pollDelayMs: 0
 		});
 		expect(dupPub.ok).toBe(true);
-		expect(store.getPublishedShowrunnerSites(contentDid)).toEqual([srAlpha, srBeta, srGamma]);
+		expect(reopened.getPublishedShowrunnerSites(contentDid)).toEqual([srAlpha, srBeta, srGamma]);
 	});
 
 	it('refreshes expired Sentinel JWT against normalized Cubi origin (never hardcoded cubicube.com/dev.cubicube.com) on 401', async () => {

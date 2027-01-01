@@ -254,7 +254,11 @@ describe('Creator Cubi v2 & RIC Gateway v4.2 client contract', () => {
 				method: init?.method ?? 'GET',
 				body: JSON.parse(String(init?.body)) as Record<string, unknown>
 			});
-			return new Response(JSON.stringify({ success: true, data: { status: 'published' } }), { status: 200 });
+			return Response.json({
+				ok: true,
+				status: 200,
+				publishedSites: ['did:webvh:ocmeregistry.com:showrunner:aimvc:site:main']
+			});
 		});
 
 		const published = await publishContentToOcmeShowrunnerTarget({

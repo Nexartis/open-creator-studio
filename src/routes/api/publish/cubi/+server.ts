@@ -771,16 +771,6 @@ export const POST: RequestHandler = async (event) => {
 		const contentDid = contentDidCheck.did;
 		const siteDid = siteDidCheck.did;
 		const targetAction = body.targetAction === 'unpublish' ? 'unpublish' : 'publish';
-		const seededSites = Array.from(
-			new Set([
-				...priorShowrunnerSites(store, contentDid),
-				...(Array.isArray(body.publishedSites)
-					? (body.publishedSites as unknown[])
-							.map((s) => (typeof s === 'string' ? s.trim() : ''))
-							.filter(Boolean)
-					: [])
-			])
-		);
 		try {
 			const res = await publishContentToOcmeShowrunnerTarget({
 				siteUrl: originCheck.origin,
@@ -789,7 +779,6 @@ export const POST: RequestHandler = async (event) => {
 				action: targetAction,
 				showrunnerDid: typeof body.showrunnerDid === 'string' ? body.showrunnerDid : undefined,
 				showrunnerSlug: typeof body.showrunnerSlug === 'string' ? body.showrunnerSlug : undefined,
-				publishedSites: seededSites,
 				reason: typeof body.reason === 'string' ? body.reason : undefined,
 				requesterEmail: typeof body.requesterEmail === 'string' ? body.requesterEmail : undefined,
 				store
